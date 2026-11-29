@@ -37,6 +37,9 @@ use crate::sandbox::world::{LocalFrame, SandboxWorld};
 use crate::sandbox::Sandbox;
 use input::{buttons, Controls, Device, Flick};
 
+/// The mod's code (`mod.cfg`'s `Code`), which the Mods menu knows it by (`mods.rs`).
+pub const CODE: &str = "skate3";
+
 /// Skate 3's difficulty (the engine's `physics_mode`): the Rust port's default, what the user plays.
 const DIFFICULTY: &str = "easy";
 /// At most this many of its ticks a frame (a long frame drops the rest, as the sandbox's own ticks do).

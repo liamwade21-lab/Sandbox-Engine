@@ -25,7 +25,7 @@ use crate::scripting::ScriptRunner;
 use crate::ship::Flight;
 
 /// The `Code`s this build knows. A mod with any other came from a newer build: its row says so.
-const KNOWN_CODES: &[&str] = &["viltrumite", "skate3", "sidewinder"];
+const KNOWN_CODES: &[&str] = &[crate::viltrumite::CODE, crate::skate::CODE, crate::sidewinder::CODE];
 
 /// `SE_MODS=0` (comparisons): no Mods button, no scan.
 pub fn mods_enabled() -> bool {
@@ -111,7 +111,6 @@ enum ModRequest {
 
 /// What is on.
 #[derive(Resource, Default)]
-#[allow(dead_code)] // `menus` and `aftermath` are read from step 4 and step 8
 pub struct ModControl {
     /// The folder name of the mod that is on. One at a time: a mod owns the camera and the keys.
     pub active: Option<String>,
@@ -793,6 +792,12 @@ fn off_for_pilot_or_script(mut control: ResMut<ModControl>, reg: Res<ModRegistry
     }
 }
 
+/// A mod's first enable refused: logged, and its row greyed for good.
+fn refuse(reg: &mut ModRegistry, id: &str, (grey, why): FileFault) {
+    warn!("mods: {id}: {grey}: {why}");
+    reg.mark(id, grey);
+}
+
 pub(crate) fn apply_request(
     mut commands: Commands,
     mut control: ResMut<ModControl>,
@@ -817,7 +822,7 @@ pub(crate) fn apply_request(
                 return;
             }
             // First enable: look inside the files. A refusal greys the row for good.
-            if m.code == "viltrumite" && hero.is_none() {
+            if m.code == crate::viltrumite::CODE && hero.is_none() {
                 let started = std::time::Instant::now();
                 let roots = mod_roots();
                 let checked = check_files(&roots, &id, &m.needs);
@@ -841,9 +846,8 @@ pub(crate) fn apply_request(
                         }
                         commands.insert_resource(assets);
                     }
-                    Err((grey, why)) => {
-                        warn!("mods: {id}: {grey}: {why}");
-                        reg.mark(&id, grey);
+                    Err(fault) => {
+                        refuse(&mut reg, &id, fault);
                         return;
                     }
                 }
@@ -853,11 +857,11 @@ pub(crate) fn apply_request(
                 control.ship_request = Some(crate::sidewinder::ShipRequest::Spawn);
                 return;
             }
-            if m.code == "skate3" && !crate::sandbox::enabled() {
+            if m.code == crate::skate::CODE && !crate::sandbox::enabled() {
                 warn!("mods: {} stays off: it plays in the sandbox, which is off (SE_SANDBOX=0)", m.name);
                 return;
             }
-            if m.code == "skate3" && skate.is_none() {
+            if m.code == crate::skate::CODE && skate.is_none() {
                 let started = std::time::Instant::now();
                 let roots = mod_roots();
                 let checked = check_files(&roots, &id, &m.needs);
@@ -882,21 +886,20 @@ pub(crate) fn apply_request(
                         );
                         commands.insert_resource(assets);
                     }
-                    Err((grey, why)) => {
-                        warn!("mods: {id}: {grey}: {why}");
-                        reg.mark(&id, grey);
+                    Err(fault) => {
+                        refuse(&mut reg, &id, fault);
                         return;
                     }
                 }
             }
             let name = reg.name_of(&id).to_string();
-            let is_hero = m.code == "viltrumite";
+            let is_hero = m.code == crate::viltrumite::CODE;
             control.off(&reg, "another mod turned on");
             info!("mods: {name} on");
             control.active = Some(id);
             control.dev = dev;
             control.hero = is_hero;
-            control.skate = m.code == "skate3";
+            control.skate = m.code == crate::skate::CODE;
             control.loading = is_hero;
         }
         None => {}

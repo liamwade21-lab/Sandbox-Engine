@@ -44,6 +44,9 @@ use crate::system::SystemBody;
 use crate::universe::{SimTime, UniverseSet};
 
 use air::{Boom, Flow};
+
+/// The mod's code (`mod.cfg`'s `Code`), which the Mods menu knows it by (`mods.rs`).
+pub const CODE: &str = "viltrumite";
 use anim::Sampler;
 use draw::HeroDraws;
 use frames::Frame;
