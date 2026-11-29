@@ -74,6 +74,17 @@ pub const NAMED: &[&str] = &[
     "Player.DenyWeaponSelection",
 ];
 
+/// The interface's waves that more than one place plays, each written once. (They stay quoted strings in this folder: the
+/// pack tool ships every quoted `.wav` path it finds in `src/sandbox`, `assets.rs` `replay`.)
+/// The Q menu's click: a prop spawned, a tab, a row.
+pub const WAVE_CLICK: &str = "ui/buttonclickrelease.wav";
+/// Garry's Mod's menus: an entry chosen, and the mouse coming over one.
+pub const WAVE_MENU_CLICK: &str = "garrysmod/ui_click.wav";
+pub const WAVE_MENU_HOVER: &str = "garrysmod/ui_hover.wav";
+/// Refused (the props limit, a prop that can't be spawned), and done (an undo, a clean-up).
+pub const WAVE_REFUSED: &str = "buttons/button10.wav";
+pub const WAVE_DONE: &str = "buttons/button15.wav";
+
 /// What a cue plays: a wave by its path under `sound/`, or one of the game's named sounds.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Sound {
@@ -415,6 +426,48 @@ pub fn play_cues(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every script name the code plays is in `NAMED`: that list is what the pack tool ships the waves of (`assets.rs`
+    /// `replay`) and what the scripts' test checks, so a name played but not listed would reach players as a synthesised
+    /// beep. And nothing is listed that the code no longer plays.
+    #[test]
+    fn every_named_sound_played_is_listed() {
+        // A script name is `Word.Word`, both halves starting with a capital (a file name's ending is lower case).
+        fn script_name(s: &str) -> bool {
+            let word = |w: &str| w.starts_with(|c: char| c.is_ascii_uppercase()) && w.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+            s.split_once('.').is_some_and(|(a, b)| word(a) && word(b))
+        }
+        fn files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for f in std::fs::read_dir(dir).unwrap().flatten() {
+                match f.path() {
+                    p if p.is_dir() => files(&p, out),
+                    p if p.extension().is_some_and(|e| e == "rs") => out.push(p),
+                    _ => {}
+                }
+            }
+        }
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut all = Vec::new();
+        files(&src, &mut all);
+        let mut played: Vec<String> = Vec::new();
+        for path in &all {
+            // (The game's code only: a file's tests, at its end, name sounds of their own.)
+            let text = std::fs::read_to_string(path).unwrap_or_default();
+            let text = text.split("\n#[cfg(test)]\nmod tests").next().unwrap_or("");
+            if path.starts_with(src.join("sandbox")) {
+                // (Every quoted script name in the sandbox's own files: `Cue::named`'s, a loop's, a choice between two.)
+                played.extend(text.split('"').filter(|p| script_name(p)).map(str::to_string));
+            } else {
+                // (Anywhere else: what is handed straight to `Cue::named`.)
+                played.extend(text.split("Cue::named(\"").skip(1).filter_map(|rest| rest.split('"').next()).map(str::to_string));
+            }
+        }
+        let unlisted: Vec<&String> = played.iter().filter(|n| !NAMED.contains(&n.as_str())).collect();
+        assert!(unlisted.is_empty(), "played but not in NAMED: {unlisted:?}");
+        // (A listed name is quoted once in the list itself: a second time is its use.)
+        let unused: Vec<&&str> = NAMED.iter().filter(|n| played.iter().filter(|p| p == *n).count() < 2).collect();
+        assert!(unused.is_empty(), "in NAMED, played by nothing: {unused:?}");
+    }
 
     #[test]
     fn the_generator_stays_in_its_ranges() {

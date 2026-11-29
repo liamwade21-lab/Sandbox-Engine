@@ -32,7 +32,7 @@ use crate::mods::{ModControl, ModRegistry};
 use crate::universe::SimTime;
 
 use super::assets::GmodAssets;
-use super::audio::Cue;
+use super::audio::{self, Cue};
 use super::menu::look;
 use super::{Mode, Sandbox};
 
@@ -620,7 +620,7 @@ fn draw(
         painter.text(bar.right_center() - egui::vec2(LEFT * scale * 0.5, 0.0), egui::Align2::RIGHT_CENTER, hint, small, look::DIM);
     });
     if hovered.is_some() && hovered != menu.hovered {
-        sb.cues.push(Cue::new("garrysmod/ui_hover.wav", 0.25, 1.0));
+        sb.cues.push(Cue::new(audio::WAVE_MENU_HOVER, 0.25, 1.0));
     }
     menu.hovered = hovered;
     menu.entries = entries;
@@ -629,12 +629,12 @@ fn draw(
         menu.close("Mods: picked who to play as", &mut hud);
     }
     if back {
-        sb.cues.push(Cue::ui("garrysmod/ui_click.wav"));
+        sb.cues.push(Cue::ui(audio::WAVE_MENU_CLICK));
         menu.page = Page::Main;
         info!("main menu: back to the main page");
     }
     if let Some(e) = clicked {
-        sb.cues.push(Cue::ui("garrysmod/ui_click.wav"));
+        sb.cues.push(Cue::ui(audio::WAVE_MENU_CLICK));
         info!("main menu: {}", e.label());
         match e {
             Entry::Resume => menu.close("Resume", &mut hud),

@@ -99,7 +99,9 @@ one pack in the assets folder since 2026-11-12 (see the rules below).
   - Sounds (`sandbox/soundscript.rs`, `audio.rs`): a cue names one of the game's sounds (`Cue::named("Weapon_SMG1.Single")`)
     and the install's scripts (`scripts/game_sounds_manifest.txt`, `surfaceproperties_manifest.txt`) say its waves, volume,
     pitch, level and channel. A new name goes in `audio::NAMED`: a test checks every one, and every surface's five sounds,
-    against the install. Rules from the SDK that must stay: a surface starts as `default` (dirt names no soft impact); a
+    against the install, and `every_named_sound_played_is_listed` fails when the code plays a name the list lacks (the pack
+    tool ships `NAMED`'s waves: an unlisted name would reach players as a beep). The menus' waves that several places play
+    are `audio::WAVE_*`. Rules from the SDK that must stay: a surface starts as `default` (dirt names no soft impact); a
     step's volume is the code's, by `gamematerial` and speed, not the script's; a sound on a channel other than auto and
     static cuts the last one there (`ChannelVoice`: without it the SMG's shots piled up to the ceiling); each wave of a set
     plays before any plays again (`SoundScripts::pick`); step times are Garry's Mod's (350 ms, 250 running). Placed sounds

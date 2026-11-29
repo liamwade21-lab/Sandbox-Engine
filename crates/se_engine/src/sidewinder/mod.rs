@@ -402,7 +402,7 @@ fn handle_requests(
                 }
                 // Z takes it back as it does a prop (the ship it replaced leaves the list).
                 props.ship_spawned();
-                sb.cues.push(crate::sandbox::audio::Cue::ui("ui/buttonclickrelease.wav"));
+                sb.cues.push(crate::sandbox::audio::Cue::ui(crate::sandbox::audio::WAVE_CLICK));
             }
             Err(why) => {
                 msg.show(why.to_string());

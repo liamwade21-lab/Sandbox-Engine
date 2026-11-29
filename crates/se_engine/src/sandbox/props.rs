@@ -13,7 +13,7 @@ use crate::system::SystemBody;
 use crate::universe::ScaledSpace;
 
 use super::assets::{Gpu, GmodAssets};
-use super::audio::Cue;
+use super::audio::{self, Cue};
 use super::light::{PropLight, PropMaterial};
 use super::movement::UNIT_M;
 use super::{Request, Sandbox};
@@ -97,13 +97,13 @@ pub fn handle_requests(
                 let Some(world) = sb.world.as_mut() else { continue };
                 if world.prop_count() >= MAX_PROPS {
                     msg.show("You've hit the props limit!");
-                    sb.cues.push(Cue::ui("buttons/button10.wav"));
+                    sb.cues.push(Cue::ui(audio::WAVE_REFUSED));
                     continue;
                 }
                 let mut gpu = Gpu { meshes: &mut meshes, images: &mut images, materials: &mut materials, light: &light };
                 let Some(asset) = assets.prop(&mut gpu, &path) else {
                     msg.show(format!("{} can't be spawned", super::assets::prop_name(&path)));
-                    sb.cues.push(Cue::ui("buttons/button10.wav"));
+                    sb.cues.push(Cue::ui(audio::WAVE_REFUSED));
                     continue;
                 };
                 // Where he looks: on what the trace meets, else a little ahead in the air.
@@ -128,7 +128,7 @@ pub fn handle_requests(
                     .collect();
                 props.entities.insert(id, entities);
                 props.undo.push(Spawned::Prop(id));
-                sb.cues.push(Cue::ui("ui/buttonclickrelease.wav"));
+                sb.cues.push(Cue::ui(audio::WAVE_CLICK));
                 info!("sandbox: spawned {path} as prop {id} at {:.2} {:.2} {:.2} m ({:.0} kg, {:?})", pos.x, pos.y, pos.z, asset.mass, asset.surface);
             }
             Request::Undo => {
@@ -150,7 +150,7 @@ pub fn handle_requests(
                     }
                     None => continue,
                 }
-                sb.cues.push(Cue::ui("buttons/button15.wav"));
+                sb.cues.push(Cue::ui(audio::WAVE_DONE));
             }
             Request::Clear => {
                 if let Some(world) = sb.world.as_mut() {
@@ -163,7 +163,7 @@ pub fn handle_requests(
                 }
                 info!("sandbox: cleaned up everything{}", if ship { ", the Sidewinder too" } else { "" });
                 msg.show("Cleaned up everything!");
-                sb.cues.push(Cue::ui("buttons/button15.wav"));
+                sb.cues.push(Cue::ui(audio::WAVE_DONE));
             }
         }
     }

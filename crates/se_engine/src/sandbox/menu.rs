@@ -14,7 +14,7 @@ use bevy_egui::{EguiContexts, egui};
 use crate::mods::{ModControl, ModRegistry, grey_reason};
 
 use super::assets::{GmodAssets, load_prop, prop_name};
-use super::audio::Cue;
+use super::audio::{self, Cue};
 use super::icon::{IconMesh, IconTexture, render_icon};
 use super::weapons::{Arsenal, WEAPONS};
 use super::{Mode, Request, Sandbox};
@@ -168,7 +168,7 @@ pub(super) fn mod_rows(ui: &mut egui::Ui, sb: &mut Sandbox, control: &mut ModCon
             sb.before_hero = Mode::Walk;
         }
         if !none_on || !toggle {
-            sb.cues.push(Cue::ui("ui/buttonclickrelease.wav"));
+            sb.cues.push(Cue::ui(audio::WAVE_CLICK));
             info!("sandbox: {from}: Yourself");
         }
     }
@@ -188,13 +188,13 @@ pub(super) fn mod_rows(ui: &mut egui::Ui, sb: &mut Sandbox, control: &mut ModCon
                     sb.before_hero = Mode::Walk;
                 }
                 control.ship_request = Some(crate::sidewinder::ShipRequest::Spawn);
-                sb.cues.push(Cue::ui("ui/buttonclickrelease.wav"));
+                sb.cues.push(Cue::ui(audio::WAVE_CLICK));
                 info!("sandbox: {from}: spawn the Sidewinder");
             }
             if control.ship_parked && !on && row(ui, "    Refuel, repair, restock", "", "Free: fuel, hull, modules, canopy and shields back to full while landed.", None, false, true) {
                 picked = true;
                 control.ship_request = Some(crate::sidewinder::ShipRequest::Restock);
-                sb.cues.push(Cue::ui("ui/buttonclickrelease.wav"));
+                sb.cues.push(Cue::ui(audio::WAVE_CLICK));
             }
             continue;
         }
@@ -211,7 +211,7 @@ pub(super) fn mod_rows(ui: &mut egui::Ui, sb: &mut Sandbox, control: &mut ModCon
             } else if !on {
                 control.request_on(&m.id);
             }
-            sb.cues.push(Cue::ui("ui/buttonclickrelease.wav"));
+            sb.cues.push(Cue::ui(audio::WAVE_CLICK));
             info!("sandbox: {from}: {} {}", m.name, if on && toggle { "off" } else { "on" });
         }
     }
@@ -269,7 +269,7 @@ pub fn draw_menu(
             ui.painter().galley(r.center() - galley.size() * 0.5, galley, look::TEXT);
             if resp.clicked() && !on {
                 menu.tab = tab;
-                sb.cues.push(Cue::ui("garrysmod/ui_click.wav"));
+                sb.cues.push(Cue::ui(audio::WAVE_MENU_CLICK));
             }
             x = r.right() + 3.0;
         }
@@ -309,7 +309,7 @@ pub fn draw_menu(
                 });
                 if let Some(i) = picked.filter(|i| *i != menu.list) {
                     menu.list = i;
-                    sb.cues.push(Cue::ui("garrysmod/ui_click.wav"));
+                    sb.cues.push(Cue::ui(audio::WAVE_MENU_CLICK));
                 }
                 let models: &[String] = assets.lists.get(menu.list).map_or(&[], |l| &l.models);
                 ui.scope_builder(egui::UiBuilder::new().max_rect(sheet.shrink(6.0)), |ui| {
@@ -371,7 +371,7 @@ pub fn draw_menu(
                             ui.painter().text(r.left_top() + egui::vec2(10.0, 50.0), egui::Align2::LEFT_TOP, w.hint, egui::FontId::proportional(12.0), look::DIM);
                             if resp.clicked() {
                                 arsenal.take(i);
-                                sb.cues.push(Cue::ui("ui/buttonclickrelease.wav"));
+                                sb.cues.push(Cue::ui(audio::WAVE_CLICK));
                             }
                         }
                     });
@@ -386,7 +386,7 @@ pub fn draw_menu(
         }
     });
     if hovered.is_some() && hovered != menu.hovered {
-        sb.cues.push(Cue::new("garrysmod/ui_hover.wav", 0.25, 1.0));
+        sb.cues.push(Cue::new(audio::WAVE_MENU_HOVER, 0.25, 1.0));
     }
     menu.hovered = hovered;
     pump_icons(menu, ctx, &assets, &wanted);
