@@ -468,7 +468,43 @@ impl ModInput {
 const HIS_KEYS: [KeyCode; 7] = [KeyCode::Space, KeyCode::KeyX, KeyCode::KeyW, KeyCode::KeyA, KeyCode::KeyS, KeyCode::KeyD, KeyCode::KeyF];
 
 /// Frames after the cursor comes back in which no mouse counts: the click that gave the focus, the jump of the lock.
-const SWALLOW_FRAMES: u8 = 3;
+pub(crate) const SWALLOW_FRAMES: u8 = 3;
+
+/// The cursor's grab for whoever owns the mouse this frame: the hero's snapshot below, the sandbox's walker
+/// (`sandbox::read_input`) and the pilot's seat (`sidewinder/seat.rs`). winit's lock is a 1x1 rect that a regained focus
+/// doesn't reapply: through `None`, then `Locked`. And it locks the cursor where it is: outside the window, a click would go
+/// to whatever is under it. So on the frame the swallowing starts (`regain == SWALLOW_FRAMES`) the cursor is free and put
+/// at the window's middle, and locked from the next. `free`: a menu has the mouse, or the window has lost the focus. The
+/// grab is written only when it changes; whether the cursor shows is the caller's.
+pub(crate) fn grab_cursor(window: &mut Mut<Window>, cursor: &mut Mut<CursorOptions>, free: bool, regain: u8) {
+    let want = if free || regain == SWALLOW_FRAMES { CursorGrabMode::None } else { CursorGrabMode::Locked };
+    if !free && regain == SWALLOW_FRAMES {
+        let middle = Vec2::new(window.width(), window.height()) * 0.5;
+        window.set_cursor_position(Some(middle));
+    }
+    if cursor.grab_mode != want {
+        cursor.grab_mode = want;
+    }
+}
+
+/// No text field keeps the keys: whoever plays with the cursor locked takes the focus from egui's every frame.
+pub(crate) fn drop_text_focus(egui: &mut EguiContexts) {
+    if let Ok(ctx) = egui.ctx_mut() {
+        ctx.memory_mut(|m| {
+            if let Some(id) = m.focused() {
+                m.surrender_focus(id);
+            }
+        });
+    }
+}
+
+/// The wheel's turn this frame in notches (a touchpad's pixels: a hundred a notch).
+pub(crate) fn wheel_notches(scroll: &AccumulatedMouseScroll) -> f32 {
+    match scroll.unit {
+        MouseScrollUnit::Line => scroll.delta.y,
+        MouseScrollUnit::Pixel => scroll.delta.y / 100.0,
+    }
+}
 
 /// What the snapshot remembers.
 #[derive(Default)]
@@ -530,13 +566,7 @@ pub(crate) fn snapshot_input(
     // with Find open, the end of his loading (the panels are up till then). hud.rs's Find asks for the focus only with them up.
     // (Under the main menu the Options window may have a text field.)
     if control.panels_hidden() && !control.main_menu {
-        if let Ok(ctx) = egui.ctx_mut() {
-            ctx.memory_mut(|m| {
-                if let Some(id) = m.focused() {
-                    m.surrender_focus(id);
-                }
-            });
-        }
+        drop_text_focus(&mut egui);
     }
     let menus = control.menus_open();
     if state.menus && !menus {
@@ -544,10 +574,7 @@ pub(crate) fn snapshot_input(
     }
     state.menus = menus;
     let typing = egui.ctx_mut().map(|c| c.egui_wants_keyboard_input()).unwrap_or(false);
-    let notches = match scroll.unit {
-        MouseScrollUnit::Line => scroll.delta.y,
-        MouseScrollUnit::Pixel => scroll.delta.y / 100.0,
-    };
+    let notches = wheel_notches(&scroll);
     // (Raw device motion comes whoever has the focus: in a test run, someone using the computer would turn its view.)
     let (moved, notches) = if real { (motion.delta, notches) } else { (Vec2::ZERO, 0.0) };
     let mut read = ModInput::read(&keys, &buttons, moved, notches, menus);
@@ -568,19 +595,10 @@ pub(crate) fn snapshot_input(
     *input = if typing { ModInput { mouse_lost: true, ..default() } } else { read };
     take_presses(&mut keys, &mut buttons, menus);
     if real {
-        // winit's lock is a 1x1 rect that a regained focus doesn't reapply: through `None`, then `Locked`. And it locks the
-        // cursor where it is: outside the window, a click would go to whatever is under it. So the window's middle first.
-        let want = if menus || state.regain == SWALLOW_FRAMES { CursorGrabMode::None } else { CursorGrabMode::Locked };
-        if !menus && state.regain == SWALLOW_FRAMES {
-            let middle = Vec2::new(window.width(), window.height()) * 0.5;
-            window.set_cursor_position(Some(middle));
-        }
-        if cursor.grab_mode != want {
-            cursor.grab_mode = want;
-        }
-        let visible = want == CursorGrabMode::None && menus;
-        if cursor.visible != visible {
-            cursor.visible = visible;
+        grab_cursor(&mut window, &mut cursor, menus, state.regain);
+        // (It shows only for the menus: free on the frame the lock is taken again, it stays hidden.)
+        if cursor.visible != menus {
+            cursor.visible = menus;
         }
     }
     state.regain = state.regain.saturating_sub(1);

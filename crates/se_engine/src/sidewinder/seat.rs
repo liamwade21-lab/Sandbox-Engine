@@ -23,7 +23,7 @@
 use bevy::input::mouse::AccumulatedMouseMotion;
 use bevy::math::{DQuat, DVec3, Quat, Vec3};
 use bevy::prelude::*;
-use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
+use bevy::window::{CursorOptions, PrimaryWindow};
 use bevy_egui::egui;
 use se_core::elite_asset::Binds;
 
@@ -101,7 +101,7 @@ impl Seat {
         sim.rate = 1.0;
         sim.paused = false;
         let (held_keys, held_buttons) = (keys.get_pressed().copied().collect(), buttons.get_pressed().copied().collect());
-        Seat { seated: true, regain: 3, clock, fade: FADE_S, boarding: true, held_keys, held_buttons, ..default() }
+        Seat { seated: true, regain: crate::mods::SWALLOW_FRAMES, clock, fade: FADE_S, boarding: true, held_keys, held_buttons, ..default() }
     }
 
     /// Get out (as B does: anywhere, `leave_rule`).
@@ -543,14 +543,8 @@ pub fn take_keys(
         buttons.clear_just_released(b);
     }
     if real {
-        let want = if free || seat.regain == 3 { CursorGrabMode::None } else { CursorGrabMode::Locked };
-        if !free && seat.regain == 3 {
-            let middle = Vec2::new(window.width(), window.height()) * 0.5;
-            window.set_cursor_position(Some(middle));
-        }
-        if cursor.grab_mode != want {
-            cursor.grab_mode = want;
-        }
+        // (winit's lock: `mods::grab_cursor`, the hero's and the walker's too.)
+        crate::mods::grab_cursor(&mut window, &mut cursor, free, seat.regain);
         cursor.visible = free;
     }
     seat.regain = seat.regain.saturating_sub(1);

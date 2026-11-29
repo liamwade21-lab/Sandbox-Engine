@@ -25,7 +25,7 @@ pub mod viewmodel;
 pub mod weapons;
 pub mod world;
 
-use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll, MouseScrollUnit};
+use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll};
 use bevy::math::{DQuat, DVec3};
 use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
@@ -570,12 +570,12 @@ pub(crate) fn read_input(
     let st = &mut sb.cursor;
     if st.focused != Some(focused) {
         if focused {
-            st.regain = 3;
+            st.regain = crate::mods::SWALLOW_FRAMES;
         }
         st.focused = Some(focused);
     }
     if (st.menu && !menu) || (walking && !st.walking) {
-        st.regain = 3;
+        st.regain = crate::mods::SWALLOW_FRAMES;
     }
     st.menu = menu;
     let was_walking = std::mem::replace(&mut st.walking, walking);
@@ -588,13 +588,7 @@ pub(crate) fn read_input(
     }
     // No text field keeps the keys while he walks with the cursor locked. (Under the main menu the Options window may have one.)
     if !menu {
-        if let Ok(ctx) = egui.ctx_mut() {
-            ctx.memory_mut(|m| {
-                if let Some(id) = m.focused() {
-                    m.surrender_focus(id);
-                }
-            });
-        }
+        crate::mods::drop_text_focus(&mut egui);
     }
     if !typing && focused {
         let held = |k: KeyCode| keys.pressed(k);
@@ -620,10 +614,7 @@ pub(crate) fn read_input(
             input.attack2_pressed = buttons.just_pressed(MouseButton::Right);
             if real {
                 input.mouse = motion.delta;
-                input.wheel = match scroll.unit {
-                    MouseScrollUnit::Line => scroll.delta.y,
-                    MouseScrollUnit::Pixel => scroll.delta.y / 100.0,
-                };
+                input.wheel = crate::mods::wheel_notches(&scroll);
             } else {
                 // (A test run: its buttons count, the real mouse's motion doesn't.)
             }
@@ -665,16 +656,9 @@ pub(crate) fn read_input(
         }
     }
     if real {
-        // (winit's lock: through `None` at the window's middle, then `Locked`, as `mods::snapshot_input` does it.)
+        // (winit's lock: through `None` at the window's middle, then `Locked`: `mods::grab_cursor`, the hero's and the seat's too.)
         let free = menu || !focused;
-        let want = if free || st.regain == 3 { CursorGrabMode::None } else { CursorGrabMode::Locked };
-        if !free && st.regain == 3 {
-            let middle = Vec2::new(window.width(), window.height()) * 0.5;
-            window.set_cursor_position(Some(middle));
-        }
-        if cursor.grab_mode != want {
-            cursor.grab_mode = want;
-        }
+        crate::mods::grab_cursor(&mut window, &mut cursor, free, st.regain);
         if cursor.visible != free {
             cursor.visible = free;
         }
