@@ -1164,14 +1164,8 @@ pub struct SceneExposure {
     pub luminance: f32,
 }
 
-/// Writes `value`'s GPU layout into `buffer`'s bytes in place (the buffers below: never a material edit).
-pub(super) fn write_in_place<T: ShaderType + encase::internal::WriteInto>(buffers: &mut Assets<ShaderBuffer>, buffer: &Handle<ShaderBuffer>, value: &T) {
-    if let Some(mut b) = buffers.get_mut(buffer) {
-        if let Some(d) = b.cast_slice_mut::<u8>() {
-            let _ = encase::StorageBuffer::new(d).write(value);
-        }
-    }
-}
+/// Writes a value's GPU layout into a buffer's bytes in place (the buffers below: never a material edit): the game's own.
+pub(super) use crate::stars::write_in_place;
 
 /// `sidewinder_lit.wesl` `ShipScene`: the inputs; `adapt_on` x 1 when the automatic exposure's compensation applies (photo
 /// mode 2), y the outside light's scale (`ShipScene::set_outside`); and each slot's exposure term (`lights::Lamp::exposure_terms`:

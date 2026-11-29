@@ -47,6 +47,49 @@ use air::{Boom, Flow};
 
 /// The mod's code (`mod.cfg`'s `Code`), which the Mods menu knows it by (`mods.rs`).
 pub const CODE: &str = "viltrumite";
+
+// ---- Small things several of the mod's files use, each written once ----
+
+/// Hermite's smooth step: 0 at `a`, 1 at `b`, level at both.
+fn smooth(a: f64, b: f64, x: f64) -> f64 {
+    let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// A clip's index by its name; a missing one is a warning.
+fn clip_named(set: &se_core::hero_asset::ClipSet, name: &str) -> Option<u16> {
+    let i = set.find(name).map(|i| i as u16);
+    if i.is_none() {
+        warn!("viltrumite: no clip '{name}'");
+    }
+    i
+}
+
+/// One of a mod's DDS textures (`rel` inside the mod's folder) as an image.
+fn mod_dds(id: &str, rel: &str, srgb: bool) -> Result<Image, String> {
+    let path = crate::mods::mod_file(id, rel).ok_or_else(|| "no file".to_string())?;
+    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    let info = se_core::dds::parse_dds(&bytes).map_err(|e| e.to_string())?;
+    crate::mr_assets::dds_image(&bytes, &info, srgb)
+}
+
+/// A test log's file, begun with its header line (none when empty). One that can't be made is a warning under the command's
+/// name (`what`) and no log.
+fn open_log(path: &str, header: &str, what: &str) -> Option<std::io::BufWriter<std::fs::File>> {
+    match std::fs::File::create(path) {
+        Ok(f) => {
+            let mut w = std::io::BufWriter::new(f);
+            if !header.is_empty() {
+                let _ = writeln!(w, "{header}");
+            }
+            Some(w)
+        }
+        Err(e) => {
+            warn!("{what}: {path}: {e}");
+            None
+        }
+    }
+}
 use anim::Sampler;
 use draw::HeroDraws;
 use frames::Frame;
@@ -599,17 +642,7 @@ pub fn dev_command(world: &mut World, arg: &str) {
             hero.boom_log = if rest.eq_ignore_ascii_case("off") {
                 None
             } else {
-                match std::fs::File::create(rest) {
-                    Ok(f) => {
-                        let mut w = std::io::BufWriter::new(f);
-                        let _ = writeln!(w, "clock,state,height,speed,mach,pressure,density,q,skin_k,heat_k,boom,event,carried,glow,shell,trail,cone");
-                        Some(Trace { out: w, body: None })
-                    }
-                    Err(e) => {
-                        warn!("hero boom: {rest}: {e}");
-                        None
-                    }
-                }
+                open_log(rest, "clock,state,height,speed,mach,pressure,density,q,skin_k,heat_k,boom,event,carried,glow,shell,trail,cone", "hero boom").map(|out| Trace { out, body: None })
             };
         }
         "dist" => world.resource_mut::<Hero>().dist = rest.parse().unwrap_or(tune::CAM_DIST_M),
@@ -623,17 +656,7 @@ pub fn dev_command(world: &mut World, arg: &str) {
             hero.trace = if file.eq_ignore_ascii_case("off") {
                 None
             } else {
-                match std::fs::File::create(file) {
-                    Ok(f) => {
-                        let mut w = std::io::BufWriter::new(f);
-                        let _ = writeln!(w, "clock,jd,rate,attached,state,pose,x,y,z,height,speed,vx,vy,vz,seen_x,seen_y,seen_z,roll");
-                        Some(Trace { out: w, body })
-                    }
-                    Err(e) => {
-                        warn!("hero trace: {file}: {e}");
-                        None
-                    }
-                }
+                open_log(file, "clock,jd,rate,attached,state,pose,x,y,z,height,speed,vx,vy,vz,seen_x,seen_y,seen_z,roll", "hero trace").map(|out| Trace { out, body })
             };
         }
         "feet" => {
@@ -641,17 +664,7 @@ pub fn dev_command(world: &mut World, arg: &str) {
             hero.feet = if rest.eq_ignore_ascii_case("off") {
                 None
             } else {
-                match std::fs::File::create(rest) {
-                    Ok(f) => {
-                        let mut w = std::io::BufWriter::new(f);
-                        let _ = writeln!(w, "clock,state,pose,time,speed,level,slope,gap_l,gap_r,lower,root_drop,clip_lift,ease,height");
-                        Some(Trace { out: w, body: None })
-                    }
-                    Err(e) => {
-                        warn!("hero feet: {rest}: {e}");
-                        None
-                    }
-                }
+                open_log(rest, "clock,state,pose,time,speed,level,slope,gap_l,gap_r,lower,root_drop,clip_lift,ease,height", "hero feet").map(|out| Trace { out, body: None })
             };
         }
         "clip" => {

@@ -647,22 +647,12 @@ pub fn dev_command(world: &mut World, arg: &str) {
             voices.trace = if rest.eq_ignore_ascii_case("off") {
                 None
             } else {
-                match std::fs::File::create(rest) {
-                    Ok(f) => {
-                        let mut w = std::io::BufWriter::new(f);
-                        let mut head = "clock,state,speed,q,mach,skin_k,heat_k,pressure,flying,charging,master".to_string();
-                        for l in LOOPS {
-                            let n = l.file();
-                            head += &format!(",{n}_want,{n}_level,{n}_pitch");
-                        }
-                        let _ = writeln!(w, "{head},loops,shots,us,fast,supersonic,stacks,share,charge");
-                        Some(w)
-                    }
-                    Err(e) => {
-                        warn!("hero sound trace: {rest}: {e}");
-                        None
-                    }
+                let mut head = "clock,state,speed,q,mach,skin_k,heat_k,pressure,flying,charging,master".to_string();
+                for l in LOOPS {
+                    let n = l.file();
+                    head += &format!(",{n}_want,{n}_level,{n}_pitch");
                 }
+                super::open_log(rest, &format!("{head},loops,shots,us,fast,supersonic,stacks,share,charge"), "hero sound trace")
             };
         }
         "fire" => match FILES.iter().position(|f| f.eq_ignore_ascii_case(rest)) {

@@ -22,7 +22,6 @@ use bevy::prelude::*;
 use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
 use bevy::render::render_asset::RenderAssets;
 use bevy::render::render_resource::binding_types::{sampler, storage_buffer_read_only_sized, storage_buffer_sized, texture_2d, texture_depth_2d, texture_depth_2d_multisampled, uniform_buffer};
-use bevy::render::render_resource::encase;
 use bevy::render::render_resource::*;
 use bevy::render::renderer::{RenderContext, ViewQuery};
 use bevy::render::storage::{GpuShaderBuffer, ShaderBuffer};
@@ -38,7 +37,7 @@ use crate::system::SystemBody;
 use crate::volumetric_clouds::{CloudHistory, CloudTextures, CloudView, CloudsPassSet, HDR_FORMAT, NearHistory};
 
 use super::draw::HeroDraws;
-use super::{Hero, tune};
+use super::{Hero, smooth, tune};
 
 /// `hero_fx.wesl`'s rings and trail points.
 pub const RINGS: usize = 4;
@@ -137,11 +136,6 @@ impl Default for FxRecordsGpu {
             dust: [FxDustGpu::default(); DUST_BURSTS],
         }
     }
-}
-
-fn smooth(a: f64, b: f64, x: f64) -> f64 {
-    let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
 }
 
 /// From `from` at `at.0` to `to` at `at.1`, exponentially: the temperature's stages by brightness, never T^4.
@@ -499,11 +493,7 @@ pub(super) fn upload(control: Res<ModControl>, draws: Res<HeroDraws>, mut fx: Re
     }
     if draw || input.craters != 0 {
         // In place: the buffer stays.
-        if let Some(mut b) = buffers.get_mut(&fx.buffer) {
-            if let Some(d) = b.cast_slice_mut::<u8>() {
-                let _ = encase::StorageBuffer::new(d).write(&*fx.records);
-            }
-        }
+        crate::stars::write_in_place(&mut buffers, &fx.buffer, &*fx.records);
     }
 }
 

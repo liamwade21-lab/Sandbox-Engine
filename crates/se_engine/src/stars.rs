@@ -87,6 +87,22 @@ pub(crate) fn same_bytes<T: ShaderType + encase::internal::WriteInto>(a: &T, b: 
     gpu_bytes(a) == gpu_bytes(b)
 }
 
+/// Writes `value`'s GPU layout into a buffer's bytes in place: the buffer, and every bind group made of it, stays. This is
+/// how a value that changes every frame reaches the GPU (never a material asset changed each frame: Bevy would prepare
+/// every object using it again).
+pub(crate) fn write_buffer_in_place<T: ShaderType + encase::internal::WriteInto>(buffer: &mut ShaderBuffer, value: &T) {
+    if let Some(d) = buffer.cast_slice_mut::<u8>() {
+        let _ = encase::StorageBuffer::new(d).write(value);
+    }
+}
+
+/// [`write_buffer_in_place`] for a buffer by its handle; nothing while it isn't made.
+pub(crate) fn write_in_place<T: ShaderType + encase::internal::WriteInto>(buffers: &mut Assets<ShaderBuffer>, buffer: &Handle<ShaderBuffer>, value: &T) {
+    if let Some(mut b) = buffers.get_mut(buffer) {
+        write_buffer_in_place(&mut b, value);
+    }
+}
+
 fn sprite_camera_buffer(c: &SpriteCamera) -> ShaderBuffer {
     ShaderBuffer::new(gpu_bytes(c), RenderAssetUsages::default())
 }

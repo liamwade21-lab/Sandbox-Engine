@@ -45,7 +45,7 @@ use super::frames::{Frame, Scene};
 use super::fx::{CRATERS, DUST_BURSTS, FxCraterGpu, FxDraws, FxDustGpu, FxInput, PARTS, RingShape};
 use super::ground::{self, Footing};
 use super::hero::State;
-use super::{Hero, tune};
+use super::{Hero, smooth, tune};
 
 /// The action layer's slot in the sampler (`anim.rs`: 4 a masked action).
 pub const ACTION_LAYER: usize = 4;
@@ -103,13 +103,7 @@ pub struct ActClips {
 
 impl ActClips {
     pub fn find(set: &ClipSet, model: &HeroModel) -> ActClips {
-        let one = |name: &str| {
-            let i = set.find(name).map(|i| i as u16);
-            if i.is_none() {
-                warn!("viltrumite: no clip '{name}'");
-            }
-            i
-        };
+        let one = |name: &str| super::clip_named(set, name);
         ActClips {
             punch: [one("punch_cross"), one("punch_hook")],
             fly_punch: [one("flying_grab_punching"), one("flying_grab_punching3")],
@@ -126,15 +120,18 @@ impl ActClips {
     }
 }
 
+/// A bone mask holds this many bones: a `u128`'s bits.
+const MASK_BONES: usize = u128::BITS as usize;
+
 /// Every bone from `SKEL_Spine0` down its children (the spine, the arms, the head), not the cape's.
 pub fn upper_body_mask(model: &HeroModel) -> u128 {
-    let n = model.bones.len().min(128);
+    let n = model.bones.len().min(MASK_BONES);
     let cape = model.cape_first.map_or(n, |c| (c as usize).min(n));
     let Some(top) = model.bones.iter().position(|b| b.name == "SKEL_Spine0") else { return 0 };
     let mut mask = 0u128;
     for i in 0..cape {
         // Parents come first: a bone is in if it's the top or its parent is.
-        let parent_in = model.bones[i].parent.is_some_and(|p| (p as usize) < 128 && mask >> p & 1 != 0);
+        let parent_in = model.bones[i].parent.is_some_and(|p| (p as usize) < MASK_BONES && mask >> p & 1 != 0);
         if i == top || parent_in {
             mask |= 1u128 << i;
         }
@@ -144,9 +141,9 @@ pub fn upper_body_mask(model: &HeroModel) -> u128 {
 
 /// All of his own bones, not the cape's.
 fn full_mask(model: &HeroModel) -> u128 {
-    let n = model.bones.len().min(128);
+    let n = model.bones.len().min(MASK_BONES);
     let cape = model.cape_first.map_or(n, |c| (c as usize).min(n));
-    if cape >= 128 { u128::MAX } else { (1u128 << cape) - 1 }
+    if cape >= MASK_BONES { u128::MAX } else { (1u128 << cape) - 1 }
 }
 
 /// His body for the craters' decal, which leaves him alone (`hero_fx.wesl` `in_him`; he's drawn over the ground it multiplies): a
@@ -652,11 +649,6 @@ pub(super) fn reset(hero: &mut Hero) {
     hero.blasts.clear();
 }
 
-fn smooth(a: f64, b: f64, x: f64) -> f64 {
-    let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
-}
-
 // ---- The pools --------------------------------------------------------------------------------------------------------------------------
 
 #[derive(Clone, Copy, Debug)]
@@ -789,12 +781,7 @@ fn push_shake(im: &mut Impacts, size: f64, from_cam: f64, clock: f64) {
 
 /// A texture of the mod's (`props/`, `sprites/`), or a neutral colour.
 fn prop_texture(name: &str, srgb: bool, neutral: [u8; 4]) -> Option<Image> {
-    let read = || -> Result<Image, String> {
-        let path = crate::mods::mod_file("viltrumite", name).ok_or_else(|| "no file".to_string())?;
-        let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
-        let info = se_core::dds::parse_dds(&bytes).map_err(|e| e.to_string())?;
-        crate::mr_assets::dds_image(&bytes, &info, srgb)
-    };
+    let read = || super::mod_dds("viltrumite", name, srgb);
     match read() {
         Ok(i) => Some(i),
         Err(e) => {

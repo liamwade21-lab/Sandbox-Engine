@@ -315,13 +315,7 @@ pub struct Clips {
 
 impl Clips {
     fn find(set: &ClipSet) -> Clips {
-        let one = |name: &str| {
-            let i = set.find(name).map(|i| i as u16);
-            if i.is_none() {
-                warn!("viltrumite: no clip '{name}'");
-            }
-            i
-        };
+        let one = |name: &str| super::clip_named(set, name);
         Clips {
             pose: [
                 one("bf_idle"),

@@ -107,17 +107,7 @@ pub fn dev_command(world: &mut World, arg: &str) {
             p.trace = if rest.eq_ignore_ascii_case("off") {
                 None
             } else {
-                match std::fs::File::create(rest) {
-                    Ok(f) => {
-                        let mut w = std::io::BufWriter::new(f);
-                        let _ = std::io::Write::write_all(&mut w, b"frame,seq,lag_frames,lag_s,count,near,far,overflow,reach_m,length_m\n");
-                        Some(w)
-                    }
-                    Err(e) => {
-                        warn!("hero probe trace: {rest}: {e}");
-                        None
-                    }
-                }
+                super::open_log(rest, "frame,seq,lag_frames,lag_s,count,near,far,overflow,reach_m,length_m", "hero probe trace")
             };
         }
         "stats" => {

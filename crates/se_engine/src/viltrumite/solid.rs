@@ -870,13 +870,7 @@ pub fn dev_command(world: &mut World, arg: &str) {
             let mut h = world.resource_mut::<super::Hero>();
             h.solid.log = match rest {
                 "" | "off" => None,
-                path => match std::fs::File::create(path) {
-                    Ok(f) => Some(std::io::BufWriter::new(f)),
-                    Err(e) => {
-                        warn!("hero solid log: {path}: {e}");
-                        None
-                    }
-                },
+                path => super::open_log(path, "", "hero solid log"),
             };
         }
         other => warn!("hero solid: unknown '{other}' (stats | reset | log FILE|off)"),

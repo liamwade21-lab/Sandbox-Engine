@@ -35,7 +35,6 @@ use bevy::reflect::TypePath;
 use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
 use bevy::render::render_asset::RenderAssets;
 use bevy::render::render_resource::binding_types::{sampler, storage_buffer_read_only_sized, storage_buffer_sized, texture_2d, texture_3d, texture_cube};
-use bevy::render::render_resource::encase;
 use bevy::render::render_resource::*;
 use bevy::render::renderer::{RenderContext, RenderDevice, ViewQuery};
 use bevy::render::storage::{GpuShaderBuffer, ShaderBuffer};
@@ -64,7 +63,7 @@ use super::frames::{Frame, Ground};
 use super::ground::{self, Footing, Soles};
 use super::solid::Solids;
 use super::tune;
-use super::{Hero, LightPath};
+use super::{Hero, LightPath, mod_dds, smooth};
 
 pub const ATTR_HERO_JOINTS: MeshVertexAttribute = MeshVertexAttribute::new("HeroJoints", 0x5E56_1001, VertexFormat::Uint8x4);
 pub const ATTR_HERO_WEIGHTS: MeshVertexAttribute = MeshVertexAttribute::new("HeroWeights", 0x5E56_1002, VertexFormat::Unorm8x4);
@@ -353,9 +352,7 @@ impl LightProbe {
 
     /// Write the record into its buffer, in place.
     pub(crate) fn write(&self, buffer: &mut ShaderBuffer) {
-        if let Some(d) = buffer.cast_slice_mut::<u8>() {
-            let _ = encase::StorageBuffer::new(d).write(&*self.frame);
-        }
+        crate::stars::write_buffer_in_place(buffer, &*self.frame);
     }
 }
 
@@ -391,12 +388,7 @@ fn texture(id: &str, name: &str, srgb: bool, neutral: [u8; 4], images: &mut Asse
     if let Some(h) = cache.get(&(name.to_string(), srgb)) {
         return h.clone();
     }
-    let read = || -> Result<Image, String> {
-        let path = crate::mods::mod_file(id, &format!("tex/{name}.dds")).ok_or_else(|| "no file".to_string())?;
-        let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
-        let info = se_core::dds::parse_dds(&bytes).map_err(|e| e.to_string())?;
-        crate::mr_assets::dds_image(&bytes, &info, srgb)
-    };
+    let read = || mod_dds(id, &format!("tex/{name}.dds"), srgb);
     let image = (!name.is_empty()).then(read).unwrap_or_else(|| Err("no texture".to_string())).unwrap_or_else(|e| {
         if !name.is_empty() {
             warn!("viltrumite: texture {name}: {e}");
@@ -691,11 +683,6 @@ fn town_light(f: &mut HeroFrameGpu, timer: &mut u32, task: &mut Option<(Vec3, Ta
     }
 }
 
-fn smooth(a: f64, b: f64, x: f64) -> f64 {
-    let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
-}
-
 /// How much of the light above gets down to him in a giant's decks, `h` m over its radius, its scale height `scale` m. (The ground's rule
 /// for a cloud shadow, whose floor is a quarter, would leave him brighter than the deck round him by ten times and more.)
 fn deck_light(h: f64, scale: f64) -> f64 {
@@ -886,11 +873,7 @@ pub(super) fn aftermath_light(
     let (_, near_body) = light_record(f, &p, pos, cam.pos, cam.rot * DVec3::Y, LightPath::Auto);
     input.take_tables(near_body);
     fx.records.sun = f.light.sun_dir.truncate().normalize_or(Vec3::Y).extend(0.0);
-    if let Some(mut b) = buffers.get_mut(&draws.frame_buffer) {
-        if let Some(d) = b.cast_slice_mut::<u8>() {
-            let _ = encase::StorageBuffer::new(d).write(&*f);
-        }
-    }
+    crate::stars::write_in_place(&mut buffers, &draws.frame_buffer, &*f);
 }
 
 /// His frame for this GPU frame, after the camera has moved. Everything he shows is worked out here.
@@ -996,11 +979,7 @@ pub(crate) fn update_hero(
     input.take_tables(near_body);
     town_light(f, &mut draws.town_timer, &mut draws.town_task, || nearest.filter(|_| near_body.is_some()).and_then(|(b, t, _)| town_job(&p, b, t?, pos)));
     // In place: the buffer and his materials' bind groups stay.
-    if let Some(mut b) = buffers.get_mut(&draws.frame_buffer) {
-        if let Some(d) = b.cast_slice_mut::<u8>() {
-            let _ = encase::StorageBuffer::new(d).write(&*f);
-        }
-    }
+    crate::stars::write_in_place(&mut buffers, &draws.frame_buffer, &*f);
 }
 
 /// The pipelines he needs before he shows: opaque, cutout, the shadow, the light's compute.
