@@ -234,8 +234,9 @@ pub struct HeroDraws {
     /// The normal of its plane last frame, in the frame of that body.
     shadow_normal: Option<(ObjectRef, DVec3)>,
     frame_buffer: Handle<ShaderBuffer>,
-    /// The record, kept here so nothing is allocated a frame.
-    frame: Box<HeroFrameGpu>,
+    /// His frame's record (kept, so nothing is allocated a frame) with the street lamps' timer and task: the same probe the
+    /// sandbox lights its props by, filled at his chest.
+    probe: LightProbe,
     /// His pipelines are built: the palette is real from here on.
     ready: bool,
     /// Frames still to wait after they are built (each material's bind group a frame behind at worst).
@@ -243,9 +244,6 @@ pub struct HeroDraws {
     started: std::time::Instant,
     /// Which light he had last frame, for the log.
     was_near: Option<bool>,
-    town_timer: u32,
-    /// How far into a town he is, being worked out, and the lamps' colour and strength it scales.
-    town_task: Option<(Vec3, Task<f32>)>,
     /// His body as capsules round his bones, as drawn this frame, which the craters leave alone.
     parts: super::impact::BodyParts,
 }
@@ -268,12 +266,12 @@ impl HeroDraws {
 
     /// Towards the star his light comes from.
     pub(super) fn sun_dir(&self) -> Vec3 {
-        self.frame.light.sun_dir.truncate().normalize_or(Vec3::Y)
+        self.probe.frame.light.sun_dir.truncate().normalize_or(Vec3::Y)
     }
 
     /// The street lamps' light on him now (for the log).
     pub(super) fn town(&self) -> [f32; 3] {
-        self.frame.town.truncate().to_array()
+        self.probe.frame.town.truncate().to_array()
     }
 }
 
@@ -291,11 +289,16 @@ pub struct HeroLightInput {
 impl HeroLightInput {
     /// The near body's atmosphere tables for the light pass, when they change.
     fn take_tables(&mut self, near_body: Option<&Terrain>) {
-        let tables = near_body.and_then(|t| t.atmosphere.as_ref()).map(|a| (a.inscatter.clone(), a.transmittance.clone(), a.irradiance.clone()));
+        let tables = light_tables(near_body);
         if self.tables != tables {
             self.tables = tables;
         }
     }
+}
+
+/// The near body's inscatter, transmittance and irradiance tables, which a light pass reads (none in space).
+pub(crate) fn light_tables(near_body: Option<&Terrain>) -> Option<LightTables> {
+    near_body.and_then(|t| t.atmosphere.as_ref()).map(|a| (a.inscatter.clone(), a.transmittance.clone(), a.irradiance.clone()))
 }
 
 /// The light pass (`hero_light.wesl`) for one frame record and one light record: his own, and the sandbox's (its props
@@ -318,7 +321,8 @@ struct HeroLightPass(LightPass);
 /// each frame for a place; the light pass then works the light out there exactly as it does for him.
 pub(crate) struct LightProbe {
     frame: Box<HeroFrameGpu>,
-    /// The street lamps at its place, as at his (`town_light`).
+    /// The street lamps at its place (`town_light`): frames to the next look, and how far into a town it is, being worked out,
+    /// with the lamps' colour and strength that scales.
     town_timer: u32,
     town_task: Option<(Vec3, Task<f32>)>,
 }
@@ -339,9 +343,15 @@ impl LightProbe {
 
     /// The record for `pos`, seen from the camera at `cam`; the body whose atmosphere tables the pass must read.
     pub(crate) fn fill<'a>(&mut self, p: &'a LightParams, pos: UPos, cam: UPos, cam_up: DVec3) -> Option<&'a Terrain> {
-        let (nearest, near) = light_record(&mut self.frame, p, pos, cam, cam_up, LightPath::Auto);
+        self.fill_with(p, pos, cam, cam_up, LightPath::Auto).1
+    }
+
+    /// `fill` by a chosen light path (the hero's `hero light free`): the nearest body with its height, and the body whose
+    /// tables the pass must read. The light record first, then the street lamps there.
+    fn fill_with<'a>(&mut self, p: &'a LightParams, pos: UPos, cam: UPos, cam_up: DVec3, path: LightPath) -> (Option<(&'a SystemBody, Option<&'a Terrain>, f64)>, Option<&'a Terrain>) {
+        let (nearest, near) = light_record(&mut self.frame, p, pos, cam, cam_up, path);
         town_light(&mut self.frame, &mut self.town_timer, &mut self.town_task, || nearest.filter(|_| near.is_some()).and_then(|(b, t, _)| town_job(p, b, t?, pos)));
-        near
+        (nearest, near)
     }
 
     /// Towards the star its light comes from (the render frame's axes): the direction the Sidewinder's shadow maps are drawn
@@ -475,7 +485,7 @@ pub(super) fn spawn_hero(
     info!("viltrumite: meshes and {} textures made in {} ms", cache.len(), started.elapsed().as_millis());
     super::fx::spawn(&mut commands, &mut buffers, light.clone());
     commands.insert_resource(HeroLightInput { on: true, frame: frame_buffer.clone(), light, tables: None });
-    commands.insert_resource(HeroDraws { entities, shadows, shadow_on: true, shadow_normal: None, frame_buffer, frame, ready: false, settle: 4, started, was_near: None, town_timer: 0, town_task: None, parts: default() });
+    commands.insert_resource(HeroDraws { entities, shadows, shadow_on: true, shadow_normal: None, frame_buffer, probe: LightProbe { frame, town_timer: 0, town_task: None }, ready: false, settle: 4, started, was_near: None, parts: default() });
 }
 
 /// He shows while the mod is on. Runs only after the first enable.
@@ -869,7 +879,7 @@ pub(super) fn aftermath_light(
     }
     let Some(pos) = spot else { return };
     let draws = &mut *draws;
-    let f = &mut *draws.frame;
+    let f = &mut *draws.probe.frame;
     let (_, near_body) = light_record(f, &p, pos, cam.pos, cam.rot * DVec3::Y, LightPath::Auto);
     input.take_tables(near_body);
     fx.records.sun = f.light.sun_dir.truncate().normalize_or(Vec3::Y).extend(0.0);
@@ -924,7 +934,7 @@ pub(crate) fn update_hero(
         control.loading = false;
     }
     let draws = &mut *draws;
-    let f = &mut *draws.frame;
+    let f = &mut *draws.probe.frame;
     let body = attached_body(&hero, &p);
     // The buildings' roofs, where they stand on his body (step 9): his feet and his shadow take them as the ground.
     let solids = body.as_ref().and_then(|(b, _)| Some(&*solids).filter(|s| s.on(b.obj)));
@@ -939,8 +949,9 @@ pub(crate) fn update_hero(
         hero.sampler.write_palette(place, &mut f.joints);
         draws.parts.place(&hero.sampler, &assets.model, place);
     }
-    // His chest.
-    let (nearest, near_body) = light_record(f, &p, pos, cam.pos, cam.rot * DVec3::Y, hero.light_path);
+    // His chest: the light there, and the street lamps'.
+    let (nearest, near_body) = draws.probe.fill_with(&p, pos, cam.pos, cam.rot * DVec3::Y, hero.light_path);
+    let f = &mut *draws.probe.frame;
     if draws.was_near != Some(near_body.is_some()) {
         draws.was_near = Some(near_body.is_some());
         info!("viltrumite: his light is now {} ({:.0} m above the nearest radius)", if near_body.is_some() { "the near body's" } else { "the CPU's" }, nearest.map_or(0.0, |n| n.2));
@@ -977,7 +988,6 @@ pub(crate) fn update_hero(
         }
     }
     input.take_tables(near_body);
-    town_light(f, &mut draws.town_timer, &mut draws.town_task, || nearest.filter(|_| near_body.is_some()).and_then(|(b, t, _)| town_job(&p, b, t?, pos)));
     // In place: the buffer and his materials' bind groups stay.
     crate::stars::write_in_place(&mut buffers, &draws.frame_buffer, &*f);
 }

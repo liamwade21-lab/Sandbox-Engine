@@ -27,7 +27,7 @@ use bevy::shader::ShaderRef;
 
 use crate::camera::FlyCamera;
 use crate::universe::UniverseSet;
-use crate::viltrumite::draw::{ATTR_HERO_JOINTS, ATTR_HERO_WEIGHTS, LightParams, LightPass, LightProbe, LightTables, MainView};
+use crate::viltrumite::draw::{ATTR_HERO_JOINTS, ATTR_HERO_WEIGHTS, LightParams, LightPass, LightProbe, LightTables, MainView, light_tables};
 use crate::volumetric_clouds::CloudShadowAssets;
 
 use super::Sandbox;
@@ -193,7 +193,7 @@ fn update_light(sb: Res<Sandbox>, ship: Res<crate::sidewinder::Sidewinder>, cam:
     if light.sun != sun {
         light.sun = sun;
     }
-    let tables = near.and_then(|t| t.atmosphere.as_ref()).map(|a| (a.inscatter.clone(), a.transmittance.clone(), a.irradiance.clone()));
+    let tables = light_tables(near);
     if light.tables != tables {
         light.tables = tables;
     }
