@@ -64,6 +64,12 @@ pub fn hit(a: &Obb, b: &Obb) -> Option<(f64, DVec3)> {
     best
 }
 
+/// A trunk is solid up to this share of its model's height, and at least this tall (m): the walker's numbers
+/// (`sandbox/solids.rs` `TRUNK_SHARE`, `TRUNK_MIN_M`). The walker's rule is written here a second time, in f64 in the body's
+/// frame; its test `the_ships_boxes_are_the_walkers_pieces` holds the two together.
+const TRUNK_SHARE: f64 = 0.7;
+const TRUNK_MIN_M: f64 = 2.5;
+
 /// A probe list entry's boxes (body frame): a tree's trunk, or a building's slices.
 pub fn boxes_of(b: &ProbeBuilding, lib: &ScatterLibrary) -> Vec<Obb> {
     if !b.foot.is_finite() || !b.up.is_finite() {
@@ -78,7 +84,7 @@ pub fn boxes_of(b: &ProbeBuilding, lib: &ScatterLibrary) -> Vec<Obb> {
             return Vec::new();
         }
         let radius = (t[0] as f64 * scale).clamp(0.05, 2.5);
-        let height = (t[1] as f64 * scale * 0.7).max(2.5);
+        let height = (t[1] as f64 * scale * TRUNK_SHARE).max(TRUNK_MIN_M);
         let x = up.any_orthonormal_vector();
         return vec![Obb { c: b.foot + up * (0.5 * height), axes: [x, up, x.cross(up)], half: DVec3::new(radius, 0.5 * height, radius) }];
     }

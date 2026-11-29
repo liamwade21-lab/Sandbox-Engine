@@ -74,16 +74,21 @@ pub fn shapes() -> &'static Shapes {
     })
 }
 
+impl Slice {
+    /// Its four corners on the unit footprint, turned (x across the box's width, y across its depth), going round. The one
+    /// place a turned slice's corners are worked out in f32: the reach below, and the walker's hulls (`sandbox/solids.rs`).
+    pub fn corners(&self) -> [Vec2; 4] {
+        let (si, c) = self.turn.sin_cos();
+        [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)].map(|(a, b)| {
+            let (u, v) = (self.mid.x + a * self.half.x, self.mid.y + b * self.half.y);
+            Vec2::new(u * c - v * si, u * si + v * c)
+        })
+    }
+}
+
 /// How far a slice's corners reach from the axis (unit footprint).
 fn slice_reach(s: &Slice) -> f32 {
-    let (c, si) = (s.turn.cos(), s.turn.sin());
-    [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
-        .iter()
-        .map(|&(a, b)| {
-            let (u, v) = (s.mid.x + a * s.half.x, s.mid.y + b * s.half.y);
-            Vec2::new(u * c - v * si, u * si + v * c).length()
-        })
-        .fold(0.0, f32::max)
+    s.corners().iter().map(|p| p.length()).fold(0.0, f32::max)
 }
 
 /// Heights the cut may split at, at most (beyond the mesh's own when it has few).

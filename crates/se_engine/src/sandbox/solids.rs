@@ -205,12 +205,10 @@ fn pieces_of(b: &ProbeBuilding, frame: &LocalFrame, lib: &ScatterLibrary) -> Vec
                 return Some(Piece { shape: SolidShape::Box(half), pos: foot + rot * centre, rot, surface });
             }
             // A turned slice: u = (x / w) cos + (z / d) sin, v = -(x / w) sin + (z / d) cos (`Prism::of`), so on a footprint
-            // that isn't square its corners make a parallelogram.
-            let (si, c) = sl.turn.sin_cos();
+            // that isn't square its corners make a parallelogram. (`Slice::corners`: the hero's own.)
             let mut corners = Vec::with_capacity(8);
-            for (su, sv) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
-                let (u, v) = (sl.mid.x + su * sl.half.x, sl.mid.y + sv * sl.half.y);
-                let (x, z) = (w * (u * c - v * si), d * (u * si + v * c));
+            for p in sl.corners() {
+                let (x, z) = (w * p.x, d * p.y);
                 corners.push(Vec3::new(x, y0, z));
                 corners.push(Vec3::new(x, y1, z));
             }
@@ -254,6 +252,63 @@ mod tests {
     }
 
     const HALF: Vec3 = Vec3::new(0.3, 0.3, 0.68);
+
+    /// The flying ship's boxes (`sidewinder/solids.rs` `boxes_of`: f64, the body's frame) are the walker's pieces, the same
+    /// rule written twice in two frames. Every building model's slices come out the same size in the same place (a turned
+    /// slice: the ship's box round the walker's hull), and a tree's trunk as wide and as tall, at every size: so nothing is
+    /// solid for the one that isn't for the other.
+    #[test]
+    fn the_ships_boxes_are_the_walkers_pieces() {
+        use crate::scatter::library::BUILDING_MODELS;
+        use crate::sidewinder::solids::boxes_of;
+        let f = frame();
+        let lib = library();
+        let near = |a: Vec3, b: Vec3| (a - b).abs().max_element() < 2e-3;
+        let (mut boxes_seen, mut hulls_seen) = (0, 0);
+        for model in 0..BUILDING_MODELS as u8 {
+            // (A footprint that isn't square, on a building turned 30 degrees from east.)
+            let mut b = building(&f, 12.0, -7.0, 8.0, 6.0, 12.0, 1);
+            b.model = model;
+            b.xa = f.axes * DVec3::new(0.866_025_403_784_438_6, 0.5, 0.0);
+            let (pieces, boxes) = (pieces_of(&b, &f, &lib), boxes_of(&b, &lib));
+            assert_eq!(pieces.len(), boxes.len(), "model {model}");
+            for (p, o) in pieces.iter().zip(&boxes) {
+                // The piece's box in its own frame (x across the width, y up, z across the depth): a box's, or round a hull.
+                let (centre, half) = match &p.shape {
+                    SolidShape::Box(half) => (Vec3::ZERO, *half),
+                    SolidShape::Hull(corners) => {
+                        hulls_seen += 1;
+                        let (lo, hi) = corners.iter().fold((Vec3::MAX, Vec3::MIN), |(lo, hi), c| (lo.min(*c), hi.max(*c)));
+                        (0.5 * (lo + hi), 0.5 * (hi - lo))
+                    }
+                    SolidShape::Trunk { .. } => panic!("model {model}: a building has no trunk"),
+                };
+                boxes_seen += 1;
+                assert!(near(p.pos + p.rot * centre, f.from_body(o.c).as_vec3()), "model {model}: {:?} against {:?}", p.pos + p.rot * centre, f.from_body(o.c));
+                assert!(near(half, o.half.as_vec3()), "model {model}: {half:?} against {:?}", o.half);
+                for (i, axis) in [Vec3::X, Vec3::Y, Vec3::Z].into_iter().enumerate() {
+                    assert!((p.rot * axis).dot((f.axes.transpose() * o.axes[i]).as_vec3()) > 0.999_99, "model {model}: axis {i}");
+                }
+            }
+        }
+        eprintln!("{boxes_seen} slices compared, {hulls_seen} of them turned");
+        assert!(boxes_seen > BUILDING_MODELS / 2, "{boxes_seen}");
+        // A tree at every size: too small and too big are nothing for both; between, the same radius and the same top over
+        // the foot (the walker's trunk goes `TRUNK_ROOT_M` further down, for slopes).
+        for scale in [0.04, 0.2, 1.3, 30.0, 60.0] {
+            let t = tree(&f, 3.0, 5.0, scale, 2);
+            let (pieces, boxes) = (pieces_of(&t, &f, &lib), boxes_of(&t, &lib));
+            assert_eq!(pieces.len(), boxes.len(), "scale {scale}");
+            assert_eq!(pieces.len(), usize::from(scale > 0.05 && scale < 50.0), "scale {scale}");
+            let (Some(p), Some(o)) = (pieces.first(), boxes.first()) else { continue };
+            let SolidShape::Trunk { radius, half_height } = p.shape else { panic!("scale {scale}: not a trunk") };
+            assert!((radius as f64 - o.half.x).abs() < 1e-5 && (radius as f64 - o.half.z).abs() < 1e-5, "scale {scale}: {radius} against {:?}", o.half);
+            let (foot, box_mid) = (f.from_body(t.foot).z, f.from_body(o.c).z);
+            let (top, bottom) = (p.pos.z + half_height, p.pos.z - half_height);
+            assert!((top as f64 - (box_mid + o.half.y)).abs() < 2e-3, "scale {scale}: the tops");
+            assert!((bottom as f64 - (foot - TRUNK_ROOT_M as f64)).abs() < 2e-3 && (box_mid - o.half.y - foot).abs() < 2e-3, "scale {scale}: the bottoms");
+        }
+    }
 
     #[test]
     fn a_building_and_a_tree_stop_his_box_and_a_shot() {
