@@ -18,7 +18,7 @@ use bevy::shader::ShaderRef;
 use se_core::skate3::{MAX_BONES, Model};
 
 use crate::camera::FlyCamera;
-use crate::sandbox::light::PropLight;
+use crate::sandbox::light::{Palette, PropLight, cutout_mode, lit_pipeline};
 use crate::sandbox::Sandbox;
 use crate::system::SystemBody;
 use crate::viltrumite::draw::{ATTR_HERO_JOINTS, ATTR_HERO_WEIGHTS};
@@ -67,22 +67,11 @@ impl Material for SkaterMaterial {
     }
 
     fn alpha_mode(&self) -> AlphaMode {
-        if self.tint.w > 0.0 { AlphaMode::Mask(self.tint.w) } else { AlphaMode::Opaque }
+        cutout_mode(self.tint)
     }
 
     fn specialize(_pipeline: &MaterialPipeline, descriptor: &mut RenderPipelineDescriptor, layout: &MeshVertexBufferLayoutRef, key: MaterialPipelineKey<Self>) -> Result<(), SpecializedMeshPipelineError> {
-        let vertex_layout = layout.0.get_layout(&[
-            Mesh::ATTRIBUTE_POSITION.at_shader_location(0),
-            Mesh::ATTRIBUTE_NORMAL.at_shader_location(1),
-            Mesh::ATTRIBUTE_UV_0.at_shader_location(2),
-            ATTR_HERO_JOINTS.at_shader_location(3),
-            ATTR_HERO_WEIGHTS.at_shader_location(4),
-        ])?;
-        descriptor.vertex.buffers = vec![vertex_layout];
-        if key.bind_group_data.two_sided {
-            descriptor.primitive.cull_mode = None;
-        }
-        Ok(())
+        lit_pipeline(descriptor, layout, key.bind_group_data.two_sided, true)
     }
 }
 
@@ -90,8 +79,7 @@ impl Material for SkaterMaterial {
 #[derive(Resource)]
 pub struct SkaterDraw {
     parts: Vec<Entity>,
-    palette: Handle<ShaderBuffer>,
-    bytes: Vec<u8>,
+    palette: Palette,
     pub shown: bool,
 }
 
@@ -138,7 +126,7 @@ fn spawn(
 ) {
     let (Some(assets), Some(light), None) = (assets, light, done) else { return };
     let m: &Model = &assets.model;
-    let palette = buffers.add(ShaderBuffer::new(vec![0u8; MAX_BONES * 64], RenderAssetUsages::default()));
+    let palette = Palette::new(&mut buffers, MAX_BONES);
     let white = images.add(image(1, 1, &[255, 255, 255, 255]));
     let textures: Vec<(String, Handle<Image>)> = assets.textures.iter().map(|(n, w, h, px)| (n.clone(), images.add(image(*w, *h, px)))).collect();
     let mut parts = Vec::new();
@@ -170,7 +158,7 @@ fn spawn(
             diffuse,
             tint: Vec4::new(d.tint[0], d.tint[1], d.tint[2], d.alpha_cut),
             glow: Vec4::new(0.0, if d.two_sided { 1.0 } else { 0.0 }, 0.0, 0.0),
-            palette: palette.clone(),
+            palette: palette.buffer.clone(),
         });
         parts.push(
             commands
@@ -188,7 +176,7 @@ fn spawn(
         );
     }
     info!("skate: the skater's {} meshes are made ({} vertices, {} joints)", parts.len(), m.vertices.len(), m.joints.len());
-    commands.insert_resource(SkaterDraw { parts, palette, bytes: vec![0u8; MAX_BONES * 64], shown: false });
+    commands.insert_resource(SkaterDraw { parts, palette, shown: false });
 }
 
 /// This frame's pose into the palette: the simulation's bones (its animation space) under its root, turned from its native
@@ -216,14 +204,9 @@ fn place(
                 for (j, joint) in m.joints.iter().enumerate().take(MAX_BONES) {
                     let Some(bone) = pose.bones.get(joint.bone as usize) else { continue };
                     let skin = place * Mat4::from_cols_array_2d(bone) * Mat4::from_cols_array(&joint.bind);
-                    draw.bytes[j * 64..(j + 1) * 64].copy_from_slice(bytemuck::cast_slice(&skin.to_cols_array()));
+                    draw.palette.set(j, &skin);
                 }
-                if let Some(mut buf) = buffers.get_mut(&draw.palette) {
-                    if let Some(d) = buf.cast_slice_mut::<u8>() {
-                        let n = d.len().min(draw.bytes.len());
-                        d[..n].copy_from_slice(&draw.bytes[..n]);
-                    }
-                }
+                draw.palette.upload(&mut buffers);
                 true
             }
             _ => false,

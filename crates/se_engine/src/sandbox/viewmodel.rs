@@ -31,7 +31,7 @@ use se_core::gmod::{GmodInstall, GmodSequence, GmodSkeleton};
 use crate::viltrumite::draw::{ATTR_HERO_JOINTS, ATTR_HERO_WEIGHTS};
 
 use super::assets::{self, MatData};
-use super::light::PropLight;
+use super::light::{Palette, PropLight};
 use super::movement::UNIT_M;
 
 /// The most bones a view model may have (Half-Life 2's have 30 to 60).
@@ -81,22 +81,11 @@ impl Material for ViewMaterial {
     }
 
     fn alpha_mode(&self) -> AlphaMode {
-        if self.tint.w > 0.0 { AlphaMode::Mask(self.tint.w) } else { AlphaMode::Opaque }
+        super::light::cutout_mode(self.tint)
     }
 
     fn specialize(_pipeline: &MaterialPipeline, descriptor: &mut RenderPipelineDescriptor, layout: &MeshVertexBufferLayoutRef, key: MaterialPipelineKey<Self>) -> Result<(), SpecializedMeshPipelineError> {
-        let vertex_layout = layout.0.get_layout(&[
-            Mesh::ATTRIBUTE_POSITION.at_shader_location(0),
-            Mesh::ATTRIBUTE_NORMAL.at_shader_location(1),
-            Mesh::ATTRIBUTE_UV_0.at_shader_location(2),
-            ATTR_HERO_JOINTS.at_shader_location(3),
-            ATTR_HERO_WEIGHTS.at_shader_location(4),
-        ])?;
-        descriptor.vertex.buffers = vec![vertex_layout];
-        if key.bind_group_data.two_sided {
-            descriptor.primitive.cull_mode = None;
-        }
-        Ok(())
+        super::light::lit_pipeline(descriptor, layout, key.bind_group_data.two_sided, true)
     }
 }
 
@@ -191,7 +180,7 @@ pub struct ViewModel {
     skeleton: GmodSkeleton,
     by_name: HashMap<String, usize>,
     pub parts: Vec<Entity>,
-    palette: Handle<ShaderBuffer>,
+    palette: Palette,
     /// Bind-pose model space to each bone's space.
     pose_to_bone: Vec<Mat4>,
     /// The muzzle: its bone and its place in that bone's space.
@@ -216,7 +205,6 @@ pub struct ViewModel {
     world: Vec<Mat4>,
     local: Vec<(Vec3, Quat)>,
     blend: Vec<(Vec3, Quat)>,
-    bytes: Vec<u8>,
 }
 
 fn rows(m: &[[f32; 4]; 3]) -> Mat4 {
@@ -263,7 +251,7 @@ impl ViewModel {
     ) -> ViewModel {
         let n = data.skeleton.bones.len();
         // (A palette of zeros puts every vertex at the camera: nothing is drawn until the first real one is written.)
-        let palette = buffers.add(ShaderBuffer::new(vec![0u8; MAX_BONES * 64], RenderAssetUsages::default()));
+        let palette = Palette::new(buffers, MAX_BONES);
         let mut textures: HashMap<String, Handle<Image>> = HashMap::new();
         let parts = data
             .meshes
@@ -294,7 +282,7 @@ impl ViewModel {
                     diffuse,
                     tint: Vec3::from_array(m.material.tint).extend(m.material.alpha_cut),
                     glow: Vec4::new(0.0, if m.material.two_sided { 1.0 } else { 0.0 }, 0.0, FOV_RATIO),
-                    palette: palette.clone(),
+                    palette: palette.buffer.clone(),
                 });
                 commands
                     .spawn((
@@ -340,7 +328,6 @@ impl ViewModel {
             world: vec![Mat4::IDENTITY; n],
             local: vec![(Vec3::ZERO, Quat::IDENTITY); n],
             blend: vec![(Vec3::ZERO, Quat::IDENTITY); n],
-            bytes: vec![0u8; MAX_BONES * 64],
         }
     }
 
@@ -437,14 +424,9 @@ impl ViewModel {
         for i in 0..self.world.len() {
             let m = place * self.world[i] * self.pose_to_bone[i];
             self.skin[i] = m;
-            self.bytes[i * 64..(i + 1) * 64].copy_from_slice(bytemuck::cast_slice(&m.to_cols_array()));
+            self.palette.set(i, &m);
         }
-        if let Some(mut b) = buffers.get_mut(&self.palette) {
-            if let Some(d) = b.cast_slice_mut::<u8>() {
-                let n = d.len().min(self.bytes.len());
-                d[..n].copy_from_slice(&self.bytes[..n]);
-            }
-        }
+        self.palette.upload(buffers);
         self.muzzle.map(|(bone, local)| (place * self.world[bone] * local).transform_point3(Vec3::ZERO))
     }
 

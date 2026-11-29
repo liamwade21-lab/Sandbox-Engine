@@ -27,7 +27,7 @@ use bevy::shader::ShaderRef;
 
 use crate::camera::FlyCamera;
 use crate::universe::UniverseSet;
-use crate::viltrumite::draw::{LightParams, LightPass, LightProbe, LightTables, MainView};
+use crate::viltrumite::draw::{ATTR_HERO_JOINTS, ATTR_HERO_WEIGHTS, LightParams, LightPass, LightProbe, LightTables, MainView};
 use crate::volumetric_clouds::CloudShadowAssets;
 
 use super::Sandbox;
@@ -73,20 +73,59 @@ impl Material for PropMaterial {
     }
 
     fn alpha_mode(&self) -> AlphaMode {
-        if self.tint.w > 0.0 { AlphaMode::Mask(self.tint.w) } else { AlphaMode::Opaque }
+        cutout_mode(self.tint)
     }
 
     fn specialize(_pipeline: &MaterialPipeline, descriptor: &mut RenderPipelineDescriptor, layout: &MeshVertexBufferLayoutRef, key: MaterialPipelineKey<Self>) -> Result<(), SpecializedMeshPipelineError> {
-        let vertex_layout = layout.0.get_layout(&[
-            Mesh::ATTRIBUTE_POSITION.at_shader_location(0),
-            Mesh::ATTRIBUTE_NORMAL.at_shader_location(1),
-            Mesh::ATTRIBUTE_UV_0.at_shader_location(2),
-        ])?;
-        descriptor.vertex.buffers = vec![vertex_layout];
-        if key.bind_group_data.two_sided {
-            descriptor.primitive.cull_mode = None;
+        lit_pipeline(descriptor, layout, key.bind_group_data.two_sided, false)
+    }
+}
+
+/// What the sandbox's three lit materials share (the props' `PropMaterial`, the weapon's `ViewMaterial`, the Skate 3 mod's
+/// `SkaterMaterial`: the same bindings 0 to 5, a skinned one's palette at 6). Cut out where the tint's alpha says:
+pub(crate) fn cutout_mode(tint: Vec4) -> AlphaMode {
+    if tint.w > 0.0 { AlphaMode::Mask(tint.w) } else { AlphaMode::Opaque }
+}
+
+/// and one pipeline: position, normal and uv, then the joints and weights of a skinned one (the hero's attributes), seen
+/// from both sides when the material says so.
+pub(crate) fn lit_pipeline(descriptor: &mut RenderPipelineDescriptor, layout: &MeshVertexBufferLayoutRef, two_sided: bool, skinned: bool) -> Result<(), SpecializedMeshPipelineError> {
+    let mut attributes = vec![Mesh::ATTRIBUTE_POSITION.at_shader_location(0), Mesh::ATTRIBUTE_NORMAL.at_shader_location(1), Mesh::ATTRIBUTE_UV_0.at_shader_location(2)];
+    if skinned {
+        attributes.extend([ATTR_HERO_JOINTS.at_shader_location(3), ATTR_HERO_WEIGHTS.at_shader_location(4)]);
+    }
+    descriptor.vertex.buffers = vec![layout.0.get_layout(&attributes)?];
+    if two_sided {
+        descriptor.primitive.cull_mode = None;
+    }
+    Ok(())
+}
+
+/// A skinned thing's bone palette (the weapon in hand, the skater): one buffer of a matrix a bone, kept here and written in
+/// place each frame, never a material. Zeros put every vertex at the camera: nothing is drawn until the first real pose.
+pub(crate) struct Palette {
+    pub buffer: Handle<ShaderBuffer>,
+    bytes: Vec<u8>,
+}
+
+impl Palette {
+    pub fn new(buffers: &mut Assets<ShaderBuffer>, bones: usize) -> Palette {
+        Palette { buffer: buffers.add(ShaderBuffer::new(vec![0u8; bones * 64], RenderAssetUsages::default())), bytes: vec![0u8; bones * 64] }
+    }
+
+    /// Bone `i`'s matrix for this frame.
+    pub fn set(&mut self, i: usize, m: &Mat4) {
+        self.bytes[i * 64..(i + 1) * 64].copy_from_slice(bytemuck::cast_slice(&m.to_cols_array()));
+    }
+
+    /// This frame's matrices into the buffer, in place.
+    pub fn upload(&self, buffers: &mut Assets<ShaderBuffer>) {
+        if let Some(mut b) = buffers.get_mut(&self.buffer) {
+            if let Some(d) = b.cast_slice_mut::<u8>() {
+                let n = d.len().min(self.bytes.len());
+                d[..n].copy_from_slice(&self.bytes[..n]);
+            }
         }
-        Ok(())
     }
 }
 
