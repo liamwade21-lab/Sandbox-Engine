@@ -219,3 +219,35 @@ pub fn build(app: &mut App) {
     let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
     render_app.insert_resource(built).add_systems(Render, watch.in_set(RenderSystems::Cleanup).run_if(|b: Res<Built>| b.0.0.load(Ordering::Relaxed)));
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::shader_text::{assert_same_record, shader, source};
+
+    /// The tunnel undoes the tone curve with its own copy of `color_correction.wesl` `tone_agx`: the two matrices and the
+    /// log range (the same lines, in a row), the polynomial, the 0.75 before it and the 2.2 after it. And AgX is still the
+    /// tone shader the tunnel's `look.y == 1u` means. Change the curve and this fails until the tunnel follows.
+    #[test]
+    fn the_tunnel_undoes_the_tone_curve_as_it_is() {
+        let (grade, tunnel) = (shader("color_correction.wesl"), shader("sidewinder_tunnel.wesl"));
+        // (The function's lines, to its own closing brace at the line's start: the brace of its `if` is indented.)
+        let tone: Vec<&str> = grade.lines().skip_while(|l| !l.starts_with("fn tone_agx(")).take_while(|l| *l != "}").map(str::trim).collect();
+        let ours: Vec<&str> = tunnel.lines().map(str::trim).collect();
+        let from = tone.iter().position(|l| l.starts_with("let agx_mat")).expect("agx_mat");
+        let to = tone.iter().position(|l| l.starts_with("let max_ev")).expect("max_ev");
+        let numbers = &tone[from..=to];
+        assert_eq!(numbers.len(), 12, "two matrices of three rows, and the log range: {numbers:?}");
+        assert!(ours.windows(numbers.len()).any(|w| w == numbers), "the tunnel's matrices and log range are not tone_agx's");
+        let curve = tone.iter().find_map(|l| l.strip_prefix("x = 15.5")).expect("the polynomial");
+        assert!(ours.contains(&format!("return 15.5{curve}").as_str()), "the tunnel's polynomial is not tone_agx's");
+        assert!(tone.contains(&"var x = agx_mat * (max(v, vec3<f32>(0.0)) * 0.75);") && tunnel.contains("exp2(ev) / 0.75"), "the 0.75");
+        assert!(tone.contains(&"return pow(x, vec3<f32>(2.2));") && tunnel.contains("vec3<f32>(1.0 / 2.2)"), "the 2.2");
+        assert_eq!(crate::color_correction::tone_index("AgX"), Some(1));
+        assert!(tunnel.contains("u32(tunnel.look.y) == 1u"), "the tunnel's test for AgX");
+    }
+
+    #[test]
+    fn the_tunnels_record_matches_the_shader() {
+        assert_same_record(&source("sidewinder/tunnel.rs"), "TunnelGpu", &shader("sidewinder_tunnel.wesl"), "TunnelGpu", &[], &[]);
+    }
+}
