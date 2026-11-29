@@ -124,7 +124,7 @@ files, the community's numbers) is in `re/elite/`, out of git. Elite's install (
     (measured, good to a factor of two); the lamps follow the exposure the frame is really drawn with (`exposure.rs` copies
     the automatic exposure's state on the GPU). The headlights on the ground are `beam.rs` (see `CloudShadow`'s `beam` below).
   - The chair (`chair.rs`, `ChairPose`): the seat's chair is skinned (`ShipMaterial::skinned`, `SHIP_SKINNED`, palette binding
-    19 fixed at `PALETTE_BONES` 142 in `material.rs` and `sidewinder_ship.wesl`: change them together); it steps at a fixed 60
+    19 fixed at `PALETTE_BONES` 142 in `material.rs`, `sidewinder_ship.wesl` and the shadow maps' `sidewinder_shadow.wesl`: change them together; the test `the_buffers_match_the_shaders` reads all three); it steps at a fixed 60
     a second and takes the cockpit's change of velocity tick by tick from the flight (`Pilot::record_tick`). Seated at rest
     its bones sit off the bind pose (Elite's idle clip), so it is never pixel-identical to the rigid draw.
   - The seat's view: `seat::Head` is the head's turn AND the view's extra angle; the camera, the projection and the HUD take

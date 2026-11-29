@@ -2338,19 +2338,21 @@ mod tests {
         assert!(cu == 0.0 && b > 59_000.0);
     }
 
-    /// A WGSL struct's fields, in order, as (name, type), from `src`.
-    fn wgsl_fields(src: &str, name: &str) -> Vec<(String, String)> {
-        let start = src.find(&format!("struct {name} {{")).unwrap_or_else(|| panic!("struct {name}"));
-        let body = &src[start..src[start..].find("};").map(|e| start + e).expect("end")];
-        body.lines()
-            .skip(1)
-            .map(str::trim)
-            .filter(|l| !l.starts_with("//") && l.contains(':'))
-            .map(|l| {
-                let (n, t) = l.trim_end_matches(',').split_once(':').unwrap();
-                (n.trim().to_string(), t.trim().to_string())
-            })
-            .collect()
+    use crate::shader_text::{assert_same_record, const_value, shader, source, wgsl_fields};
+
+    /// The headlights' record is the same in the three places that declare it: `BeamRecord` and `BeamLamp` here, `ShipBeam`
+    /// and `ShipBeamLamp` in `ground_light.wesl` and `clouds.wesl`, with the lamps' count and the profile's length (four
+    /// texels a vec4) the shaders write out as numbers.
+    #[test]
+    fn the_beam_record_matches_the_shaders() {
+        let rust = source("volumetric_clouds.rs");
+        let consts = [("SHIP_BEAM_LAMPS", SHIP_BEAM_LAMPS), ("BEAM_PROFILE_TEXELS", BEAM_PROFILE_TEXELS)];
+        for file in ["ground_light.wesl", "clouds.wesl"] {
+            let wgsl = shader(file);
+            assert_same_record(&rust, "BeamLamp", &wgsl, "ShipBeamLamp", &[], &[]);
+            assert_same_record(&rust, "BeamRecord", &wgsl, "ShipBeam", &consts, &[("BeamLamp", "ShipBeamLamp")]);
+        }
+        assert_eq!(const_value(&shader("ground_light.wesl"), "BEAM_PROFILE_TEXELS"), format!("{BEAM_PROFILE_TEXELS}.0"));
     }
 
     /// The ship's shadow record is the same in the three places that declare it: `ShipShade` field for field, in order, in

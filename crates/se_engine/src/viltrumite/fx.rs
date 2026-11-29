@@ -920,6 +920,26 @@ fn fx_pass(
 mod tests {
     use super::*;
 
+    /// The effects' records, their sizes and the draws' numbering are the same in `hero_fx.wesl` and here: the shader writes
+    /// each array's length, the body parts' cap, the dust tints' count and the draws' kinds out as numbers.
+    #[test]
+    fn the_fx_records_match_the_shader() {
+        use crate::shader_text::{array_len, assert_same_record, const_value, shader, source, var_type};
+        let (rust, wgsl) = (source("viltrumite/fx.rs"), shader("hero_fx.wesl"));
+        let consts = [("PARTS", PARTS), ("RINGS", RINGS), ("TRAIL_POINTS", TRAIL_POINTS), ("CRATERS", CRATERS), ("DUST_BURSTS", DUST_BURSTS)];
+        let structs = [("FxRingGpu", "FxRing"), ("FxPointGpu", "FxPoint"), ("FxCraterGpu", "FxCrater"), ("FxDustGpu", "FxDust")];
+        for (r, w) in structs.iter().chain(&[("FxRecordsGpu", "FxRecords")]) {
+            assert_same_record(&rust, r, &wgsl, w, &consts, &structs);
+        }
+        for (name, value) in [("FX_SHELL", FX_SHELL), ("FX_CONE", FX_CONE), ("FX_TRAIL", FX_TRAIL), ("FX_RING", FX_RING), ("AROUND", AROUND), ("SHELL_RINGS", SHELL_RINGS), ("CONE_BANDS", CONE_BANDS)] {
+            assert_eq!(const_value(&wgsl, name), value.to_string(), "{name}");
+        }
+        assert!(wgsl.contains(&format!("min(u32(fx.body.x), {PARTS}u)")), "the body parts' cap");
+        assert_eq!(array_len(&var_type(&wgsl, "dust_tints")), DUST_BURSTS);
+        assert_eq!(array_len(&var_type(&wgsl, "dust_tint_out")), DUST_BURSTS);
+        assert!(wgsl.contains(&format!("@workgroup_size({DUST_BURSTS})")), "a dust tint an invocation");
+    }
+
     /// F9's stages, in order: no shell under 3,000 K, all of it at 3,500; the trail at 6,000.
     #[test]
     fn the_stages_come_in_where_the_spec_says() {

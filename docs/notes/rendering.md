@@ -38,6 +38,13 @@ out of it on 2026-11-29, word for word. Read it before working in this area; kee
   the ground from 13 to 350 km). Code that never runs cost nothing measurable (a far-only shader
   without the soils, a terra-only one: no gain). Probes that change the colour also change which
   soils the ground picks, which moves the soils' cost: read them with care.
+- A Rust GPU record and the WGSL struct a shader reads it as must change together: one side alone still builds, and shows
+  only as a wrong picture or a pipeline that fails when first made. `crates/se_engine/src/shader_text.rs` (tests only) reads
+  both files' text: `assert_same_record(&source("FILE.rs"), "RustName", &shader("FILE.wesl"), "WgslName", consts, structs)`
+  fails when a field, its place, its type or an array's length differs; `array_len`, `var_type` and `const_value` check a
+  number a shader writes out. Tied so far (2026-11-29): the Sidewinder's palette, lights, scene and shadow records, the
+  headlights' beam record, the hero's frame, light and effects records, and the ship's shade record (the older test in
+  `volumetric_clouds.rs`). A new record gets its one line in its own file's tests.
 - GPU pipelines (`pipeline_watch.rs`): Bevy builds each one the first time something draws with it,
   and nothing using it is drawn until then; the NVIDIA driver takes 5-6 s for each planet.wesl
   variant. The ground's variants (terrain.rs `VertexNoise` x ground / skirt / sea) are built ahead at

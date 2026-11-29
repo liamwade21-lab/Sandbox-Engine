@@ -1019,6 +1019,14 @@ mod tests {
         map_sizes(&cascades(FitFov::default().fit(fov), aspect), radius)
     }
 
+    /// The shadow's record is the same in `sidewinder_shadow_common.wesl` (`ShipShadow`) and here, field for field, with
+    /// the maps' count the shader writes out as a number.
+    #[test]
+    fn the_shadow_record_matches_the_shader() {
+        use crate::shader_text::{assert_same_record, shader, source};
+        assert_same_record(&source("sidewinder/shadow.rs"), "ShadowRecord", &shader("sidewinder_shadow_common.wesl"), "ShipShadow", &[("MAPS", MAPS)], &[]);
+    }
+
     /// Elite's cascades against the study's tables (section 2: texel.py) at both window shapes: the moment texels, and the
     /// widths at 3440 x 1440 (17.9 m, 288 m, 2,639 m, 24,651 m).
     #[test]

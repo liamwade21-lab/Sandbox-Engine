@@ -100,11 +100,12 @@ folder is read. New notes go in the area's file, not here.
   `vendor/ruffle` (only its numbered patches), and every file a tool writes (`assets/mods/*`, `assets/gmod`,
   `assets/mr`, `assets/models/hero/*.bin`, `place_vectors.rs`, `effects.json`): re-run the tool (each area's notes name it).
 - Things that change together (one side alone breaks the game; the areas' notes have the detail): `CloudShadow`'s last
-  fields in `ground_light.wesl`, `clouds.wesl` and `volumetric_clouds.rs`; `PALETTE_BONES` in `material.rs` and
-  `sidewinder_ship.wesl`; `ModelGpu` (64 bytes) and both scatter shaders' `Model`; `city.wesl`'s layout and `se_core`'s
+  fields in `ground_light.wesl`, `clouds.wesl` and `volumetric_clouds.rs`; `PALETTE_BONES` in `material.rs`,
+  `sidewinder_ship.wesl` and `sidewinder_shadow.wesl`; `ModelGpu` (64 bytes) and both scatter shaders' `Model`; `city.wesl`'s layout and `se_core`'s
   `city_roads.rs`; `classify` and `veg_classes`; the scatter's `S_*` / `M_*` and `library.rs`'s order; `put_building`
   and `cull_building`; `ProbeRecGpu`; the ground's vertices and geomorph with `terrain::node_vertices` and `scatter.wesl`
-  `drawn_vertex`; `hero_asset.rs` and convert.py's writers.
+  `drawn_vertex`; `hero_asset.rs` and convert.py's writers. A Rust GPU record and its
+  shader twin get a test that reads both files (`shader_text::assert_same_record`: `docs/notes/rendering.md`).
 - Keep the GPU's object count down: wgpu sizes every pass by the most buffers and textures ever alive at once, and that
   peak never comes down (the user's 80 to 40 fps). Cap every cache of GPU objects and pool instead of a buffer per object
   (`docs/notes/rendering.md`, "Slowdowns over a session").

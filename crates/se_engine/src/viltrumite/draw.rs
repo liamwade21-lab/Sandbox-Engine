@@ -1141,6 +1141,19 @@ fn light_pass(_view: ViewQuery<&ExtractedView, MainView>, pass: Res<HeroLightPas
 mod tests {
     use super::*;
 
+    /// His frame and light records are the same on both sides: `hero_frame.wesl`, which nine shaders import (his own, the
+    /// sandbox's props and weapon, the skater, the Sidewinder), and the Rust records here; the light body's is
+    /// `ground_light.wesl`'s.
+    #[test]
+    fn the_hero_records_match_the_shaders() {
+        use crate::shader_text::{assert_same_record, shader, source};
+        let (rust, frame) = (source("viltrumite/draw.rs"), shader("hero_frame.wesl"));
+        let structs = [("LightBodyGpu", "LightBody"), ("AtmosphereParamsUniform", "AtmParams"), ("PatchLight", "PatchLight")];
+        assert_same_record(&rust, "HeroFrameGpu", &frame, "HeroFrame", &[("MAX_BONES", MAX_BONES)], &structs);
+        assert_same_record(&rust, "HeroLightGpu", &frame, "HeroLight", &[], &[]);
+        assert_same_record(&rust, "LightBodyGpu", &shader("ground_light.wesl"), "LightBody", &[], &[]);
+    }
+
     const R: f64 = 1.0e6;
 
     /// x metres along the ground from the place under him, h over the radius.

@@ -1323,6 +1323,33 @@ mod tests {
         (parse_materials(&read("materials.json")).unwrap(), parse_ship(&read("ship.json")).unwrap().paint)
     }
 
+    /// The numbers and records the mod's shaders repeat are the ones here: the chair's palette (`PALETTE_BONES`, bound by
+    /// `sidewinder_ship.wesl` and by the shadow maps' `sidewinder_shadow.wesl`), the lights' buffer and its count's cap
+    /// (`MAX_SHIP_LIGHTS`), the scene record (`SceneExposure`'s four numbers, then `adapt_on` and the lamps), and its first
+    /// two fields as the tunnel's shader reads them (`ShipSceneHead`).
+    #[test]
+    fn the_buffers_match_the_shaders() {
+        use crate::shader_text::{array_len, assert_same_record, rust_as_wgsl, shader, source, var_type, wgsl_fields};
+        let rust = source("sidewinder/material.rs");
+        for file in ["sidewinder_ship.wesl", "sidewinder_shadow.wesl"] {
+            assert_eq!(array_len(&var_type(&shader(file), "palette")), PALETTE_BONES, "{file}");
+        }
+        let lit = shader("sidewinder_lit.wesl");
+        let consts = [("MAX_SHIP_LIGHTS", MAX_SHIP_LIGHTS)];
+        assert_same_record(&rust, "ShipLight", &lit, "ShipLight", &[], &[]);
+        assert_same_record(&rust, "ShipLightsGpu", &lit, "ShipLights", &consts, &[("ShipLight", "ShipLight")]);
+        assert!(lit.contains(&format!("min(ship_lights.count, {MAX_SHIP_LIGHTS}u)")), "the lights' cap");
+        // (The scene record nests its four inputs; the shader lists them.)
+        let scene = rust_as_wgsl(&rust, "ShipSceneGpu", &consts, &[("SceneExposure", "SceneExposure")]);
+        let inputs = rust_as_wgsl(&rust, "SceneExposure", &[], &[]);
+        assert_eq!(scene[0], ("inputs".to_string(), "SceneExposure".to_string()));
+        assert!(inputs.len() == 4 && inputs.iter().all(|(_, t)| t == "f32"), "{inputs:?}");
+        let listed: Vec<(String, String)> = inputs.into_iter().chain(scene[1..].iter().cloned()).collect();
+        assert_eq!(listed, wgsl_fields(&lit, "ShipScene"));
+        let head = wgsl_fields(&shader("sidewinder_tunnel.wesl"), "ShipSceneHead");
+        assert_eq!(head, [("inputs".to_string(), "vec4<f32>".to_string()), scene[1].clone()]);
+    }
+
     /// `ShipScene::set_outside` writes exactly the bytes of `adapt_on`'s y in the GPU layout, and nothing else.
     #[test]
     fn the_outside_scale_has_its_place() {

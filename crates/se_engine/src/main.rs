@@ -66,6 +66,8 @@ mod screenshot;
 mod session;
 mod settings;
 mod settings_window;
+#[cfg(test)]
+mod shader_text;
 mod ship;
 mod ship_assets;
 mod skin;
