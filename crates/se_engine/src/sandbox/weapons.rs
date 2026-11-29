@@ -72,7 +72,11 @@ impl WeaponDef {
     }
 }
 
-pub const WEAPONS: [WeaponDef; 6] = [
+/// How many weapons there are: `WEAPONS`' length and every per-weapon array's, so a new weapon is one more entry and the
+/// compiler says what else must follow.
+pub const WEAPON_COUNT: usize = 6;
+
+pub const WEAPONS: [WeaponDef; WEAPON_COUNT] = [
     WeaponDef { kind: Kind::Crowbar, name: "Crowbar", slot: 1, hint: "Left: swing", view: "models/weapons/v_crowbar.mdl", model: "models/weapons/w_crowbar.mdl", stand_in: "placeholder/bar", backwards: false, hold: Vec3::new(0.21, -0.27, 0.42), scale: 0.8, clip: 0, reserve: 0 },
     WeaponDef { kind: Kind::GravityGun, name: "Gravity Gun", slot: 1, hint: "Left: punt   Right: pick up / drop", view: "models/weapons/v_physcannon.mdl", model: "models/weapons/w_physics.mdl", stand_in: "placeholder/gun", backwards: true, hold: Vec3::new(0.22, -0.25, 0.40), scale: 0.72, clip: 0, reserve: 0 },
     WeaponDef { kind: Kind::PhysGun, name: "Physics Gun", slot: 1, hint: "Hold left: carry   Wheel: distance\nE: turn   Right: freeze   R: unfreeze", view: "models/weapons/v_superphyscannon.mdl", model: "models/weapons/w_physics.mdl", stand_in: "placeholder/gun", backwards: true, hold: Vec3::new(0.22, -0.25, 0.40), scale: 0.72, clip: 0, reserve: 0 },
@@ -160,8 +164,8 @@ enum FxKind {
 #[derive(Resource)]
 pub struct Arsenal {
     pub current: usize,
-    clips: [u32; 6],
-    reserve: [u32; 6],
+    clips: [u32; WEAPON_COUNT],
+    reserve: [u32; WEAPON_COUNT],
     /// The weapons' clock, seconds.
     time: f32,
     /// `m_flNextPrimaryAttack`, and the player's `m_flNextAttack`: until then the weapon does nothing at all (it is
@@ -209,12 +213,12 @@ pub struct Arsenal {
     pub health: i32,
     /// The view models, by weapon, once the scene has them; whether each was looked for; whether the weapon in hand has
     /// been brought up (its draw played).
-    view: [Option<ViewModel>; 6],
-    view_made: [bool; 6],
+    view: [Option<ViewModel>; WEAPON_COUNT],
+    view_made: [bool; WEAPON_COUNT],
     drawn: bool,
     /// The stand-in world models' meshes in the scene, by weapon.
-    parts: [Vec<Entity>; 6],
-    made: [bool; 6],
+    parts: [Vec<Entity>; WEAPON_COUNT],
+    made: [bool; WEAPON_COUNT],
     /// This frame's picture of things, for the HUD: where the muzzle, the held prop and the effects are in the render frame.
     muzzle: Option<Vec3>,
     /// The view model's triangles as the screen has it, while a gun holds something: the HUD draws its beam over the picture,
@@ -262,10 +266,10 @@ impl Default for Arsenal {
             fx: Vec::new(),
             health: 100,
             view: Default::default(),
-            view_made: [false; 6],
+            view_made: [false; WEAPON_COUNT],
             drawn: false,
             parts: Default::default(),
-            made: [false; 6],
+            made: [false; WEAPON_COUNT],
             muzzle: None,
             gun_tris: Vec::new(),
             beam_to: None,
