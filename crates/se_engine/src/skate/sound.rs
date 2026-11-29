@@ -19,8 +19,8 @@ use crate::sandbox::Sandbox;
 #[cfg_attr(not(test), allow(dead_code))]
 pub const ROLES: [&str; 9] = ["roll", "pop", "land", "land_hard", "push", "bail", "slide", "brake", "flip"];
 
-/// The game's sounds are mixed for a volume slider near full; the port's is 0.3 by default (as the sandbox's `GAIN`).
-const GAIN: f32 = 2.6;
+// The game's sounds are mixed for a volume slider near full; the port's is 0.3 by default: the sandbox's own gain.
+use crate::sandbox::audio::GAIN;
 
 /// The sounds by role, decoded once (they play as `PitchedSound`s: `pitched_audio.rs`, rodio's own speed can hang the sound).
 #[derive(Default)]

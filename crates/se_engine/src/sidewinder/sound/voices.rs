@@ -1661,7 +1661,7 @@ impl Default for Voices {
 }
 
 /// The master's counts are logged at most this often (frames of output: 30 s), and when the sound stops.
-const MASTER_TELL_FRAMES: u64 = 30 * 48_000;
+const MASTER_TELL_FRAMES: u64 = 30 * OUTPUT_RATE as u64;
 
 /// How long a stopped output is kept for its voices to come back before it is despawned.
 const RETIRE_S: f64 = 0.5;

@@ -87,7 +87,7 @@ use voices::{Event, ShipOutput, Voices};
 /// decision, T5d); the matched-filter fits of the cues' own recordings in the user's Elite recordings confirm it
 /// (`re/elite/work/sound/t5d/mfit.py`, the notes' level table). (T5c's factor of 3.039 was fitted by power over
 /// `s08_fa_off.wav`, which also holds Elite's spoken line: it counted speech.)
-const LEVEL: f32 = 1.0 / 0.3;
+const LEVEL: f32 = 1.0 / crate::sound::DEFAULT_SOUND_VOLUME;
 /// A frame longer than this is logged (`sw sound log on`).
 const LONG_FRAME_S: f64 = 0.05;
 /// A rumble request lasts this long and is renewed every frame while a Motion Generator voice plays.

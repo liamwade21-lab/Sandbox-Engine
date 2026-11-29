@@ -23,8 +23,9 @@ use super::soundscript::{CHAN_AUTO, CHAN_STATIC, distance_gain};
 use super::world::{Met, SandboxWorld};
 use super::{Event, Sandbox};
 
-/// The game's sounds are mixed for a volume slider near full; the port's is 0.3 by default.
-const GAIN: f32 = 2.6;
+/// The game's sounds are mixed for a volume slider near full; the port's is 0.3 by default. (The Skate 3 mod's sounds
+/// take the same gain: `skate/sound.rs`.)
+pub const GAIN: f32 = 2.6;
 
 /// The most sounds started in a frame.
 const MAX_CUES: usize = 8;
