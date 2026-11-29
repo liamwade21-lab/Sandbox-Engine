@@ -1,0 +1,140 @@
+# Notes: the Viltrumite powers mod (the hero)
+
+Part of the project's notes: the top `CLAUDE.md` holds what every session needs, and this file was split
+out of it on 2026-11-29, word for word. Read it before working in this area; keep it current when the area changes.
+
+## What it is
+
+`docs/spec-mods-viltrumite-powers.md` is the plan for the Mods menu and its first mod, a playable Omni-Man (the
+user's interview of 2026-11-06 is in its Decisions log; its research tools are in `re/viltrumite/tools/research`, out of
+git, and `re/` must be kept).
+
+## Gotchas
+
+- Viltrumite's files (`assets/mods/viltrumite`, 52 MB) are written only by `python -I re/viltrumite/tools/convert.py` (out of
+  git, its Blender and Mixamo routes too; `--check-guards` shows what it refuses to open, `sheet.py DIR OUT.png` draws him posed from the files alone:
+  look at it after any change). Never edit them by hand; re-running replaces everything (Ogg files differ byte for byte each run, the rest doesn't).
+  `se_core/src/hero_asset.rs` is the format (`omniman.sevm`, `clips.sevc`) and convert.py's `write_sevm`/`write_sevc` must change with it. Model space:
+  metres, Z up, +Y the way a clip faces, +X his right hand, origin at his pelvis; the bind pose faces -Y only because `SKEL_ROOT`'s rest rotation is 180 degrees about
+  Z, and a full clip's root track undoes that. Add a file: list it in convert.py, which writes the `Need` lines in `mod.cfg`. A sound goes through
+  `mods::check_sound` (the guard, and the decoder's own panic caught) before anything plays it. A looping Ogg's length must be a whole number of 2048 samples
+  (`make_loop`): otherwise the encoder pads the end with silence and the loop gaps. The Mixamo clips: FBX files in `re/viltrumite/mixamo`, re-run, they replace the stand-ins
+  (`Clip::stand_in`); the retarget needs the file's rest pose to be the T-pose and warns if not; `make_test_fbx.py` and `--check-test-fbx` test the route without them.
+  Clips that aren't plain loops: the 14 lean clips (`CLIP_LEAN`) are one-way ramps, sampled at `lean * duration` and never looped or mirrored (a held lean would come and go); `fall` settles and
+  goes on as `fall_loop`; walks, runs and sprints are never mirrored (`close_loop`'s `mirror`: the feet would slide backwards). Normalise quaternions before comparing them: their length errors read as a degree of turn.
+  First enable looks inside every `Need` by its extension (`mods::check_files`: `parse_dds`, `check_sehm`, `check_sound`), so a new kind of file gets its check there; a refusal greys the row
+  (`ModRegistry::mark`: `Missing` if the file has gone, `Bad` if it's wrong).
+- Drawing the hero (`viltrumite/draw.rs`, `anim.rs`, `hero.wesl`, `hero_light.wesl`, `hero_frame.wesl`; spec F13): his light is `ground_light.wesl` `point_light_at`, the same
+  function the scatter's objects use (change the ground's lighting there and all follow), run once a frame by a compute pass; his draws read the result. Near a body whose light record is fresh (`Terrain::body_light_fresh`; an empty `drawn_nodes()` doesn't say so: under a giant's radius the list is empty and the record fresh), under
+  its atmosphere's top, `HeroFrame` copies the body's light record and atmosphere (as scatter/gpu.rs); otherwise `free_light` fills the same record on the CPU, further lights in `free_*` taken with
+  his normals. `planet_intensities` can return fewer values than lights (it ends at the first too faint): never index it blindly. Palette: one `ShaderBuffer` written in place, never a material; meshes at identity,
+  camera-relative, `update_hero` after `update_node_transforms` and before `CameraUpdateSystems` (the near plane too). His pipelines queue on first enable under a palette of zeros (`HERO_PIPELINES`: add any new pipeline of
+  his there, and its shader file to `pipeline_watch::hero_pipeline`). Skinned normals: green of the normal maps points down the image, as +v: `b = cross(t, n) * w` (it was found by the curl of the maps, not by eye). A cape joint's rotation must include the chest's
+  (`hang_cape`), or the normals stay on the cloth's far side and it looks pale. The main world has no vertices after first enable (`HeroAssets.model.vertices` is emptied once the meshes are made). `hero clip NAME|auto`, `light`, `state` help pictures (a test's `mods on` needs a `wait` before them). Heights that compare with an atmosphere or a cloud layer (the fade in `hero_light.wesl`, `update_hero`'s limit) are the body's sphere frame's: the radial distance reads up to flattening x radius too low, 21 km at Earth's poles, 6,000 km at Saturn's. The street lamps on him are `RoadCtx::town_at` (`Terrain::town_ctx`, level 2 and up: the ground's own density, so none over the sea or in a village), on a worker thread because a map body's reads a lights tile. `update_hero` runs before `capture::follow_main` (the capture views copy his near plane, or he is cut from hi-res shots). `free_light` takes the stars through `star_tint(.., true)`: `sun_sprite_tint`'s sphere hides the star from a point above a flattened giant's pole. His white suit reads 15-25 times brighter than Earth's forests: that is albedo (conifers are about 4 %, and the trees take the map's dark colour), not a light bug. Pixel comparisons that are bit-exact: `.optimize/bench/pixel_scenes.sh`, `freeze_clocks.py`, `pixel_cmp.py`.
+  `town_night` has two states whatever the exe (2026-11-07: three runs each of the baseline and of step 9a's build gave the same two
+  pictures, bit for bit, in no order): two runs differing by exactly 13.447 % of pixels (0.706 % by more than 2 levels, a fine grain on
+  the facades and windows' edges) is that flake, not a change. Run it three times or more and look for a pair that matches bit for bit.
+- The hero on the ground (`viltrumite/ground.rs`, `hero.rs`; spec F4, F6): walking is `ground::walk_step` on `Frame::Attached`, never `Frame::advance`.
+  `support_height` is the ONE height walking, the feet, the shadow and the camera's floor use (step 9 adds a building slice's top there). The capsule's middle stays
+  `STAND_M` over it, followed exactly; what's drawn is `post_pose`'s lift: the clip's `ground_z`, `Hero.ease` (a finer node moved the ground: eased, and the camera goes with
+  it) and the root's drop to the lower foot (at most 0.25 m). Change a state between ballistic and not only before `Frame::carry` or after `advance`, as `carry`'s comment says: walking off something (`WalkEvent::Ledge`) changes it between them, so `hero_move` skips that frame's `advance` (`fall_starts`), or he hops by the ground's turn, 7.75 m at Earth's equator. Slopes: walk to 50 degrees, slide to 70, a wall above: `walk_step` turns a wall into a Ledge and `advance_attached` lands him on one only if he hits it at 35 m/s or more; otherwise he goes on down it at free fall (on a height field a landing and a fall would go on for ever: straight down from the ground is under the ground). Hits go by the ground's normal at the hit, flying and falling (`Outcome::flown_into`, `contact`), radial only for what the slide keeps; `ground::flight_lands` says when flying into it is a landing (Ctrl, or 12 m/s on what he can come down on; a giant or a star only stops him when asked), `Outcome::at` where he hit (a flight's slide has already gone on from there). `flown_into` only where a level exists (F2). `keep_camera_above_ground`'s push is told apart from a jump of the camera by `FlyCamera::floor_push` (a finer node rising past the camera's floor once dropped him out of any state into Hover).
+  `Footing` says what he'd come down on: only `Land` gives Grounded; `Sea` is `hover_over_sea` (`keys_up_first`: or running off a beach launches him), `Nothing` a plain Hover.
+  Turn clips turn the root in the clip (90 degrees): his body holds still, and when one ends the Director hands the turn to `hero.rot` and `Sampler::rebase_yaw` turns the frozen
+  pose back, or the crossfade spins him. `hero feet FILE` logs his soles against the ground a frame (`hero trace` still logs the rest); `hero dist M`, `hold on`, `soil off`,
+  `shadow off` are for pictures and measuring. In a `--run`, `hero trace` and `hero feet` paths mustn't hold a space: use a relative path (`trace` cuts its body name at the
+  first space: a path with one wrote a stray file named after its first word).
+- The soil hold-down (`planet.wesl`'s vertex shader, the `cloud_sh.hero` it reads): a line from where his soles' ray lands to where his head's does (`HeroSoil`, `draw.rs` `fall_over`), so his feet and his shadow's plane, which go by the CPU's heights, lie on what's drawn, and `w` how much it holds, by his height with the shadow's strength: no step at any height. `CloudShadow.hero` is w 0 with the mod off, so the ground is bit-identical; it and `hero_end` are followed
+  only by `beam` (the Sidewinder's headlights on the ground, `volumetric_clouds::ShipBeam`, zeros with no ship or the lamps off: `sidewinder/beam.rs`; its profile table and `head.w` are written on the GPU by `sidewinder/exposure.rs` `fill_beam`); the three are the LAST fields of `CloudShadow`, in that order, in `ground_light.wesl`, `clouds.wesl` and `volumetric_clouds.rs`, which change together. `hero` is written from `HeroSoil`, only when it changes. Never index an array inside a record passed by value in WGSL (naga copies the whole array to a local for every pixel: +0.5 ms on the ground): read it through the caller's own binding (`beam_profile`).
+- His shadow (`draw.rs` `shadow_plane`, `hero.wesl` `vertex_shadow`, `fragment_shadow`): the same meshes in a Multiply material, without the cutouts. Depth compare Greater with
+  `frag_depth` from the pixel's ray on the plane through `view.main_pass_viewport` (never `frag_coord_to_ndc`, wrong under the render scale): every triangle of a pixel writes
+  the same bits, so the first wins and nothing double-darkens. Clouds and eclipses scale the sky light with the star's, so the factor alone doesn't fade under them: `hero_light.wesl` writes their
+  share of the direct light in `HeroLight.sun.w`. Its `depth_bias` of 2e10 is the transparent phase's sort: it must draw after the sea (1e10), which writes depth: the plane is 3 cm above the water, and drawn first it kept the sea out of his whole silhouette, waves and glint with it. The plane contains the line from his soles' ray's landing to his head's, by `ray_landing` over the real heights (`fall_over`), and every vertex ends on it (what dips under goes straight up to it, or its triangles lie on his legs and darken them). A
+  material with two vertex entry points must name its entry point in `specialize` (Bevy leaves it to the module's single one, and wgpu quits the game otherwise).
+- His cape (`cape.rs`): points in model space, every step ending with each link at its exact length from the chest, so it can't explode; everything that moves it is clamped
+  in `hero_move` while it's still f64 (`cape_in`). A really fixed step with what's left over drawn between the last two (`Cape::left`): a position solve loses speed by the step, so a step that changes with the frame changes the swing. It runs on real seconds: `hero.rot`'s `was_rot`, `last_vel` and `felt` are taken or turned after `carry`'s turn, or at x100,000 the planet's turn blows it out sideways. `CAPE_FOLLOW` makes it turn with his chest as well as lag: without it a turn on the spot left it in front of him. Bones the
+  capsules name must exist, or a capsule goes unused silently.
+- The hero's motion (`viltrumite/frames.rs`, `hero.rs`, `camera.rs`; spec F4, F5, F7, F8). `Frame::Attached` (below `min(0.5 R, 300 km)` over the body's highest ground, leaving at 1.2x) is in the body's turning frame; `Frame::Free` is the
+  frame the ship rests in (`frame_terms`: the body's motion to 50 radii, its turn to one radius of height), with `vel` relative to it, carried by the body's REAL change this frame, never its velocity: so `sim.jd`'s rounding, x1000 and a date jump can't move him against it. Falling
+  he's inertial in both, and only what the game clock did beyond his own turns him (`carry`'s `turn * R(-w dt)`). `carry` and `advance` of one frame belong together: change `state` BEFORE `carry` (a state change after it was a 7.7 m hop against the ground, 210 m on Jupiter) and never apply the turn back at the end of a step (he'd jump by `w x r dt` at each handover). Velocity and spin come from `smooth_velocity`, `smooth_spin` over a
+  minute, and the turn's quaternion must be taken with w over 0 (the orientation's sign flips between dates: `spin_at`, used as it was, read 6 rad/s for one frame and threw him 677 km). Proven with `hero trace FILE [BODY]` (a line a frame): step minus speed x dt under a mm across handovers on Earth at x1 and x1000 and Jupiter, flying and falling.
+  Input: `mods::snapshot_input` (PreUpdate) reads `ModInput`, then `clear_just_pressed` for his keys, never `reset`; `input_controls` is gated branch by branch, not whole (the spec's F8 table); `FlightHold`, `sync_hold` untouched. The cursor is the snapshot's: into `Locked` only through a frame of `None` that also moves it to the window's middle (locked where it was, a click could land on another window: it did, in a test). Tests can't grab unless `SE_HERO_GRAB=1` (`settings::scripted`), which also makes focus real;
+  `hero keys w+shift 3` presses real keys into `ButtonInput`, so every reader sees what a keyboard gives; use `timing frame` so `wait` means seconds (fps goes from 60 to 170 by the scene). Panels are gated in `draw_hud` only (`ModControl::panels_hidden`: not while he's loading, the row says Loading), the Mods window and the Ships button go with them. While he plays the snapshot takes the focus from any text field every frame and Find asks for it only with the panels up, or the keys go dead under a locked cursor. He owns `cam.pos` and `cam.rot`'s use while on: a Go To moves the camera and he's worked out from it; anything else moving the camera over 50 m (`TELEPORT_M`: Places, `surface`) carries him. `travel_and_move` returns early only once he's placed (`Hero.placed`) and nothing travels: until then the camera's binding carries it, or he appears a frame of the body's motion off (589 km at x1000); a Go To's first frame goes with `Hero.carrier` for the same reason. Only WASD cancels a Go To: Shift and Ctrl are held down to start Shift+G and Ctrl+G. A Go To into a body's centre ends at its ground. `camera::level_roll` must take the quaternion with w over 0 (a level view of the other sign read as a whole turn of roll: 85 degrees in a test at x1000). A giant's air counts from its radius (`air_height_on`), never the camera's floor under it: drag, the cap, the readout and steps 6, 7 go by it. The cap's distance comes from his place against this frame's bodies, never `cam.nearest_surface` (last frame's camera, hundreds of km off at x1000). `advance_attached` traces a falling step from where he stood against the ground (`from`, not the point `carry` turned back to) and lets a flown one slide its whole length. Step 5 owns the ground: `Outcome::contact` today only stops him in Hover.
+- The hero's controls are the user's own Viltrumite mod's (the user, 2026-11-07; spec D16; `viltrumite/controls.rs`, the end of
+  `tune.rs`; its source is `C:\Users\liamw\Desktop\Viltrumite\src`, read-only reference): Space taps (take off, drop) or charges
+  (`SpaceHold`: a launch, a boost stack past the barrier), W/S twice for fast flight and out, W the speed ramp in fast flight (the old
+  Shift ramp: D6's light speed), Ctrl a dive, Ctrl+Space the super jump, a punch combo and charged punch on the left button. Don't go
+  back to F8's keys. Fast flight skims the ground (only a dive or slow flight lands); stack and super-run booms are effects outside
+  F9's barrier (C15's silence holds). The camera's shake and kick live in `Hero::shake`, `kick`, `fov_add`, applied in
+  `impact::apply_shake` after `sync_camera_transform` (it resets the field of view every frame). `hero keys space 1.9` holds Space
+  1.9 s in a test (a full ground charge); the line of keys at the bottom is `controls::prompt`. The stacks lift F7's cap with the
+  speed they give (`controls::stack_lift`; near a planet the cap braked a stack's speed back within 0.08 s). Past the barrier in air
+  `Hero::buffet` (`controls::buffet`) drives a steady rumble in `apply_shake` and the speed lines (`readout::speed_lines`, egui's
+  Background layer, drawn with the panels hidden too). The loops' files differ four times in loudness: each has its own
+  `tune::LOOP_GAIN` and a ceiling `LOOP_MOST` that keeps its peak from clipping; change those, not `SOUND_GAIN`, to balance them.
+- The lock-on (`viltrumite/lock.rs`, the user's 2026-11-07): in supersonic fast flight the left button selects (`lock::picks`;
+  `hero_move` hands the punches an input without the left button then, so the two must agree: both go by last frame's flow); plain
+  G is his while the mod is on (`camera.rs` `input_controls` skips its Go To; `ModInput::g_pressed`). A pick off the markers goes to
+  the port's own sky pick as `CommandQueue::click` and is checked over the next frames (`Hero.pick_wait`). The trip estimate
+  (`trip_time`) uses `step_speed` itself: change the speed rule there and the 5-minute reach follows. Messages from `hero_move` go
+  through `Hero.note` (shown by `lock_keys`). The run and sprint clips are `run_clip` in convert.py (a solved stance foot, their own
+  stride speed); the walk is still `gait_deltas`.
+- The mod's effects in the air (`viltrumite/fx.rs`, `hero_fx.wesl`; spec F9): one additive pass after the clouds (`CloudsPassSet`), no depth
+  attachment, no vertex buffers, one record buffer written in place; it reads the depth for a soft edge and the clouds' `CloudTextures::drawn`
+  for what's behind them. The look is in `tune.rs`; `hero cruise V [M]` holds a speed and height whatever the view does (`hero aim` then goes round
+  him), `hero boom FILE` logs the air and the barrier, `hero air` prints a body's air and F9's table for it. Scenes: `.optimize/bench/hero_fx.sh`,
+  `hero_stages.sh`, `hero_dive.sh`, `hero_heat_table.sh`, `hero_fx_cost.sh`. A `shot` costs about 30 frames of a run, so plan pictures of a fast event
+  with no `wait` between them. `perf.rs` drops passes under 0.05 ms: `hero_fx` is under that. `giant_dark` (volumetric_clouds.wesl) must keep leaving
+  out what's within a few hundred metres of the camera, or the view's dark deep in a giant hides him 6 m away; his own light there goes by
+  `draw.rs` `deck_light`, measured against the decks' brightness: re-measure if those change. The trail's points die out of order (one laid
+  as he cools lives less): `FxState::alive_until` says whether any lives, and `trail_records` keeps a dead point in the ribbon at no light;
+  never stop its walk at the first dead point (the whole trail vanished at once). Points are laid at least a 254th of the longest life apart,
+  so the ring holds a life at any frame rate. The cone, its pulse and the ring go by the barrier's air (`fx::air_show` takes the pressure:
+  nothing under 100 Pa; without it a lit cone hung round him in near vacuum). A plain Go To's path holds still in the universe's axes, so
+  `hero.rs` `carried_velocity` takes the body's turn past x1 out of a carried speed (at x1000 it read 465 km/s over Earth's equator); Land
+  on turns with the body. A run's command queue waits while a Go To lasts, so no picture catches one in mid-flight: use `hero boom`'s log.
+  Under a giant's radius his air goes on denser and hotter (`air.rs` `AirModel::deep`, SE's polytrope; `AtmoParams::state`, the ship's,
+  holds the radius's 1 atm all the way down): Jupiter 17 atm at -100 km, where he falls at 63 m/s.
+- The mod's impacts (`viltrumite/impact.rs`; spec F11, step 8): `impact::start` reads the buttons before the frame's keys and before
+  `Frame::carry` (a ground punch from a jump or a fall turns him to Hover, and a state changed after the carry throws him by the ground's
+  turn, 7.75 m at Earth's equator), and `impact::act` runs the action after his step (`Hero.action`, its layer the sampler's slot 4, its clock its own: rate 0); a ground punch or a clap holds
+  his keys (`Action::locks`). What an impact leaves goes into `Hero.blasts` (8, drained every frame by `update_impacts`), never straight
+  into the pools. The pools (`Impacts`: 32 craters, 64 bursts, made at first enable) run while he's on or while they hold anything
+  (`ModControl::aftermath` is "the pools hold something", set by `update_impacts` even while he's on, or turning him off would stop them
+  before they're marked); a crater is freed only when both he and the camera are `CRATER_FREE_M` (the buildings' `FAR_RANGE_M` + 500)
+  away, the camera alone in the aftermath, and never faded before (D3). Anything placed from `hero_move` must use the frame's position
+  this frame (`Frame::world(scene, ..)`), never `Hero.world` (last frame's: Earth moves 500 m a frame, and the clap's dust landed 480 m
+  off). Craters: `fx_decals` (`hero_fx.wesl` `decal_*`) multiplies the scene before the clouds, from the depth, so it follows the drawn
+  ground and takes its light; a crater's middle is re-read from the ground each frame. It leaves alone what stands up (derivative normals:
+  computed before any `return`, or the WGSL won't validate) and him: capsules round his bones as posed this frame
+  (`impact::BODY_PARTS`, `BodyParts::place` in `update_hero`, `fx::PARTS` at most; an upright cylinder missed the ground punch's fist),
+  and the sea (what stands under `CRATER_SEA_M`, 1 cm, over it: Earth's flat coasts are a few cm over the sea). A crater landing in a
+  live one grows it (`CRATER_MERGE`): each multiplies the scene. Dust: `fx_pass`'s first draw, premultiplied over; its colour is read from the lit scene round each burst by `fx_dust_tint`
+  (a compute pass before the craters, its buffer keyed by the burst's seed), so it's the ground's own colour, light, night and cloud shadow.
+  Rims are `RimMaterial` (`hero_rim.wesl`), lit by his light record, never changed (not `HullMaterial`: it has no cloud shadow). In the
+  aftermath that record (and `fx.sun`) is worked out at the crater or dust nearest the camera (`draw::aftermath_light`, chained between
+  `update_impacts` and `fx::upload`, the light pass on while there's one): frozen at the hand-back, rocks stayed sunlit into the night.
+  The rims carry no `UPosition`: `update_impacts` sets their `Transform` from the camera itself (the floating origin would rewrite all 32
+  every frame, the mod off too). The rims' pipeline is built by one rim kept as a speck at the camera for `RIM_WARM_FRAMES` while he's on
+  (`hand_back` hides it). The shake turns the clouds' view too (`volumetric_clouds::ViewShake`, read only in a frame it's written). Dev verbs: `hero crater [R]`,
+  `hero dust [S]`, `hero splash [S]`, `hero impacts` (logs the pools, works in the aftermath). Scenes: `.optimize/bench/hero_crater.sh`,
+  `hero_actions.sh`, `hero_splash.sh`, `hero_keep.sh` (kept, freed at 20.5 km, the mod off), `hero_impact_cost.sh`.
+- The Viltrumite mod's sounds (`viltrumite/sound.rs`, spec F10): only `play_sounds` spawns audio. Whatever happens calls one function on
+  `Hero.sound` (`Cues`), once, the frame it happens (`boom`, `punch`, `thunderclap`, `building_breaks` and so on are ready). Levels read
+  `Hero.flow` and `Hero.heat_k` from `air.rs`, nothing else. Stop a voice by despawning it (removing `AudioSink` restarts it). **`wind_loop`,
+  `superWind_start`, `wind_end`, `wind_attack_*` are the source mod's super breath: never use them for flight (the user, 2026-11-07).**
+  `convert.py` refuses them and `no_breath_sounds` fails if one comes back. A new sound: `sounds!`, `convert.py`'s lists, then
+  `python -I re/viltrumite/tools/convert.py --only-sounds NAME`, which also updates `mod.cfg` (every sound must be a `Need`: that's what
+  checks it on first enable, and bevy_audio panics on a bad file). No test can listen: `hero sound` logs each loop's volume, pitch, paused
+  state and position, `hero sound trace FILE` logs every frame (`.optimize/bench/hero_sound.sh`, `hero_shots.sh`), `hero sound cue WHAT`
+  fires a trigger's function. `timing frame FPS` steps by 1/FPS, for frame-rate tests. `print_sound_levels` (ignored test) gives each file's
+  real loudness: they differ by ten times.
+  Where there's no air everything of his is silent (D12, the user's 2026-11-12: every loop and one-shot times `air_share`, 0 under 1 Pa;
+  a silent one-shot is counted but gets no voice, and a playing one follows the air every frame, `Shot::air`); the sandbox's
+  sounds and the music don't go by it. `Director::tier` follows the speed
+  in every state, a fall's too: what's about Hyper flight goes by `hero::flying_hyper`. A Go To carries him with no velocity of his own: `Hero.flow` and
+  `Readout.speed` take the camera's speed over the ground (`Hero.carried_from`), `speed` in `hero_move` stays 0 for his poses. `.optimize/bench/hero_sound_cases.sh` has these cases.
+
+## Elsewhere
+
+- The buildings' probe the hero breaks buildings by: the scatter's notes (`scatter/CLAUDE.md`).
+- The Mods menu (`mods.rs`): `docs/notes/assets-and-mods.md`.

@@ -1,0 +1,66 @@
+# Notes: the ground, flattened planets, GPU pipelines, slowdowns over a session
+
+Part of the project's notes: the top `CLAUDE.md` holds what every session needs, and this file was split
+out of it on 2026-11-29, word for word. Read it before working in this area; keep it current when the area changes.
+
+## Gotchas
+
+- Flattened planets (Earth, Saturn, fast-spinning giants) are drawn on an ellipsoid. Any shader
+  maths that uses a sphere (atmosphere tables, camera height) must undo the ellipsoid per axis
+  first, as `planet.wesl` `table_local` and the sky shell do. Dividing by one radius left
+  flattened giants mostly flat blue.
+- Ground shader: on procedural worlds' fine nodes the colour generator's kilometre-scale noises are
+  worked out per vertex (`planet.wesl` `SELENA_AT_VERTICES`, `TERRA_AT_VERTICES`,
+  `TERRA_CLIMATE_AT_VERTICES`, chosen per node by terrain.rs `vertex_noise`), coarser nodes per
+  pixel; both paths must keep calling the same `selena_noise` / `terra_noise` /
+  `terra_climate_noise`. A new noise term with features finer than kilometres stays per pixel (or
+  gets its own frequency in `vertex_noise`). Terra nodes too coarse for all of `terra_noise` split it
+  (`TERRA_PARTIAL`, since 2026-11-04): the vertices carry its warp and each sum's coarse octaves
+  (`vertex_octaves`, passed to the pixels as a flat value so the two stages never disagree), the
+  pixels add the finer ones (`ter_fbm_from`, the same points and amplitudes as `ter_fbm`), and a pixel
+  that keeps fewer octaves than the vertices works the whole sum out itself. `from` is a reserved
+  word in WGSL (a shader using it fails to compile and the ground vanishes).
+- Ground node skirts (the walls hung under each node's edges that close the cracks to coarser
+  neighbours) are a mesh of their own, a child entity of the node, with the node's material cloned
+  with `skirt: true`: `PlanetMaterial::alpha_mode` puts it in Bevy's alpha-mask phase, drawn after all
+  the opaque ground in the same pass, so hidden skirt pixels fail the depth test before they are
+  shaded. Bevy orders opaque draws by pipeline and material, not by distance: drawn with their node,
+  the skirts were shaded wherever they came before the neighbour hiding them, a third of the ground's
+  GPU time near the surface (2026-11-04). Keep them apart, and never `discard` in the ground's
+  `fragment` (it would turn the early depth test off).
+- What the ground costs (2026-11-04, Ultra 3440x1440, `main_opaque_pass_3d`): found by switching one
+  part of planet.wesl off at a time in a copy of the exe with its own `assets/shaders` beside it (the
+  exe reads those first; run the benches with `PORT_BIN=` that copy, so the repo's shaders stay as
+  they are). The pixel shader alone is nearly all of it (a flat colour: 2.5-3 ms is raster, vertices
+  and MSAA). Near the ground on the user's planet: the soils (within 2 km) ~7 ms, the sample layers
+  3-4, the haze 1.7, cloud shadows 1.6, the normal map's jitter 0.3, sky light 0. From altitude SE's
+  colour noise per pixel on coarse nodes is about half (the moon 5.1: the colour generator is ~80% of
+  the ground from 13 to 350 km). Code that never runs cost nothing measurable (a far-only shader
+  without the soils, a terra-only one: no gain). Probes that change the colour also change which
+  soils the ground picks, which moves the soils' cost: read them with care.
+- GPU pipelines (`pipeline_watch.rs`): Bevy builds each one the first time something draws with it,
+  and nothing using it is drawn until then; the NVIDIA driver takes 5-6 s for each planet.wesl
+  variant. The ground's variants (terrain.rs `VertexNoise` x ground / skirt / sea) are built ahead at
+  start (`WARM_ORDER`: add any new variant there), and a node draws with `VertexNoise::None` until
+  its own is built (`NodeNoise`, `upgrade_node_noise`): without that the planet was see-through for
+  seconds after loading and on landing. The loading screen (splash.rs) waits until the first view is
+  loaded. se.log lists each pipeline that took over 0.5 s. A settings change that changes the view's
+  pipelines (MSAA) still builds them on demand: the ground can be missing for seconds after it.
+- Slowdowns over a session (the user plays for hours; test runs start fresh): measure with
+  `.optimize/bench/session_explore.sh NAME ROUNDS [ENV=..]` (the same two views each round between trips;
+  `session_table.py` prints the table) and read the counts `SE_PERF` writes per segment, `cpu_main`,
+  `cpu_render`, `cpu_graph` (the render graph: recording, finishing and submitting command buffers) and
+  `wgpu_peak`. wgpu sizes every pass's tracking by the most buffers and textures EVER alive at once (a
+  peak never comes down, only a restart clears it), so one moment with too many GPU objects slows every
+  later frame: this was the user's 80 to 40 fps. Keep the peak down: a limit on every cache of GPU
+  objects (at most `PORT_LAND_NODES`, 4000, terrain nodes, the tile textures `TEXTURE_CACHE_MB`), a pool
+  instead of a buffer per object, and no extra buffer per material (`PlanetMaterial` has one uniform; the
+  biome's values live inside `Planet`; a second uniform doubled the ground's buffers). se.log says
+  "wgpu: a new peak" every 2,000 buffers. Flat cloud shells (a material and a buffer each) are made only
+  for nodes down to `FLAT_CLOUD_MAX_LEVEL` while the 3D clouds draw the clouds; when flat clouds are
+  really drawn (`TerrainQuality::fine_flat_clouds`: clouds off, capture views) the drawn nodes get theirs
+  on demand (`shell_jobs`). `SE_FLAT_FINE=1` makes them all for comparisons. When comparing GPU times
+  alternate back to back (`ab_nodes.sh`): a capped or unfocused window clocks the card down, and rows with
+  GPU 0.00 mean the window was minimised. A test's `agl M` stays on until `agl off`. A per-system timeline: build
+  `CARGO_TARGET_DIR=target-trace cargo build --release -p se_engine --features bevy/trace_chrome` and run
+  that exe with `TRACE_CHROME=FILE` (about 2 GB a minute; `perf NAME` marks a `perf_mark` span).

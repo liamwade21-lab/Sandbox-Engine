@@ -1,5 +1,13 @@
 # Progress
 
+## Now (2026-11-29): the project notes split up
+
+- **CLAUDE.md is now short (130 KB to 15 KB)**, so every session starts with far less to read. Each area's rules and
+  gotchas moved word for word into a notes file of its own: `CLAUDE.md` files in the sidewinder, skate, sandbox,
+  viltrumite, scatter and volumetric_clouds code folders (these load by themselves when a session works there) and
+  `docs/notes/` (rendering, testing, assets-and-mods). The top file's table says which to read for what. A script
+  checked that every line of the old file is in exactly one place. No game code changed.
+
 ## Now (2026-11-26): version 1.3.0, with the Sidewinder mod and the sound fix
 
 - **Released as 1.3.0** (your go: "clean workspace and carry on with uploading to website"): the players' zip is
