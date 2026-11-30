@@ -415,7 +415,6 @@ pub(super) fn start(hero: &mut Hero, input: &ModInput, s: &Scene, fwd: DVec3, tr
                 if flying { clips.fly_punch[hero.combo as usize % 2] } else { clips.ground_combo[hero.combo as usize % 4] }
             };
             hero.last_punch = hero.clock;
-            hero.punches = hero.punches.wrapping_add(1);
             if let Some(clip) = clip.or(clips.punch[0]) {
                 let end = duration(set, clip);
                 let charge = if charged { (super::controls::punch_charge(held) as f32).max(0.01) } else { 0.0 };

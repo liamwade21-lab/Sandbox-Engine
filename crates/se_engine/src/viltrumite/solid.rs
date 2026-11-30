@@ -218,9 +218,6 @@ impl Key {
 #[derive(Clone, Copy, Debug)]
 pub struct Solid {
     pub key: Key,
-    /// The probe's job kind (1 near, 2 far): step 10's restore and rubble read it.
-    #[allow(dead_code)]
-    pub kind: u8,
     /// Its foot (the plinth's bottom), axes (`za` = `xa` x `up`, as `vertex_building`'s) and size: width, depth, height (m).
     pub foot: DVec3,
     pub up: DVec3,
@@ -246,7 +243,6 @@ impl Solid {
         let reach_xz = shapes().reach[b.model as usize] as f64 * size.x.max(size.y);
         Some(Solid {
             key: Key { face: b.face, model: b.model, id: b.id },
-            kind: b.kind,
             foot: b.foot,
             up: b.up,
             xa: b.xa,

@@ -717,7 +717,6 @@ fn turn_on(hero: &mut Hero, cam: &mut FlyCamera) {
     hero.placed = true;
     hero.state = State::Hover;
     hero.ramp_t = 0.0;
-    hero.was_boost = false;
     hero.dist = tune::SPAWN_AHEAD_M;
     hero.zoom = 0.0;
     let aim = cam.rot;
@@ -1356,7 +1355,6 @@ pub(crate) fn hero_move(
             hero.ctrl_up_first = false;
         }
     }
-    hero.was_boost = false;
     // Hovering about is silent (the user's mod: its whoosh sounded like the boom).
     if hero.state == State::Hover && flight_in.any() {
         hero.state = State::Flight;

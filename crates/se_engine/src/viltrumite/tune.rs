@@ -1,7 +1,6 @@
 //! The mod's numbers to tune, all in one place: the spec's "Numbers to tune" table and what later steps add to it.
 //! Nothing here has been felt in play by the user yet; what each number really gives is in the spec's Build log.
 //! Numbers of steps not built yet are here too, as the spec's estimates.
-#![allow(dead_code)] // the later steps' numbers
 
 // ---- Walking (step 5) ----
 pub const WALK_MS: f64 = 1.8;
@@ -109,8 +108,6 @@ pub const ARMS_CROSSED_AFTER_S: f32 = 4.0;
 pub const FADE_S: f32 = 0.35;
 pub const FADE_BREAK_S: f32 = 0.25;
 pub const FADE_HYPER_S: f32 = 0.5;
-/// How long the take-off's crouch plays (s), the part of `charge_flight_stopped` before its launch.
-pub const TAKE_OFF_CROUCH_S: f32 = 0.5;
 /// How fast a lean follows the steering (s).
 pub const LEAN_TAU_S: f32 = 0.2;
 /// A lean clip's weight is full from this lean on, and 0 at no lean (their first frames aren't on the base pose).

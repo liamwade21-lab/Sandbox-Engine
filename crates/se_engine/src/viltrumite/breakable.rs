@@ -171,8 +171,6 @@ pub struct BrokenSet {
     pub keys: Vec<crate::viltrumite::solid::Key>,
     /// When the restore last looked (real s).
     looked: f64,
-    /// The table was sent with buildings in it: once empty, an empty one goes too.
-    sent: bool,
 }
 
 impl BrokenSet {
@@ -233,7 +231,6 @@ pub fn update_broken(
     }
     if set.list.is_empty() {
         out.broken = None;
-        set.sent = false;
         return;
     }
     let entries: Vec<crate::scatter::probe::BrokenEntryGpu> = set
@@ -244,7 +241,6 @@ pub fn update_broken(
     let head = crate::scatter::probe::BrokenHeadGpu { count: set.list.len() as u32, clock: now as f32, ..default() };
     let reuse = out.broken.as_ref().filter(|f| f.version == set.version).map(|f| f.entries.clone());
     out.broken = Some(crate::scatter::probe::BrokenFrame { head, entries: reuse.unwrap_or_else(|| std::sync::Arc::new(entries)), version: set.version });
-    set.sent = true;
 }
 
 /// While he's on, or anything is broken (or an empty table is still to go).

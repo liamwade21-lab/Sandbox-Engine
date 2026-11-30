@@ -232,7 +232,6 @@ pub struct Hero {
     pub zoom: f64,
     /// Seconds on the Shift ramp.
     pub ramp_t: f64,
-    pub was_boost: bool,
     pub readout: Readout,
     /// Where he last put the camera: anything else moved it if it's now far from there.
     pub cam_written: UPos,
@@ -305,7 +304,6 @@ pub struct Hero {
     pub action: impact::Action,
     pub act_layer: impact::ActLayer,
     pub act_clips: Option<impact::ActClips>,
-    pub punches: u8,
     /// This frame's impacts, for the pools (`impact::update_impacts` drains them).
     pub blasts: impact::Blasts,
     /// F7: how far out the camera may be with the buildings across the line of sight (m): pulled in at once, let out eased.
@@ -359,7 +357,6 @@ impl Default for Hero {
             dist: tune::CAM_DIST_M,
             zoom: 0.0,
             ramp_t: 0.0,
-            was_boost: false,
             readout: Readout::default(),
             cam_written: UPos::ZERO,
             carrier: None,
@@ -398,7 +395,6 @@ impl Default for Hero {
             action: impact::Action::None,
             act_layer: impact::ActLayer::default(),
             act_clips: None,
-            punches: 0,
             blasts: impact::Blasts::default(),
             cam_pull: f64::MAX,
             solid: solid::SolidWatch::default(),
