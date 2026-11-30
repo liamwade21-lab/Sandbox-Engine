@@ -887,139 +887,19 @@ fn model_to_port_q() -> Quat {
     Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2)
 }
 
-/// One frame of him: every bit of his motion and the free camera's place, in `UniverseSet::Camera`.
+/// The controls as in the user's Viltrumite mod (`controls.rs`), the part that changes how he moves: Space's tap, charge and
+/// launch, Z and X, the super jump, the double taps of W and S, the dive, the charge's tremble. `hero_move` calls it right
+/// after `impact::start` and before the frame's carry, and it must stay there: falling, the carry and the step belong
+/// together (`Frame::carry`), and a state changed after the carry throws him by the ground's turn. `aim_now`: where the
+/// camera looks; `near_now`: the nearest body and his place in its frame, as the frame began. Returns whether he was past
+/// the sound barrier in fast flight as the frame began, which the flight's steering reads.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn hero_move(
-    time: Res<Time<Real>>,
-    sim: Res<SimTime>,
-    data: Res<SeData>,
-    input: Res<ModInput>,
-    mut hero: ResMut<Hero>,
-    mut cam: ResMut<FlyCamera>,
-    mut air_cache: ResMut<AirCache>,
-    clouds: Res<VolumetricClouds>,
-    assets: Res<HeroAssets>,
-    q: Query<(&SystemBody, Option<&Terrain>)>,
-    (probe, mut solids, broken): (Res<BuildingProbe>, ResMut<Solids>, Res<super::breakable::BrokenSet>),
-) {
-    let hero = &mut *hero;
-    let dt = time.delta_secs_f64().min(0.1);
-    hero.clock += dt;
-    // The buildings round him (step 9's second part): the probe's newest list, in its body's frame. (Too old a list isn't
-    // trusted: nothing is solid that may no longer be drawn.)
-    let list_obj = probe.body.and_then(|e| q.get(e).ok()).map(|(b, _)| b.obj);
-    let fresh = probe.arrived && probe.age_frames().is_some_and(|a| a <= tune::SOLID_AGE_MAX);
-    let him = match hero.frame {
-        Frame::Attached { obj, local_pos, .. } => Some((obj, local_pos)),
-        Frame::Free { .. } => None,
-    };
-    hero.solid.ignored += solids.refresh(list_obj.filter(|_| fresh).map(|o| (probe.list.as_slice(), probe.list_seq, o)), him, &broken.keys) as u64;
-    let solids: &Solids = &solids;
-    let eph = Ephemeris::new(&data.catalog);
-    let bodies: Vec<BodyInfo> = q
-        .iter()
-        .map(|(b, terrain)| BodyInfo { obj: b.obj, pos: b.pos, orient: b.orient, radius: b.radius_m, shape: b.shape, gm: G * body_mass(&data, b.obj, b.radius_m), terrain })
-        .collect();
-    let decks = clouds.active.and_then(|e| q.get(e).ok()).map(|(b, _)| b.obj);
-    let camera_m = hero.dist + hero.zoom;
-    // F6's one support: the ground, or a roof within his step (his middle's feet, `STAND_M` under it). On a roof he's on land.
-    let solids_on = Some(solids);
-    let ground = |b: &BodyInfo, local: DVec3| ground::with_roof(ground::support_height(b, local, decks, camera_m), Some(solids).filter(|s| s.on(b.obj)), local, tune::STAND_M);
-    let footing = |b: &BodyInfo, local: DVec3| {
-        let terrain = ground::support_height(b, local, decks, camera_m);
-        if ground(b, local).radial > terrain.radial { Footing::Land } else { ground::footing(b, local) }
-    };
-    let spin = |obj: ObjectRef| smooth_spin(&eph, obj, sim.jd);
-    let vel = |obj: ObjectRef| smooth_velocity(&eph, obj, sim.jd);
-
-    if !hero.placed {
-        turn_on(hero, &mut cam);
-    }
-    // (After that: turned off in Hyper it still says so. Before all below that changes the state: X, Z, a Go To.)
-    let was_hyper = flying_hyper(hero.state, hero.director.tier);
-    // F8: every frame, not once: the Track and bind buttons and a Go To set them. `hold_agl`, a dev command's, would
-    // fight his height.
-    cam.follow = None;
-    cam.track = false;
-    cam.hold_agl = None;
-    cam.velocity = DVec3::ZERO;
-
-    // A Go To or a landing carries him; WASD cancels it (F8). Shift, Ctrl and Space don't: Shift+G and Ctrl+G are held
-    // down to start one, so it would cancel itself in its first frame.
-    let moving_keys = input.forward != 0.0 || input.right != 0.0;
-    if moving_keys && cam.travel.as_ref().is_some_and(|t| matches!(t.kind, TravelKind::Goto | TravelKind::Land)) {
-        cam.travel = None;
-    }
-    // A Go To into a body's centre (Ctrl+G) ends at its ground: he can't go in, and the spot ahead of a camera near the
-    // centre swings right round the body.
-    let mut at_ground = false;
-    let into_body = cam.travel.as_ref().filter(|t| t.kind == TravelKind::Goto && t.end_distance > 0.0).and_then(|t| Some((t.end_distance, bodies.iter().find(|b| b.obj == t.target && b.radius > 0.0)?)));
-    if let Some((end, b)) = into_body {
-        let local = to_local(b, cam.pos);
-        let g = ground(b, local);
-        // (Only a flight that ends under the ground: a plain G from the ground starts with the camera on its floor.)
-        if g.level.is_some() && end < g.radial && local.length() < g.radial + tune::CAM_FLOOR_M {
-            cam.pos = b.pos.offset_m(b.orient * (local.normalize_or(DVec3::Y) * (g.radial + tune::CAM_FLOOR_M)));
-            cam.travel = None;
-            at_ground = true;
-        }
-    }
-    let travelling = cam.travel.as_ref().is_some_and(|t| matches!(t.kind, TravelKind::Goto | TravelKind::Land));
-    // A jump of the camera by something else (Places, a dev command): he goes with it. The last frame of a Go To too. (What
-    // `keep_camera_above_ground` pushed it by isn't that: a finer node's ground rising past the camera's floor.)
-    hero.cam_written = hero.cam_written.offset_m(cam.floor_push);
-    let jumped = cam.pos.delta_m(hero.cam_written).length() > tune::TELEPORT_M;
-    if travelling || at_ground || hero.carried || jumped {
-        follow_camera(hero, &cam);
-    }
-    // A jump by something else isn't flight: wherever he now is, the air there counts anew, silently (F9). A Go To is flight.
-    if jumped && !travelling && !hero.carried {
-        hero.boom = Boom::default();
-        // (Or the trail would run from where he was.)
-        hero.fx = FxState::default();
-        impact::reset(hero);
-    }
-    hero.carried = travelling;
-    let carried_cam = travelling.then_some(cam.pos);
-    // (A plain Go To's path holds still in the universe's axes; Land on turns with the body.)
-    let carried_inertial = cam.travel.as_ref().is_some_and(|t| t.kind == TravelKind::Goto);
-
-    // The nearest body by its surface: his up, his air, the readout. (Air is worked out once a frame, for it alone.)
-    let pos0 = hero.frame.world_or(hero.world.0);
-    let near_of = |pos: UPos| {
-        bodies.iter().filter(|b| b.radius > 0.0).map(|b| (b, height_over(b, to_local(b, pos)))).min_by(|a, b| a.1.total_cmp(&b.1))
-    };
-    let air_model = near_of(pos0).filter(|(b, _)| !matches!(b.obj, ObjectRef::Star(_))).and_then(|(b, _)| Some((b.obj, AirModel::of(&mut air_cache, &data, &eph, sim.jd, b.obj, b.radius, b.terrain)?)));
-    // F4: no drag rising from a jump.
-    let no_drag = Cell::new(false);
-    let drag = |b: &BodyInfo, local: DVec3| match &air_model {
-        Some((obj, a)) if *obj == b.obj && !no_drag.get() => a.drag(air_height_on(b, local, ground(b, local))),
-        _ => 0.0,
-    };
-    let scene = Scene { bodies: &bodies, spin: &spin, vel: &vel, ground: &ground, footing: &footing, drag: &drag, stand_m: tune::STAND_M, solids: solids_on };
-
-    // The buttons (step 8): a punch, the ground punch, the clap's charge and the clap. Before the carry: a ground punch from a
-    // jump or a fall holds him (Hover), and the carry and the step must take the same motion (`Frame::carry`), or the frame it
-    // starts throws him by the ground's turn, 7.75 m at Earth's equator. (By last frame's aim: this frame's look comes later.)
-    // In supersonic fast flight the left button selects (`lock.rs`, the user, 2026-11-07), never punches.
-    let picking = super::lock::picks(hero);
-    if picking {
-        hero.punch_down = None;
-        if matches!(hero.action, impact::Action::WindUp { .. }) {
-            hero.action = impact::Action::None;
-        }
-    }
-    let punch_input = if picking { ModInput { left: false, left_pressed: false, left_released: false, ..*input } } else { *input };
-    impact::start(hero, &punch_input, &scene, cam.rot * DVec3::NEG_Z, travelling, &assets);
-    // A ground punch or the clap holds his moves (`impact.rs`): X and Space do nothing meanwhile.
-    let busy = hero.action.locks();
+fn keys_before_carry(hero: &mut Hero, input: &ModInput, scene: &Scene, aim_now: DVec3, near_now: Option<(&BodyInfo, DVec3)>, travelling: bool, busy: bool, dt: f64) -> bool {
     // The controls as in the user's Viltrumite mod (`controls.rs`). Space: a tap takes off (on the ground) or drops (hovering); held
     // it charges, and let go it launches into fast flight (a full charge past the barrier), or past the barrier adds a boost stack.
     let now = hero.clock;
     let speed_now = hero.frame.velocity(&scene).length();
     let super_on = hero.fast && controls::supersonic(&hero.flow, speed_now);
-    let aim_now = cam.rot * DVec3::NEG_Z;
-    let near_now = near_of(pos0).map(|(b, _)| (b, to_local(b, pos0)));
     let up_now = near_now.map(|(b, local)| b.orient * local.normalize_or(DVec3::Y));
     // Ctrl+Space on the ground: the super jump (D1; Space alone takes off now).
     let jump = input.space_pressed && input.ctrl && hero.state == State::Grounded && !travelling && !busy;
@@ -1163,6 +1043,205 @@ pub(crate) fn hero_move(
         let k = if hero.state == State::Grounded { 1.0 } else { 0.5 };
         hero.shake = hero.shake.max(k * lerp(tune::CHARGE_TREMBLE, hero.space.charge));
     }
+    super_on
+}
+
+/// A test's log of the air (`hero boom FILE`): a line a frame. `carried`: a Go To or a landing carries him.
+fn log_air(hero: &mut Hero, boom_event: &Option<BoomEvent>, height: Option<f64>, carried: bool) {
+    // A test's log of the air.
+    if let Some(log) = hero.boom_log.as_mut() {
+        let f = &hero.flow;
+        let event = match boom_event {
+            Some(BoomEvent::Boom(_)) => "Boom",
+            Some(BoomEvent::End) => "End",
+            None => "",
+        };
+        log.write(&format!(
+            "{:.4},{:?},{:.1},{:.2},{:.4},{:.4},{:.4e},{:.3},{:.1},{:.1},{:?},{event},{},{:.3},{:.3},{:.3},{:.3}\n",
+            hero.clock,
+            hero.state,
+            height.unwrap_or(f64::NAN),
+            f.speed,
+            f.mach,
+            f.air.pressure_pa,
+            f.air.density,
+            f.q,
+            f.skin_k,
+            hero.heat_k,
+            hero.boom.state,
+            carried as u8,
+            // (The body's glow column: always 0 since it went, 2026-11-12; kept so the scripts' columns stay.)
+            0.0,
+            fx::shell_at(hero.fx.gas_k()),
+            fx::trail_at(hero.fx.gas_k()),
+            fx::cone_at(f.mach, f.q, f.air.pressure_pa),
+        ));
+    }
+}
+
+/// A test's trace of his motion (`hero trace FILE [BODY]`): a line a frame, in the body's frame.
+#[allow(clippy::too_many_arguments)]
+fn log_trace(hero: &mut Hero, bodies: &[BodyInfo], near: Option<(&BodyInfo, DVec3)>, pos: UPos, cam: &FlyCamera, up_body: DVec3, sim: &SimTime, height: Option<f64>, speed: f64, v: DVec3) {
+    // A test's trace.
+    if let Some(trace) = hero.trace.as_mut() {
+        let body = trace.body.and_then(|o| bodies.iter().find(|b| b.obj == o)).or(near.map(|n| n.0));
+        let local = body.map_or(DVec3::ZERO, |b| to_local(b, pos));
+        let seen = cam.rot.inverse() * pos.delta_m(cam.pos);
+        // How far the view is rolled off his horizon.
+        let roll = up_body.dot(cam.rot * DVec3::X).clamp(-1.0, 1.0).asin().to_degrees();
+        trace.write(&format!(
+            "{:.7},{:.9},{},{},{:?},{:?},{:.5},{:.5},{:.5},{:.4},{:.4},{:.4},{:.4},{:.4},{:.5},{:.5},{:.5},{:.4}\n",
+            hero.clock,
+            sim.jd,
+            sim.rate,
+            hero.frame.attached() as u8,
+            hero.state,
+            hero.director.pose,
+            local.x,
+            local.y,
+            local.z,
+            height.unwrap_or(0.0),
+            speed,
+            v.x,
+            v.y,
+            v.z,
+            seen.x,
+            seen.y,
+            seen.z,
+            roll,
+        ));
+    }
+}
+
+/// One frame of him: every bit of his motion and the free camera's place, in `UniverseSet::Camera`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn hero_move(
+    time: Res<Time<Real>>,
+    sim: Res<SimTime>,
+    data: Res<SeData>,
+    input: Res<ModInput>,
+    mut hero: ResMut<Hero>,
+    mut cam: ResMut<FlyCamera>,
+    mut air_cache: ResMut<AirCache>,
+    clouds: Res<VolumetricClouds>,
+    assets: Res<HeroAssets>,
+    q: Query<(&SystemBody, Option<&Terrain>)>,
+    (probe, mut solids, broken): (Res<BuildingProbe>, ResMut<Solids>, Res<super::breakable::BrokenSet>),
+) {
+    let hero = &mut *hero;
+    let dt = time.delta_secs_f64().min(0.1);
+    hero.clock += dt;
+    // The buildings round him (step 9's second part): the probe's newest list, in its body's frame. (Too old a list isn't
+    // trusted: nothing is solid that may no longer be drawn.)
+    let list_obj = probe.body.and_then(|e| q.get(e).ok()).map(|(b, _)| b.obj);
+    let fresh = probe.arrived && probe.age_frames().is_some_and(|a| a <= tune::SOLID_AGE_MAX);
+    let him = match hero.frame {
+        Frame::Attached { obj, local_pos, .. } => Some((obj, local_pos)),
+        Frame::Free { .. } => None,
+    };
+    hero.solid.ignored += solids.refresh(list_obj.filter(|_| fresh).map(|o| (probe.list.as_slice(), probe.list_seq, o)), him, &broken.keys) as u64;
+    let solids: &Solids = &solids;
+    let eph = Ephemeris::new(&data.catalog);
+    let bodies: Vec<BodyInfo> = q
+        .iter()
+        .map(|(b, terrain)| BodyInfo { obj: b.obj, pos: b.pos, orient: b.orient, radius: b.radius_m, shape: b.shape, gm: G * body_mass(&data, b.obj, b.radius_m), terrain })
+        .collect();
+    let decks = clouds.active.and_then(|e| q.get(e).ok()).map(|(b, _)| b.obj);
+    let camera_m = hero.dist + hero.zoom;
+    // F6's one support: the ground, or a roof within his step (his middle's feet, `STAND_M` under it). On a roof he's on land.
+    let solids_on = Some(solids);
+    let ground = |b: &BodyInfo, local: DVec3| ground::with_roof(ground::support_height(b, local, decks, camera_m), Some(solids).filter(|s| s.on(b.obj)), local, tune::STAND_M);
+    let footing = |b: &BodyInfo, local: DVec3| {
+        let terrain = ground::support_height(b, local, decks, camera_m);
+        if ground(b, local).radial > terrain.radial { Footing::Land } else { ground::footing(b, local) }
+    };
+    let spin = |obj: ObjectRef| smooth_spin(&eph, obj, sim.jd);
+    let vel = |obj: ObjectRef| smooth_velocity(&eph, obj, sim.jd);
+
+    if !hero.placed {
+        turn_on(hero, &mut cam);
+    }
+    // (After that: turned off in Hyper it still says so. Before all below that changes the state: X, Z, a Go To.)
+    let was_hyper = flying_hyper(hero.state, hero.director.tier);
+    // F8: every frame, not once: the Track and bind buttons and a Go To set them. `hold_agl`, a dev command's, would
+    // fight his height.
+    cam.follow = None;
+    cam.track = false;
+    cam.hold_agl = None;
+    cam.velocity = DVec3::ZERO;
+
+    // A Go To or a landing carries him; WASD cancels it (F8). Shift, Ctrl and Space don't: Shift+G and Ctrl+G are held
+    // down to start one, so it would cancel itself in its first frame.
+    let moving_keys = input.forward != 0.0 || input.right != 0.0;
+    if moving_keys && cam.travel.as_ref().is_some_and(|t| matches!(t.kind, TravelKind::Goto | TravelKind::Land)) {
+        cam.travel = None;
+    }
+    // A Go To into a body's centre (Ctrl+G) ends at its ground: he can't go in, and the spot ahead of a camera near the
+    // centre swings right round the body.
+    let mut at_ground = false;
+    let into_body = cam.travel.as_ref().filter(|t| t.kind == TravelKind::Goto && t.end_distance > 0.0).and_then(|t| Some((t.end_distance, bodies.iter().find(|b| b.obj == t.target && b.radius > 0.0)?)));
+    if let Some((end, b)) = into_body {
+        let local = to_local(b, cam.pos);
+        let g = ground(b, local);
+        // (Only a flight that ends under the ground: a plain G from the ground starts with the camera on its floor.)
+        if g.level.is_some() && end < g.radial && local.length() < g.radial + tune::CAM_FLOOR_M {
+            cam.pos = b.pos.offset_m(b.orient * (local.normalize_or(DVec3::Y) * (g.radial + tune::CAM_FLOOR_M)));
+            cam.travel = None;
+            at_ground = true;
+        }
+    }
+    let travelling = cam.travel.as_ref().is_some_and(|t| matches!(t.kind, TravelKind::Goto | TravelKind::Land));
+    // A jump of the camera by something else (Places, a dev command): he goes with it. The last frame of a Go To too. (What
+    // `keep_camera_above_ground` pushed it by isn't that: a finer node's ground rising past the camera's floor.)
+    hero.cam_written = hero.cam_written.offset_m(cam.floor_push);
+    let jumped = cam.pos.delta_m(hero.cam_written).length() > tune::TELEPORT_M;
+    if travelling || at_ground || hero.carried || jumped {
+        follow_camera(hero, &cam);
+    }
+    // A jump by something else isn't flight: wherever he now is, the air there counts anew, silently (F9). A Go To is flight.
+    if jumped && !travelling && !hero.carried {
+        hero.boom = Boom::default();
+        // (Or the trail would run from where he was.)
+        hero.fx = FxState::default();
+        impact::reset(hero);
+    }
+    hero.carried = travelling;
+    let carried_cam = travelling.then_some(cam.pos);
+    // (A plain Go To's path holds still in the universe's axes; Land on turns with the body.)
+    let carried_inertial = cam.travel.as_ref().is_some_and(|t| t.kind == TravelKind::Goto);
+
+    // The nearest body by its surface: his up, his air, the readout. (Air is worked out once a frame, for it alone.)
+    let pos0 = hero.frame.world_or(hero.world.0);
+    let near_of = |pos: UPos| {
+        bodies.iter().filter(|b| b.radius > 0.0).map(|b| (b, height_over(b, to_local(b, pos)))).min_by(|a, b| a.1.total_cmp(&b.1))
+    };
+    let air_model = near_of(pos0).filter(|(b, _)| !matches!(b.obj, ObjectRef::Star(_))).and_then(|(b, _)| Some((b.obj, AirModel::of(&mut air_cache, &data, &eph, sim.jd, b.obj, b.radius, b.terrain)?)));
+    // F4: no drag rising from a jump.
+    let no_drag = Cell::new(false);
+    let drag = |b: &BodyInfo, local: DVec3| match &air_model {
+        Some((obj, a)) if *obj == b.obj && !no_drag.get() => a.drag(air_height_on(b, local, ground(b, local))),
+        _ => 0.0,
+    };
+    let scene = Scene { bodies: &bodies, spin: &spin, vel: &vel, ground: &ground, footing: &footing, drag: &drag, stand_m: tune::STAND_M, solids: solids_on };
+
+    // The buttons (step 8): a punch, the ground punch, the clap's charge and the clap. Before the carry: a ground punch from a
+    // jump or a fall holds him (Hover), and the carry and the step must take the same motion (`Frame::carry`), or the frame it
+    // starts throws him by the ground's turn, 7.75 m at Earth's equator. (By last frame's aim: this frame's look comes later.)
+    // In supersonic fast flight the left button selects (`lock.rs`, the user, 2026-11-07), never punches.
+    let picking = super::lock::picks(hero);
+    if picking {
+        hero.punch_down = None;
+        if matches!(hero.action, impact::Action::WindUp { .. }) {
+            hero.action = impact::Action::None;
+        }
+    }
+    let punch_input = if picking { ModInput { left: false, left_pressed: false, left_released: false, ..*input } } else { *input };
+    impact::start(hero, &punch_input, &scene, cam.rot * DVec3::NEG_Z, travelling, &assets);
+    // A ground punch or the clap holds his moves (`impact.rs`): X and Space do nothing meanwhile.
+    let busy = hero.action.locks();
+    // The controls as in the user's Viltrumite mod (`controls.rs`): what changes how he moves, before the frame's carry.
+    let near_now = near_of(pos0).map(|(b, _)| (b, to_local(b, pos0)));
+    let super_on = keys_before_carry(hero, &input, &scene, cam.rot * DVec3::NEG_Z, near_now, travelling, busy, dt);
 
     // A test's orbit: at K x the circular speed round the nearest body, the way he looks.
     if let Some(k) = hero.dev_orbit.take() {
@@ -1703,65 +1782,9 @@ pub(crate) fn hero_move(
         height: height.map(|h| (h - soles).max(if soles > 0.0 { 0.0 } else { h })),
         gravity_g: (gravity_at(&bodies, pos) - a_frame).length() / 9.806_65,
     };
-    // A test's log of the air.
-    if let Some(log) = hero.boom_log.as_mut() {
-        let f = &hero.flow;
-        let event = match boom_event {
-            Some(BoomEvent::Boom(_)) => "Boom",
-            Some(BoomEvent::End) => "End",
-            None => "",
-        };
-        log.write(&format!(
-            "{:.4},{:?},{:.1},{:.2},{:.4},{:.4},{:.4e},{:.3},{:.1},{:.1},{:?},{event},{},{:.3},{:.3},{:.3},{:.3}\n",
-            hero.clock,
-            hero.state,
-            height.unwrap_or(f64::NAN),
-            f.speed,
-            f.mach,
-            f.air.pressure_pa,
-            f.air.density,
-            f.q,
-            f.skin_k,
-            hero.heat_k,
-            hero.boom.state,
-            carried.is_some() as u8,
-            // (The body's glow column: always 0 since it went, 2026-11-12; kept so the scripts' columns stay.)
-            0.0,
-            fx::shell_at(hero.fx.gas_k()),
-            fx::trail_at(hero.fx.gas_k()),
-            fx::cone_at(f.mach, f.q, f.air.pressure_pa),
-        ));
-    }
-
-    // A test's trace.
-    if let Some(trace) = hero.trace.as_mut() {
-        let body = trace.body.and_then(|o| bodies.iter().find(|b| b.obj == o)).or(near.map(|n| n.0));
-        let local = body.map_or(DVec3::ZERO, |b| to_local(b, pos));
-        let seen = cam.rot.inverse() * pos.delta_m(cam.pos);
-        // How far the view is rolled off his horizon.
-        let roll = up_body.dot(cam.rot * DVec3::X).clamp(-1.0, 1.0).asin().to_degrees();
-        trace.write(&format!(
-            "{:.7},{:.9},{},{},{:?},{:?},{:.5},{:.5},{:.5},{:.4},{:.4},{:.4},{:.4},{:.4},{:.5},{:.5},{:.5},{:.4}\n",
-            hero.clock,
-            sim.jd,
-            sim.rate,
-            hero.frame.attached() as u8,
-            hero.state,
-            hero.director.pose,
-            local.x,
-            local.y,
-            local.z,
-            height.unwrap_or(0.0),
-            speed,
-            v.x,
-            v.y,
-            v.z,
-            seen.x,
-            seen.y,
-            seen.z,
-            roll,
-        ));
-    }
+    // A test's logs: the air, and his motion.
+    log_air(hero, &boom_event, height, carried.is_some());
+    log_trace(hero, &bodies, near, pos, &cam, up_body, &sim, height, speed, v);
 }
 
 #[cfg(test)]
