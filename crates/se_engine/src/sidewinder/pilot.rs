@@ -1248,9 +1248,6 @@ pub fn fly(
     } else {
         Vec::new()
     };
-    let height_over = |obj: ObjectRef, local: DVec3| {
-        glidable.iter().find(|g| g.0 == obj).map(|g| local.length() - crate::ship::ground_on(g.1, g.2, g.3, local).0)
-    };
     // The glide's end tests, once a frame (A60: terrain within 10 km along the nose, the surface within 6,500 m below; a ray
     // stepped against the loaded heights, as the beams').
     let (glide_ahead, glide_below) = if pilot.glide.is_some() {
@@ -1284,6 +1281,30 @@ pub fn fly(
     // (Each tick's change of the cockpit's velocity is recorded once it has ended: at the next tick's start, or after the
     // loop for the last; the loop's `continue` and `break` both pass one of the two.)
     let cockpit = Vec3::from_array(assets.eye);
+    // (What every tick of this frame reads; each part of a tick is a function below.)
+    let ctx = Tick {
+        b,
+        solid,
+        giant,
+        floor_m,
+        gm,
+        air: &air,
+        assets: &assets,
+        parts: &parts,
+        gear_out: gear.deployed(),
+        town: &town.1,
+        keys: &keys,
+        input,
+        spec,
+        block: &block,
+        full_top,
+        speed_k,
+        star_heat,
+        wells: &wells,
+        glidable: &glidable,
+        glide_ahead,
+        glide_below,
+    };
     while pilot.accum >= TICK && n < flight::MAX_SUBSTEPS {
         if n > 0 {
             pilot.record_tick(cockpit);
@@ -1291,58 +1312,7 @@ pub fn fly(
         pilot.accum -= TICK;
         n += 1;
         pilot.ticks += 1;
-        // Fuel (step 2.5): the burn from the reservoir; dry, the plant gives nothing (no thrust, no recharge, no shields).
-        let (share, warning) = pilot.fuel.tick(TICK);
-        if let Some(w) = warning {
-            msg.show(match w {
-                FuelWarning::Quarter => "Fuel at 25 %",
-                FuelWarning::Tenth => "Fuel at 10 %",
-                FuelWarning::Twentieth => "Fuel at 5 %",
-            }.to_string());
-        }
-        if pilot.powered && share < 1.0 {
-            pilot.powered = false;
-            msg.show("Out of fuel: the power plant has stopped".to_string());
-        }
-        let powered = pilot.powered;
-        pilot.dist.recharge(TICK, powered);
-        let sys_share = pilot.dist.share(SYS);
-        pilot.shields.tick(TICK, elite_sim::silent::shields_powered(powered && pilot.modules[super::panels::M_SHIELDS], pilot.silent), sys_share);
-        // Heat: the idle load (a stand-in fitted to session 2's idle) and the boost's while it fires (the boost record's
-        // 10 a second, B), then the radiator (step 2.2).
-        let hs = pilot.heat_spec;
-        if powered {
-            pilot.heat.add(&hs, elite_sim::heat::stand_in::IDLE_LOAD * TICK, None);
-        }
-        pilot.heat.add(&hs, pilot.boost.heat_rate(&spec) * TICK, None);
-        pilot.boost.tick(&spec, TICK);
-        let ev = pilot.heat.tick(&hs, TICK, powered, pilot.silent);
-        // The lasers (step 2.6): both guns of the fire group, WEP's energy and heat a shot.
-        let trigger = (keys.fire || pilot.dev_fire > 0.0) && powered && pilot.cruise.is_none() && pilot.glide.is_none();
-        let guns = super::panels::M_LASERS.map(|m| trigger && pilot.modules[m]);
-        pilot.weapons.tick_guns(TICK, guns, &mut pilot.dist, &mut pilot.heat, &hs);
-        if ev.warning {
-            msg.show("Heat warning".to_string());
-        }
-        if ev.damage_warning {
-            msg.show("Heat damage".to_string());
-        }
-        if ev.damage > 0.0 && pilot.hull.damage(ev.damage * pilot.hull.max) {
-            pilot.destroyed = true;
-        }
-        if star_heat > 0.0 {
-            pilot.heat.add(&hs, star_heat * hs.capacity * TICK, None);
-        }
-        // The jump's charge's and countdown's heat (A50's form: D[0x0C] a second, more past the charge's time while held; the
-        // numbers stand-ins).
-        let charge_heat = match pilot.drive {
-            Drive::JumpCharging(t) => elite_sim::hyperspace::stand_in::DEPARTING_HEAT_RATE + elite_sim::hyperspace::stand_in::OVERCHARGE_HEAT_RATE * (t - elite_sim::drive::stand_in::JUMP_CHARGE_S).max(0.0),
-            Drive::Departing(_) => elite_sim::hyperspace::stand_in::DEPARTING_HEAT_RATE,
-            _ => 0.0,
-        };
-        if charge_heat > 0.0 {
-            pilot.heat.add(&hs, charge_heat * hs.capacity * TICK, None);
-        }
+        let powered = tick_systems(pilot, &ctx, &mut msg);
         match pilot.drive.tick_escaping(TICK, &fsd, escape_deg) {
             Ok(Engage::Jump) => {
                 jump_now = true;
@@ -1361,295 +1331,29 @@ pub fn fly(
             }
             Ok(Engage::Nothing) => {}
         }
-        if let Some(c) = pilot.cruise.as_mut() {
-            // Supercruise: the turn by the supercruise block (its turn rates, accelerations, jerks and curves: the record's, B),
-            // in accel mode 2 so its top speed is the wells' cap and its speed curve reads the speed over the cap (the block's
-            // x); the speed towards the throttle's share of the cap (A50), along the nose; no gravity, no ground.
-            let throttle = pilot.throttle.max(0.0);
-            let near: Vec<(Well, f64)> = wells.iter().map(|(w, at, _, _, _)| (*w, c.pos.delta_m(*at).length())).collect();
-            let cap = supercruise::cap(&near);
-            c.cap = cap;
-            // (The gear's and the scoop's factor scales the cruise block as it does the normal one: `supercruise::cruise_block`.)
-            let turning = supercruise::cruise_block(cap, speed_k, c.speed);
-            let mut m = Motion { rot: to_sim_q(c.rot), omega: pilot.motion.omega, last_alpha: pilot.motion.last_alpha, ..Motion::default() };
-            m.vel = m.rot * glam::DVec3::new(0.0, 0.0, -c.speed);
-            let rin = Input { pitch: input.pitch, yaw: input.yaw, roll: input.roll, flight_assist: true, ..Input::default() };
-            // (The second argument is the full-power block's top speed: in supercruise the record's Vsc.)
-            flight::step(&turning, supercruise::VSC, false, &rin, glam::DVec3::ZERO, &mut m, TICK);
-            c.rot = from_sim_q(m.rot).normalize();
-            pilot.motion.omega = m.omega;
-            pilot.motion.last_alpha = m.last_alpha;
-            // (The jerk limit's memory, the flight controller's +0x630, kept in `Motion::last_acc` forward along z: every drop
-            // and glide resets it; it carries only into supercruise and across a hyperspace jump.)
-            let mut speed = supercruise::Speed { v: c.speed, last_acc: pilot.motion.last_acc.length() };
-            speed.step_held_with(throttle, cap, speed_k, TICK);
-            c.speed = speed.v;
-            pilot.motion.last_acc = glam::DVec3::new(0.0, 0.0, speed.last_acc);
-            let heading = c.rot * DVec3::NEG_Z;
-            let step = heading * c.speed * TICK;
-            // A60's swept test (checker 3: tested at one point a tick, a fast ship went from above the entry height to under
-            // the ground in one tick): this tick's path against each solid body's entry shell (its radius and the entry height),
-            // each star's exclusion zone and each other body's emergency zone. The first crossing stops the ship on it: the
-            // glide, or an emergency stop if it closes too fast (TooFastNearPlanet) or the body isn't one to glide into.
-            let mut hit: Option<(f64, ObjectRef, bool)> = None;
-            for (w, at, r, obj, _) in &wells {
-                // (A flattened body's shell from its smallest radius, so the per-tick test over the ground keeps the 25 km.)
-                let flat = glidable.iter().find(|g| g.0 == *obj).map(|g| g.2.min_element());
-                let glides = flat.is_some();
-                let shell = match w {
-                    _ if glides => r * flat.unwrap_or(1.0) + glide::stand_in::ENTRY_M,
-                    _ => supercruise::exclusion_radius(*w).unwrap_or(r + (r * EMERGENCY_SHARE).max(EMERGENCY_M)),
-                };
-                if let Some(t) = supercruise::sweep(to_sim_v(c.pos.delta_m(*at)), to_sim_v(step), shell) {
-                    if hit.is_none_or(|h| t < h.0) {
-                        hit = Some((t, *obj, glides));
-                    }
-                }
-            }
-            let closing = |c: &Cruise, at: UPos| c.speed * heading.dot(at.delta_m(c.pos).normalize_or_zero());
-            if let Some((t, obj, glides)) = hit {
-                c.pos = c.pos.offset_m(step * t);
-                let fast = wells.iter().find(|w| w.3 == obj).is_some_and(|w| supercruise::too_fast(closing(c, w.1)));
-                if glides && !fast {
-                    glide_into = Some(obj);
-                } else {
-                    emergency = true;
-                    too_fast_stop = glides;
-                }
+        match cruise_tick(pilot, &ctx) {
+            CruiseTick::Off => {}
+            CruiseTick::On => continue,
+            CruiseTick::Glide(obj) => {
+                glide_into = Some(obj);
                 break;
             }
-            c.pos = c.pos.offset_m(step);
-            // (Only heading into it: leaving a body from its surface is how supercruise starts.) A body with solid ground:
-            // heading down within the glide's entry height over its loaded ground (the spec's hint: a slow approach over ground
-            // higher than the shell), the glide (step 6.2), unless closing too fast.
-            if let Some((_, at, _, obj, _)) = wells.iter().find(|(_, at, _, obj, orient)| {
-                heading.dot(at.delta_m(c.pos)) > 0.0 && height_over(*obj, orient.inverse() * c.pos.delta_m(*at)).is_some_and(|h| h < glide::stand_in::ENTRY_M)
-            }) {
-                if supercruise::too_fast(closing(c, *at)) {
-                    emergency = true;
-                    too_fast_stop = true;
-                } else {
-                    glide_into = Some(*obj);
-                }
-                break;
-            }
-            // (A star's zone is its exclusion zone, 1.05 of its radius: step 5.4.)
-            if wells.iter().any(|(w, at, r, obj, _)| {
-                let to = at.delta_m(c.pos);
-                let inside = match supercruise::exclusion_radius(*w) {
-                    Some(zone) => to.length() < zone,
-                    None => !glidable.iter().any(|g| g.0 == *obj) && to.length() - r < (r * EMERGENCY_SHARE).max(EMERGENCY_M),
-                };
-                inside && heading.dot(to) > 0.0
-            }) {
+            CruiseTick::Emergency { too_fast } => {
                 emergency = true;
+                too_fast_stop = too_fast;
                 break;
             }
+        }
+        let gliding = glide_tick(pilot, p, &ctx, &mut msg);
+        if !gliding && !thruster_tick(pilot, p, &ctx, powered, &mut msg) {
             continue;
         }
-        // The glide (A60): the velocity is its speed along the nose; the turn by the normal block with the speed curve read at
-        // the throttle, as in supercruise (the glide's turn rates are not known: E); no thrusters, no gravity. The ground check
-        // below still runs.
-        let mut gliding = false;
-        if let Some(g) = pilot.glide.as_mut() {
-            let nose = p.rot * DVec3::NEG_Z;
-            let down = -p.pos.normalize_or(DVec3::Y);
-            let pitch = glide::pitch_deg(nose.to_array(), down.to_array());
-            let k = g.tick(TICK, pitch, glide_ahead, glide_below);
-            if let Some(e) = k.end {
-                msg.show(e.message().to_string());
-                info!("sidewinder: glide ended ({e:?}) at pitch {pitch:.0}, {glide_below:.0} m up");
-            }
-            if k.heat_share > 0.0 {
-                pilot.heat.add(&hs, k.heat_share * hs.capacity, None);
-            }
-            match k.speed {
-                Some(v) => {
-                    let throttle = pilot.throttle.max(0.0);
-                    pilot.motion.rot = to_sim_q(p.rot);
-                    pilot.motion.vel = pilot.motion.rot * glam::DVec3::new(0.0, 0.0, -throttle * block.top_speed);
-                    let rin = Input { pitch: input.pitch, yaw: input.yaw, roll: input.roll, flight_assist: true, ..Input::default() };
-                    flight::step(&block, full_top, false, &rin, glam::DVec3::ZERO, &mut pilot.motion, TICK);
-                    p.rot = from_sim_q(pilot.motion.rot).normalize();
-                    let nose = p.rot * DVec3::NEG_Z;
-                    pilot.motion.vel = to_sim_v(nose * v);
-                    p.pos += nose * v * TICK;
-                    gliding = true;
-                }
-                None => {
-                    pilot.glide = None;
-                    msg.show("Normal flight".to_string());
-                    info!("sidewinder: glide over, normal flight");
-                }
-            }
+        trace_row(pilot, &ctx);
+        if !gliding && !ctx.town.is_empty() {
+            town_hits(pilot, p, &ctx);
         }
-        if !gliding {
-            if pilot.landed {
-                // Lift off: up thrust (Elite lifts a landed ship on its vertical thrusters).
-                if input.vertical <= 0.0 {
-                    continue;
-                }
-                pilot.landed = false;
-                // (The thrusters start from the thrust that holds the ship against gravity, so the jerk limit (block 0x28) ramps
-                // from hovering: from zero the ship sank back for the 0.4 s the limit takes to reach 1 g. Elite doesn't fly a
-                // landed ship, so how its liftoff starts is not known: E.)
-                pilot.motion = Motion { rot: to_sim_q(p.rot), last_acc: to_sim_v(hover_acc(p.pos, p.rot, gm)), ..Motion::default() };
-                msg.show("Liftoff".to_string());
-                info!("sidewinder: liftoff");
-            }
-            let r = p.pos.length().max(1.0);
-            let up = p.pos / r;
-            // The air's drag (ours, F4): against the motion through the air (it turns with the body, as this frame does), the
-            // outline along it, the density at this height over the ground (a giant's: over its radius, denser below it).
-            let h = r - crate::ship::ground_on(b.radius_m, b.shape, solid, p.pos).0;
-            let density = air.model.map_or(0.0, |m| m.at(h).density);
-            let vel = from_sim_v(pilot.motion.vel);
-            let drag = if density > 0.0 && vel.length() > 1e-6 {
-                let along = p.rot.inverse() * vel.normalize();
-                let area = elite_sim::air::outline_area(&air.areas, glam::DVec3::from_array(along.to_array()));
-                from_sim_v(elite_sim::air::drag_in(elite_sim::air::Flight::Thrusters, to_sim_v(vel), density, area, pilot.mass_t() * 1000.0))
-            } else {
-                DVec3::ZERO
-            };
-            pilot.air_density = density;
-            let outside = -up * gm / (r * r) + drag;
-            pilot.motion.rot = to_sim_q(p.rot);
-            let tick_input = if powered && pilot.modules[super::panels::M_THRUSTERS] { Input { forward: pilot.boost.forward(&spec, input.forward), ..input } } else { Input { flight_assist: false, ..Input::default() } };
-            flight::step(&block, full_top, pilot.boost.firing(), &tick_input, to_sim_v(outside), &mut pilot.motion, TICK);
-            p.rot = from_sim_q(pilot.motion.rot);
-            p.pos += from_sim_v(pilot.motion.vel) * TICK;
-        }
-        // `sw trace FILE`: this tick as a measured trace's row (the keys from this frame's controls and the effective input).
-        if let Some((w, t0)) = pilot.trace.as_mut() {
-            use std::io::Write;
-            let f = |b: bool| b as u8;
-            let half = pilot.dist.half;
-            let _ = writeln!(
-                w,
-                "{:.4},{:.3},{:.1},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{:.1},{:.1},{},{},{},{},{:.4}",
-                (pilot.ticks - *t0) as f64 * TICK,
-                from_sim_v(pilot.motion.vel).length(),
-                pilot.heat.hud_percent(&hs),
-                f(keys.throttle_up),
-                f(keys.throttle_down),
-                f(keys.throttle_zero),
-                f(keys.boost),
-                f(input.lateral < 0.0),
-                f(input.lateral > 0.0),
-                f(input.vertical > 0.0),
-                f(input.vertical < 0.0),
-                f(input.yaw > 0.0),
-                f(input.yaw < 0.0),
-                f(keys.flight_assist),
-                f(keys.gear),
-                f(keys.pip_eng),
-                f(keys.pip_reset),
-                f(keys.pip_sys),
-                f(keys.pip_wep),
-                keys.mouse.x,
-                keys.mouse.y,
-                half[SYS] as f32 / 2.0,
-                half[ENG] as f32 / 2.0,
-                half[WEP] as f32 / 2.0,
-                f(!pilot.flight_assist),
-                pilot.fuel.total()
-            );
-        }
-        // The buildings and trees (ours, F): the ship's model box against their boxes, pushed out the shortest way, its speed
-        // into them taken away; a hard enough hit damages it by the ground's rule.
-        if !gliding && !town.1.is_empty() {
-            let mid = ((assets.shape.lo + assets.shape.hi) * 0.5).as_dvec3();
-            let half = ((assets.shape.hi - assets.shape.lo) * 0.5).as_dvec3();
-            for bx in &town.1 {
-                let ship_box = super::solids::Obb { c: p.pos + p.rot * mid, axes: [p.rot * DVec3::X, p.rot * DVec3::Y, p.rot * DVec3::Z], half };
-                let Some((depth, n)) = super::solids::hit(&ship_box, bx) else { continue };
-                p.pos += n * depth;
-                let vel = from_sim_v(pilot.motion.vel);
-                let into = -vel.dot(n);
-                if into > 0.0 {
-                    pilot.motion.vel = to_sim_v(vel + n * into);
-                    let dmg = crash_damage(pilot.mass_t(), into);
-                    if dmg > 0.0 {
-                        let rest = pilot.shields.hit(dmg);
-                        if pilot.hull.damage(rest) {
-                            pilot.destroyed = true;
-                        }
-                    }
-                    if into > 2.0 {
-                        info!("sidewinder: hit a building or a tree at {into:.1} m/s: {dmg:.1} MJ, shields {:.0} %, hull {:.0} %", pilot.shields.percent(), pilot.hull.percent());
-                    }
-                }
-            }
-        }
-        // The ground under the ship: its contact points' heights over the loaded ground (each leg's foot while the leg has its
-        // body, the belly's always), each straight down the radial. Elite gives a leg its physics body from gear state 1 on
-        // (FUN_14307f8a0), moving with it: the feet are where the legs' poses put them now (`Parts::feet`), so a ship coming
-        // down on moving legs stands on them and rises as they extend. Touching down needs every leg deployed (the leg's own
-        // test, state 2 or 4: 0x1430c94e0).
-        let gear_out = gear.deployed();
-        let height = |p: &super::Parked, pt: Vec3| over_ground(b, solid, floor_m, p.pos, p.rot, pt);
-        let contact = parts.feet(&assets.shape);
-        let feet: Vec<f64> = contact.iter().map(|f| height(p, *f)).collect();
-        let lowest = assets.shape.belly.iter().map(|q| height(p, *q)).chain(feet.iter().copied()).fold(f64::MAX, f64::min);
-        if lowest < 0.0 {
-            if pilot.glide.take().is_some() {
-                msg.show("Glide ended: the ground".to_string());
-                info!("sidewinder: the glide met the ground");
-            }
-            if giant {
-                // A gas giant's floor (F4): it stops the ship, which can't land there.
-                let up = p.pos.normalize();
-                let vel = from_sim_v(pilot.motion.vel);
-                let down_speed = -vel.dot(up);
-                p.pos -= up * lowest;
-                if down_speed > 0.0 {
-                    pilot.motion.vel = to_sim_v(vel + up * down_speed);
-                    if pilot.log {
-                        info!("sidewinder: stopped by the giant's floor at {down_speed:.1} m/s");
-                    }
-                }
-                continue;
-            }
-            let up = p.pos.normalize();
-            let vel = from_sim_v(pilot.motion.vel);
-            let down_speed = -vel.dot(up);
-            // Elite's touchdown (0x1430ECE00, A21, C): the ship's down within the landing record's 20 degrees of gravity's, at
-            // most the landing component's 15 m/s (B), its landing points' rays agreeing within 0.5 m; that every leg must be
-            // deployed is our reading (E: the exe's +0x200 state gate wasn't identified; "deployed" is the leg's own test).
-            let tilt = (p.rot * DVec3::Y).dot(up).clamp(-1.0, 1.0).acos().to_degrees();
-            let spread = feet.iter().copied().fold(f64::MIN, f64::max) - feet.iter().copied().fold(f64::MAX, f64::min);
-            if let Some(why) = touchdown(gear_out && !feet.is_empty(), tilt, spread, vel.length()) {
-                if pilot.log {
-                    info!("sidewinder: on the ground, no touchdown: {why}");
-                }
-            } else {
-                // Touchdown: level with the radial, the heading kept, standing on the highest ground under its feet.
-                let fwd = p.rot * DVec3::NEG_Z;
-                let flat = (fwd - up * fwd.dot(up)).normalize_or(up.any_orthonormal_vector());
-                let right = flat.cross(up);
-                p.rot = DQuat::from_mat3(&bevy::math::DMat3::from_cols(right, up, -flat)).normalize();
-                let low = contact.iter().map(|f| height(p, *f)).fold(f64::MAX, f64::min);
-                p.pos -= up * low;
-                pilot.motion = Motion { rot: to_sim_q(p.rot), ..Motion::default() };
-                pilot.landed = true;
-                pilot.throttle = 0.0;
-                msg.show("Touchdown".to_string());
-                info!("sidewinder: touchdown at {:.1} m/s ({:.1} m/s down), {:.0} degrees of tilt, feet within {:.2} m", vel.length(), down_speed, tilt, spread);
-                break;
-            }
-            // Stopped by the ground: out of it, and no speed into it; a hard enough impact damages it (step 2.3).
-            let dmg = crash_damage(pilot.mass_t(), down_speed);
-            if dmg > 0.0 {
-                let rest = pilot.shields.hit(dmg);
-                if pilot.hull.damage(rest) {
-                    pilot.destroyed = true;
-                }
-                info!("sidewinder: hit the ground at {:.1} m/s: {:.1} MJ, shields {:.0} %, hull {:.0} %", down_speed, dmg, pilot.shields.percent(), pilot.hull.percent());
-            }
-            p.pos -= up * lowest;
-            if down_speed > 0.0 {
-                pilot.motion.vel = to_sim_v(vel + up * down_speed);
-            }
+        if ground_tick(pilot, p, &ctx, &mut msg) {
+            break;
         }
     }
     if n > 0 {
@@ -1718,14 +1422,14 @@ pub fn fly(
             }
             let nose = p.rot * DVec3::NEG_Z;
             let ahead = p.pos + nose * glide::HANDOVER_AHEAD_M;
-            if height_over(obj, ahead).is_some_and(|h| h >= glide::END_BELOW_M) {
+            if height_over(&glidable, obj, ahead).is_some_and(|h| h >= glide::END_BELOW_M) {
                 p.pos = ahead;
                 pilot.cruise = None;
                 pilot.motion = Motion { rot: to_sim_q(p.rot), vel: to_sim_v(nose * glide::HANDOVER_SPEED), ..Motion::default() };
                 pilot.glide = Some(Glide::default());
                 pilot.drive.drop_out();
                 msg.show("Glide".to_string());
-                info!("sidewinder: glide into {obj:?} at pitch {:.0}, {:.0} m over the ground", glide::pitch_deg(nose.to_array(), (-p.pos.normalize_or(DVec3::Y)).to_array()), height_over(obj, p.pos).unwrap_or(0.0));
+                info!("sidewinder: glide into {obj:?} at pitch {:.0}, {:.0} m over the ground", glide::pitch_deg(nose.to_array(), (-p.pos.normalize_or(DVec3::Y)).to_array()), height_over(&glidable, obj, p.pos).unwrap_or(0.0));
                 return;
             }
             // The jump ahead would end under the glide's end height (high ground ahead): a plain drop here instead (F).
@@ -1770,6 +1474,424 @@ pub fn fly(
         let (ground, _) = crate::ship::ground_on(b.radius_m, b.shape, solid, p.pos);
         info!("sidewinder: {:.1} m/s, {:.3} m over the ground (its origin), throttle {:.2}, FA {}, gear {}, scoop {}, top {:.1} m/s, boost {}", v.length(), p.pos.length() - ground, pilot.throttle, pilot.flight_assist, pilot.gear_down, pilot.scoop, block.top_speed, pilot.boost.firing());
     }
+}
+
+/// A body's well this frame: its kind, where it is, its radius, the body and its orientation.
+type WellAt = (Well, UPos, f64, ObjectRef, DQuat);
+/// A body a glide can go into: the body, its radius, its shape and its solid ground.
+type Glidable<'a> = (ObjectRef, f64, DVec3, Option<&'a Terrain>);
+
+/// A point's height over a glidable body's loaded ground (the point in the body's frame); none for any other body.
+fn height_over(glidable: &[Glidable], obj: ObjectRef, local: DVec3) -> Option<f64> {
+    glidable.iter().find(|g| g.0 == obj).map(|g| local.length() - crate::ship::ground_on(g.1, g.2, g.3, local).0)
+}
+
+/// What every tick of a frame reads: the body the ship is by and its ground, the ship's files and parts, this frame's
+/// controls, the flight's numbers, and the bodies round it. `fly` makes it once, before the ticks; the tick's parts below
+/// take what they need from it under the names `fly` has them by.
+struct Tick<'a> {
+    b: &'a SystemBody,
+    /// Its solid ground (none for a gas giant: `floor_m` is its floor then).
+    solid: Option<&'a Terrain>,
+    giant: bool,
+    floor_m: f64,
+    gm: f64,
+    air: &'a AirState,
+    assets: &'a SidewinderAssets,
+    parts: &'a super::parts::Parts,
+    /// Every leg deployed.
+    gear_out: bool,
+    /// The buildings' and trees' boxes near the ship.
+    town: &'a [super::solids::Obb],
+    keys: &'a PilotKeys,
+    input: Input,
+    spec: BoostSpec,
+    block: &'a flight::Block,
+    full_top: f64,
+    speed_k: f64,
+    star_heat: f64,
+    wells: &'a [WellAt],
+    glidable: &'a [Glidable<'a>],
+    /// The glide's end tests, taken once a frame.
+    glide_ahead: f64,
+    glide_below: f64,
+}
+
+/// One tick of the ship's systems, whatever it flies by: the fuel's burn, the capacitors, the shields, and the heat (idle,
+/// the boost, the lasers, the stars', the jump's charge) with what it does. Gives whether the power plant runs.
+fn tick_systems(pilot: &mut Pilot, ctx: &Tick, msg: &mut crate::messages::Messages) -> bool {
+    let (keys, spec, star_heat) = (ctx.keys, ctx.spec, ctx.star_heat);
+    // Fuel (step 2.5): the burn from the reservoir; dry, the plant gives nothing (no thrust, no recharge, no shields).
+    let (share, warning) = pilot.fuel.tick(TICK);
+    if let Some(w) = warning {
+        msg.show(match w {
+            FuelWarning::Quarter => "Fuel at 25 %",
+            FuelWarning::Tenth => "Fuel at 10 %",
+            FuelWarning::Twentieth => "Fuel at 5 %",
+        }.to_string());
+    }
+    if pilot.powered && share < 1.0 {
+        pilot.powered = false;
+        msg.show("Out of fuel: the power plant has stopped".to_string());
+    }
+    let powered = pilot.powered;
+    pilot.dist.recharge(TICK, powered);
+    let sys_share = pilot.dist.share(SYS);
+    pilot.shields.tick(TICK, elite_sim::silent::shields_powered(powered && pilot.modules[super::panels::M_SHIELDS], pilot.silent), sys_share);
+    // Heat: the idle load (a stand-in fitted to session 2's idle) and the boost's while it fires (the boost record's
+    // 10 a second, B), then the radiator (step 2.2).
+    let hs = pilot.heat_spec;
+    if powered {
+        pilot.heat.add(&hs, elite_sim::heat::stand_in::IDLE_LOAD * TICK, None);
+    }
+    pilot.heat.add(&hs, pilot.boost.heat_rate(&spec) * TICK, None);
+    pilot.boost.tick(&spec, TICK);
+    let ev = pilot.heat.tick(&hs, TICK, powered, pilot.silent);
+    // The lasers (step 2.6): both guns of the fire group, WEP's energy and heat a shot.
+    let trigger = (keys.fire || pilot.dev_fire > 0.0) && powered && pilot.cruise.is_none() && pilot.glide.is_none();
+    let guns = super::panels::M_LASERS.map(|m| trigger && pilot.modules[m]);
+    pilot.weapons.tick_guns(TICK, guns, &mut pilot.dist, &mut pilot.heat, &hs);
+    if ev.warning {
+        msg.show("Heat warning".to_string());
+    }
+    if ev.damage_warning {
+        msg.show("Heat damage".to_string());
+    }
+    if ev.damage > 0.0 && pilot.hull.damage(ev.damage * pilot.hull.max) {
+        pilot.destroyed = true;
+    }
+    if star_heat > 0.0 {
+        pilot.heat.add(&hs, star_heat * hs.capacity * TICK, None);
+    }
+    // The jump's charge's and countdown's heat (A50's form: D[0x0C] a second, more past the charge's time while held; the
+    // numbers stand-ins).
+    let charge_heat = match pilot.drive {
+        Drive::JumpCharging(t) => elite_sim::hyperspace::stand_in::DEPARTING_HEAT_RATE + elite_sim::hyperspace::stand_in::OVERCHARGE_HEAT_RATE * (t - elite_sim::drive::stand_in::JUMP_CHARGE_S).max(0.0),
+        Drive::Departing(_) => elite_sim::hyperspace::stand_in::DEPARTING_HEAT_RATE,
+        _ => 0.0,
+    };
+    if charge_heat > 0.0 {
+        pilot.heat.add(&hs, charge_heat * hs.capacity * TICK, None);
+    }
+    powered
+}
+
+/// What a tick of supercruise leaves the frame's loop to do.
+enum CruiseTick {
+    /// Not in supercruise: the tick goes on to the glide or the thrusters.
+    Off,
+    /// Flown: the tick is over.
+    On,
+    /// Into this body's glide: no more ticks this frame.
+    Glide(ObjectRef),
+    /// An emergency stop: no more ticks this frame. `too_fast`: closing too fast on a body it could have glided into.
+    Emergency { too_fast: bool },
+}
+
+/// One tick of supercruise, if the ship is in it: the turn, the speed, the move, and what the move meets.
+fn cruise_tick(pilot: &mut Pilot, ctx: &Tick) -> CruiseTick {
+    let (input, speed_k, wells, glidable) = (ctx.input, ctx.speed_k, ctx.wells, ctx.glidable);
+    let Some(c) = pilot.cruise.as_mut() else { return CruiseTick::Off };
+    // Supercruise: the turn by the supercruise block (its turn rates, accelerations, jerks and curves: the record's, B),
+    // in accel mode 2 so its top speed is the wells' cap and its speed curve reads the speed over the cap (the block's
+    // x); the speed towards the throttle's share of the cap (A50), along the nose; no gravity, no ground.
+    let throttle = pilot.throttle.max(0.0);
+    let near: Vec<(Well, f64)> = wells.iter().map(|(w, at, _, _, _)| (*w, c.pos.delta_m(*at).length())).collect();
+    let cap = supercruise::cap(&near);
+    c.cap = cap;
+    // (The gear's and the scoop's factor scales the cruise block as it does the normal one: `supercruise::cruise_block`.)
+    let turning = supercruise::cruise_block(cap, speed_k, c.speed);
+    let mut m = Motion { rot: to_sim_q(c.rot), omega: pilot.motion.omega, last_alpha: pilot.motion.last_alpha, ..Motion::default() };
+    m.vel = m.rot * glam::DVec3::new(0.0, 0.0, -c.speed);
+    let rin = Input { pitch: input.pitch, yaw: input.yaw, roll: input.roll, flight_assist: true, ..Input::default() };
+    // (The second argument is the full-power block's top speed: in supercruise the record's Vsc.)
+    flight::step(&turning, supercruise::VSC, false, &rin, glam::DVec3::ZERO, &mut m, TICK);
+    c.rot = from_sim_q(m.rot).normalize();
+    pilot.motion.omega = m.omega;
+    pilot.motion.last_alpha = m.last_alpha;
+    // (The jerk limit's memory, the flight controller's +0x630, kept in `Motion::last_acc` forward along z: every drop
+    // and glide resets it; it carries only into supercruise and across a hyperspace jump.)
+    let mut speed = supercruise::Speed { v: c.speed, last_acc: pilot.motion.last_acc.length() };
+    speed.step_held_with(throttle, cap, speed_k, TICK);
+    c.speed = speed.v;
+    pilot.motion.last_acc = glam::DVec3::new(0.0, 0.0, speed.last_acc);
+    let heading = c.rot * DVec3::NEG_Z;
+    let step = heading * c.speed * TICK;
+    // A60's swept test (checker 3: tested at one point a tick, a fast ship went from above the entry height to under
+    // the ground in one tick): this tick's path against each solid body's entry shell (its radius and the entry height),
+    // each star's exclusion zone and each other body's emergency zone. The first crossing stops the ship on it: the
+    // glide, or an emergency stop if it closes too fast (TooFastNearPlanet) or the body isn't one to glide into.
+    let mut hit: Option<(f64, ObjectRef, bool)> = None;
+    for (w, at, r, obj, _) in wells {
+        // (A flattened body's shell from its smallest radius, so the per-tick test over the ground keeps the 25 km.)
+        let flat = glidable.iter().find(|g| g.0 == *obj).map(|g| g.2.min_element());
+        let glides = flat.is_some();
+        let shell = match w {
+            _ if glides => r * flat.unwrap_or(1.0) + glide::stand_in::ENTRY_M,
+            _ => supercruise::exclusion_radius(*w).unwrap_or(r + (r * EMERGENCY_SHARE).max(EMERGENCY_M)),
+        };
+        if let Some(t) = supercruise::sweep(to_sim_v(c.pos.delta_m(*at)), to_sim_v(step), shell) {
+            if hit.is_none_or(|h| t < h.0) {
+                hit = Some((t, *obj, glides));
+            }
+        }
+    }
+    let closing = |c: &Cruise, at: UPos| c.speed * heading.dot(at.delta_m(c.pos).normalize_or_zero());
+    if let Some((t, obj, glides)) = hit {
+        c.pos = c.pos.offset_m(step * t);
+        let fast = wells.iter().find(|w| w.3 == obj).is_some_and(|w| supercruise::too_fast(closing(c, w.1)));
+        return if glides && !fast { CruiseTick::Glide(obj) } else { CruiseTick::Emergency { too_fast: glides } };
+    }
+    c.pos = c.pos.offset_m(step);
+    // (Only heading into it: leaving a body from its surface is how supercruise starts.) A body with solid ground:
+    // heading down within the glide's entry height over its loaded ground (the spec's hint: a slow approach over ground
+    // higher than the shell), the glide (step 6.2), unless closing too fast.
+    if let Some((_, at, _, obj, _)) = wells.iter().find(|(_, at, _, obj, orient)| {
+        heading.dot(at.delta_m(c.pos)) > 0.0 && height_over(glidable, *obj, orient.inverse() * c.pos.delta_m(*at)).is_some_and(|h| h < glide::stand_in::ENTRY_M)
+    }) {
+        return if supercruise::too_fast(closing(c, *at)) { CruiseTick::Emergency { too_fast: true } } else { CruiseTick::Glide(*obj) };
+    }
+    // (A star's zone is its exclusion zone, 1.05 of its radius: step 5.4.)
+    if wells.iter().any(|(w, at, r, obj, _)| {
+        let to = at.delta_m(c.pos);
+        let inside = match supercruise::exclusion_radius(*w) {
+            Some(zone) => to.length() < zone,
+            None => !glidable.iter().any(|g| g.0 == *obj) && to.length() - r < (r * EMERGENCY_SHARE).max(EMERGENCY_M),
+        };
+        inside && heading.dot(to) > 0.0
+    }) {
+        return CruiseTick::Emergency { too_fast: false };
+    }
+    CruiseTick::On
+}
+
+/// One tick of the glide, if the ship is in one. Gives whether the glide flew it (so the thrusters don't).
+fn glide_tick(pilot: &mut Pilot, p: &mut super::Parked, ctx: &Tick, msg: &mut crate::messages::Messages) -> bool {
+    let (input, block, full_top, glide_ahead, glide_below) = (ctx.input, ctx.block, ctx.full_top, ctx.glide_ahead, ctx.glide_below);
+    let hs = pilot.heat_spec;
+    // The glide (A60): the velocity is its speed along the nose; the turn by the normal block with the speed curve read at
+    // the throttle, as in supercruise (the glide's turn rates are not known: E); no thrusters, no gravity. The ground check
+    // below still runs.
+    let mut gliding = false;
+    if let Some(g) = pilot.glide.as_mut() {
+        let nose = p.rot * DVec3::NEG_Z;
+        let down = -p.pos.normalize_or(DVec3::Y);
+        let pitch = glide::pitch_deg(nose.to_array(), down.to_array());
+        let k = g.tick(TICK, pitch, glide_ahead, glide_below);
+        if let Some(e) = k.end {
+            msg.show(e.message().to_string());
+            info!("sidewinder: glide ended ({e:?}) at pitch {pitch:.0}, {glide_below:.0} m up");
+        }
+        if k.heat_share > 0.0 {
+            pilot.heat.add(&hs, k.heat_share * hs.capacity, None);
+        }
+        match k.speed {
+            Some(v) => {
+                let throttle = pilot.throttle.max(0.0);
+                pilot.motion.rot = to_sim_q(p.rot);
+                pilot.motion.vel = pilot.motion.rot * glam::DVec3::new(0.0, 0.0, -throttle * block.top_speed);
+                let rin = Input { pitch: input.pitch, yaw: input.yaw, roll: input.roll, flight_assist: true, ..Input::default() };
+                flight::step(block, full_top, false, &rin, glam::DVec3::ZERO, &mut pilot.motion, TICK);
+                p.rot = from_sim_q(pilot.motion.rot).normalize();
+                let nose = p.rot * DVec3::NEG_Z;
+                pilot.motion.vel = to_sim_v(nose * v);
+                p.pos += nose * v * TICK;
+                gliding = true;
+            }
+            None => {
+                pilot.glide = None;
+                msg.show("Normal flight".to_string());
+                info!("sidewinder: glide over, normal flight");
+            }
+        }
+    }
+    gliding
+}
+
+/// One tick of normal flight: a landed ship lifts off on up thrust (without it the tick is over: false), then gravity, the
+/// air's drag and Elite's flight step on the thrusters.
+fn thruster_tick(pilot: &mut Pilot, p: &mut super::Parked, ctx: &Tick, powered: bool, msg: &mut crate::messages::Messages) -> bool {
+    let (b, solid, air, gm, input, spec, block, full_top) = (ctx.b, ctx.solid, ctx.air, ctx.gm, ctx.input, ctx.spec, ctx.block, ctx.full_top);
+    if pilot.landed {
+        // Lift off: up thrust (Elite lifts a landed ship on its vertical thrusters).
+        if input.vertical <= 0.0 {
+            return false;
+        }
+        pilot.landed = false;
+        // (The thrusters start from the thrust that holds the ship against gravity, so the jerk limit (block 0x28) ramps
+        // from hovering: from zero the ship sank back for the 0.4 s the limit takes to reach 1 g. Elite doesn't fly a
+        // landed ship, so how its liftoff starts is not known: E.)
+        pilot.motion = Motion { rot: to_sim_q(p.rot), last_acc: to_sim_v(hover_acc(p.pos, p.rot, gm)), ..Motion::default() };
+        msg.show("Liftoff".to_string());
+        info!("sidewinder: liftoff");
+    }
+    let r = p.pos.length().max(1.0);
+    let up = p.pos / r;
+    // The air's drag (ours, F4): against the motion through the air (it turns with the body, as this frame does), the
+    // outline along it, the density at this height over the ground (a giant's: over its radius, denser below it).
+    let h = r - crate::ship::ground_on(b.radius_m, b.shape, solid, p.pos).0;
+    let density = air.model.map_or(0.0, |m| m.at(h).density);
+    let vel = from_sim_v(pilot.motion.vel);
+    let drag = if density > 0.0 && vel.length() > 1e-6 {
+        let along = p.rot.inverse() * vel.normalize();
+        let area = elite_sim::air::outline_area(&air.areas, glam::DVec3::from_array(along.to_array()));
+        from_sim_v(elite_sim::air::drag_in(elite_sim::air::Flight::Thrusters, to_sim_v(vel), density, area, pilot.mass_t() * 1000.0))
+    } else {
+        DVec3::ZERO
+    };
+    pilot.air_density = density;
+    let outside = -up * gm / (r * r) + drag;
+    pilot.motion.rot = to_sim_q(p.rot);
+    let tick_input = if powered && pilot.modules[super::panels::M_THRUSTERS] { Input { forward: pilot.boost.forward(&spec, input.forward), ..input } } else { Input { flight_assist: false, ..Input::default() } };
+    flight::step(block, full_top, pilot.boost.firing(), &tick_input, to_sim_v(outside), &mut pilot.motion, TICK);
+    p.rot = from_sim_q(pilot.motion.rot);
+    p.pos += from_sim_v(pilot.motion.vel) * TICK;
+    true
+}
+
+/// `sw trace FILE`: this tick as a measured trace's row (the keys from this frame's controls and the effective input).
+fn trace_row(pilot: &mut Pilot, ctx: &Tick) {
+    let (keys, input) = (ctx.keys, ctx.input);
+    let hs = pilot.heat_spec;
+    if let Some((w, t0)) = pilot.trace.as_mut() {
+        use std::io::Write;
+        let f = |b: bool| b as u8;
+        let half = pilot.dist.half;
+        let _ = writeln!(
+            w,
+            "{:.4},{:.3},{:.1},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{:.1},{:.1},{},{},{},{},{:.4}",
+            (pilot.ticks - *t0) as f64 * TICK,
+            from_sim_v(pilot.motion.vel).length(),
+            pilot.heat.hud_percent(&hs),
+            f(keys.throttle_up),
+            f(keys.throttle_down),
+            f(keys.throttle_zero),
+            f(keys.boost),
+            f(input.lateral < 0.0),
+            f(input.lateral > 0.0),
+            f(input.vertical > 0.0),
+            f(input.vertical < 0.0),
+            f(input.yaw > 0.0),
+            f(input.yaw < 0.0),
+            f(keys.flight_assist),
+            f(keys.gear),
+            f(keys.pip_eng),
+            f(keys.pip_reset),
+            f(keys.pip_sys),
+            f(keys.pip_wep),
+            keys.mouse.x,
+            keys.mouse.y,
+            half[SYS] as f32 / 2.0,
+            half[ENG] as f32 / 2.0,
+            half[WEP] as f32 / 2.0,
+            f(!pilot.flight_assist),
+            pilot.fuel.total()
+        );
+    }
+}
+
+/// The buildings and trees (ours, F): the ship's model box against their boxes, pushed out the shortest way, its speed
+/// into them taken away; a hard enough hit damages it by the ground's rule.
+fn town_hits(pilot: &mut Pilot, p: &mut super::Parked, ctx: &Tick) {
+    let assets = ctx.assets;
+    let mid = ((assets.shape.lo + assets.shape.hi) * 0.5).as_dvec3();
+    let half = ((assets.shape.hi - assets.shape.lo) * 0.5).as_dvec3();
+    for bx in ctx.town {
+        let ship_box = super::solids::Obb { c: p.pos + p.rot * mid, axes: [p.rot * DVec3::X, p.rot * DVec3::Y, p.rot * DVec3::Z], half };
+        let Some((depth, n)) = super::solids::hit(&ship_box, bx) else { continue };
+        p.pos += n * depth;
+        let vel = from_sim_v(pilot.motion.vel);
+        let into = -vel.dot(n);
+        if into > 0.0 {
+            pilot.motion.vel = to_sim_v(vel + n * into);
+            let dmg = crash_damage(pilot.mass_t(), into);
+            if dmg > 0.0 {
+                let rest = pilot.shields.hit(dmg);
+                if pilot.hull.damage(rest) {
+                    pilot.destroyed = true;
+                }
+            }
+            if into > 2.0 {
+                info!("sidewinder: hit a building or a tree at {into:.1} m/s: {dmg:.1} MJ, shields {:.0} %, hull {:.0} %", pilot.shields.percent(), pilot.hull.percent());
+            }
+        }
+    }
+}
+
+/// The ground under the ship after a tick's move: a giant's floor stops it, solid ground takes a touchdown or stops it and
+/// damages it. Gives true on a touchdown: no more ticks this frame.
+fn ground_tick(pilot: &mut Pilot, p: &mut super::Parked, ctx: &Tick, msg: &mut crate::messages::Messages) -> bool {
+    let (b, solid, floor_m, giant, gear_out, parts, assets) = (ctx.b, ctx.solid, ctx.floor_m, ctx.giant, ctx.gear_out, ctx.parts, ctx.assets);
+    // The ground under the ship: its contact points' heights over the loaded ground (each leg's foot while the leg has its
+    // body, the belly's always), each straight down the radial. Elite gives a leg its physics body from gear state 1 on
+    // (FUN_14307f8a0), moving with it: the feet are where the legs' poses put them now (`Parts::feet`), so a ship coming
+    // down on moving legs stands on them and rises as they extend. Touching down needs every leg deployed (the leg's own
+    // test, state 2 or 4: 0x1430c94e0).
+    let height = |p: &super::Parked, pt: Vec3| over_ground(b, solid, floor_m, p.pos, p.rot, pt);
+    let contact = parts.feet(&assets.shape);
+    let feet: Vec<f64> = contact.iter().map(|f| height(p, *f)).collect();
+    let lowest = assets.shape.belly.iter().map(|q| height(p, *q)).chain(feet.iter().copied()).fold(f64::MAX, f64::min);
+    if lowest < 0.0 {
+        if pilot.glide.take().is_some() {
+            msg.show("Glide ended: the ground".to_string());
+            info!("sidewinder: the glide met the ground");
+        }
+        if giant {
+            // A gas giant's floor (F4): it stops the ship, which can't land there.
+            let up = p.pos.normalize();
+            let vel = from_sim_v(pilot.motion.vel);
+            let down_speed = -vel.dot(up);
+            p.pos -= up * lowest;
+            if down_speed > 0.0 {
+                pilot.motion.vel = to_sim_v(vel + up * down_speed);
+                if pilot.log {
+                    info!("sidewinder: stopped by the giant's floor at {down_speed:.1} m/s");
+                }
+            }
+            return false;
+        }
+        let up = p.pos.normalize();
+        let vel = from_sim_v(pilot.motion.vel);
+        let down_speed = -vel.dot(up);
+        // Elite's touchdown (0x1430ECE00, A21, C): the ship's down within the landing record's 20 degrees of gravity's, at
+        // most the landing component's 15 m/s (B), its landing points' rays agreeing within 0.5 m; that every leg must be
+        // deployed is our reading (E: the exe's +0x200 state gate wasn't identified; "deployed" is the leg's own test).
+        let tilt = (p.rot * DVec3::Y).dot(up).clamp(-1.0, 1.0).acos().to_degrees();
+        let spread = feet.iter().copied().fold(f64::MIN, f64::max) - feet.iter().copied().fold(f64::MAX, f64::min);
+        if let Some(why) = touchdown(gear_out && !feet.is_empty(), tilt, spread, vel.length()) {
+            if pilot.log {
+                info!("sidewinder: on the ground, no touchdown: {why}");
+            }
+        } else {
+            // Touchdown: level with the radial, the heading kept, standing on the highest ground under its feet.
+            let fwd = p.rot * DVec3::NEG_Z;
+            let flat = (fwd - up * fwd.dot(up)).normalize_or(up.any_orthonormal_vector());
+            let right = flat.cross(up);
+            p.rot = DQuat::from_mat3(&bevy::math::DMat3::from_cols(right, up, -flat)).normalize();
+            let low = contact.iter().map(|f| height(p, *f)).fold(f64::MAX, f64::min);
+            p.pos -= up * low;
+            pilot.motion = Motion { rot: to_sim_q(p.rot), ..Motion::default() };
+            pilot.landed = true;
+            pilot.throttle = 0.0;
+            msg.show("Touchdown".to_string());
+            info!("sidewinder: touchdown at {:.1} m/s ({:.1} m/s down), {:.0} degrees of tilt, feet within {:.2} m", vel.length(), down_speed, tilt, spread);
+            return true;
+        }
+        // Stopped by the ground: out of it, and no speed into it; a hard enough impact damages it (step 2.3).
+        let dmg = crash_damage(pilot.mass_t(), down_speed);
+        if dmg > 0.0 {
+            let rest = pilot.shields.hit(dmg);
+            if pilot.hull.damage(rest) {
+                pilot.destroyed = true;
+            }
+            info!("sidewinder: hit the ground at {:.1} m/s: {:.1} MJ, shields {:.0} %, hull {:.0} %", down_speed, dmg, pilot.shields.percent(), pilot.hull.percent());
+        }
+        p.pos -= up * lowest;
+        if down_speed > 0.0 {
+            pilot.motion.vel = to_sim_v(vel + up * down_speed);
+        }
+    }
+    false
 }
 
 /// What the side panels asked for (as the keys would) and this frame's switches: the gear, flight assist, the throttle's

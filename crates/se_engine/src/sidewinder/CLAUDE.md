@@ -95,8 +95,17 @@ files, the community's numbers) is in `re/elite/`, out of git. Elite's install (
   they are, because a multiply by 1 changed the glass's pixels by one level.
   `pilot.rs` `fly` is the frame's flight in one long system; five self-contained parts of it are functions it calls in
   place (`frame_switches` the panels' asks and the frame's switches, `frame_input` the throttle, the mouse's stick and the
-  flight input, `nav_rows` the Navigation panel's rows, `laser_beams`, `planet_readings`). Its tick loop is one piece on
-  purpose: its `break`s and the flags it shares with what follows make a bad seam. The mod's test commands are `dev.rs`.
+  flight input, `nav_rows` the Navigation panel's rows, `laser_beams`, `planet_readings`). Its tick loop is seven more
+  (since 2026-11-29), called in this order every tick: `tick_systems` (fuel, capacitors, shields, heat; gives whether the
+  plant runs), the drive's engage (in the loop itself), `cruise_tick` (supercruise: its answer, `CruiseTick`, says whether
+  the tick is over, or the frame's ticks are, with a glide or an emergency stop), `glide_tick`, `thruster_tick` (normal
+  flight; false while it stays landed), `trace_row`, `town_hits` (buildings and trees), `ground_tick` (true on a
+  touchdown: no more ticks this frame). They read the frame's values from one record, `Tick`, made before the loop; the
+  loop keeps the `continue`s, the `break`s and the three flags the code after it reads (`glide_into`, `emergency`,
+  `too_fast_stop`). Keep the order: a tick's parts each take what the one before left. The proof run
+  `.audit/tools/proof/sw_cruise_proof.sh` flies every one of them but `town_hits` (a landing, a liftoff, a crash,
+  supercruise, glides at Earth and Jupiter, an emergency drop at the Sun) and repeats exactly from its first `sw put` on
+  (the testing notes, `docs/notes/testing.md`). The mod's test commands are `dev.rs`.
   The mod's systems have run conditions (nothing runs before a spawn's files are read: the spec's C20); keep it so.
   The ship's systems (fuel, shields, hull, heat, pips) live in `Pilot` and belong to the ship: boarding keeps them
   (`Pilot::boarding`), a spawn makes them full (`fresh_ship`), the restock refills them; `pilot.destroyed` (hull 0) loses the

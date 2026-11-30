@@ -68,6 +68,14 @@ out of it on 2026-11-29, word for word. Read it before working in this area; kee
     another frame: the feet log's `level`).
   - `sw_proof.sh` (a scripted Sidewinder flight): every column of `sw trace` repeats but `speed`, which wanders by up to
     0.005 m/s between runs (the start height). The pictures do not repeat.
+  - `sw_cruise_proof.sh` (the flight's other parts: a test's `sw put` over Earth, a descent to a touchdown, a liftoff, a
+    hard arrival, the drive's charge, supercruise, a glide and its end, a glide refused as too steep, a glide at Jupiter,
+    an emergency drop at the Sun's exclusion zone; `sw log on` writes a line a frame): its trace repeats exactly (7,378
+    rows) and so do its log's flight lines (about 17,000: `grep "pilot: \|sidewinder: seated\|km from\|sidewinder: put"`)
+    but the two written before the first `sw put`, because `sw put` places the ship by numbers alone. About 4 minutes.
+    Things learned writing it: a planet's speed cap brings a dive down to 30 km/s before the glide's height, so
+    "closing too fast" cannot be flown at Earth; a gas giant is glided into, by its radius; only a star's zone gives the
+    emergency drop; and after any drop the drive wants 10 s (`wait 1200` in the script) before the next `sw jump`.
   - `cursor_proof.sh` really grabs the cursor (`SE_HERO_GRAB=1`, `SE_MENU=1`) and logs every lock and release through
     the main menu, the walker, the Q menu, the hero and the seat: repeats exactly. `mods_proof.sh`: the mods'
     first-enable lines (timings masked).
