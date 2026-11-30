@@ -89,7 +89,7 @@ use se_core::elite_rig::{self, Values};
 
 use crate::camera::MainCamera;
 use crate::sandbox::light::PropLight;
-use crate::viltrumite::draw::MainView;
+use crate::viltrumite::light::MainView;
 use crate::volumetric_clouds::{self as engine, CloudShadowAssets, ShipShade, SHIP_SHADE_IMAGE, SHIP_SHADE_TEXELS};
 
 use super::assets::ShipRig;

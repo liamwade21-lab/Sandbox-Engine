@@ -1,6 +1,6 @@
 //! How the sandbox's props and the weapon are lit: as the ground is. The port has no Bevy lights; the ground's light at a point
 //! (the star through the air, the sky, cloud shadows, night, haze) comes from `ground_light.wesl` `point_light_at`, which the
-//! Viltrumite mod's hero already runs once a frame for his own place (`hero_light.wesl`, `viltrumite/draw.rs`). The sandbox
+//! Viltrumite mod's hero already runs once a frame for his own place (`hero_light.wesl`, `viltrumite/light.rs`). The sandbox
 //! runs the same pass a second time, for the player's place, with records of its own (`LightProbe`, `LightPass`), so it works
 //! with the mod off, and every prop's material reads the result (`sandbox_prop.wesl`). That result takes a ship's shadow at the
 //! player's place (`ground_light.wesl` `ship_shade_at`): the weapon is shadowed while he stands in it, and every prop follows the
@@ -27,7 +27,8 @@ use bevy::shader::ShaderRef;
 
 use crate::camera::FlyCamera;
 use crate::universe::UniverseSet;
-use crate::viltrumite::draw::{ATTR_HERO_JOINTS, ATTR_HERO_WEIGHTS, LightParams, LightPass, LightProbe, LightTables, MainView, light_tables};
+use crate::viltrumite::draw::{ATTR_HERO_JOINTS, ATTR_HERO_WEIGHTS};
+use crate::viltrumite::light::{LightParams, LightPass, LightProbe, LightTables, MainView, light_tables};
 use crate::volumetric_clouds::CloudShadowAssets;
 
 use super::Sandbox;

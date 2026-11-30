@@ -22,6 +22,7 @@ pub mod fx;
 pub mod ground;
 pub mod hero;
 pub mod impact;
+pub mod light;
 pub mod lock;
 pub mod readout;
 pub mod solid;

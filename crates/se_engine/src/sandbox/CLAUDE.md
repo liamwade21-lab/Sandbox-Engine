@@ -57,7 +57,7 @@ one pack in the assets folder since 2026-11-12 (see the rules below).
     are the collider's, in world space. The player's sweeps go by collision groups: a collider he must meet has `G_PLAYER` in
     its filter.
   - Light: props and the weapon are lit by `ground_light.wesl` through the hero's light pass run a second time for the player's
-    place (`viltrumite/draw.rs` `LightPass`, `LightProbe`; `sandbox/light.rs`; `sandbox_prop.wesl`): change `hero_light.wesl`'s
+    place (`viltrumite/light.rs` `LightPass`, `LightProbe`; `sandbox/light.rs`; `sandbox_prop.wesl`): change `hero_light.wesl`'s
     bindings and both users follow. `PropMaterial` is never changed after it is made. The props', the weapon's
     (`ViewMaterial`) and the skater's (`SkaterMaterial`) materials are one layout (bindings 0 to 5, a skinned one's palette at
     6) with one pipeline set-up and alpha rule (`light.rs` `lit_pipeline`, `cutout_mode`) and one bone palette
@@ -118,7 +118,7 @@ one pack in the assets folder since 2026-11-12 (see the rules below).
     events up with the log's times (the log is UTC). The user hears the run. Measured 2026-11-11 at the default volume
     (`SoundVolume 30`): pistol peak 0.43, shotgun 0.67, an SMG burst 0.79, walking steps 0.04-0.07, nothing clipped; a
     barrel dropped on his right is 5.7 dB louder on the right.
-  - The street lamps light the props and the weapon at night as they do the hero (`LightProbe`'s town share, `draw.rs`
+  - The street lamps light the props and the weapon at night as they do the hero (`LightProbe`'s town share, `viltrumite/light.rs`
     `town_light`; the term is in `sandbox_prop.wesl`, `sandbox_viewmodel.wesl` and the skater's `skate_skater.wesl` as in `hero.wesl`).
   - The main menu (`sandbox/main_menu.rs`, the user's 2026-11-12; layout from Garry's Mod's `html/`, nothing copied): an egui
     Area at `Order::Background`, so the Settings window (Options: `hud.show_settings`, Middle) draws over it, and the loading

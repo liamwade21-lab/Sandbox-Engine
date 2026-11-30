@@ -50,7 +50,7 @@ use se_core::star::StarKind;
 
 use crate::color_correction::ColorCorrection;
 use crate::data::SeData;
-use crate::viltrumite::draw::MainView;
+use crate::viltrumite::light::MainView;
 
 use super::super::draw::ShipDraw;
 use super::super::parts::Parts;

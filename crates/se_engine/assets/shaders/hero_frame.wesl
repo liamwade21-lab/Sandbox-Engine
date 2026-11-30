@@ -1,5 +1,5 @@
 // The Viltrumite mod's hero: the records shared by his draws (hero.wesl) and his light's compute pass
-// (hero_light.wesl). No bindings here. Layout must match viltrumite/draw.rs `HeroFrameGpu`, `HeroLightGpu`.
+// (hero_light.wesl). No bindings here. Layout must match viltrumite/light.rs `HeroFrameGpu`, `HeroLightGpu`.
 
 import super::atmosphere_common::AtmParams;
 import super::ground_light::{PatchLight, LightBody};

@@ -36,7 +36,7 @@ use bevy::render::view::ExtractedView;
 use bevy::render::{Extract, ExtractSchedule, Render, RenderApp, RenderSystems};
 
 use crate::exposure::AutoExposureBuffers;
-use crate::viltrumite::draw::MainView;
+use crate::viltrumite::light::MainView;
 use crate::volumetric_clouds::{CloudShadowAssets, ShipBeam, BEAM_PROFILE_TEXELS};
 
 use super::beam::BeamProfile;

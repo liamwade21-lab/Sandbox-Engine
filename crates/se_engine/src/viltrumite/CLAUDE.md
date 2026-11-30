@@ -24,7 +24,7 @@ git, and `re/` must be kept).
   goes on as `fall_loop`; walks, runs and sprints are never mirrored (`close_loop`'s `mirror`: the feet would slide backwards). Normalise quaternions before comparing them: their length errors read as a degree of turn.
   First enable looks inside every `Need` by its extension (`mods::check_files`: `parse_dds`, `check_sehm`, `check_sound`), so a new kind of file gets its check there; a refusal greys the row
   (`ModRegistry::mark`: `Missing` if the file has gone, `Bad` if it's wrong).
-- Drawing the hero (`viltrumite/draw.rs`, `anim.rs`, `hero.wesl`, `hero_light.wesl`, `hero_frame.wesl`; spec F13): his light is `ground_light.wesl` `point_light_at`, the same
+- Drawing the hero (`viltrumite/draw.rs`, `light.rs` (his light: the records, `light_record`, `LightProbe`, `LightPass`, which the sandbox, the skater and the Sidewinder use too), `anim.rs`, `hero.wesl`, `hero_light.wesl`, `hero_frame.wesl`; spec F13): his light is `ground_light.wesl` `point_light_at`, the same
   function the scatter's objects use (change the ground's lighting there and all follow), run once a frame by a compute pass; his draws read the result. Near a body whose light record is fresh (`Terrain::body_light_fresh`; an empty `drawn_nodes()` doesn't say so: under a giant's radius the list is empty and the record fresh), under
   its atmosphere's top, `HeroFrame` copies the body's light record and atmosphere (as scatter/gpu.rs); otherwise `free_light` fills the same record on the CPU, further lights in `free_*` taken with
   his normals. `planet_intensities` can return fewer values than lights (it ends at the first too faint): never index it blindly. Palette: one `ShaderBuffer` written in place, never a material; meshes at identity,
@@ -85,7 +85,7 @@ git, and `re/` must be kept).
   `hero_stages.sh`, `hero_dive.sh`, `hero_heat_table.sh`, `hero_fx_cost.sh`. A `shot` costs about 30 frames of a run, so plan pictures of a fast event
   with no `wait` between them. `perf.rs` drops passes under 0.05 ms: `hero_fx` is under that. `giant_dark` (volumetric_clouds.wesl) must keep leaving
   out what's within a few hundred metres of the camera, or the view's dark deep in a giant hides him 6 m away; his own light there goes by
-  `draw.rs` `deck_light`, measured against the decks' brightness: re-measure if those change. The trail's points die out of order (one laid
+  `light.rs` `deck_light`, measured against the decks' brightness: re-measure if those change. The trail's points die out of order (one laid
   as he cools lives less): `FxState::alive_until` says whether any lives, and `trail_records` keeps a dead point in the ribbon at no light;
   never stop its walk at the first dead point (the whole trail vanished at once). Points are laid at least a 254th of the longest life apart,
   so the ring holds a life at any frame rate. The cone, its pulse and the ring go by the barrier's air (`fx::air_show` takes the pressure:
