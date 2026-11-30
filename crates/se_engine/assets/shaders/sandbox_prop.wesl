@@ -5,8 +5,8 @@
 
 import bevy_pbr::render::mesh_functions::{get_world_from_local, mesh_position_local_to_world, mesh_normal_local_to_world};
 import bevy_pbr::render::view_transformations::position_world_to_clip;
-import super::ground_light::{PointLight, lit_surface};
 import super::hero_frame::{HeroFrame, HeroLight};
+import super::sandbox_light::sandbox_lit;
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<storage, read> frame: HeroFrame;
 @group(constants::MATERIAL_BIND_GROUP) @binding(1) var<storage, read> prop_light: HeroLight;
@@ -53,16 +53,7 @@ fn fragment(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) v
         n = -n;
     }
     let albedo = texel.rgb * tint.rgb;
-    let pl = PointLight(prop_light.sun.rgb, prop_light.sky.rgb, prop_light.flat_e.rgb, prop_light.haze_t.rgb, prop_light.haze_a.rgb);
-    var c = lit_surface(pl, normalize(frame.light.sun_dir.xyz), albedo, n, normalize(frame.up.xyz), 0.0, 0.0);
-    // By night the street lamps light it from above, as they do the road, the cars and the hero (hero.wesl).
-    let up = normalize(frame.up.xyz);
-    let night = 1.0 - smoothstep(-0.12, 0.03, dot(up, normalize(frame.light.sun_dir.xyz)));
-    c += albedo * frame.town.rgb * night * (0.25 + 0.2 * max(dot(n, up), 0.0));
-    // (Its own light, in the ground's scale: the Sun's light on a white ground facing it, times the share asked for.)
-    if glow.x > 0.0 {
-        let day = max(max(prop_light.sun.r, prop_light.sun.g), max(prop_light.sun.b, 1.0e-6));
-        c += albedo * (glow.x * max(day, glow.z) / 3.14159);
-    }
+    // (The light, the street lamps by night and its own glow: sandbox_light.wesl, shared by the props, the weapon and the skater.)
+    let c = sandbox_lit(prop_light, frame.light.sun_dir.xyz, frame.up.xyz, frame.town.rgb, glow, albedo, n);
     return vec4<f32>(c, 1.0);
 }

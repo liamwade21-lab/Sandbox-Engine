@@ -55,7 +55,11 @@ out of it on 2026-11-29, word for word. Read it before working in this area; kee
     by 0.2 % of pixels (the first set-down's ground: the log's "which is 488 m" or "185 m over the body's radius"), so a
     changed exe must match one of the old exe's two bit for bit. What makes them repeat: `pause; timing frame`, `wait
     2400`, then `sbx walk LAT LON` to set him down AGAIN on ground that has loaded. A sandbox run without that second
-    set-down does not repeat (half the picture's pixels differ).
+    set-down does not repeat (half the picture's pixels differ). Within a state two things still flicker between runs of
+    one exe, always in the same pixels: 12 pixels of `skater.png` (x 1346-1359, y 231-242, by one level) and 82 of
+    `end.png` (by up to 7). `diffbox.py A.png B.png [CROP.png]` lists where two pictures differ, cluster by cluster: a
+    change is this flicker when its clusters are these ones (so the shared lighting module, `sandbox_light.wesl`, was
+    proven: the prop-and-weapon picture bit for bit, the skater's but for those 12 pixels).
   - `fly_pix.sh` (V to the free flight and back): the picture right after V repeats (the same two states); the last one,
     after he is set down again, does not (12 %).
   - `hero_proof.sh OUT day`: his trace, feet and boom logs repeat exactly, his picture to 0.1 % by 4 levels. `night` (a
