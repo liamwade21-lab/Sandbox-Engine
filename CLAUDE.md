@@ -39,6 +39,7 @@ folder is read. New notes go in the area's file, not here.
 | The ground, flattened planets, GPU pipelines, slowdowns | `docs/notes/rendering.md` | `terrain.rs`, `planet.wesl`, `pipeline_watch.rs`, anything that makes GPU buffers or textures |
 | Testing and measuring | `docs/notes/testing.md` | speed measurements (`SE_PERF`, `perf`), other galaxies and nebulae, settings save/load, freeing disk space, proving a refactor changed nothing (`.audit/tools/proof`) |
 | What players get, the ownership check, the Mods menu | `docs/notes/assets-and-mods.md` | `config.rs`, `ownership.rs`, `mods.rs`, a release |
+| Adding a new mod | `crates/se_engine/assets/mods/README.md` (the user's 2026-11-30: pointers for new sessions and people; hand-written, ships with the game) | making a mod's folder, its `mod.cfg`, its module, anything in `mods.rs` that every mod goes through. Keep it current in the same commit |
 
 ## Build and play
 
@@ -97,7 +98,7 @@ folder is read. New notes go in the area's file, not here.
 
 - Never edited by hand: the copied Skate 3 crates (`skate-core`, `skate-data`, `skate-dynamics`, `skate-net`,
   `skate-mods`, and `skate-sim` but for the files its `UPSTREAM.md` lists as ours; `oracle_trace` proves the copy),
-  `vendor/ruffle` (only its numbered patches), and every file a tool writes (`assets/mods/*`, `assets/gmod`,
+  `vendor/ruffle` (only its numbered patches), and every file a tool writes (`assets/mods/*` but its `README.md`, the hand-written guide to adding a mod; `assets/gmod`,
   `assets/mr`, `assets/models/hero/*.bin`, `place_vectors.rs`, `effects.json`): re-run the tool (each area's notes name it).
 - Things that change together (one side alone breaks the game; the areas' notes have the detail): `CloudShadow`'s last
   fields in `ground_light.wesl`, `clouds.wesl` and `volumetric_clouds.rs`; `PALETTE_BONES` in `material.rs`,

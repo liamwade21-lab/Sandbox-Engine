@@ -9,6 +9,11 @@
 //!
 //! With every mod off nothing here runs each frame but its run conditions (`SE_MODS=0` also hides the
 //! button and skips the scan, for comparisons).
+//!
+//! Adding a mod: `assets/mods/README.md` is the guide, and it names this file's functions (`KNOWN_CODES`,
+//! `ModControl::off`, `apply_request`, `check_inside`, `read_mod`, `check_need`, `check_files`, `refuse`,
+//! `load_sidewinder`, `off_for_pilot_or_script`, `grab_cursor`, `snapshot_input`, `check_sound`, `mod_file`,
+//! `draw_mods_window`): rename one and the guide changes with it.
 
 use std::path::{Component, PathBuf};
 
@@ -1196,6 +1201,65 @@ mod tests {
     /// The project's own mods folder.
     fn tree() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets").join("mods")
+    }
+
+    /// The guide to adding a mod (`assets/mods/README.md`, the user's 2026-11-30: pointers for new sessions and people)
+    /// points into the code. Every project path it names is there, and everything it names inside a file is still in
+    /// that file: a rename fails here, so the guide is changed in the same commit.
+    #[test]
+    fn the_guide_to_adding_a_mod_points_at_what_exists() {
+        let crate_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let project = crate_dir.parent().and_then(|p| p.parent()).unwrap().to_path_buf();
+        let guide = fs::read_to_string(tree().join("README.md")).expect("assets/mods/README.md");
+        // Each `path` in backticks that starts in the project (one with NAME in it is a pattern, not a path).
+        let mut paths = 0;
+        for word in guide.split('`').skip(1).step_by(2) {
+            let in_project = ["crates/", "docs/", ".audit/", ".optimize/"].iter().any(|p| word.starts_with(p));
+            if in_project && !word.contains("NAME") && !word.contains(char::is_whitespace) {
+                assert!(project.join(word).exists(), "the guide names {word}, which is not there");
+                paths += 1;
+            }
+        }
+        assert!(paths >= 20, "only {paths} paths were read out of the guide");
+        // What it names inside the crate's files: a function, a record, a constant or a switch of `ModControl`.
+        let named: &[(&str, &[&str])] = &[
+            (
+                "src/mods.rs",
+                &[
+                    "KNOWN_CODES", "ModControl", "off", "apply_request", "check_inside", "read_mod", "check_need", "check_files", "refuse",
+                    "load_sidewinder", "off_for_pilot_or_script", "grab_cursor", "snapshot_input", "ModInput", "check_sound", "check_wav",
+                    "mod_file", "draw_mods_window", "panels_hidden", "menus_open", "hero", "skate", "pilot", "walker",
+                ],
+            ),
+            ("src/config.rs", &["asset_roots"]),
+            ("src/camera.rs", &["input_controls", "travel_and_move"]),
+            ("src/viltrumite/mod.rs", &["CODE", "hand_back"]),
+            ("src/skate/mod.rs", &["CODE", "load", "dev_command"]),
+            ("src/sidewinder/mod.rs", &["CODE"]),
+            ("src/skate/convert.rs", &["copy_skate3"]),
+            ("src/sidewinder/convert/mod.rs", &["copy_sidewinder"]),
+            ("src/sidewinder/seat.rs", &["take_keys"]),
+            ("src/sidewinder/assets.rs", &["test_read"]),
+            ("src/shader_text.rs", &["assert_same_record", "assert_same_bytes"]),
+            ("assets/shaders/ground_light.wesl", &["point_light_at"]),
+            ("assets/shaders/sandbox_light.wesl", &["sandbox_lit"]),
+        ];
+        for (file, names) in named {
+            let text = fs::read_to_string(crate_dir.join(file)).unwrap_or_else(|e| panic!("{file}: {e}"));
+            for name in *names {
+                let there = [format!("fn {name}("), format!("fn {name}<"), format!("struct {name} "), format!("const {name}:"), format!("pub {name}: bool")];
+                assert!(there.iter().any(|t| text.contains(t.as_str())), "the guide names {name} in {file}, which has none");
+                assert!(guide.contains(name), "{name} of {file} is checked here but the guide no longer names it");
+            }
+        }
+        // The other files it sends a reader to, and the test commands' words it says to add one beside.
+        for file in ["src/main.rs", "src/skate/input.rs", "src/viltrumite/light.rs", "src/sandbox/menu.rs", "src/skate/CLAUDE.md", "src/viltrumite/CLAUDE.md", "src/sidewinder/CLAUDE.md"] {
+            assert!(crate_dir.join(file).is_file(), "the guide names {file}, which is not there");
+        }
+        let camera = fs::read_to_string(crate_dir.join("src/camera.rs")).unwrap();
+        for word in ["\"hero\" =>", "\"skate\" =>", "\"sw\" =>"] {
+            assert!(camera.contains(word), "camera.rs has no test command {word}");
+        }
     }
 
     #[test]

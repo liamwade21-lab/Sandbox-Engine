@@ -28,6 +28,10 @@ out of it on 2026-11-29, word for word. Read it before working in this area; kee
   Steam lists, writing nothing); `--se-path` / `SE_PATH` must pass the same check. It reads Steam's files only, never runs
   or changes anything. The loading screen is only "Sandbox Engine Loading..." on black (`splash.rs`, the user's choice):
   don't bring SE's splash art back.
+- Adding a new mod: `crates/se_engine/assets/mods/README.md` is the guide (what a mod is, which of the three to copy
+  from, every place in the code a new one is wired in, the rules, a checklist). It is hand-written, ships with the game,
+  and names functions in `mods.rs`: when one of them is renamed or the way mods are wired changes, change the guide in
+  the same commit.
 - Mods menu (`mods.rs`; the plan is `docs/spec-mods-viltrumite-powers.md`, its Build log says what each step did): a
   mod is a folder under `assets/mods` with a `mod.cfg` (`Name`, `Description`, `Code`, repeated `Need "relative path"`).
   The scan and `mod_file` look beside the exe first, then in the source tree, per file (as orbital.rs's textures). List

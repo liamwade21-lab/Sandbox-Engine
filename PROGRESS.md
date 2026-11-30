@@ -1,6 +1,24 @@
 # Progress
 
-## Now (2026-11-30): the Sidewinder flies as fast on every planet as on Earth
+## Now (2026-11-30): a guide to adding a mod, in the game's own files
+
+The user's goal: help new sessions and people who want to add a mod, with pointers in the game's files on how to do it
+properly.
+
+- **The guide is `crates/se_engine/assets/mods/README.md`**, beside the three mods' folders (in a player's copy:
+  `assets/mods/README.md`; it ships with the game). It says what a mod is here (a folder of files AND code the game is
+  built with: there are no drop-in plug-ins), which of the three mods to copy from for which kind of mod, the `mod.cfg`
+  format and its rules, every place in the code a new mod is wired in (a table), the rules the code must keep (each one
+  learned from a bug), how to test, what to write down, and a "done when" checklist.
+- **Where people and sessions are pointed to it:** the top `CLAUDE.md` (a row in "Where the notes are"), `README.md`
+  ("Mods"), `docs/notes/assets-and-mods.md`, and the top of `mods.rs` itself.
+- **It cannot quietly go stale:** a new test (`the_guide_to_adding_a_mod_points_at_what_exists`, in `mods.rs`) reads the
+  guide and fails if a file it names is gone or a function it names was renamed, so whoever changes the code changes the
+  guide in the same commit.
+
+Nothing a player can notice changed (a comment and a test in `mods.rs`; the game was rebuilt all the same).
+
+## Earlier (2026-11-30): the Sidewinder flies as fast on every planet as on Earth
 
 The user's report: the ship flew much slower on other planets than on Earth, as if something limited it. The cause was the
 air resistance the mod adds (ours, not Elite's): it grows with how thick a planet's air is, and the ship's own flight
