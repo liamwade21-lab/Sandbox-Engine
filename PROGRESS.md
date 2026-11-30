@@ -1,6 +1,58 @@
 # Progress
 
-## Now (2026-11-29): the project notes split up
+## Now (2026-11-29): a refactor pass (17 changes; nothing a player can notice)
+
+- **What it was for:** making the code easier to build on, with no change to gameplay, pictures, sound, physics or
+  saved files. Three analysts read the sandbox (with the Mods menu and the Skate 3 glue), the Sidewinder mod and the
+  Viltrumite mod. All 22 of their findings held up; 17 changes were made from them, one commit each (b1a791e to c9ea67c,
+  and e7b83a2 for the test tools), none pushed.
+- **What changed:**
+  - **New tests that catch one side of a pair changing alone** (11 tests): the records and numbers the shaders repeat from
+    the Rust code (the Sidewinder's 142-bone palette, which is in two shaders, its 96 lights, its shadow, beam and scene
+    records; the hero's frame, light and effects records), the hyperspace tunnel's copy of the tone curve, every sound
+    name the sandbox plays against the list the pack tool ships, and the flying ship's solid boxes against the walker's.
+  - **Written once where it was written several times:** the weapon count, the mods' code names, three sound numbers,
+    the cursor-lock rule (hero, walker, pilot's seat), writing a value to the graphics card in place, small helpers of
+    the hero's, the props', weapon's and skater's pipeline set-up and bone palette, and a building slice's corners.
+  - **The light code that the sandbox, the skater and the Sidewinder borrow from the hero** is a file of its own
+    (`viltrumite/light.rs`), and the hero uses the same light probe they do.
+  - **Big pieces cut down:** the weapons' 538-line function is one function a weapon; the Sidewinder's `fly` went from
+    1,000 lines to 810 and the hero's `hero_move` from 874 to 670; `sidewinder/mod.rs` from 1,220 to 768 and `voices.rs`
+    from 4,416 to 2,092 (their test code moved to files of its own).
+  - **Dead code out of the hero:** four values nothing read and one unused number.
+- **How each was checked:** a release build and the tests after every change (se_engine 710 passed, se_core 524,
+  elite-sim 83), and a comparison with a copy of the game from before the pass:
+  - With the mods off, the bit-exact pictures are unchanged (the town by day and by night identical).
+  - The sandbox's pictures of a prop, the pistol and the skater are identical pixel for pixel, and a run using every
+    weapon logs the same 105 lines (every sound, the ammunition, three barrels' places to the centimetre).
+  - The real cursor's locks and releases through the menu, walking, the hero and the seat: the same 22 lines.
+  - The hero's scripted run gives the same motion log line for line.
+- **Two checks are not exact, and can't be:** the Sidewinder's scripted flight matches in every column but speed, which
+  differs by up to 0.004 m/s (flights by the unchanged game differ from each other by up to 0.005); the hero's run
+  pressing every movement key matches in state, pose and speed in all 1,454 rows, with his place up to 3 cm off on a
+  few rows (again less than two runs of the unchanged game differ).
+- **Left out, and why:** the three sandbox shaders' identical lighting lines (no way to prove it then; there is now,
+  see below); one "first enable" for all mods (they log different things); the lock-on's way worked out twice in
+  `hero_move` (the two copies read different values under the same names, so merging could change what he does); the
+  tick loop inside `fly`; the old Shift-ramp flight code no key reaches (nine tests run through it and some also cover
+  live code). Nothing had to be undone.
+- **The independent check** (the checker read all the commits): passed, with no change to what the game does found, and
+  four small notes, all fixed in one more commit: a comment that named only one of a function's two callers, two shader
+  comments that still named the light code's old file, the hero's record test now also compares the three ground records
+  his record holds inside it (the atmosphere's, the light's, the eclipses'; each seen to fail when its shader is changed
+  alone), and the sound-name test now reads files with either kind of line ending.
+- **Worth a later pass:**
+  1. The three sandbox shaders' lighting lines into one shared module: the new repeatable sandbox pictures can prove it.
+  2. The old Shift-ramp flight code, once its tests are moved to the code that replaced it.
+  3. The Sidewinder tests' file loader, written out about ten times.
+  4. `fly`'s tick loop (365 lines) and the rest of `hero_move`: these need a design, not a move.
+  5. The same shader-tie tests for the rest of the ground's records (the planet's own, the clouds' shadow) and the
+     scatter's.
+- **New for whoever works here next:** `.audit/tools/proof/` has the scripted runs used above, and
+  `docs/notes/testing.md` ("Proving a change changed nothing") says what each one repeats to. A copy of the game from
+  before the pass is in `.optimize/scratch/refactor/base` (scratch: it can go to the Recycle Bin).
+
+## Earlier (2026-11-29): the project notes split up
 
 - **CLAUDE.md is now short (130 KB to 15 KB)**, so every session starts with far less to read. Each area's rules and
   gotchas moved word for word into a notes file of its own: `CLAUDE.md` files in the sidewinder, skate, sandbox,
