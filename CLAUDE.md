@@ -105,7 +105,8 @@ folder is read. New notes go in the area's file, not here.
   `city_roads.rs`; `classify` and `veg_classes`; the scatter's `S_*` / `M_*` and `library.rs`'s order; `put_building`
   and `cull_building`; `ProbeRecGpu`; the ground's vertices and geomorph with `terrain::node_vertices` and `scatter.wesl`
   `drawn_vertex`; `hero_asset.rs` and convert.py's writers. A Rust GPU record and its
-  shader twin get a test that reads both files (`shader_text::assert_same_record`: `docs/notes/rendering.md`).
+  shader twin get a test that reads both files (`shader_text::assert_same_record`, or `assert_same_bytes` for a
+  plain-bytes `#[repr(C)]` record: `docs/notes/rendering.md`).
 - Keep the GPU's object count down: wgpu sizes every pass by the most buffers and textures ever alive at once, and that
   peak never comes down (the user's 80 to 40 fps). Cap every cache of GPU objects and pool instead of a buffer per object
   (`docs/notes/rendering.md`, "Slowdowns over a session").

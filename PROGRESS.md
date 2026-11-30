@@ -1,6 +1,48 @@
 # Progress
 
-## Now (2026-11-29): a refactor pass (17 changes; nothing a player can notice)
+## Now (2026-11-29): the refactor pass's five "later" items, done (still nothing a player can notice)
+
+The first pass (next section) ended with five things "worth a later pass". The user asked for them the same day; all five
+are done, six commits (50be523 to 44cf236), none pushed. The game the user plays was rebuilt from the final code.
+
+- **1. The sandbox's three shaders share their lighting.** The props, the weapon in hand and the skater each held the same
+  nine lighting lines; they are one function in a new file (`sandbox_light.wesl`). Proof: the same game with the edited
+  shaders gives the prop-and-weapon picture bit for bit; the skater's picture differs in 12 pixels by one brightness
+  level, and they are the very pixels that differ between two runs of the unchanged shaders.
+- **2. The old Shift-ramp flight code is gone.** Slow flight still carried the speed ramp that Shift once had, behind
+  switches that were always off. It is removed; its nine tests now test the code that carries the ramp today (W in fast
+  flight). Proof: the hero's scripted run is identical line for line; the run pressing every movement key matches in
+  state, pose, speed and velocity in all 1,454 rows (his place within 3.4 cm, as two unchanged runs differ).
+- **3. The Sidewinder tests open the mod's files in one place.** 33 places built the same path; they are three small
+  helpers now. Test code only.
+- **4a. The Sidewinder's flight loop is in pieces.** `fly`'s tick loop (365 lines) is seven functions called in order,
+  reading the frame's values from one record; `fly` went from 810 lines to 515 and the loop itself to 50. Proof: the new
+  scripted flight below gives the same 7,378 trace rows to the last digit and the same log line for every frame after
+  boarding; the older scripted flight matches in every column but speed, within 0.003 m/s as before.
+- **4b. The end of the hero's frame is in pieces.** Five stages of `hero_move` (his body's turn, the clips, the cape, the
+  camera, the air and the readout) are functions; it went from 670 lines to 471. Proof: his scripted run identical line
+  for line; the every-key run flown four times with each game. One frame's velocity printed a different last digit at
+  first (-146.2200 against -146.2201); more runs showed the unchanged game alone gives three different last digits on
+  that frame, so it is noise, and the testing notes now say so.
+- **5. More tests that catch one side of a pair changing alone** (12 new): the ground's own records, the clouds' whole
+  shadow record, the terrain generator's, and all of the scatter's (trees, buildings, the probe). The scatter's records
+  needed a second kind of check, byte by byte, because they are laid out by a different rule. Each new test was seen to
+  fail when its shader was changed alone (16 one-sided edits).
+- **A new scripted Sidewinder flight** (`.audit/tools/proof/sw_cruise_proof.sh`) was written to prove 4a: it lands, lifts
+  off, crashes, charges the drive, flies supercruise, glides at Earth and Jupiter and makes an emergency drop at the Sun.
+  It repeats exactly from run to run (7,378 trace rows, about 17,000 log lines), which makes it the strictest flight test
+  the project has. What it does not reach: flying into a building or a tree.
+- **Checks:** se_engine 721 tests (+3), se_core 524, elite-sim 83, all passing; the release game rebuilt.
+- **The independent check** (the checker read all six commits against the old code, block by block): passed, nothing
+  found that changes what the game does. One small note, fixed: the new byte-by-byte test helper skipped any field whose
+  name began with "pad"; it now skips only real padding names, with a test.
+- **Not proven by a run, only by reading** (the moved text is identical): the ship hitting a building or a tree,
+  supercruise's "closing too fast" stop (it cannot be flown at a planet: the speed cap prevents it), a gas giant's
+  floor, and a jump to another star.
+- **Worth doing next, if anything:** a scripted flight into a tree or a building, so `town_hits` has a run of its own;
+  the weapons' small repeated helpers and the Sidewinder's hull areas, left out of both passes as too small to matter.
+
+## Earlier (2026-11-29): a refactor pass (17 changes; nothing a player can notice)
 
 - **What it was for:** making the code easier to build on, with no change to gameplay, pictures, sound, physics or
   saved files. Three analysts read the sandbox (with the Mods menu and the Skate 3 glue), the Sidewinder mod and the
@@ -41,7 +83,7 @@
   comments that still named the light code's old file, the hero's record test now also compares the three ground records
   his record holds inside it (the atmosphere's, the light's, the eclipses'; each seen to fail when its shader is changed
   alone), and the sound-name test now reads files with either kind of line ending.
-- **Worth a later pass:**
+- **Worth a later pass** (all five done the same day: the section above)**:**
   1. The three sandbox shaders' lighting lines into one shared module: the new repeatable sandbox pictures can prove it.
   2. The old Shift-ramp flight code, once its tests are moved to the code that replaced it.
   3. The Sidewinder tests' file loader, written out about ten times.

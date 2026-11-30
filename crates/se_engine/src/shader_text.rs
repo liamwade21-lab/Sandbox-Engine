@@ -160,12 +160,13 @@ fn wgsl_layout(src: &str, name: &str) -> (Vec<Leaf>, usize, usize) {
 /// Fails unless a plain-bytes Rust record (`#[repr(C)]`, `bytemuck::Pod`: `assert_same_record`'s layout rule does not
 /// hold for these) and a WGSL struct are the same bytes: every 4-byte scalar of the one is a scalar of the same kind at
 /// the same byte of the other, fields that start at the same byte have the same name (or are a pair in `renamed`, the
-/// Rust name first), and the sizes agree. Padding fields (`pad…`, `_pad…`) count as nothing on either side, and a
-/// nested WGSL struct as its fields. Gives the size in bytes.
+/// Rust name first), and the sizes agree. Padding fields (`pad` or `_pad`, with or without a number after it) count as
+/// nothing on either side, and a nested WGSL struct as its fields. Gives the size in bytes.
 pub fn assert_same_bytes(rust_src: &str, rust_name: &str, wgsl_src: &str, wgsl_name: &str, renamed: &[(&str, &str)]) -> usize {
     let (rust, rust_size) = pod_layout(rust_src, rust_name);
     let (wgsl, wgsl_size, _) = wgsl_layout(wgsl_src, wgsl_name);
-    let pad = |n: &str| n.trim_start_matches('_').starts_with("pad");
+    // (Padding by its exact names only, `pad`, `_pad`, `pad1`, `_pad2`: a real field called `padding_m` is a field.)
+    let pad = |n: &str| n.trim_start_matches('_').strip_prefix("pad").is_some_and(|rest| rest.chars().all(|c| c.is_ascii_digit()));
     let scalars = |leaves: &[Leaf]| -> BTreeMap<usize, String> {
         leaves.iter().filter(|l| !pad(&l.0)).flat_map(|(_, at, kind, count)| (0..*count).map(move |i| (*at + 4 * i, kind.clone()))).collect()
     };
@@ -236,6 +237,15 @@ mod tests {
     fn a_field_of_another_kind_fails() {
         let rust = "pub struct RecGpu {\n    pub pos: [f32; 3],\n    pub bits: u32,\n    pub id: [u32; 2],\n    pub count: u32,\n    pub pad: u32,\n    pub tint: [f32; 4],\n}\n";
         assert_same_bytes(rust, "RecGpu", WGSL_BYTES, "Rec", &[]);
+    }
+
+    #[test]
+    #[should_panic(expected = "the scalars at each byte")]
+    fn a_field_whose_name_only_starts_with_pad_is_compared() {
+        // (`padding` here is a float where the shader has a u32 it calls `padding` too: not padding, so it must match.)
+        let rust = "pub struct RecGpu {\n    pub pos: [f32; 3],\n    pub bits: u32,\n    pub id: [i32; 2],\n    pub count: u32,\n    pub padding: f32,\n    pub tint: [f32; 4],\n}\n";
+        let wgsl = WGSL_BYTES.replace("    pad0: u32,\n", "    padding: u32,\n");
+        assert_same_bytes(rust, "RecGpu", &wgsl, "Rec", &[]);
     }
 
     #[test]
