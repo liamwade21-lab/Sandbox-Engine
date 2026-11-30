@@ -1,6 +1,28 @@
 # Progress
 
-## Now (2026-11-30): a guide to adding a mod, in the game's own files
+## Now (2026-11-30): version 1.3.1 is out, on GitHub and the Wadeball Mod Collection
+
+- **Released as 1.3.1** (your go: "commit the update to github and upload the game to my wadeball mod collection
+  website"): the players' zip is `release\Sandbox-Engine-1.3.1-windows.zip` (823.7 MiB), a GitHub Release (v1.3.1, the
+  latest), and the Wadeball Mod Collection's entry points at it (version, date, changelog; the live site was checked).
+  Tested as a player gets it (unzipped outside the project, empty settings folders): it found its files beside the exe
+  and all three mods, and the Sidewinder spawned, was boarded and flew at 160.7 m/s over Venus.
+- **New for players since 1.3.0:** the Sidewinder's speed fix and the guide to adding a mod (the next two sections).
+  The rest is the code tidy-up, which changes nothing in play.
+- **GitHub has everything now:** 33 commits were pushed (it had stood at 1.3.0's).
+- **The GitHub page is short** (yours: "it is just so much text on that github page"): `README.md` went from 79 KB to
+  4 KB: what the game is, a picture, how to download and play, what's in it, the mods, the main keys, how to build,
+  credits. Nothing was thrown away: the old page is `docs/manual.md`, which the short one links to. From now on a new
+  feature gets a line in the README at most, and its detail goes in the manual.
+- **The workspace was cleaned:** about 6.6 GB went to the Recycle Bin (emptying it is your step): build files no
+  current build uses (2.75 GB, checked that nothing needs rebuilding afterwards), the debug build (2.3 GB, it comes back
+  by itself the next time `cargo test -p se_core` runs), the refactor pass's before-and-after copies of the game, the
+  release test's unzipped copy and the sessions' scratch files. Kept: the game you play, `re/`, `.audit/work`, and the
+  three release zips in `release\` (2.3 GB; 1.2.0 and 1.3.0 are still on GitHub, so those two can go whenever you like).
+- **Nothing is waiting.** Ideas for later, only if you ask: a scripted flight into a tree (the one part of the
+  Sidewinder's flight no test run reaches); taking the ship's air resistance out altogether, as in real Elite.
+
+## Earlier (2026-11-30): a guide to adding a mod, in the game's own files
 
 The user's goal: help new sessions and people who want to add a mod, with pointers in the game's files on how to do it
 properly.

@@ -19,6 +19,14 @@ out of it on 2026-11-29, word for word. Read it before working in this area; kee
   `bash .audit/tools/package_release.sh VERSION OUT_FOLDER` makes the zip (Python's zipfile: PowerShell's Compress-Archive
   writes backslashes in the paths); unzip it in a folder outside the project and run it with `LOCALAPPDATA` and `APPDATA`
   set to empty scratch folders (a new PC: it must find SE through Steam and log its files' folder there).
+- Publishing a release (only when the user asks for it; done this way for 1.1.0 to 1.3.1): `cargo build --release`;
+  `bash .audit/tools/package_release.sh VERSION release` (the version is only the zip's and the tag's name: the code's
+  own stays 0.1.0); test the zip as above with one short run; `git push origin main`; `gh release create vVERSION
+  release/Sandbox-Engine-VERSION-windows.zip -R liamwade21-lab/Sandbox-Engine --target main --title "Sandbox Engine
+  VERSION" --notes-file FILE --latest` (the upload of 0.8 GB takes a few minutes: run it in the background). Then the
+  website, which is another project, `Desktop\Wadeball Mod Collection` (read its `CLAUDE.md` first): in `data/mods.js`
+  the Sandbox Engine entry's `version`, `released`, `download` (url, label, size in MiB) and a new first `changelog`
+  entry; commit and push it (pushing publishes the site), then check the live `data/mods.js` serves the new version.
 - The ownership check (`ownership.rs`, the user's 2026-11-07: friends may play it only with their own SpaceEngine): before
   anything reads SE's files, `main` calls `ownership::check`, which sets `cfg.se_path` to the verified install. First run:
   the copy Steam lists is kept without asking if it passes (since 2026-11-09), else a Windows dialog asks for SpaceEngine.exe; it passes only if it is SE's program (version resource), in a Steam library
