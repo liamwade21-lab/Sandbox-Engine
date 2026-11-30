@@ -97,8 +97,9 @@ one pack in the assets folder since 2026-11-12 (see the rules below).
     bob and the lag (`Sway`). Model space is Source's (x forward, y left, z up). `weapons.rs` is the SDK's weapon code rule by
     rule: `weapon_frame` does what every weapon shares (what the hands hold, the selection), then one function a weapon
     (`crowbar_frame`, `pistol_smg_frame`, `shotgun_frame`, `gravity_gun_frame`, `phys_gun_frame`, each handed the frame's
-    `FrameIn`); a new weapon is a `Kind`, a `WEAPONS` entry (`WEAPON_COUNT`) and its function. The order of the random draws
-    in them is what `weapons_proof` runs compare, so keep it when touching one (deploy times from the sequences' own lengths, the pistol's accuracy penalty, the SMG's kick, the shotgun's reload
+    `FrameIn`); a new weapon is a `Kind`, a `WEAPONS` entry (`WEAPON_COUNT`) and its function. A scripted run of
+    every weapon repeats line for line (`.audit/tools/proof/weapons_proof.sh`, `docs/notes/testing.md`): compare it before
+    and after touching one, and keep the order of the random draws (deploy times from the sequences' own lengths, the pistol's accuracy penalty, the SMG's kick, the shotgun's reload
     states); sequence names differ per model (`WeaponDef::sequences`, checked against the files by a test). The gravity gun's
     prongs are its autoplay sequence `prong_blend` (two animations and a weight list: `GmodSequence::blend_to`, `weights`)
     laid over whatever plays by `ViewModel::open`. The crowbar's miss swing really does leave the screen for a third of a

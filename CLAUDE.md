@@ -37,7 +37,7 @@ folder is read. New notes go in the area's file, not here.
 | Vegetation, cities, civilizations, stations | `crates/se_engine/src/scatter/CLAUDE.md` | `scatter.rs`, `scatter*.wesl`, `city.wesl`, `settlement.wesl`, `vegetation.wesl`, `orbital.rs`, `road_level.rs`, `mr_assets.rs`, `se_core`'s `mr.rs` and `procgen/civilization.rs`, `city_roads.rs` |
 | Clouds, weather, gas giants' decks | `crates/se_engine/src/volumetric_clouds/CLAUDE.md` | `volumetric_clouds.rs`, `*cloud*.wesl`, `weather_sim.wesl`, `gas_giant.wesl`, `se_core/src/weather.rs` |
 | The ground, flattened planets, GPU pipelines, slowdowns | `docs/notes/rendering.md` | `terrain.rs`, `planet.wesl`, `pipeline_watch.rs`, anything that makes GPU buffers or textures |
-| Testing and measuring | `docs/notes/testing.md` | speed measurements (`SE_PERF`, `perf`), other galaxies and nebulae, settings save/load, freeing disk space |
+| Testing and measuring | `docs/notes/testing.md` | speed measurements (`SE_PERF`, `perf`), other galaxies and nebulae, settings save/load, freeing disk space, proving a refactor changed nothing (`.audit/tools/proof`) |
 | What players get, the ownership check, the Mods menu | `docs/notes/assets-and-mods.md` | `config.rs`, `ownership.rs`, `mods.rs`, a release |
 
 ## Build and play

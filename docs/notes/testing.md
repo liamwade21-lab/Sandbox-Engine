@@ -36,3 +36,40 @@ out of it on 2026-11-29, word for word. Read it before working in this area; kee
   Bevy's own default (`WinitSettings::game()`: 60 updates a second while the window is not in focus; the port never sets it): rerun it with the window in front. A segment with passes'
   GPU times missing or tiny (seen once with the clouds off) is broken the same way: rerun it. The
   clouds' parts show as `volumetric_clouds/sim`, `shadow`, `trace`, `resolve`, `near`, `fx`.
+
+## Proving a change changed nothing (measured in the 2026-11-29 refactor pass)
+
+- Keep a copy of the exe from BEFORE the first change, and compare runs of it with runs of the new one. Both sides are a
+  folder INSIDE the project (`.optimize/scratch/NAME/` holding the exe and `assets/shaders` made by
+  `.optimize/bench/freeze_clocks.py`; `PORT_BIN` picks the exe): an exe outside the project does not find the assets.
+- Always run the old exe twice first: what two runs of ONE exe differ by is the noise, and it is rarely zero.
+- The bit-exact pixel check (`.optimize/bench/pixel_scenes.sh`, `pixel_cmp.py`) covers the game with the mods OFF only.
+  Two runs of one exe: `town_day` identical; `forest` and `mars` differ in a few HUD digits (0.03 % of pixels by 1-2
+  levels); `earth` and `jupiter` carry cloud noise (2-4 % by 1-2 levels: don't judge by them); `town_night` has its two
+  states (the Viltrumite notes).
+- `.audit/tools/proof/` holds scripted runs for the sandbox and the mods (`PORT_BIN=... bash SCRIPT OUTDIR`);
+  `cmp_dirs.sh A B` compares two runs' text files line for line and their pictures, `cmp_csv.py A B` a trace column by
+  column. What each repeats to on one exe:
+  - `sbx_pix.sh` (a prop, the pistol in hand, the skater) and `weapons_proof.sh` (every weapon: each sound as it starts,
+    what is in hand, three barrels' places): the log lines repeat exactly; the pictures are one of TWO states that differ
+    by 0.2 % of pixels (the first set-down's ground: the log's "which is 488 m" or "185 m over the body's radius"), so a
+    changed exe must match one of the old exe's two bit for bit. What makes them repeat: `pause; timing frame`, `wait
+    2400`, then `sbx walk LAT LON` to set him down AGAIN on ground that has loaded. A sandbox run without that second
+    set-down does not repeat (half the picture's pixels differ).
+  - `fly_pix.sh` (V to the free flight and back): the picture right after V repeats (the same two states); the last one,
+    after he is set down again, does not (12 %).
+  - `hero_proof.sh OUT day`: his trace, feet and boom logs repeat exactly, his picture to 0.1 % by 4 levels. `night` (a
+    street in New York) has the two-state flake. `hero_keys.sh` (every movement key): state, pose, speed and velocity
+    repeat exactly in every row; his place wanders by up to 5 cm on a few per cent of rows (a finer ground node arriving on
+    another frame: the feet log's `level`).
+  - `sw_proof.sh` (a scripted Sidewinder flight): every column of `sw trace` repeats but `speed`, which wanders by up to
+    0.005 m/s between runs (the start height). The pictures do not repeat.
+  - `cursor_proof.sh` really grabs the cursor (`SE_HERO_GRAB=1`, `SE_MENU=1`) and logs every lock and release through
+    the main menu, the walker, the Q menu, the hero and the seat: repeats exactly. `mods_proof.sh`: the mods'
+    first-enable lines (timings masked).
+- A test that reads source or shader text can be seen to fail without a rebuild: change the file, run the built test exe
+  directly (`target/release/deps/spaceengine_rs-*.exe TESTNAME`, from `crates/se_engine`), then put back the file's
+  bytes AND its times (cargo rebuilds on a changed time).
+- A release build of `se_engine` takes about 11 minutes and its tests' build 4 more. `cargo check -p se_engine --release
+  --tests` answers in about a minute once its first run is done: find a refactor's compile errors and unused imports with
+  it first (`--message-format=json` carries the compiler's own removal of each unused import).
