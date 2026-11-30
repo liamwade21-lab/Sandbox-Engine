@@ -95,7 +95,10 @@ one pack in the assets folder since 2026-11-12 (see the rules below).
     place (as the hero's), drawn with their own field of view (`FOV_RATIO`: 54 against 75 degrees, x and y scaled in view
     space) in the nearest depth slice. Placement is the SDK's `CalcViewModelView`: the eyes, the view WITHOUT its punch, the
     bob and the lag (`Sway`). Model space is Source's (x forward, y left, z up). `weapons.rs` is the SDK's weapon code rule by
-    rule (deploy times from the sequences' own lengths, the pistol's accuracy penalty, the SMG's kick, the shotgun's reload
+    rule: `weapon_frame` does what every weapon shares (what the hands hold, the selection), then one function a weapon
+    (`crowbar_frame`, `pistol_smg_frame`, `shotgun_frame`, `gravity_gun_frame`, `phys_gun_frame`, each handed the frame's
+    `FrameIn`); a new weapon is a `Kind`, a `WEAPONS` entry (`WEAPON_COUNT`) and its function. The order of the random draws
+    in them is what `weapons_proof` runs compare, so keep it when touching one (deploy times from the sequences' own lengths, the pistol's accuracy penalty, the SMG's kick, the shotgun's reload
     states); sequence names differ per model (`WeaponDef::sequences`, checked against the files by a test). The gravity gun's
     prongs are its autoplay sequence `prong_blend` (two animations and a weight list: `GmodSequence::blend_to`, `weights`)
     laid over whatever plays by `ViewModel::open`. The crowbar's miss swing really does leave the screen for a third of a

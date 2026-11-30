@@ -503,413 +503,466 @@ pub fn weapon_frame(time: Res<Time<Real>>, input: Res<WalkInput>, assets: Res<Gm
         return;
     }
     let def = ar.def();
-    let w = ar.current;
-    let rng = &mut sb.rng;
     if now < ar.busy_until {
         return;
     }
     // (`m_fFireDuration`: how long the trigger has been down.)
     ar.fire_time = if input.attack { ar.fire_time + dt } else { 0.0 };
 
-    // A shot along a direction: what it meets takes its push, sounds as what it is made of, and throws dust or a spark.
-    let shoot = |world: &mut SandboxWorld, cues: &mut Vec<Cue>, fx: &mut Vec<Fx>, dir: Vec3, reach: f32, impulse: f32, heard: bool| {
-        let Some(hit) = world.ray(eye, dir, reach * UNIT_M, None) else { return None };
-        if let Met::Prop(id) = hit.met {
-            world.impulse(id, dir * (impulse * 0.0254), hit.point);
-        }
-        if heard {
-            cues.push(bullet_impact(&assets, &met_surface(Some(&*world), ground, hit.met), hit.point));
-        }
-        // (A prop sparks; the ground, a wall and a trunk throw dust.)
-        let spark = matches!(hit.met, Met::Prop(_));
-        fx.push(Fx { kind: if spark { FxKind::Spark } else { FxKind::Dust }, at: hit.point + hit.normal * 0.02, age: 0.0, life: if spark { 0.12 } else { 0.4 } });
-        Some(hit)
-    };
-
+    // Each weapon's own rules: a function a weapon.
+    let f = FrameIn { input: &input, assets: &assets, eye, forward, ground, now, dt, attack_pressed };
     match def.kind {
-        Kind::Crowbar => {
-            // `CBaseHLBludgeonWeapon::Swing`.
-            if input.attack && now >= ar.next_fire {
-                ar.next_fire = now + num::CROWBAR_REFIRE;
-                ar.swing = 1.0;
-                sb.cues.push(Cue::named("Weapon_Crowbar.Single"));
-                match shoot(world, &mut sb.cues, &mut ar.fx, forward, num::CROWBAR_REACH, num::CROWBAR_IMPULSE, true) {
-                    Some(hit) => {
-                        // (`AddViewKick` in `Hit`: pitch 1..2 down, yaw 1..2 to the right.)
-                        sb.punch.kick(Vec3::new(rng.range(1.0, 2.0), rng.range(-2.0, -1.0), 0.0));
-                        sb.cues.push(Cue::named("Weapon_Crowbar.Melee_HitWorld").at(hit.point));
-                        let n = ["hitcenter1", "hitcenter2", "hitcenter3"][rng.pick(3)];
-                        ar.anim(&[n, "hitcenter1"], 0.5);
+        Kind::Crowbar => crowbar_frame(sb, ar, &f),
+        Kind::Pistol | Kind::Smg => pistol_smg_frame(sb, ar, &f),
+        Kind::Shotgun => shotgun_frame(sb, ar, &f),
+        Kind::GravityGun => gravity_gun_frame(sb, ar, &f),
+        Kind::PhysGun => phys_gun_frame(sb, ar, &f),
+    }
+}
+
+/// What every weapon's own code reads of this frame (`weapon_frame` makes it once it knows a weapon acts).
+#[derive(Clone, Copy)]
+struct FrameIn<'a> {
+    input: &'a WalkInput,
+    assets: &'a GmodAssets,
+    /// His eyes and where he looks (the sandbox's frame, m).
+    eye: Vec3,
+    forward: Vec3,
+    /// What the ground is made of where he stands.
+    ground: &'static str,
+    /// The weapons' clock, and this frame's seconds.
+    now: f32,
+    dt: f32,
+    /// The left button went down this frame (and the selection didn't take it).
+    attack_pressed: bool,
+}
+
+/// A shot along a direction: what it meets takes its push, sounds as what it is made of, and throws dust or a spark.
+#[allow(clippy::too_many_arguments)]
+fn shot(f: &FrameIn, world: &mut SandboxWorld, cues: &mut Vec<Cue>, fx: &mut Vec<Fx>, dir: Vec3, reach: f32, impulse: f32, heard: bool) -> Option<super::world::RayHit> {
+    let FrameIn { assets, eye, ground, .. } = *f;
+    let Some(hit) = world.ray(eye, dir, reach * UNIT_M, None) else { return None };
+    if let Met::Prop(id) = hit.met {
+        world.impulse(id, dir * (impulse * 0.0254), hit.point);
+    }
+    if heard {
+        cues.push(bullet_impact(&assets, &met_surface(Some(&*world), ground, hit.met), hit.point));
+    }
+    // (A prop sparks; the ground, a wall and a trunk throw dust.)
+    let spark = matches!(hit.met, Met::Prop(_));
+    fx.push(Fx { kind: if spark { FxKind::Spark } else { FxKind::Dust }, at: hit.point + hit.normal * 0.02, age: 0.0, life: if spark { 0.12 } else { 0.4 } });
+    Some(hit)
+}
+
+/// The crowbar's frame.
+fn crowbar_frame(sb: &mut Sandbox, ar: &mut Arsenal, f: &FrameIn) {
+    let FrameIn { input, forward, now, .. } = *f;
+    let Some(world) = sb.world.as_mut() else { return };
+    let rng = &mut sb.rng;
+    let shoot = |world: &mut SandboxWorld, cues: &mut Vec<Cue>, fx: &mut Vec<Fx>, dir: Vec3, reach: f32, impulse: f32, heard: bool| shot(f, world, cues, fx, dir, reach, impulse, heard);
+    // `CBaseHLBludgeonWeapon::Swing`.
+    if input.attack && now >= ar.next_fire {
+        ar.next_fire = now + num::CROWBAR_REFIRE;
+        ar.swing = 1.0;
+        sb.cues.push(Cue::named("Weapon_Crowbar.Single"));
+        match shoot(world, &mut sb.cues, &mut ar.fx, forward, num::CROWBAR_REACH, num::CROWBAR_IMPULSE, true) {
+            Some(hit) => {
+                // (`AddViewKick` in `Hit`: pitch 1..2 down, yaw 1..2 to the right.)
+                sb.punch.kick(Vec3::new(rng.range(1.0, 2.0), rng.range(-2.0, -1.0), 0.0));
+                sb.cues.push(Cue::named("Weapon_Crowbar.Melee_HitWorld").at(hit.point));
+                let n = ["hitcenter1", "hitcenter2", "hitcenter3"][rng.pick(3)];
+                ar.anim(&[n, "hitcenter1"], 0.5);
+            }
+            None => {
+                let n = ["misscenter1", "misscenter2"][rng.pick(2)];
+                ar.anim(&[n, "misscenter1"], 0.67);
+            }
+        }
+    }
+}
+
+/// The pistol's and the SMG's frame.
+fn pistol_smg_frame(sb: &mut Sandbox, ar: &mut Arsenal, f: &FrameIn) {
+    let FrameIn { input, forward, now, dt, attack_pressed, .. } = *f;
+    let (def, w) = (ar.def(), ar.current);
+    let Some(world) = sb.world.as_mut() else { return };
+    let rng = &mut sb.rng;
+    let shoot = |world: &mut SandboxWorld, cues: &mut Vec<Cue>, fx: &mut Vec<Fx>, dir: Vec3, reach: f32, impulse: f32, heard: bool| shot(f, world, cues, fx, dir, reach, impulse, heard);
+    let smg = def.kind == Kind::Smg;
+    // `FinishReload`.
+    if let Some(t) = ar.reload_until {
+        if now >= t {
+            let take = (def.clip - ar.clips[w]).min(ar.reserve[w]);
+            ar.clips[w] += take;
+            ar.reserve[w] -= take;
+            ar.reload_until = None;
+        }
+    }
+    // `DefaultReload`: the clip goes in over the reload sequence's length.
+    let reload = |ar: &mut Arsenal, cues: &mut Vec<Cue>| {
+        if ar.reload_until.is_none() && ar.clips[w] < def.clip && ar.reserve[w] > 0 {
+            let d = ar.anim(&["reload"], if smg { num::SMG_RELOAD } else { num::PISTOL_RELOAD });
+            ar.reload_until = Some(now + d);
+            ar.next_fire = now + d;
+            ar.busy_until = now + d;
+            ar.shots = 0;
+            cues.push(Cue::named(if smg { "Weapon_SMG1.Reload" } else { "Weapon_Pistol.Reload" }));
+        }
+    };
+    if input.reload {
+        reload(ar, &mut sb.cues);
+    }
+    if !smg {
+        // `UpdatePenaltyTime`, and `ItemPostFrame`: as fast as he can click, every half second held.
+        if !input.attack && ar.soonest < now {
+            ar.penalty = (ar.penalty - dt).clamp(0.0, num::PISTOL_PENALTY_MOST);
+            if ar.reload_until.is_none() {
+                ar.next_fire = ar.next_fire.min(now - 0.1);
+            }
+        }
+        ar.idle(&[if ar.clips[w] == 0 { "idle01empty" } else { "idle01" }]);
+    } else if !input.attack {
+        ar.shots = 0;
+    }
+    if ar.reload_until.is_none() && now >= ar.next_fire {
+        if ar.clips[w] == 0 {
+            if ar.reserve[w] > 0 {
+                // (`HandleFireOnEmpty`, then `ReloadOrSwitchWeapons`: a click if he pulled it, and the reload.)
+                if attack_pressed && now >= ar.next_empty {
+                    sb.cues.push(Cue::named(if smg { "Weapon_SMG1.Empty" } else { "Weapon_Pistol.Empty" }));
+                    ar.next_empty = now + 0.5;
+                }
+                reload(ar, &mut sb.cues);
+            } else if input.attack && (attack_pressed || now >= ar.next_empty) {
+                // `DryFire`.
+                sb.cues.push(Cue::named(if smg { "Weapon_SMG1.Empty" } else { "Weapon_Pistol.Empty" }));
+                ar.next_empty = now + 0.5;
+                ar.soonest = now + num::PISTOL_DRY_REFIRE;
+                ar.next_fire = now + ar.anim(&[if smg { "dryfire" } else { "fireempty" }], num::DRY_FIRE);
+            }
+        } else if input.attack {
+            // `PrimaryAttack`.
+            ar.clips[w] -= 1;
+            ar.kick = 1.0;
+            let cone = if smg {
+                ar.shots += 1;
+                ar.next_fire = now + num::SMG_REFIRE;
+                num::CONE_5
+            } else {
+                ar.shots = if now - ar.last_attack > 0.5 { 0 } else { ar.shots + 1 };
+                ar.last_attack = now;
+                ar.soonest = now + num::PISTOL_REFIRE;
+                ar.next_fire = now + num::PISTOL_HELD_REFIRE;
+                // (Each shot starts the view's kick afresh, so quick fire doesn't walk the aim off.)
+                sb.punch.reset(0.0);
+                let ramp = (ar.penalty / num::PISTOL_PENALTY_MOST).clamp(0.0, 1.0);
+                num::CONE_1 + (num::CONE_6 - num::CONE_1) * ramp
+            };
+            // (`GetPrimaryAttackActivity`: the recoil grows with the run of shots.)
+            let names: &[&str] = match (smg, ar.shots) {
+                (false, 0) => &["fire"],
+                (false, 1) => &["fire1", "fire"],
+                (false, 2) => &["fire2", "fire"],
+                (false, _) => &["fire3", "fire"],
+                (true, 0..=1) => &["fire01"],
+                (true, 2) => &["fire02", "fire01"],
+                (true, 3) => &["fire03", "fire01"],
+                (true, _) => &["fire04", "fire01"],
+            };
+            ar.anim(names, 0.4);
+            sb.cues.push(Cue::named(if smg { "Weapon_SMG1.Single" } else { "Weapon_Pistol.Single" }));
+            let dir = spread(rng, forward, cone);
+            shoot(world, &mut sb.cues, &mut ar.fx, dir, num::BULLET_REACH, num::BULLET_IMPULSE, true);
+            ar.fx.push(Fx { kind: FxKind::Flash, at: Vec3::ZERO, age: 0.0, life: 0.05 });
+            if smg {
+                // `DoMachineGunKick( 0.5, 1.0, m_fFireDuration, 2.0 )`: grows over two seconds of fire.
+                let k = ar.fire_time.min(2.0) / 2.0;
+                sb.punch.reset(10.0);
+                let mut kick = Vec3::new(-(0.2 + k), -(0.2 + k) / 3.0, 0.1 + k / 8.0);
+                if rng.pick(3) != 0 {
+                    kick.y = -kick.y;
+                }
+                if rng.pick(3) != 0 {
+                    kick.z = -kick.z;
+                }
+                let kick = sb.punch.clipped(kick, Vec3::new(24.0, 3.0, 1.0));
+                sb.punch.kick(kick * 0.5);
+            } else {
+                // (`AddViewKick`: the pistol's dips the view a little, to either side.)
+                sb.punch.kick(Vec3::new(rng.range(0.25, 0.5), rng.range(-0.6, 0.6), 0.0));
+                ar.penalty += num::PISTOL_PENALTY;
+            }
+        }
+    }
+}
+
+/// The shotgun's frame.
+fn shotgun_frame(sb: &mut Sandbox, ar: &mut Arsenal, f: &FrameIn) {
+    let FrameIn { input, forward, now, .. } = *f;
+    let (def, w) = (ar.def(), ar.current);
+    let Some(world) = sb.world.as_mut() else { return };
+    let rng = &mut sb.rng;
+    let shoot = |world: &mut SandboxWorld, cues: &mut Vec<Cue>, fx: &mut Vec<Fx>, dir: Vec3, reach: f32, impulse: f32, heard: bool| shot(f, world, cues, fx, dir, reach, impulse, heard);
+    // `CWeaponShotgun::ItemPostFrame`.
+    let dry = |ar: &mut Arsenal, cues: &mut Vec<Cue>| {
+        cues.push(Cue::named("Weapon_Shotgun.Empty"));
+        ar.next_fire = now + ar.anim(&["dryfire"], num::DRY_FIRE);
+    };
+    let start_reload = |ar: &mut Arsenal| {
+        if ar.reserve[w] == 0 || ar.clips[w] >= def.clip {
+            return;
+        }
+        if ar.clips[w] == 0 {
+            ar.need_pump = true;
+        }
+        ar.next_fire = now + ar.anim(&["reload1"], num::SHOTGUN_RELOAD_START);
+        ar.in_reload = true;
+    };
+    let mut done = false;
+    if ar.in_reload {
+        if input.attack && ar.clips[w] >= 1 {
+            ar.in_reload = false;
+            ar.need_pump = false;
+            ar.delayed[0] = true;
+        } else if input.attack2 && ar.clips[w] >= 2 {
+            ar.in_reload = false;
+            ar.need_pump = false;
+            ar.delayed[1] = true;
+        } else if now >= ar.next_fire {
+            if ar.reserve[w] > 0 && ar.clips[w] < def.clip {
+                // `Reload`: one shell.
+                ar.clips[w] += 1;
+                ar.reserve[w] -= 1;
+                sb.cues.push(Cue::named("Weapon_Shotgun.Reload"));
+                ar.next_fire = now + ar.anim(&["reload2"], num::SHOTGUN_SHELL);
+            } else {
+                // `FinishReload`.
+                ar.in_reload = false;
+                ar.next_fire = now + ar.anim(&["reload3"], num::SHOTGUN_RELOAD_END);
+            }
+            done = true;
+        }
+    }
+    if !done && ar.need_pump && now >= ar.next_fire {
+        // `Pump`.
+        ar.need_pump = false;
+        sb.cues.push(Cue::named("Weapon_Shotgun.Special1"));
+        ar.next_fire = now + ar.anim(&["pump"], num::SHOTGUN_PUMP);
+        ar.busy_until = ar.next_fire;
+        done = true;
+    }
+    if !done && !ar.in_reload {
+        let fire = |ar: &mut Arsenal, world: &mut SandboxWorld, cues: &mut Vec<Cue>, punch: &mut super::movement::Punch, rng: &mut super::audio::Rng, both: bool| {
+            cues.push(Cue::named(if both { "Weapon_Shotgun.Double" } else { "Weapon_Shotgun.Single" }));
+            ar.next_fire = now + if both { ar.anim(&["altfire"], num::SHOTGUN_DOUBLE) } else { ar.anim(&["fire01"], num::SHOTGUN_FIRE) };
+            ar.clips[w] -= if both { 2 } else { 1 };
+            ar.kick = if both { 1.8 } else { 1.2 };
+            // (7 pellets a barrel, `sk_plr_num_shotgun_pellets`; 12 for both. Only the first few are heard.)
+            for i in 0..if both { 12 } else { 7 } {
+                let dir = spread(rng, forward, num::CONE_10);
+                shoot(world, cues, &mut ar.fx, dir, num::BULLET_REACH, num::PELLET_IMPULSE, i < 2);
+            }
+            ar.fx.push(Fx { kind: FxKind::Flash, at: Vec3::ZERO, age: 0.0, life: 0.07 });
+            if both {
+                punch.kick(Vec3::new(rng.range(-5.0, 5.0), 0.0, 0.0));
+            } else {
+                punch.kick(Vec3::new(rng.range(-2.0, -1.0), rng.range(-2.0, 2.0), 0.0));
+            }
+            if ar.clips[w] > 0 {
+                ar.need_pump = true;
+            }
+        };
+        if (ar.delayed[1] || input.attack2) && now >= ar.next_fire {
+            ar.delayed[1] = false;
+            if ar.clips[w] <= 1 {
+                if ar.clips[w] == 1 {
+                    fire(ar, world, &mut sb.cues, &mut sb.punch, rng, false);
+                } else if ar.reserve[w] == 0 {
+                    dry(ar, &mut sb.cues);
+                } else {
+                    start_reload(ar);
+                }
+            } else {
+                fire(ar, world, &mut sb.cues, &mut sb.punch, rng, true);
+            }
+        } else if (ar.delayed[0] || input.attack) && now >= ar.next_fire {
+            ar.delayed[0] = false;
+            if ar.clips[w] == 0 {
+                if ar.reserve[w] == 0 {
+                    dry(ar, &mut sb.cues);
+                } else {
+                    start_reload(ar);
+                }
+            } else {
+                fire(ar, world, &mut sb.cues, &mut sb.punch, rng, false);
+            }
+        }
+        if input.reload && !ar.in_reload {
+            start_reload(ar);
+        } else if ar.clips[w] == 0 && now > ar.next_fire && !ar.in_reload {
+            start_reload(ar);
+        }
+    }
+}
+
+/// The gravity gun's frame.
+fn gravity_gun_frame(sb: &mut Sandbox, ar: &mut Arsenal, f: &FrameIn) {
+    let FrameIn { input, eye, forward, now, dt, attack_pressed, .. } = *f;
+    let Some(world) = sb.world.as_mut() else { return };
+    let rng = &mut sb.rng;
+    match sb.held {
+        Some(id) => {
+            // Held in front of him: `24 + 2 radius` units off.
+            let Some((com, _)) = world.motion(id) else { return };
+            let radius = world.prop(id).map_or(0.3, |p| p.radius);
+            let target = eye + forward * (24.0 * UNIT_M + radius * 1.6 + 0.35);
+            let to = target - com;
+            world.set_velocity(id, (to * 16.0).clamp_length_max(28.0), None);
+            ar.astray = if to.length() > 1.6 { ar.astray + dt } else { 0.0 };
+            sb.loop_sound = Some(("Weapon_PhysCannon.HoldSound", 1.0));
+            ar.idle(&["hold_idle"]);
+            let launch = attack_pressed && now >= ar.next_fire;
+            if launch || input.attack2_pressed || ar.astray > 0.6 {
+                world.set_held(id, false);
+                sb.held = None;
+                ar.astray = 0.0;
+                ar.next_fire = now + 0.5;
+                ar.idle(&["idle"]);
+                if launch {
+                    let mass = world.prop(id).map_or(1.0, |p| p.mass);
+                    let speed = num::CANNON_LAUNCH * UNIT_M * (100.0 / mass).min(1.0);
+                    let spin = Vec3::new(rng.range(-3.0, 3.0), rng.range(-3.0, 3.0), rng.range(-3.0, 3.0));
+                    world.set_velocity(id, forward * speed, Some(spin));
+                    // `PrimaryFireEffect`: the view jumps 6 degrees, the screen flashes white.
+                    ar.kick = 1.5;
+                    sb.punch.kick(Vec3::new(-6.0, rng.pick(5) as f32 - 2.0, 0.0));
+                    ar.fx.push(Fx { kind: FxKind::White, at: Vec3::ZERO, age: 0.0, life: 0.1 });
+                    sb.cues.push(Cue::named("Weapon_PhysCannon.Launch"));
+                    ar.anim(&["altfire", "fire"], 0.4);
+                } else {
+                    sb.cues.push(Cue::named("Weapon_PhysCannon.Drop"));
+                }
+            }
+        }
+        None => {
+            ar.idle(&["idle"]);
+            let target = cannon_target(world, eye, forward);
+            // `CheckForTarget`: the claws open on something it could lift, and close half a second after.
+            let liftable = target.and_then(|id| world.prop(id)).is_some_and(|p| p.mass <= num::CANNON_MAX_MASS && !p.frozen);
+            if liftable {
+                if !ar.claws {
+                    ar.claws = true;
+                    sb.cues.push(Cue::named("Weapon_PhysCannon.OpenClaws"));
+                }
+                ar.claws_close_at = now + 0.5;
+            } else if ar.claws && now >= ar.claws_close_at {
+                ar.claws = false;
+                sb.cues.push(Cue::named("Weapon_PhysCannon.CloseClaws"));
+            }
+            if input.attack2_pressed {
+                match target.and_then(|id| world.prop(id).map(|p| (id, p.mass, p.frozen))) {
+                    Some((id, mass, frozen)) if mass <= num::CANNON_MAX_MASS && !frozen => {
+                        world.set_held(id, true);
+                        sb.held = Some(id);
+                        ar.astray = 0.0;
+                        sb.cues.push(Cue::named("Weapon_PhysCannon.Pickup"));
+                    }
+                    Some(_) => sb.cues.push(Cue::named("Weapon_PhysCannon.TooHeavy")),
+                    None => {
+                        sb.cues.push(Cue::named("Weapon_PhysCannon.DryFire"));
+                        ar.anim(&["fire"], 0.4);
+                    }
+                }
+            } else if attack_pressed && now >= ar.next_fire {
+                ar.next_fire = now + 0.5;
+                match target.and_then(|id| world.prop(id).map(|p| (id, p.mass))) {
+                    Some((id, mass)) => {
+                        // A punt: looking down it still goes up and away (`forward.z *= -0.65`).
+                        let mut dir = forward;
+                        if dir.z < 0.0 {
+                            dir.z *= -0.65;
+                        }
+                        let dir = dir.normalize();
+                        let Some((com, _)) = world.motion(id) else { return };
+                        let dv = (num::CANNON_PUNT * 0.0254 / mass).min(num::CANNON_LAUNCH * UNIT_M);
+                        world.impulse(id, dir * (dv * mass), com + Vec3::new(rng.range(-0.03, 0.03), rng.range(-0.03, 0.03), 0.0));
+                        ar.kick = 1.5;
+                        sb.punch.kick(Vec3::new(-6.0, rng.pick(5) as f32 - 2.0, 0.0));
+                        ar.fx.push(Fx { kind: FxKind::White, at: Vec3::ZERO, age: 0.0, life: 0.1 });
+                        sb.cues.push(Cue::named("Weapon_PhysCannon.Launch"));
+                        ar.anim(&["altfire", "fire"], 0.4);
                     }
                     None => {
-                        let n = ["misscenter1", "misscenter2"][rng.pick(2)];
-                        ar.anim(&[n, "misscenter1"], 0.67);
-                    }
-                }
-            }
-        }
-        Kind::Pistol | Kind::Smg => {
-            let smg = def.kind == Kind::Smg;
-            // `FinishReload`.
-            if let Some(t) = ar.reload_until {
-                if now >= t {
-                    let take = (def.clip - ar.clips[w]).min(ar.reserve[w]);
-                    ar.clips[w] += take;
-                    ar.reserve[w] -= take;
-                    ar.reload_until = None;
-                }
-            }
-            // `DefaultReload`: the clip goes in over the reload sequence's length.
-            let reload = |ar: &mut Arsenal, cues: &mut Vec<Cue>| {
-                if ar.reload_until.is_none() && ar.clips[w] < def.clip && ar.reserve[w] > 0 {
-                    let d = ar.anim(&["reload"], if smg { num::SMG_RELOAD } else { num::PISTOL_RELOAD });
-                    ar.reload_until = Some(now + d);
-                    ar.next_fire = now + d;
-                    ar.busy_until = now + d;
-                    ar.shots = 0;
-                    cues.push(Cue::named(if smg { "Weapon_SMG1.Reload" } else { "Weapon_Pistol.Reload" }));
-                }
-            };
-            if input.reload {
-                reload(ar, &mut sb.cues);
-            }
-            if !smg {
-                // `UpdatePenaltyTime`, and `ItemPostFrame`: as fast as he can click, every half second held.
-                if !input.attack && ar.soonest < now {
-                    ar.penalty = (ar.penalty - dt).clamp(0.0, num::PISTOL_PENALTY_MOST);
-                    if ar.reload_until.is_none() {
-                        ar.next_fire = ar.next_fire.min(now - 0.1);
-                    }
-                }
-                ar.idle(&[if ar.clips[w] == 0 { "idle01empty" } else { "idle01" }]);
-            } else if !input.attack {
-                ar.shots = 0;
-            }
-            if ar.reload_until.is_none() && now >= ar.next_fire {
-                if ar.clips[w] == 0 {
-                    if ar.reserve[w] > 0 {
-                        // (`HandleFireOnEmpty`, then `ReloadOrSwitchWeapons`: a click if he pulled it, and the reload.)
-                        if attack_pressed && now >= ar.next_empty {
-                            sb.cues.push(Cue::named(if smg { "Weapon_SMG1.Empty" } else { "Weapon_Pistol.Empty" }));
-                            ar.next_empty = now + 0.5;
-                        }
-                        reload(ar, &mut sb.cues);
-                    } else if input.attack && (attack_pressed || now >= ar.next_empty) {
                         // `DryFire`.
-                        sb.cues.push(Cue::named(if smg { "Weapon_SMG1.Empty" } else { "Weapon_Pistol.Empty" }));
-                        ar.next_empty = now + 0.5;
-                        ar.soonest = now + num::PISTOL_DRY_REFIRE;
-                        ar.next_fire = now + ar.anim(&[if smg { "dryfire" } else { "fireempty" }], num::DRY_FIRE);
-                    }
-                } else if input.attack {
-                    // `PrimaryAttack`.
-                    ar.clips[w] -= 1;
-                    ar.kick = 1.0;
-                    let cone = if smg {
-                        ar.shots += 1;
-                        ar.next_fire = now + num::SMG_REFIRE;
-                        num::CONE_5
-                    } else {
-                        ar.shots = if now - ar.last_attack > 0.5 { 0 } else { ar.shots + 1 };
-                        ar.last_attack = now;
-                        ar.soonest = now + num::PISTOL_REFIRE;
-                        ar.next_fire = now + num::PISTOL_HELD_REFIRE;
-                        // (Each shot starts the view's kick afresh, so quick fire doesn't walk the aim off.)
-                        sb.punch.reset(0.0);
-                        let ramp = (ar.penalty / num::PISTOL_PENALTY_MOST).clamp(0.0, 1.0);
-                        num::CONE_1 + (num::CONE_6 - num::CONE_1) * ramp
-                    };
-                    // (`GetPrimaryAttackActivity`: the recoil grows with the run of shots.)
-                    let names: &[&str] = match (smg, ar.shots) {
-                        (false, 0) => &["fire"],
-                        (false, 1) => &["fire1", "fire"],
-                        (false, 2) => &["fire2", "fire"],
-                        (false, _) => &["fire3", "fire"],
-                        (true, 0..=1) => &["fire01"],
-                        (true, 2) => &["fire02", "fire01"],
-                        (true, 3) => &["fire03", "fire01"],
-                        (true, _) => &["fire04", "fire01"],
-                    };
-                    ar.anim(names, 0.4);
-                    sb.cues.push(Cue::named(if smg { "Weapon_SMG1.Single" } else { "Weapon_Pistol.Single" }));
-                    let dir = spread(rng, forward, cone);
-                    shoot(world, &mut sb.cues, &mut ar.fx, dir, num::BULLET_REACH, num::BULLET_IMPULSE, true);
-                    ar.fx.push(Fx { kind: FxKind::Flash, at: Vec3::ZERO, age: 0.0, life: 0.05 });
-                    if smg {
-                        // `DoMachineGunKick( 0.5, 1.0, m_fFireDuration, 2.0 )`: grows over two seconds of fire.
-                        let k = ar.fire_time.min(2.0) / 2.0;
-                        sb.punch.reset(10.0);
-                        let mut kick = Vec3::new(-(0.2 + k), -(0.2 + k) / 3.0, 0.1 + k / 8.0);
-                        if rng.pick(3) != 0 {
-                            kick.y = -kick.y;
-                        }
-                        if rng.pick(3) != 0 {
-                            kick.z = -kick.z;
-                        }
-                        let kick = sb.punch.clipped(kick, Vec3::new(24.0, 3.0, 1.0));
-                        sb.punch.kick(kick * 0.5);
-                    } else {
-                        // (`AddViewKick`: the pistol's dips the view a little, to either side.)
-                        sb.punch.kick(Vec3::new(rng.range(0.25, 0.5), rng.range(-0.6, 0.6), 0.0));
-                        ar.penalty += num::PISTOL_PENALTY;
+                        sb.cues.push(Cue::named("Weapon_PhysCannon.DryFire"));
+                        ar.anim(&["fire"], 0.4);
                     }
                 }
             }
         }
-        Kind::Shotgun => {
-            // `CWeaponShotgun::ItemPostFrame`.
-            let dry = |ar: &mut Arsenal, cues: &mut Vec<Cue>| {
-                cues.push(Cue::named("Weapon_Shotgun.Empty"));
-                ar.next_fire = now + ar.anim(&["dryfire"], num::DRY_FIRE);
+    }
+}
+
+/// The physics gun's frame.
+fn phys_gun_frame(sb: &mut Sandbox, ar: &mut Arsenal, f: &FrameIn) {
+    let FrameIn { input, eye, forward, now, dt, attack_pressed, .. } = *f;
+    let Some(world) = sb.world.as_mut() else { return };
+    if input.reload_pressed {
+        // R lets go what he looks at; nothing under the cross, everything.
+        let looked = world.ray(eye, forward, num::PHYS_REACH, None).and_then(|h| if let Met::Prop(id) = h.met { Some(id) } else { None });
+        let ids: Vec<u32> = match looked {
+            Some(id) => vec![id],
+            None => world.props().filter(|p| p.frozen).map(|p| p.id).collect(),
+        };
+        let n = ids.iter().filter(|id| world.prop(**id).is_some_and(|p| p.frozen)).count();
+        for id in ids {
+            world.set_frozen(id, false);
+        }
+        if n > 0 {
+            sb.cues.push(Cue::new("npc/roller/mine/rmine_chirp_answer1.wav", 0.5, 1.0));
+        }
+    }
+    match sb.held {
+        Some(id) => {
+            let Some((com, _)) = world.motion(id) else { return };
+            ar.hold_dist = (ar.hold_dist + input.wheel * num::PHYS_WHEEL).clamp(0.9, num::PHYS_REACH);
+            let target = eye + forward * ar.hold_dist;
+            // E: the mouse turns the prop, not the view.
+            sb.rotating = input.use_held;
+            let spin = if input.use_held {
+                let right = forward.cross(Vec3::Z).try_normalize().unwrap_or(Vec3::X);
+                (Vec3::Z * sb.spin.x + right * sb.spin.y) * (0.006 / dt.max(0.002))
+            } else {
+                Vec3::ZERO
             };
-            let start_reload = |ar: &mut Arsenal| {
-                if ar.reserve[w] == 0 || ar.clips[w] >= def.clip {
-                    return;
-                }
-                if ar.clips[w] == 0 {
-                    ar.need_pump = true;
-                }
-                ar.next_fire = now + ar.anim(&["reload1"], num::SHOTGUN_RELOAD_START);
-                ar.in_reload = true;
-            };
-            let mut done = false;
-            if ar.in_reload {
-                if input.attack && ar.clips[w] >= 1 {
-                    ar.in_reload = false;
-                    ar.need_pump = false;
-                    ar.delayed[0] = true;
-                } else if input.attack2 && ar.clips[w] >= 2 {
-                    ar.in_reload = false;
-                    ar.need_pump = false;
-                    ar.delayed[1] = true;
-                } else if now >= ar.next_fire {
-                    if ar.reserve[w] > 0 && ar.clips[w] < def.clip {
-                        // `Reload`: one shell.
-                        ar.clips[w] += 1;
-                        ar.reserve[w] -= 1;
-                        sb.cues.push(Cue::named("Weapon_Shotgun.Reload"));
-                        ar.next_fire = now + ar.anim(&["reload2"], num::SHOTGUN_SHELL);
-                    } else {
-                        // `FinishReload`.
-                        ar.in_reload = false;
-                        ar.next_fire = now + ar.anim(&["reload3"], num::SHOTGUN_RELOAD_END);
-                    }
-                    done = true;
-                }
-            }
-            if !done && ar.need_pump && now >= ar.next_fire {
-                // `Pump`.
-                ar.need_pump = false;
-                sb.cues.push(Cue::named("Weapon_Shotgun.Special1"));
-                ar.next_fire = now + ar.anim(&["pump"], num::SHOTGUN_PUMP);
-                ar.busy_until = ar.next_fire;
-                done = true;
-            }
-            if !done && !ar.in_reload {
-                let fire = |ar: &mut Arsenal, world: &mut SandboxWorld, cues: &mut Vec<Cue>, punch: &mut super::movement::Punch, rng: &mut super::audio::Rng, both: bool| {
-                    cues.push(Cue::named(if both { "Weapon_Shotgun.Double" } else { "Weapon_Shotgun.Single" }));
-                    ar.next_fire = now + if both { ar.anim(&["altfire"], num::SHOTGUN_DOUBLE) } else { ar.anim(&["fire01"], num::SHOTGUN_FIRE) };
-                    ar.clips[w] -= if both { 2 } else { 1 };
-                    ar.kick = if both { 1.8 } else { 1.2 };
-                    // (7 pellets a barrel, `sk_plr_num_shotgun_pellets`; 12 for both. Only the first few are heard.)
-                    for i in 0..if both { 12 } else { 7 } {
-                        let dir = spread(rng, forward, num::CONE_10);
-                        shoot(world, cues, &mut ar.fx, dir, num::BULLET_REACH, num::PELLET_IMPULSE, i < 2);
-                    }
-                    ar.fx.push(Fx { kind: FxKind::Flash, at: Vec3::ZERO, age: 0.0, life: 0.07 });
-                    if both {
-                        punch.kick(Vec3::new(rng.range(-5.0, 5.0), 0.0, 0.0));
-                    } else {
-                        punch.kick(Vec3::new(rng.range(-2.0, -1.0), rng.range(-2.0, 2.0), 0.0));
-                    }
-                    if ar.clips[w] > 0 {
-                        ar.need_pump = true;
-                    }
-                };
-                if (ar.delayed[1] || input.attack2) && now >= ar.next_fire {
-                    ar.delayed[1] = false;
-                    if ar.clips[w] <= 1 {
-                        if ar.clips[w] == 1 {
-                            fire(ar, world, &mut sb.cues, &mut sb.punch, rng, false);
-                        } else if ar.reserve[w] == 0 {
-                            dry(ar, &mut sb.cues);
-                        } else {
-                            start_reload(ar);
-                        }
-                    } else {
-                        fire(ar, world, &mut sb.cues, &mut sb.punch, rng, true);
-                    }
-                } else if (ar.delayed[0] || input.attack) && now >= ar.next_fire {
-                    ar.delayed[0] = false;
-                    if ar.clips[w] == 0 {
-                        if ar.reserve[w] == 0 {
-                            dry(ar, &mut sb.cues);
-                        } else {
-                            start_reload(ar);
-                        }
-                    } else {
-                        fire(ar, world, &mut sb.cues, &mut sb.punch, rng, false);
-                    }
-                }
-                if input.reload && !ar.in_reload {
-                    start_reload(ar);
-                } else if ar.clips[w] == 0 && now > ar.next_fire && !ar.in_reload {
-                    start_reload(ar);
-                }
+            world.set_velocity(id, ((target - com) * 18.0).clamp_length_max(60.0), Some(spin));
+            sb.loop_sound = Some(("Weapon_MegaPhysCannon.HoldSound", 0.55));
+            ar.idle(&["hold_idle"]);
+            if input.attack2_pressed {
+                // Frozen where it is.
+                world.set_velocity(id, Vec3::ZERO, Some(Vec3::ZERO));
+                world.set_held(id, false);
+                world.set_frozen(id, true);
+                sb.held = None;
+                sb.cues.push(Cue::named("Weapon_Physgun.Off").louder(1.0));
+                ar.idle(&["idle"]);
+            } else if !input.attack {
+                world.set_held(id, false);
+                sb.held = None;
+                sb.cues.push(Cue::named("Weapon_Physgun.Off"));
+                ar.idle(&["idle"]);
             }
         }
-        Kind::GravityGun => {
-            match sb.held {
-                Some(id) => {
-                    // Held in front of him: `24 + 2 radius` units off.
-                    let Some((com, _)) = world.motion(id) else { return };
-                    let radius = world.prop(id).map_or(0.3, |p| p.radius);
-                    let target = eye + forward * (24.0 * UNIT_M + radius * 1.6 + 0.35);
-                    let to = target - com;
-                    world.set_velocity(id, (to * 16.0).clamp_length_max(28.0), None);
-                    ar.astray = if to.length() > 1.6 { ar.astray + dt } else { 0.0 };
-                    sb.loop_sound = Some(("Weapon_PhysCannon.HoldSound", 1.0));
-                    ar.idle(&["hold_idle"]);
-                    let launch = attack_pressed && now >= ar.next_fire;
-                    if launch || input.attack2_pressed || ar.astray > 0.6 {
-                        world.set_held(id, false);
-                        sb.held = None;
-                        ar.astray = 0.0;
-                        ar.next_fire = now + 0.5;
-                        ar.idle(&["idle"]);
-                        if launch {
-                            let mass = world.prop(id).map_or(1.0, |p| p.mass);
-                            let speed = num::CANNON_LAUNCH * UNIT_M * (100.0 / mass).min(1.0);
-                            let spin = Vec3::new(rng.range(-3.0, 3.0), rng.range(-3.0, 3.0), rng.range(-3.0, 3.0));
-                            world.set_velocity(id, forward * speed, Some(spin));
-                            // `PrimaryFireEffect`: the view jumps 6 degrees, the screen flashes white.
-                            ar.kick = 1.5;
-                            sb.punch.kick(Vec3::new(-6.0, rng.pick(5) as f32 - 2.0, 0.0));
-                            ar.fx.push(Fx { kind: FxKind::White, at: Vec3::ZERO, age: 0.0, life: 0.1 });
-                            sb.cues.push(Cue::named("Weapon_PhysCannon.Launch"));
-                            ar.anim(&["altfire", "fire"], 0.4);
-                        } else {
-                            sb.cues.push(Cue::named("Weapon_PhysCannon.Drop"));
-                        }
-                    }
-                }
-                None => {
-                    ar.idle(&["idle"]);
-                    let target = cannon_target(world, eye, forward);
-                    // `CheckForTarget`: the claws open on something it could lift, and close half a second after.
-                    let liftable = target.and_then(|id| world.prop(id)).is_some_and(|p| p.mass <= num::CANNON_MAX_MASS && !p.frozen);
-                    if liftable {
-                        if !ar.claws {
-                            ar.claws = true;
-                            sb.cues.push(Cue::named("Weapon_PhysCannon.OpenClaws"));
-                        }
-                        ar.claws_close_at = now + 0.5;
-                    } else if ar.claws && now >= ar.claws_close_at {
-                        ar.claws = false;
-                        sb.cues.push(Cue::named("Weapon_PhysCannon.CloseClaws"));
-                    }
-                    if input.attack2_pressed {
-                        match target.and_then(|id| world.prop(id).map(|p| (id, p.mass, p.frozen))) {
-                            Some((id, mass, frozen)) if mass <= num::CANNON_MAX_MASS && !frozen => {
-                                world.set_held(id, true);
-                                sb.held = Some(id);
-                                ar.astray = 0.0;
-                                sb.cues.push(Cue::named("Weapon_PhysCannon.Pickup"));
-                            }
-                            Some(_) => sb.cues.push(Cue::named("Weapon_PhysCannon.TooHeavy")),
-                            None => {
-                                sb.cues.push(Cue::named("Weapon_PhysCannon.DryFire"));
-                                ar.anim(&["fire"], 0.4);
-                            }
-                        }
-                    } else if attack_pressed && now >= ar.next_fire {
-                        ar.next_fire = now + 0.5;
-                        match target.and_then(|id| world.prop(id).map(|p| (id, p.mass))) {
-                            Some((id, mass)) => {
-                                // A punt: looking down it still goes up and away (`forward.z *= -0.65`).
-                                let mut dir = forward;
-                                if dir.z < 0.0 {
-                                    dir.z *= -0.65;
-                                }
-                                let dir = dir.normalize();
-                                let Some((com, _)) = world.motion(id) else { return };
-                                let dv = (num::CANNON_PUNT * 0.0254 / mass).min(num::CANNON_LAUNCH * UNIT_M);
-                                world.impulse(id, dir * (dv * mass), com + Vec3::new(rng.range(-0.03, 0.03), rng.range(-0.03, 0.03), 0.0));
-                                ar.kick = 1.5;
-                                sb.punch.kick(Vec3::new(-6.0, rng.pick(5) as f32 - 2.0, 0.0));
-                                ar.fx.push(Fx { kind: FxKind::White, at: Vec3::ZERO, age: 0.0, life: 0.1 });
-                                sb.cues.push(Cue::named("Weapon_PhysCannon.Launch"));
-                                ar.anim(&["altfire", "fire"], 0.4);
-                            }
-                            None => {
-                                // `DryFire`.
-                                sb.cues.push(Cue::named("Weapon_PhysCannon.DryFire"));
-                                ar.anim(&["fire"], 0.4);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        Kind::PhysGun => {
-            if input.reload_pressed {
-                // R lets go what he looks at; nothing under the cross, everything.
-                let looked = world.ray(eye, forward, num::PHYS_REACH, None).and_then(|h| if let Met::Prop(id) = h.met { Some(id) } else { None });
-                let ids: Vec<u32> = match looked {
-                    Some(id) => vec![id],
-                    None => world.props().filter(|p| p.frozen).map(|p| p.id).collect(),
-                };
-                let n = ids.iter().filter(|id| world.prop(**id).is_some_and(|p| p.frozen)).count();
-                for id in ids {
-                    world.set_frozen(id, false);
-                }
-                if n > 0 {
-                    sb.cues.push(Cue::new("npc/roller/mine/rmine_chirp_answer1.wav", 0.5, 1.0));
-                }
-            }
-            match sb.held {
-                Some(id) => {
-                    let Some((com, _)) = world.motion(id) else { return };
-                    ar.hold_dist = (ar.hold_dist + input.wheel * num::PHYS_WHEEL).clamp(0.9, num::PHYS_REACH);
-                    let target = eye + forward * ar.hold_dist;
-                    // E: the mouse turns the prop, not the view.
-                    sb.rotating = input.use_held;
-                    let spin = if input.use_held {
-                        let right = forward.cross(Vec3::Z).try_normalize().unwrap_or(Vec3::X);
-                        (Vec3::Z * sb.spin.x + right * sb.spin.y) * (0.006 / dt.max(0.002))
-                    } else {
-                        Vec3::ZERO
-                    };
-                    world.set_velocity(id, ((target - com) * 18.0).clamp_length_max(60.0), Some(spin));
-                    sb.loop_sound = Some(("Weapon_MegaPhysCannon.HoldSound", 0.55));
-                    ar.idle(&["hold_idle"]);
-                    if input.attack2_pressed {
-                        // Frozen where it is.
-                        world.set_velocity(id, Vec3::ZERO, Some(Vec3::ZERO));
-                        world.set_held(id, false);
-                        world.set_frozen(id, true);
-                        sb.held = None;
-                        sb.cues.push(Cue::named("Weapon_Physgun.Off").louder(1.0));
-                        ar.idle(&["idle"]);
-                    } else if !input.attack {
-                        world.set_held(id, false);
-                        sb.held = None;
-                        sb.cues.push(Cue::named("Weapon_Physgun.Off"));
-                        ar.idle(&["idle"]);
-                    }
-                }
-                None => {
-                    ar.idle(&["idle"]);
-                    if attack_pressed && now >= ar.next_fire {
-                        if let Some(hit) = world.ray(eye, forward, num::PHYS_REACH, None) {
-                            if let Met::Prop(id) = hit.met {
-                                world.set_frozen(id, false);
-                                world.set_held(id, true);
-                                sb.held = Some(id);
-                                let com = world.motion(id).map_or(hit.point, |m| m.0);
-                                ar.hold_dist = (com - eye).dot(forward).clamp(0.9, num::PHYS_REACH);
-                            }
-                        }
+        None => {
+            ar.idle(&["idle"]);
+            if attack_pressed && now >= ar.next_fire {
+                if let Some(hit) = world.ray(eye, forward, num::PHYS_REACH, None) {
+                    if let Met::Prop(id) = hit.met {
+                        world.set_frozen(id, false);
+                        world.set_held(id, true);
+                        sb.held = Some(id);
+                        let com = world.motion(id).map_or(hit.point, |m| m.0);
+                        ar.hold_dist = (com - eye).dot(forward).clamp(0.9, num::PHYS_REACH);
                     }
                 }
             }
