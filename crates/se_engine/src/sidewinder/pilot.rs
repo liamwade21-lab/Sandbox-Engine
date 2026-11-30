@@ -1073,135 +1073,8 @@ pub fn fly(
         panels.update(&keys.panel, seat.head_look.then_some(seat.look.x));
     }
     let mut keys = *keys;
-    for a in std::mem::take(&mut panels.actions) {
-        use super::panels::{PanelAction, MODULES, M_FSD};
-        match a {
-            PanelAction::Target(t) => panel_pick(pilot, Dest::System(t), &data.catalog, &mut msg),
-            PanelAction::NavBody(o) => panel_pick(pilot, Dest::Body(o), &data.catalog, &mut msg),
-            PanelAction::Unlock => {
-                pilot.unlock(false);
-                pilot.unlock(true);
-                let text = dest_text(&data.catalog, pilot.locked());
-                info!("sidewinder: the panel's unlock: {text}");
-                msg.show(text);
-            }
-            PanelAction::FlightAssist => keys.flight_assist = true,
-            PanelAction::Gear => keys.gear = true,
-            PanelAction::Hardpoints => keys.hardpoints = true,
-            PanelAction::Jump => keys.jump = true,
-            PanelAction::Lights => keys.lights = true,
-            PanelAction::Silent => keys.silent = true,
-            PanelAction::Scoop => keys.scoop = true,
-            PanelAction::Module(i) if i == M_FSD && pilot.modules[i] && (pilot.cruise.is_some() || !matches!(pilot.drive, Drive::Ready | Drive::Arriving(_) | Drive::Cooldown(_))) => {
-                msg.show("The frame shift drive is in use".to_string());
-            }
-            PanelAction::Module(i) => {
-                pilot.modules[i] = !pilot.modules[i];
-                msg.show(format!("{}: {}", MODULES[i].0, if pilot.modules[i] { "on" } else { "off" }));
-            }
-        }
-    }
-    // The controls of this frame.
-    if matches!(pilot.dev_switch, Some(Switch::Gear)) {
-        pilot.dev_switch = None;
-        keys.gear = true;
-    }
-    if keys.gear {
-        match gear_toggle(pilot.landed, pilot.gear_down) {
-            Ok(down) => {
-                pilot.gear_down = down;
-                msg.show(if down { "Landing gear deployed" } else { "Landing gear retracted" }.to_string());
-            }
-            Err(why) => {
-                msg.show(why.to_string());
-                info!("sidewinder: gear refused: {why}");
-            }
-        }
-    }
-    if keys.flight_assist {
-        pilot.flight_assist = !pilot.flight_assist;
-        msg.show(if pilot.flight_assist { "Flight assist on" } else { "Flight assist off" }.to_string());
-    }
-    if keys.throttle_zero {
-        pilot.throttle = 0.0;
-    }
-    // The distributor's keys (step 2.1).
-    for (pressed, c) in [(keys.pip_eng, ENG), (keys.pip_sys, SYS), (keys.pip_wep, WEP)] {
-        if pressed {
-            pilot.dist.increase(c);
-        }
-    }
-    if keys.pip_reset {
-        pilot.dist.reset();
-    }
-    if keys.hardpoints && (pilot.cruise.is_some() || pilot.glide.is_some()) {
-        msg.show(if pilot.glide.is_some() { "Hardpoints can't be deployed in a glide" } else { "Hardpoints can't be deployed in supercruise" }.to_string());
-    } else if keys.hardpoints {
-        pilot.weapons.deployed = !pilot.weapons.deployed;
-        msg.show(if pilot.weapons.deployed { "Hardpoints deployed" } else { "Hardpoints retracted" }.to_string());
-    }
-    // Silent running (`elite_sim::silent`: the radiator off, C; the shields off, B), the cargo scoop (it refuses the drive in
-    // the exe's order, C; refused in supercruise: ours, F), the lights (a switch and the HUD's sign; the beam is drawn
-    // elsewhere). `Pilot`'s `silent`, `scoop` and `lights` are what the rest of the mod reads.
-    match pilot.dev_switch.take() {
-        Some(Switch::Silent) => keys.silent = true,
-        Some(Switch::Scoop) => keys.scoop = true,
-        Some(Switch::Lights) => keys.lights = true,
-        Some(Switch::Gear) | None => {}
-    }
-    let mut said = |m: &str| {
-        info!("sidewinder: {m}");
-        msg.show(m.to_string());
-    };
-    if keys.silent {
-        pilot.silent = !pilot.silent;
-        said(if pilot.silent { "Silent running" } else { "Silent running off" });
-    }
-    if keys.scoop && pilot.cruise.is_some() && !pilot.scoop {
-        said("Cargo scoop can't be deployed in supercruise");
-    } else if keys.scoop {
-        pilot.scoop = !pilot.scoop;
-        said(if pilot.scoop { "Cargo scoop deployed" } else { "Cargo scoop retracted" });
-    }
-    if keys.lights {
-        pilot.lights = !pilot.lights;
-        said(if pilot.lights { "Lights on" } else { "Lights off" });
-    }
-    let rate = elite_sim::data::measured::THROTTLE_RATE * dt;
-    pilot.throttle = (pilot.throttle + rate * (keys.throttle_up as i8 - keys.throttle_down as i8) as f64).clamp(-1.0, 1.0);
-    // The mouse's virtual stick: counts move it, it stays (no decay in Elite's default file); its dead zone is the file's,
-    // its sensitivity the player's setting (`MouseSetting`, U3: never the file's).
-    // A test's counts (`sw mouse DX DY`) join the frame's real ones here.
-    keys.mouse += std::mem::take(&mut pilot.dev_mouse);
-    // (Elite's FSS screen takes the mouse and the sticks for its own view, `Seat::screen`: the ship flies on straight.)
-    if seat.screen { (keys.mouse, keys.pad_roll, keys.pad_pitch, pilot.stick) = (Vec2::ZERO, 0.0, 0.0, Vec2::ZERO); }
-    let setting = |name: &str, or: f32| assets.keys.value(name).and_then(|v| v.trim().parse::<f32>().ok()).unwrap_or(or);
-    let full = full_counts(mouse.sensitivity);
-    pilot.stick = (pilot.stick + Vec2::new(keys.mouse.x, -keys.mouse.y) / full).clamp(Vec2::splat(-1.0), Vec2::splat(1.0));
-    // The exe's rule (0x1408F2210, step 0.11): stick = sign(v) x ((|v| - dead zone) / (1 - dead zone)) ^ linearity.
-    // (Without the setting in the file, the exe's defaults: dead zone 0.05, linearity 1: its table 0x145E77BD0.)
-    let (dead, lin) = (setting("MouseDeadzone", 0.05), setting("MouseLinearity", 1.0));
-    let dz = |v: f32| if v.abs() <= dead { 0.0 } else { ((v.abs() - dead) / (1.0 - dead)).powf(lin).copysign(v) as f64 };
-    let mut input = Input {
-        // (Mouse right rolls right: the right wing down, a negative roll about the back axis.) The pad's stick or the mouse's,
-        // whichever is larger (the exe writes the mouse's value only when it is larger than the axis's other sources:
-        // 0x1408F2210, step 0.11).
-        roll: larger(keys.pad_roll, -dz(pilot.stick.x)),
-        pitch: larger(keys.pad_pitch, dz(pilot.stick.y)),
-        yaw: keys.yaw,
-        lateral: keys.lateral,
-        vertical: keys.vertical,
-        forward: pilot.throttle,
-        flight_assist: pilot.flight_assist,
-    };
-    if let Some((dev, left)) = pilot.dev.as_mut() {
-        input = Input { flight_assist: pilot.flight_assist, forward: if dev.forward != 0.0 { dev.forward } else { pilot.throttle }, ..*dev };
-        *left -= dt as f32;
-        if *left <= 0.0 {
-            pilot.dev = None;
-        }
-    }
-    pilot.controls = input;
+    frame_switches(pilot, &mut keys, std::mem::take(&mut panels.actions), &data, &mut msg);
+    let input = frame_input(pilot, &mut keys, &assets, seat.screen, mouse.sensitivity, dt);
 
     let gm = se_core::units::G * crate::ship::body_mass(&data, b.obj, b.radius_m);
     // Boarded: landed only if it stands on its gear by the touchdown's own test; else it flies from the pose it was left in
@@ -1286,39 +1159,7 @@ pub fn fly(
     }
     let others: Vec<(DVec3, f64)> = bodies.iter().map(|(sb, _)| (sb.pos.delta_m(ship_u), sb.radius_m)).collect();
     if panels.open == Some(super::panels::Side::Left) && (panels.nav.is_empty() || pilot.ticks % 60 == 0) {
-        use se_core::catalog::{BodyTag, ObjectRef as O};
-        let mut rows: Vec<super::panels::NavRow> = bodies
-            .iter()
-            .filter_map(|(sb, t)| {
-                let kind = if sb.star {
-                    "STAR"
-                } else if t.is_some_and(|t| t.proc.kind.is_giant()) {
-                    "GAS GIANT"
-                } else {
-                    match sb.obj {
-                        O::Body(i) => match data.catalog.bodies[i as usize].tag {
-                            BodyTag::Planet => "PLANET",
-                            BodyTag::Moon | BodyTag::DwarfMoon => "MOON",
-                            BodyTag::DwarfPlanet => "DWARF PLANET",
-                            _ => return None,
-                        },
-                        _ => return None,
-                    }
-                };
-                (sb.star || sb.radius_m >= 100_000.0).then(|| super::panels::NavRow { obj: sb.obj, name: data.catalog.display_name(sb.obj).to_string(), kind, dist_m: (sb.pos.delta_m(ship_u).length() - sb.radius_m).max(0.0), other_system: false })
-            })
-            .collect();
-        rows.sort_by(|a, b2| a.dist_m.total_cmp(&b2.dist_m));
-        rows.truncate(30);
-        let range = elite_sim::fsd::jump_range(&elite_sim::data::FSD_2E, pilot.mass_t(), pilot.fuel.main);
-        let eph = se_core::ephemeris::Ephemeris::new(&data.catalog);
-        let mut stars: Vec<super::panels::NavRow> = super::hyper::stars_within(&data, sim.jd, ship_u, range, here)
-            .into_iter()
-            .map(|t| super::panels::NavRow { obj: t, name: data.catalog.display_name(t).to_string(), kind: "SYSTEM", dist_m: eph.position(t, sim.jd).delta_m(ship_u).length(), other_system: true })
-            .collect();
-        stars.sort_by(|a, b2| a.dist_m.total_cmp(&b2.dist_m));
-        rows.extend(stars);
-        panels.nav = rows;
+        panels.nav = nav_rows(&bodies, &data, &sim, pilot, ship_u, here);
     }
     // The locked destination's place and radius this frame (a body found among this system's, or another system's star by
     // the ephemeris): its mark and the HUD's line are made from it below, once the ticks have moved the ship.
@@ -1919,6 +1760,199 @@ pub fn fly(
         }
         return;
     }
+    laser_beams(pilot, &assets, b, solid, p);
+    // (`alt` and `planet_hud` from above: the pose hasn't moved since, out of supercruise.)
+    if planet_hud {
+        pilot.planet = Some(planet_readings(p, pilot, alt));
+    }
+    if pilot.log && n > 0 {
+        let v = from_sim_v(pilot.motion.vel);
+        let (ground, _) = crate::ship::ground_on(b.radius_m, b.shape, solid, p.pos);
+        info!("sidewinder: {:.1} m/s, {:.3} m over the ground (its origin), throttle {:.2}, FA {}, gear {}, scoop {}, top {:.1} m/s, boost {}", v.length(), p.pos.length() - ground, pilot.throttle, pilot.flight_assist, pilot.gear_down, pilot.scoop, block.top_speed, pilot.boost.firing());
+    }
+}
+
+/// What the side panels asked for (as the keys would) and this frame's switches: the gear, flight assist, the throttle's
+/// zero, the pips, the hardpoints, silent running, the cargo scoop, the lights. `keys`: the frame's own copy, which the
+/// panels' asks are written into.
+fn frame_switches(pilot: &mut Pilot, keys: &mut PilotKeys, actions: Vec<super::panels::PanelAction>, data: &SeData, msg: &mut crate::messages::Messages) {
+    for a in actions {
+        use super::panels::{PanelAction, MODULES, M_FSD};
+        match a {
+            PanelAction::Target(t) => panel_pick(pilot, Dest::System(t), &data.catalog, msg),
+            PanelAction::NavBody(o) => panel_pick(pilot, Dest::Body(o), &data.catalog, msg),
+            PanelAction::Unlock => {
+                pilot.unlock(false);
+                pilot.unlock(true);
+                let text = dest_text(&data.catalog, pilot.locked());
+                info!("sidewinder: the panel's unlock: {text}");
+                msg.show(text);
+            }
+            PanelAction::FlightAssist => keys.flight_assist = true,
+            PanelAction::Gear => keys.gear = true,
+            PanelAction::Hardpoints => keys.hardpoints = true,
+            PanelAction::Jump => keys.jump = true,
+            PanelAction::Lights => keys.lights = true,
+            PanelAction::Silent => keys.silent = true,
+            PanelAction::Scoop => keys.scoop = true,
+            PanelAction::Module(i) if i == M_FSD && pilot.modules[i] && (pilot.cruise.is_some() || !matches!(pilot.drive, Drive::Ready | Drive::Arriving(_) | Drive::Cooldown(_))) => {
+                msg.show("The frame shift drive is in use".to_string());
+            }
+            PanelAction::Module(i) => {
+                pilot.modules[i] = !pilot.modules[i];
+                msg.show(format!("{}: {}", MODULES[i].0, if pilot.modules[i] { "on" } else { "off" }));
+            }
+        }
+    }
+    // The controls of this frame.
+    if matches!(pilot.dev_switch, Some(Switch::Gear)) {
+        pilot.dev_switch = None;
+        keys.gear = true;
+    }
+    if keys.gear {
+        match gear_toggle(pilot.landed, pilot.gear_down) {
+            Ok(down) => {
+                pilot.gear_down = down;
+                msg.show(if down { "Landing gear deployed" } else { "Landing gear retracted" }.to_string());
+            }
+            Err(why) => {
+                msg.show(why.to_string());
+                info!("sidewinder: gear refused: {why}");
+            }
+        }
+    }
+    if keys.flight_assist {
+        pilot.flight_assist = !pilot.flight_assist;
+        msg.show(if pilot.flight_assist { "Flight assist on" } else { "Flight assist off" }.to_string());
+    }
+    if keys.throttle_zero {
+        pilot.throttle = 0.0;
+    }
+    // The distributor's keys (step 2.1).
+    for (pressed, c) in [(keys.pip_eng, ENG), (keys.pip_sys, SYS), (keys.pip_wep, WEP)] {
+        if pressed {
+            pilot.dist.increase(c);
+        }
+    }
+    if keys.pip_reset {
+        pilot.dist.reset();
+    }
+    if keys.hardpoints && (pilot.cruise.is_some() || pilot.glide.is_some()) {
+        msg.show(if pilot.glide.is_some() { "Hardpoints can't be deployed in a glide" } else { "Hardpoints can't be deployed in supercruise" }.to_string());
+    } else if keys.hardpoints {
+        pilot.weapons.deployed = !pilot.weapons.deployed;
+        msg.show(if pilot.weapons.deployed { "Hardpoints deployed" } else { "Hardpoints retracted" }.to_string());
+    }
+    // Silent running (`elite_sim::silent`: the radiator off, C; the shields off, B), the cargo scoop (it refuses the drive in
+    // the exe's order, C; refused in supercruise: ours, F), the lights (a switch and the HUD's sign; the beam is drawn
+    // elsewhere). `Pilot`'s `silent`, `scoop` and `lights` are what the rest of the mod reads.
+    match pilot.dev_switch.take() {
+        Some(Switch::Silent) => keys.silent = true,
+        Some(Switch::Scoop) => keys.scoop = true,
+        Some(Switch::Lights) => keys.lights = true,
+        Some(Switch::Gear) | None => {}
+    }
+    let mut said = |m: &str| {
+        info!("sidewinder: {m}");
+        msg.show(m.to_string());
+    };
+    if keys.silent {
+        pilot.silent = !pilot.silent;
+        said(if pilot.silent { "Silent running" } else { "Silent running off" });
+    }
+    if keys.scoop && pilot.cruise.is_some() && !pilot.scoop {
+        said("Cargo scoop can't be deployed in supercruise");
+    } else if keys.scoop {
+        pilot.scoop = !pilot.scoop;
+        said(if pilot.scoop { "Cargo scoop deployed" } else { "Cargo scoop retracted" });
+    }
+    if keys.lights {
+        pilot.lights = !pilot.lights;
+        said(if pilot.lights { "Lights on" } else { "Lights off" });
+    }
+}
+
+/// The throttle's keys, the mouse's virtual stick and the frame's flight input (kept in `Pilot::controls` too). `screen`:
+/// Elite's FSS screen has the mouse and the sticks; `sensitivity`: the player's mouse setting; `dt`: the frame's seconds.
+fn frame_input(pilot: &mut Pilot, keys: &mut PilotKeys, assets: &SidewinderAssets, screen: bool, sensitivity: f32, dt: f64) -> Input {
+    let rate = elite_sim::data::measured::THROTTLE_RATE * dt;
+    pilot.throttle = (pilot.throttle + rate * (keys.throttle_up as i8 - keys.throttle_down as i8) as f64).clamp(-1.0, 1.0);
+    // The mouse's virtual stick: counts move it, it stays (no decay in Elite's default file); its dead zone is the file's,
+    // its sensitivity the player's setting (`MouseSetting`, U3: never the file's).
+    // A test's counts (`sw mouse DX DY`) join the frame's real ones here.
+    keys.mouse += std::mem::take(&mut pilot.dev_mouse);
+    // (Elite's FSS screen takes the mouse and the sticks for its own view, `Seat::screen`: the ship flies on straight.)
+    if screen { (keys.mouse, keys.pad_roll, keys.pad_pitch, pilot.stick) = (Vec2::ZERO, 0.0, 0.0, Vec2::ZERO); }
+    let setting = |name: &str, or: f32| assets.keys.value(name).and_then(|v| v.trim().parse::<f32>().ok()).unwrap_or(or);
+    let full = full_counts(sensitivity);
+    pilot.stick = (pilot.stick + Vec2::new(keys.mouse.x, -keys.mouse.y) / full).clamp(Vec2::splat(-1.0), Vec2::splat(1.0));
+    // The exe's rule (0x1408F2210, step 0.11): stick = sign(v) x ((|v| - dead zone) / (1 - dead zone)) ^ linearity.
+    // (Without the setting in the file, the exe's defaults: dead zone 0.05, linearity 1: its table 0x145E77BD0.)
+    let (dead, lin) = (setting("MouseDeadzone", 0.05), setting("MouseLinearity", 1.0));
+    let dz = |v: f32| if v.abs() <= dead { 0.0 } else { ((v.abs() - dead) / (1.0 - dead)).powf(lin).copysign(v) as f64 };
+    let mut input = Input {
+        // (Mouse right rolls right: the right wing down, a negative roll about the back axis.) The pad's stick or the mouse's,
+        // whichever is larger (the exe writes the mouse's value only when it is larger than the axis's other sources:
+        // 0x1408F2210, step 0.11).
+        roll: larger(keys.pad_roll, -dz(pilot.stick.x)),
+        pitch: larger(keys.pad_pitch, dz(pilot.stick.y)),
+        yaw: keys.yaw,
+        lateral: keys.lateral,
+        vertical: keys.vertical,
+        forward: pilot.throttle,
+        flight_assist: pilot.flight_assist,
+    };
+    if let Some((dev, left)) = pilot.dev.as_mut() {
+        input = Input { flight_assist: pilot.flight_assist, forward: if dev.forward != 0.0 { dev.forward } else { pilot.throttle }, ..*dev };
+        *left -= dt as f32;
+        if *left <= 0.0 {
+            pilot.dev = None;
+        }
+    }
+    pilot.controls = input;
+    input
+}
+
+/// The Navigation panel's rows: this system's stars, planets and big moons by distance (30 at most), then the stars of
+/// other systems within the jump's range. `ship_u`: the ship in the universe; `here`: its system.
+fn nav_rows(bodies: &Query<(&SystemBody, Option<&Terrain>)>, data: &SeData, sim: &SimTime, pilot: &Pilot, ship_u: UPos, here: Option<u32>) -> Vec<super::panels::NavRow> {
+    use se_core::catalog::{BodyTag, ObjectRef as O};
+    let mut rows: Vec<super::panels::NavRow> = bodies
+        .iter()
+        .filter_map(|(sb, t)| {
+            let kind = if sb.star {
+                "STAR"
+            } else if t.is_some_and(|t| t.proc.kind.is_giant()) {
+                "GAS GIANT"
+            } else {
+                match sb.obj {
+                    O::Body(i) => match data.catalog.bodies[i as usize].tag {
+                        BodyTag::Planet => "PLANET",
+                        BodyTag::Moon | BodyTag::DwarfMoon => "MOON",
+                        BodyTag::DwarfPlanet => "DWARF PLANET",
+                        _ => return None,
+                    },
+                    _ => return None,
+                }
+            };
+            (sb.star || sb.radius_m >= 100_000.0).then(|| super::panels::NavRow { obj: sb.obj, name: data.catalog.display_name(sb.obj).to_string(), kind, dist_m: (sb.pos.delta_m(ship_u).length() - sb.radius_m).max(0.0), other_system: false })
+        })
+        .collect();
+    rows.sort_by(|a, b2| a.dist_m.total_cmp(&b2.dist_m));
+    rows.truncate(30);
+    let range = elite_sim::fsd::jump_range(&elite_sim::data::FSD_2E, pilot.mass_t(), pilot.fuel.main);
+    let eph = se_core::ephemeris::Ephemeris::new(&data.catalog);
+    let mut stars: Vec<super::panels::NavRow> = super::hyper::stars_within(&data, sim.jd, ship_u, range, here)
+        .into_iter()
+        .map(|t| super::panels::NavRow { obj: t, name: data.catalog.display_name(t).to_string(), kind: "SYSTEM", dist_m: eph.position(t, sim.jd).delta_m(ship_u).length(), other_system: true })
+        .collect();
+    stars.sort_by(|a, b2| a.dist_m.total_cmp(&b2.dist_m));
+    rows.extend(stars);
+    rows
+}
+
+/// The lasers' beams' lengths this frame, for the draw (`Pilot::beam_len`; 0 for a laser switched off).
+fn laser_beams(pilot: &mut Pilot, assets: &SidewinderAssets, b: &SystemBody, solid: Option<&Terrain>, p: &super::Parked) {
     // Each beam runs along the nose from its gun to the ground or the lasers' range (a ray stepped against the loaded heights).
     // (The guns' mounts are the hull's hardpoint bones, `SidewinderAssets::guns`: the beam starts at the mount.)
     for (i, gun) in assets.guns.iter().enumerate() {
@@ -1938,26 +1972,22 @@ pub fn fly(
         }
         pilot.beam_len[i] = if pilot.modules[super::panels::M_LASERS[i]] { len as f32 } else { 0.0 };
     }
-    // (`alt` and `planet_hud` from above: the pose hasn't moved since, out of supercruise.)
-    if planet_hud {
-        let up = p.pos.normalize_or(DVec3::Y);
-        let north = (DVec3::Y - up * up.y).try_normalize().unwrap_or_else(|| up.any_orthonormal_vector());
-        let east = north.cross(up);
-        let nose = p.rot * DVec3::NEG_Z;
-        let flat = nose - up * nose.dot(up);
-        let right = p.rot * DVec3::X;
-        pilot.planet = Some(PlanetHud {
-            alt_m: alt,
-            vspeed: from_sim_v(pilot.motion.vel).dot(up),
-            heading_deg: flat.dot(east).atan2(flat.dot(north)).to_degrees().rem_euclid(360.0),
-            pitch_deg: nose.dot(up).clamp(-1.0, 1.0).asin().to_degrees(),
-            roll_deg: (-right.dot(up)).atan2((p.rot * DVec3::Y).dot(up)).to_degrees(),
-        });
-    }
-    if pilot.log && n > 0 {
-        let v = from_sim_v(pilot.motion.vel);
-        let (ground, _) = crate::ship::ground_on(b.radius_m, b.shape, solid, p.pos);
-        info!("sidewinder: {:.1} m/s, {:.3} m over the ground (its origin), throttle {:.2}, FA {}, gear {}, scoop {}, top {:.1} m/s, boost {}", v.length(), p.pos.length() - ground, pilot.throttle, pilot.flight_assist, pilot.gear_down, pilot.scoop, block.top_speed, pilot.boost.firing());
+}
+
+/// The planet HUD's readings (step 4.3) for the ship's pose: `alt` m over the loaded ground under it.
+fn planet_readings(p: &super::Parked, pilot: &Pilot, alt: f64) -> PlanetHud {
+    let up = p.pos.normalize_or(DVec3::Y);
+    let north = (DVec3::Y - up * up.y).try_normalize().unwrap_or_else(|| up.any_orthonormal_vector());
+    let east = north.cross(up);
+    let nose = p.rot * DVec3::NEG_Z;
+    let flat = nose - up * nose.dot(up);
+    let right = p.rot * DVec3::X;
+    PlanetHud {
+        alt_m: alt,
+        vspeed: from_sim_v(pilot.motion.vel).dot(up),
+        heading_deg: flat.dot(east).atan2(flat.dot(north)).to_degrees().rem_euclid(360.0),
+        pitch_deg: nose.dot(up).clamp(-1.0, 1.0).asin().to_degrees(),
+        roll_deg: (-right.dot(up)).atan2((p.rot * DVec3::Y).dot(up)).to_degrees(),
     }
 }
 

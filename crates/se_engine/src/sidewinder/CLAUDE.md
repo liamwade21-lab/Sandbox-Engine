@@ -92,6 +92,10 @@ files, the community's numbers) is in `re/elite/`, out of git. Elite's install (
   its colours on screen are fixed (change it with `color_correction.wesl` `tone_agx`; exact only for AgX and a bloom
   threshold of 0). `ShipScene`'s outside-light scale (`adapt_on.y`) is 0 in the tunnel; at 1 the shader takes the terms as
   they are, because a multiply by 1 changed the glass's pixels by one level.
+  `pilot.rs` `fly` is the frame's flight in one long system; five self-contained parts of it are functions it calls in
+  place (`frame_switches` the panels' asks and the frame's switches, `frame_input` the throttle, the mouse's stick and the
+  flight input, `nav_rows` the Navigation panel's rows, `laser_beams`, `planet_readings`). Its tick loop is one piece on
+  purpose: its `break`s and the flags it shares with what follows make a bad seam. The mod's test commands are `dev.rs`.
   The mod's systems have run conditions (nothing runs before a spawn's files are read: the spec's C20); keep it so.
   The ship's systems (fuel, shields, hull, heat, pips) live in `Pilot` and belong to the ship: boarding keeps them
   (`Pilot::boarding`), a spawn makes them full (`fresh_ship`), the restock refills them; `pilot.destroyed` (hull 0) loses the
