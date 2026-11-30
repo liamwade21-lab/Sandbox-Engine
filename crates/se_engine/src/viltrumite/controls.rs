@@ -254,6 +254,106 @@ mod tests {
         assert!(v3.length() < v2.length() * 0.2, "{}", v3.length());
     }
 
+    /// Fast flight with W held from `from` m/s (pressed on the first frame), the speed at the given times.
+    fn climb(from: f64, cap: f64, times: &[f64]) -> Vec<f64> {
+        let dt = 1.0 / 60.0;
+        let (mut v, mut ramp, mut t) = (DVec3::NEG_Z * from, 0.0, 0.0);
+        let mut out = Vec::new();
+        for &want in times {
+            while t < want - dt / 2.0 {
+                v = fast_step(v, &mut ramp, DVec3::NEG_Z, true, t == 0.0, false, tune::STEER_FAST, cap, dt);
+                t += dt;
+            }
+            out.push(v.length());
+        }
+        out
+    }
+
+    fn near(v: f64, want: f64, share: f64) -> bool {
+        (v / want - 1.0).abs() < share
+    }
+
+    /// The spec's table, within 25 %: 300 m/s at 1 s, 3 km/s at 3 s, 30 km/s at 6 s. (The ramp was Shift's in slow flight
+    /// until the user's own controls; these tests came with it from `hero.rs`.)
+    #[test]
+    fn the_ramp_is_what_the_spec_says() {
+        let got = climb(0.0, tune::GUARD_MS, &[1.0, 3.0, 6.0]);
+        assert!(near(got[0], 300.0, 0.25), "{got:?}");
+        assert!(near(got[1], 3_000.0, 0.25), "{got:?}");
+        assert!(near(got[2], 30_000.0, 0.25), "{got:?}");
+    }
+
+    /// In space: x2 per second beyond the ramp. c about 13 s after it, 1000 c about 23 s after it.
+    #[test]
+    fn the_space_ramp_doubles() {
+        let got = climb(0.0, tune::GUARD_MS, &[6.0, 6.0 + 13.3, 6.0 + 23.3]);
+        assert!(near(got[1], 3.0e8, 0.3), "{got:?}");
+        assert!(near(got[2], 3.0e11, 0.3), "{got:?}");
+    }
+
+    #[test]
+    fn the_cap_in_air_stops_the_ramp_at_30_km_s() {
+        let got = climb(0.0, tune::CAP_AIR_MS, &[6.0, 10.0, 20.0]);
+        assert!(got[1] <= tune::CAP_AIR_MS * 1.001 && got[2] <= tune::CAP_AIR_MS * 1.001, "{got:?}");
+        assert!(got[2] > tune::CAP_AIR_MS * 0.99, "{got:?}");
+    }
+
+    #[test]
+    fn over_a_cap_fast_flight_brakes_with_its_time_constant() {
+        let got = climb(1e8, 1e7, &[tune::CAP_BRAKE_TAU_S, 0.4, 2.0]);
+        let e = (1e8 - 1e7) * (-1.0f64).exp() + 1e7;
+        assert!(near(got[0], e, 0.05), "{got:?} against {e}");
+        assert!(near(got[2], 1e7, 0.01), "{got:?}");
+    }
+
+    /// The cap in space eases him in: flying flat out at a body from far off, he arrives at the cap in air's speed, not
+    /// at many times the speed of light. (With the spec's brake of 0.2 s he reached the ground at 2 c.)
+    #[test]
+    fn the_cap_in_space_eases_him_in() {
+        use super::super::hero::cap_at;
+        let dt = 1.0 / 60.0;
+        let (mut v, mut ramp, mut d) = (DVec3::NEG_Z * 1.0e9, 0.0, 3.0e9f64);
+        let mut most = 0.0f64;
+        while d > 0.0 {
+            v = fast_step(v, &mut ramp, DVec3::NEG_Z, true, false, false, tune::STEER_FAST, cap_at(None, d), dt);
+            d -= v.length() * dt;
+            // Never far over the cap where he is, once he's been braked to it.
+            if d < 1.0e8 {
+                most = most.max(v.length() / cap_at(None, d.max(0.0)));
+            }
+        }
+        assert!(v.length() < tune::CAP_AIR_MS * 1.5, "hit at {} m/s", v.length());
+        assert!(most < 2.0, "{most} x the cap");
+    }
+
+    #[test]
+    fn leaving_the_air_at_full_speed_is_not_a_jump() {
+        // A long stretch at the air's cap with W held, then the cap lifts.
+        let dt = 1.0 / 60.0;
+        let (mut v, mut ramp) = (DVec3::NEG_Z, 0.0);
+        for k in 0..1200 {
+            v = fast_step(v, &mut ramp, DVec3::NEG_Z, true, k == 0, false, tune::STEER_FAST, tune::CAP_AIR_MS, dt);
+        }
+        let before = v.length();
+        v = fast_step(v, &mut ramp, DVec3::NEG_Z, true, false, false, tune::STEER_FAST, tune::GUARD_MS, dt);
+        assert!(v.length() < before * 1.05, "{} after {before}", v.length());
+    }
+
+    /// With no key held fast flight keeps its speed, turning to where he looks.
+    #[test]
+    fn steering_at_speed_keeps_it() {
+        let dt = 1.0 / 60.0;
+        let (mut v, mut ramp) = (DVec3::NEG_Z * 3000.0, 0.0);
+        let look = DVec3::new(0.0, 0.5f64.sqrt(), -(0.5f64.sqrt()));
+        for k in 0..300 {
+            v = fast_step(v, &mut ramp, look, false, false, false, tune::STEER_FAST, tune::GUARD_MS, dt);
+            // (One second and five: the speed W left him with.)
+            assert!(k != 59 || near(v.length(), 3000.0, 1e-3), "{v}");
+        }
+        assert!(near(v.length(), 3000.0, 1e-3), "{v}");
+        assert!(v.normalize().dot(look) > 0.999, "{v}");
+    }
+
     #[test]
     fn a_ground_launch_goes_up_at_least_fifteen_degrees() {
         let up = DVec3::Y;

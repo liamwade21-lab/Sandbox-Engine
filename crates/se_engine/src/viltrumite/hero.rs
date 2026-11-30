@@ -137,7 +137,8 @@ pub fn tier_at(tier: Tier, speed: f64) -> Tier {
 
 // ---- Flight -------------------------------------------------------------------------------------------------------
 
-/// Speed on the Shift ramp after `t` seconds held, logarithmic between the table's points, doubling beyond them.
+/// Speed on the ramp after `t` seconds of W in fast flight (`controls::fast_step`; it was Shift's once), logarithmic between
+/// the table's points, doubling beyond them.
 pub fn ramp_speed(t: f64) -> f64 {
     let table = &tune::RAMP;
     if t <= table[0].0 {
@@ -153,7 +154,7 @@ pub fn ramp_speed(t: f64) -> f64 {
     (v_end * 2f64.powf((t - t_end) / tune::SPACE_DOUBLE_S)).min(tune::GUARD_MS)
 }
 
-/// The Shift time that gives `speed`: pressing Shift again goes on from the speed he has.
+/// The ramp's time that gives `speed`: pressing W again goes on from the speed he has.
 pub fn ramp_time(speed: f64) -> f64 {
     let table = &tune::RAMP;
     if speed <= table[0].1 {
@@ -173,47 +174,21 @@ pub fn ramp_time(speed: f64) -> f64 {
 pub struct FlightIn {
     /// Where the move keys point (unit, universe axes), zero with none.
     pub wish: DVec3,
-    /// Shift.
-    pub boost: bool,
-    /// Shift pressed this frame.
-    pub boost_edge: bool,
-    /// W alone holds his speed.
-    pub hold: bool,
 }
 
 impl FlightIn {
     pub fn any(&self) -> bool {
-        self.boost || self.wish != DVec3::ZERO
+        self.wish != DVec3::ZERO
     }
 }
 
-/// The velocity one step on (frame-relative, universe axes), and the ramp's time. `aim`: forward. `cap`: the most he
-/// may fly here.
-pub fn flight_step(v: DVec3, ramp_t: &mut f64, i: &FlightIn, aim: DVec3, cap: f64, dt: f64) -> DVec3 {
+/// Slow flight's velocity one step on (frame-relative, universe axes): the move keys fly him at `FLY_MS`, none brake him.
+/// `aim`: forward. `cap`: the most he may fly here. (Fast flight and its speed ramp are `controls::fast_step`.)
+pub fn flight_step(v: DVec3, i: &FlightIn, aim: DVec3, cap: f64, dt: f64) -> DVec3 {
     let speed = v.length();
     let dir_now = v.try_normalize();
-    let toward = if i.wish != DVec3::ZERO {
-        i.wish
-    } else if i.boost {
-        aim
-    } else {
-        dir_now.unwrap_or(aim)
-    };
-    let mut target = if i.boost {
-        if i.boost_edge {
-            *ramp_t = ramp_time(speed);
-        }
-        *ramp_t += dt;
-        // Never further along the ramp than the cap lets him go, or leaving the air would be a jump.
-        *ramp_t = ramp_t.min(ramp_time(cap));
-        ramp_speed(*ramp_t + tune::RAMP_TAU_S)
-    } else if i.hold {
-        speed.max(tune::FLY_MS)
-    } else if i.wish != DVec3::ZERO {
-        tune::FLY_MS
-    } else {
-        0.0
-    };
+    let toward = if i.wish != DVec3::ZERO { i.wish } else { dir_now.unwrap_or(aim) };
+    let mut target = if i.wish != DVec3::ZERO { tune::FLY_MS } else { 0.0 };
     target = target.min(cap);
     let brake = 0.5f64.powf(dt / tune::BRAKE_HALF_S);
     let cos = dir_now.map_or(1.0, |d| d.dot(toward));
@@ -233,9 +208,7 @@ pub fn flight_step(v: DVec3, ramp_t: &mut f64, i: &FlightIn, aim: DVec3, cap: f6
         // Slow: straight to what's asked.
         let want = toward * target.max(if i.any() { new_speed } else { 0.0 });
         let a = 1.0 - (-dt / tune::SLOW_FLIGHT_TAU_S).exp();
-        let nv = v + (want - v) * a;
-        // (On the ramp the speed goes by the ramp, not by this blend.)
-        return if i.boost && nv.length() < new_speed { nv.normalize_or(toward) * new_speed } else { nv };
+        return v + (want - v) * a;
     }
     let dir = match dir_now {
         Some(d) if !reversing => slerp_dir(d, toward, 1.0 - (-dt / tune::STEER_TAU_S).exp()),
@@ -382,10 +355,8 @@ pub struct Cue {
     pub sideways: bool,
     /// Right, up, forward, each -1..1: how the velocity or the steering lies in his axes.
     pub lean: [f32; 3],
-    /// Move keys or Shift held.
+    /// Move keys held.
     pub keys: bool,
-    /// Shift pressed.
-    pub boost_edge: bool,
     /// Falling from a jump or off a ledge, not from flight: the short fall's clip.
     pub short_fall: bool,
     /// On his feet: on what's too steep to stand on.
@@ -591,7 +562,6 @@ impl Director {
         let want = self.wanted(c);
         let time = s.layers[0].time;
         let end = s.layers[0].clip.and_then(|i| set.clips.get(i as usize)).map_or(0.0, |k| k.duration);
-        let upright = matches!(self.pose, Pose::Idle | Pose::ArmsCrossed | Pose::Cruise);
         let speedy = matches!(self.pose, Pose::Fast | Pose::Hyper | Pose::HyperUp);
         match self.pose {
             _ if c.state == State::Falling && !matches!(self.pose, Pose::Fall | Pose::FallLoop) => self.go(s, Pose::Fall, tune::FADE_S),
@@ -620,7 +590,6 @@ impl Director {
                     self.go(s, want, tune::FADE_S);
                 }
             }
-            _ if upright && c.boost_edge && c.state == State::Flight => self.go(s, Pose::Crouch, tune::FADE_BREAK_S),
             _ if speedy && c.braking && c.state == State::Flight && c.speed >= tune::FAST_FALL_MS => self.go(s, Pose::Break, tune::FADE_BREAK_S),
             _ if speedy && matches!(want, Pose::Cruise | Pose::Idle | Pose::ArmsCrossed) => self.go(s, Pose::ToIdle, tune::FADE_S),
             pose if pose != want => {
@@ -1339,7 +1308,7 @@ pub(crate) fn hero_move(
     let down = if input.ctrl { -1.0 } else { 0.0 };
     let wish = (fwd * input.forward as f64 + right * input.right as f64 + lift * down).normalize_or_zero();
     // (A Go To carries him: Shift and Ctrl held from Shift+G and Ctrl+G, or Space, fly nothing meanwhile.)
-    let mut flight_in = if travelling || locked || hero.fast || hero.space.charging { FlightIn::default() } else { FlightIn { wish, boost: false, boost_edge: false, hold: false } };
+    let mut flight_in = if travelling || locked || hero.fast || hero.space.charging { FlightIn::default() } else { FlightIn { wish } };
     // Off the shore with the keys down: he hovers there until they're let go, or running into the sea launches him.
     if hero.keys_up_first {
         if flight_in.any() {
@@ -1459,7 +1428,7 @@ pub(crate) fn hero_move(
             }
             hero.frame.set_velocity(&scene, nv);
         } else {
-            let mut nv = flight_step(v, &mut hero.ramp_t, &flight_in, fwd, cap, dt);
+            let mut nv = flight_step(v, &flight_in, fwd, cap, dt);
             if hero.space.charging {
                 nv = v * (-tune::CHARGE_HOLD_RATE * dt).exp();
             }
@@ -1643,7 +1612,6 @@ pub(crate) fn hero_move(
         sideways: slow && !forwardish,
         lean: if air_moves { lean } else { [0.0; 3] },
         keys: flight_in.any() || hero.cruise.is_some() || hero.fast && (input.w || input.s),
-        boost_edge: false,
         fast: hero.fast,
         braking: hero.fast && input.s,
         charging_ground: hero.space.charging && hero.state == State::Grounded,
@@ -1789,18 +1757,15 @@ pub(crate) fn hero_move(
 mod tests {
     use super::*;
 
-    /// Flies by a test's keys and says the speed at the given times.
+    /// Flies slow flight by a test's keys and says the speed at the given times.
     fn fly(i: FlightIn, from: f64, cap: f64, times: &[f64]) -> Vec<f64> {
         let dt = 1.0 / 60.0;
-        let (mut v, mut ramp) = (DVec3::NEG_Z * from, 0.0);
+        let mut v = DVec3::NEG_Z * from;
         let mut out = Vec::new();
         let mut t = 0.0;
-        let mut edge = i.boost;
         for &want in times {
             while t < want - dt / 2.0 {
-                let j = FlightIn { boost_edge: edge, ..i };
-                edge = false;
-                v = flight_step(v, &mut ramp, &j, DVec3::NEG_Z, cap, dt);
+                v = flight_step(v, &i, DVec3::NEG_Z, cap, dt);
                 t += dt;
             }
             out.push(v.length());
@@ -1812,83 +1777,19 @@ mod tests {
         (v / want - 1.0).abs() < share
     }
 
-    /// The spec's table, within 25 %: 300 m/s at 1 s, 3 km/s at 3 s, 30 km/s at 6 s.
-    #[test]
-    fn the_shift_ramp_is_what_the_spec_says() {
-        let i = FlightIn { boost: true, ..default() };
-        let got = fly(i, 0.0, tune::GUARD_MS, &[1.0, 3.0, 6.0]);
-        eprintln!("ramp: {got:?}");
-        assert!(near(got[0], 300.0, 0.25), "{got:?}");
-        assert!(near(got[1], 3_000.0, 0.25), "{got:?}");
-        assert!(near(got[2], 30_000.0, 0.25), "{got:?}");
-    }
+    // (The speed ramp, its doubling in space, the caps on it and steering at speed are fast flight's: `controls.rs`'s tests.)
 
-    /// In space: x2 per second beyond the ramp. c about 13 s after it, 1000 c about 23 s after it.
-    #[test]
-    fn the_space_ramp_doubles() {
-        let i = FlightIn { boost: true, ..default() };
-        let got = fly(i, 0.0, tune::GUARD_MS, &[6.0, 6.0 + 13.3, 6.0 + 23.3]);
-        eprintln!("space ramp: {got:?}");
-        assert!(near(got[1], 3.0e8, 0.3), "{got:?}");
-        assert!(near(got[2], 3.0e11, 0.3), "{got:?}");
-    }
-
-    #[test]
-    fn the_cap_in_air_stops_the_ramp_at_30_km_s() {
-        let i = FlightIn { boost: true, ..default() };
-        let got = fly(i, 0.0, tune::CAP_AIR_MS, &[6.0, 10.0, 20.0]);
-        assert!(got[1] <= tune::CAP_AIR_MS * 1.001 && got[2] <= tune::CAP_AIR_MS * 1.001, "{got:?}");
-        assert!(got[2] > tune::CAP_AIR_MS * 0.99, "{got:?}");
-    }
-
+    /// Over the cap (it shrinks as a body nears) slow flight brakes with the cap's time constant, as fast flight does.
     #[test]
     fn over_a_cap_he_brakes_with_its_time_constant() {
-        let got = fly(FlightIn { boost: true, ..default() }, 1e8, 1e7, &[tune::CAP_BRAKE_TAU_S, 0.4, 2.0]);
+        let got = fly(FlightIn::default(), 1e8, 1e7, &[tune::CAP_BRAKE_TAU_S, 0.4, 2.0]);
         let e = (1e8 - 1e7) * (-1.0f64).exp() + 1e7;
         assert!(near(got[0], e, 0.05), "{got:?} against {e}");
         assert!(near(got[2], 1e7, 0.01), "{got:?}");
     }
 
-    /// The cap in space eases him in: flying flat out at a body from far off, he arrives at the cap in air's speed, not
-    /// at many times the speed of light. (With the spec's brake of 0.2 s he reached the ground at 2 c.)
     #[test]
-    fn the_cap_in_space_eases_him_in() {
-        let dt = 1.0 / 60.0;
-        let (mut v, mut ramp, mut d) = (DVec3::NEG_Z * 1.0e9, 0.0, 3.0e9f64);
-        let i = FlightIn { boost: true, ..default() };
-        let mut most = 0.0f64;
-        while d > 0.0 {
-            v = flight_step(v, &mut ramp, &i, DVec3::NEG_Z, cap_at(None, d), dt);
-            d -= v.length() * dt;
-            // Never far over the cap where he is, once he's been braked to it.
-            if d < 1.0e8 {
-                most = most.max(v.length() / cap_at(None, d.max(0.0)));
-            }
-        }
-        assert!(v.length() < tune::CAP_AIR_MS * 1.5, "hit at {} m/s", v.length());
-        assert!(most < 2.0, "{most} x the cap");
-    }
-
-    #[test]
-    fn leaving_the_air_at_full_shift_is_not_a_jump() {
-        // A long stretch at the air's cap, then the cap lifts.
-        let dt = 1.0 / 60.0;
-        let (mut v, mut ramp) = (DVec3::NEG_Z, 0.0);
-        let i = FlightIn { boost: true, ..default() };
-        for k in 0..1200 {
-            let j = FlightIn { boost_edge: k == 0, ..i };
-            v = flight_step(v, &mut ramp, &j, DVec3::NEG_Z, tune::CAP_AIR_MS, dt);
-        }
-        let before = v.length();
-        v = flight_step(v, &mut ramp, &i, DVec3::NEG_Z, tune::GUARD_MS, dt);
-        assert!(v.length() < before * 1.05, "{} after {before}", v.length());
-    }
-
-    #[test]
-    fn w_alone_holds_speed_and_no_keys_halve_it() {
-        let i = FlightIn { hold: true, wish: DVec3::NEG_Z, ..default() };
-        let got = fly(i, 3000.0, tune::GUARD_MS, &[1.0, 5.0]);
-        assert!(near(got[0], 3000.0, 1e-3) && near(got[1], 3000.0, 1e-3), "{got:?}");
+    fn no_keys_halve_his_speed() {
         let got = fly(FlightIn::default(), 3000.0, tune::GUARD_MS, &[0.15, 0.3]);
         assert!(near(got[0], 1500.0, 0.02), "{got:?}");
         assert!(near(got[1], 750.0, 0.02), "{got:?}");
@@ -1896,11 +1797,11 @@ mod tests {
 
     #[test]
     fn wasd_alone_is_the_fly_speed() {
-        let i = FlightIn { wish: DVec3::NEG_Z, hold: true, ..default() };
+        let i = FlightIn { wish: DVec3::NEG_Z };
         let got = fly(i, 0.0, tune::GUARD_MS, &[1.0, 3.0]);
         assert!(near(got[1], tune::FLY_MS, 0.01), "{got:?}");
         // A sideways key at speed comes down to it.
-        let i = FlightIn { wish: DVec3::X, ..default() };
+        let i = FlightIn { wish: DVec3::X };
         let got = fly(i, 3000.0, tune::GUARD_MS, &[3.0]);
         assert!(near(got[0], tune::FLY_MS, 0.05), "{got:?}");
     }
@@ -1909,11 +1810,11 @@ mod tests {
     #[test]
     fn s_at_speed_stops_then_reverses() {
         let dt = 1.0 / 60.0;
-        let (mut v, mut ramp) = (DVec3::NEG_Z * 5000.0, 0.0);
-        let i = FlightIn { wish: DVec3::Z, ..default() };
+        let mut v = DVec3::NEG_Z * 5000.0;
+        let i = FlightIn { wish: DVec3::Z };
         let mut crossed = false;
         for _ in 0..600 {
-            let nv = flight_step(v, &mut ramp, &i, DVec3::NEG_Z, tune::GUARD_MS, dt);
+            let nv = flight_step(v, &i, DVec3::NEG_Z, tune::GUARD_MS, dt);
             // Never more than he had, and no jump through zero faster than the brake.
             assert!(nv.length() <= v.length().max(tune::FLY_MS) + 1e-6);
             if nv.z > 0.0 {
@@ -1925,24 +1826,12 @@ mod tests {
     }
 
     #[test]
-    fn steering_at_speed_keeps_it() {
-        let dt = 1.0 / 60.0;
-        let (mut v, mut ramp) = (DVec3::NEG_Z * 3000.0, 0.0);
-        let i = FlightIn { wish: DVec3::new(0.0, 0.7071, -0.7071), hold: true, ..default() };
-        for _ in 0..120 {
-            v = flight_step(v, &mut ramp, &i, DVec3::NEG_Z, tune::GUARD_MS, dt);
-        }
-        assert!(near(v.length(), 3000.0, 1e-3));
-        assert!(v.normalize().dot(i.wish) > 0.999, "{v}");
-    }
-
-    #[test]
     fn ramp_time_is_the_inverse_of_ramp_speed() {
         for t in [0.0, 0.3, 1.0, 2.0, 3.0, 5.0, 6.0, 7.5, 20.0, 40.0] {
             let got = ramp_time(ramp_speed(t));
             assert!((got - t).abs() < 1e-6, "{t}: {got}");
         }
-        // Pressing Shift at 3 km/s goes on from there.
+        // Pressing W at 3 km/s goes on from there.
         assert!((ramp_time(3_000.0) - 3.0).abs() < 1e-9);
     }
 
@@ -2058,11 +1947,9 @@ mod tests {
         let mut s = Box::<Sampler>::default();
         let dt = 1.0 / 60.0;
         let step = |c: Cue, secs: f32, d: &mut Director, s: &mut Sampler| {
-            let mut cue = c;
             for _ in 0..(secs / dt) as usize {
-                d.update(&cue, s, &set, dt);
+                d.update(&c, s, &set, dt);
                 s.advance(&set, dt);
-                cue.boost_edge = false;
             }
         };
         let hover = Cue { state: State::Hover, ..default() };

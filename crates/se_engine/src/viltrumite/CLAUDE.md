@@ -62,7 +62,8 @@ git, and `re/` must be kept).
 - The hero's controls are the user's own Viltrumite mod's (the user, 2026-11-07; spec D16; `viltrumite/controls.rs`, the end of
   `tune.rs`; its source is `C:\Users\liamw\Desktop\Viltrumite\src`, read-only reference): Space taps (take off, drop) or charges
   (`SpaceHold`: a launch, a boost stack past the barrier), W/S twice for fast flight and out, W the speed ramp in fast flight (the old
-  Shift ramp: D6's light speed), Ctrl a dive, Ctrl+Space the super jump, a punch combo and charged punch on the left button. Don't go
+  Shift ramp: D6's light speed; it is `controls::fast_step` alone, with the ramp's tests, since `hero.rs` `flight_step`, slow
+  flight's step, lost its Shift branches on 2026-11-29), Ctrl a dive, Ctrl+Space the super jump, a punch combo and charged punch on the left button. Don't go
   back to F8's keys. Fast flight skims the ground (only a dive or slow flight lands); stack and super-run booms are effects outside
   F9's barrier (C15's silence holds). The camera's shake and kick live in `Hero::shake`, `kick`, `fov_add`, applied in
   `impact::apply_shake` after `sync_camera_transform` (it resets the field of view every frame). `hero keys space 1.9` holds Space
