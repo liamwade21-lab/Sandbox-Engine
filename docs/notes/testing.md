@@ -63,9 +63,12 @@ out of it on 2026-11-29, word for word. Read it before working in this area; kee
   - `fly_pix.sh` (V to the free flight and back): the picture right after V repeats (the same two states); the last one,
     after he is set down again, does not (12 %).
   - `hero_proof.sh OUT day`: his trace, feet and boom logs repeat exactly, his picture to 0.1 % by 4 levels. `night` (a
-    street in New York) has the two-state flake. `hero_keys.sh` (every movement key): state, pose, speed and velocity
-    repeat exactly in every row; his place wanders by up to 5 cm on a few per cent of rows (a finer ground node arriving on
-    another frame: the feet log's `level`).
+    street in New York) has the two-state flake. `hero_keys.sh` (every movement key): state, pose and speed repeat
+    exactly in every row; his place wanders by up to 5 cm on a few per cent of rows (a finer ground node arriving on
+    another frame: the feet log's `level`), the boom log's pressure and `q` with it. His velocity repeats too but for
+    one row (705, a frame where fast flight skims the ground), whose `vx` one exe prints as -146.2199, -146.2200 or
+    -146.2201 from run to run: three runs of the old exe never showed it, the fourth did. So when a last digit differs
+    between an old run and a new one, fly both a few more times before believing it (the runs pair off).
   - `sw_proof.sh` (a scripted Sidewinder flight): every column of `sw trace` repeats but `speed`, which wanders by up to
     0.005 m/s between runs (the start height). The pictures do not repeat.
   - `sw_cruise_proof.sh` (the flight's other parts: a test's `sw put` over Earth, a descent to a touchdown, a liftoff, a

@@ -1081,6 +1081,239 @@ fn log_trace(hero: &mut Hero, bodies: &[BodyInfo], near: Option<(&BodyInfo, DVec
     }
 }
 
+/// His body's turn this frame: along the aim when slow, along his velocity when fast, on his feet towards where he's going.
+/// Gives his up (the horizon's), the way he's going and how steeply he climbs (degrees), which the clips read.
+#[allow(clippy::too_many_arguments)]
+fn turn_body(hero: &mut Hero, near: Option<(&BodyInfo, DVec3)>, v: DVec3, speed: f64, fwd: DVec3, aim_up: DVec3, walking: bool, dt: f64) -> (DVec3, DVec3, f64) {
+    // His body: along the aim when slow, along his velocity when fast (F4).
+    let up_body = near.and_then(|(b, local)| camera::horizon_up(b, local)).unwrap_or(aim_up);
+    let level = |look: DVec3, up: DVec3| {
+        let flat = look - up * look.dot(up);
+        // Looking straight along his up: the view's own up tells his heading.
+        if flat.length() < 0.05 { facing(aim_up * -look.dot(up).signum(), up) } else { facing(flat, up) }
+    };
+    let dir = v.try_normalize().unwrap_or(fwd);
+    let climb_deg = dir.dot(up_body).clamp(-1.0, 1.0).asin().to_degrees();
+    let along = speed > tune::BODY_ALONG_VELOCITY_MS && hero.state == State::Flight;
+    // On his feet: towards where he's going, or the aim when he stands; held for a turn clip and a landing.
+    let holds = hero.director.turning() || hero.hold_body;
+    let landing = matches!(hero.state, State::Land | State::HardLanding);
+    let stands = hero.state == State::Grounded && !walking && speed < tune::GAIT_IDLE_MS.0;
+    let body_tau = if landing {
+        tune::LAND_UPRIGHT_TAU_S
+    } else if stands {
+        tune::STAND_TURN_TAU_S
+    } else {
+        tune::BODY_TAU_S
+    };
+    let target = if landing {
+        // Down from a head-first dive he's upright at once, still facing where he was going.
+        level(hero.rot * DVec3::NEG_Z, up_body)
+    } else if holds {
+        hero.rot
+    } else if hero.state == State::Grounded && !stands {
+        level(dir, up_body)
+    } else if hero.director.pose == Pose::HyperUp {
+        // Arm up: his head leads, and his back is to the camera.
+        let flat = fwd - dir * fwd.dot(dir);
+        facing(if flat.length() < 0.05 { -up_body } else { flat }, dir)
+    } else if along {
+        // (Straight along his up: the view's.)
+        facing(dir, if dir.dot(up_body).abs() > 0.95 { aim_up } else { up_body })
+    } else {
+        level(fwd, up_body)
+    };
+    hero.rot = hero.rot.slerp(target, 1.0 - (-dt / body_tau).exp()).normalize();
+    (up_body, dir, climb_deg)
+}
+
+/// The clips this frame: what the poses' director is told (`Cue`), its step, and a finished turn clip's turn handed to his
+/// body.
+#[allow(clippy::too_many_arguments)]
+fn play_clips(hero: &mut Hero, input: &ModInput, assets: &HeroAssets, flight_in: &FlightIn, v: DVec3, speed: f64, fwd: DVec3, dir: DVec3, up_body: DVec3, climb_deg: f64, walking: bool, was_hyper: bool, dt: f64) {
+    // The clips.
+    let body_inv = hero.rot.inverse();
+    let in_body = body_inv * v;
+    // (Fast flight steers towards the look: its lean says how far.)
+    let steer = body_inv * flight_in.wish.try_normalize().unwrap_or(if hero.fast { fwd } else { dir });
+    let slow = speed <= tune::BODY_ALONG_VELOCITY_MS;
+    let lean = if slow {
+        [(in_body.x / tune::FLY_MS) as f32, (in_body.y / tune::FLY_MS) as f32, (-in_body.z / tune::FLY_MS) as f32]
+    } else {
+        [(steer.x * 2.0) as f32, (steer.y * 2.0) as f32, 0.0]
+    };
+    let forwardish = dir.dot(fwd) > 0.7;
+    // On his feet: how far the aim is off where he faces.
+    let facing_now = hero.rot * DVec3::NEG_Z;
+    let aim_flat = fwd - up_body * fwd.dot(up_body);
+    let off_aim_deg = if hero.state == State::Grounded && aim_flat.length() > 0.05 {
+        facing_now.cross(aim_flat).dot(up_body).atan2(facing_now.dot(aim_flat)).to_degrees()
+    } else {
+        0.0
+    };
+    let air_moves = !hero.state.on_foot() && hero.state != State::Jump && !(hero.state == State::Falling && hero.short_fall);
+    let cue = Cue {
+        state: hero.state,
+        speed,
+        climb_deg,
+        sideways: slow && !forwardish,
+        lean: if air_moves { lean } else { [0.0; 3] },
+        keys: flight_in.any() || hero.cruise.is_some() || hero.fast && (input.w || input.s),
+        fast: hero.fast,
+        braking: hero.fast && input.s,
+        charging_ground: hero.space.charging && hero.state == State::Grounded,
+        charging_air: hero.space.charging && matches!(hero.state, State::Hover | State::Flight) && !hero.fast,
+        short_fall: hero.short_fall,
+        sliding: hero.sliding && hero.state == State::Grounded,
+        walking,
+        off_aim_deg: if hero.hold_body { 0.0 } else { off_aim_deg },
+    };
+    let hero_ref = &mut *hero;
+    hero_ref.director.update(&cue, &mut hero_ref.sampler, &assets.clips, dt as f32);
+    if leaves_hyper(was_hyper, hero_ref.state, hero_ref.director.tier) {
+        hero_ref.sound.leave_hyper();
+    }
+    if let Some(yaw) = hero.director.take_turned() {
+        hero.rot = (hero.rot * DQuat::from_rotation_y(yaw)).normalize();
+    }
+}
+
+/// What the cape feels this frame (`Sampler::cape_in`). `was_rot`: his body's turn after the frame's carry, before his own.
+#[allow(clippy::too_many_arguments)]
+fn cape_frame(hero: &mut Hero, bodies: &[BodyInfo], near: Option<(&BodyInfo, DVec3)>, air_model: &Option<(ObjectRef, AirModel)>, pos: UPos, height: Option<f64>, v: DVec3, was_rot: DQuat, dt: f64) {
+    // The cape's frame (`cape.rs`): what the cloth feels, in his model's axes. Clamped here while it's still f64: at 1000 c
+    // what changes in a frame doesn't fit the cloth's numbers.
+    if dt > 1e-4 {
+        let a_frame = hero.frame.body().and_then(|o| bodies.iter().find(|b| b.obj == o)).map_or(DVec3::ZERO, |b| gravity_at(bodies, b.pos));
+        let felt = gravity_at(bodies, pos) - a_frame - (v - hero.last_vel) / dt;
+        let felt = if felt.is_finite() { felt.clamp_length_max(tune::CAPE_ACCEL_MAX as f64 * 2.0) } else { DVec3::ZERO };
+        hero.felt += (felt - hero.felt) * (1.0 - (-dt / 0.05).exp());
+        let air = air_model.as_ref().filter(|(o, _)| near.is_some_and(|(b, _)| b.obj == *o)).zip(height).map_or(0.0, |((_, a), h)| a.at(h).density);
+        let to_model = (hero.rot.as_quat() * model_to_port_q()).inverse();
+        let turn = to_model * (was_rot.as_quat() * model_to_port_q());
+        hero.sampler.cape_in = CapeIn {
+            dt: dt as f32,
+            accel: to_model * hero.felt.as_vec3(),
+            wind: to_model * (-v).clamp_length_max(tune::CAPE_WIND_MAX_MS as f64).as_vec3(),
+            air: (air as f32 / tune::CAPE_AIR_FULL).clamp(0.0, 1.0),
+            turn: turn.normalize(),
+        };
+        hero.last_vel = v;
+    }
+}
+
+/// The free camera's place behind him (pulled in by a building in the way, floored over the ground), what carries him next
+/// frame, and the view's shake, kick and widening dying out.
+#[allow(clippy::too_many_arguments)]
+fn place_camera(hero: &mut Hero, cam: &mut FlyCamera, scene: &Scene, solids: &Solids, near: Option<(&BodyInfo, DVec3)>, pos: UPos, speed: f64, dt: f64) {
+    let (bodies, ground) = (scene.bodies, scene.ground);
+    // The camera: exact, from his UPos (and the ground's new node, eased, as he's drawn). A floor over the ground of whatever it's in.
+    hero.zoom = camera::ease_zoom(hero.zoom, speed, dt);
+    let back = camera::offset(cam.rot, hero.dist + hero.zoom);
+    let eased = near.map_or(DVec3::ZERO, |(b, local)| b.orient * local.normalize_or(DVec3::Y) * hero.ease);
+    // F7: under `CAM_PULL_UNDER_M` out, the camera is pulled in along the line of sight when a building crosses it (at once), and
+    // let back out eased. (The line runs from his middle; the buildings are in the probe's body's frame.)
+    let off = back + eased;
+    let full = off.length();
+    let allowed = near.filter(|(b, _)| full < tune::CAM_PULL_UNDER_M && solids.on(b.obj)).map_or(full, |(b, local)| {
+        let cam_local = to_local(b, pos.offset_m(off));
+        (solids.clear_share(local, cam_local, tune::CAM_PULL_CLEAR_M) * full).clamp(tune::CAM_PULL_MIN_M.min(full), full)
+    });
+    hero.cam_pull = if allowed < hero.cam_pull { allowed } else { hero.cam_pull + (allowed - hero.cam_pull) * (1.0 - (-dt / tune::CAM_PULL_OUT_TAU_S).exp()) };
+    let mut cam_pos = pos.offset_m(off * (hero.cam_pull.min(full) / full.max(1e-9)));
+    for b in bodies {
+        let rel = cam_pos.delta_m(b.pos);
+        // (As far out as `keep_camera_above_ground` looks, whose push he'd take for something else moving the camera.)
+        let top = b.terrain.map_or(b.radius, |t| t.top_radius().max(b.radius));
+        if rel.length() > top * b.shape.max_element().max(1.0) * 1.2 {
+            continue;
+        }
+        let local = b.orient.inverse() * rel;
+        if let Some(lifted) = camera::floored(ground(b, local), local) {
+            cam_pos = b.pos.offset_m(b.orient * lifted);
+        }
+    }
+    cam.pos = cam_pos;
+    hero.cam_written = cam_pos;
+    hero.world = (pos, hero.rot);
+    hero.carrier = hero.frame.body().and_then(|o| bodies.iter().find(|b| b.obj == o)).map(|b| {
+        let locked = hero.frame.turn_share(scene) >= 0.5;
+        Follow { target: b.obj, last_pos: b.pos, last_rot: if locked { b.orient } else { DQuat::IDENTITY }, locked, sync: locked }
+    });
+
+    // The camera's shake and kick die out; the view widens by the kick, fast flight's speed and the stacks (the user's mod).
+    hero.shake = (hero.shake - tune::SHAKE_DECAY * dt).max(0.0);
+    hero.kick = (hero.kick - tune::KICK_DECAY * dt).max(0.0);
+    let share = if hero.fast { controls::speed_share(speed, controls::sound_speed(&hero.flow)) } else { 0.0 };
+    let fov_want = tune::FOV_KICK_DEG * hero.kick + tune::FOV_SPEED_DEG * share + tune::FOV_STACK_DEG * hero.stacks as f64;
+    hero.fov_add += (fov_want - hero.fov_add) * (1.0 - (-tune::FOV_EASE * dt).exp());
+}
+
+/// The air he goes through and what it does this frame (the flow, his heat, the buffet, the barrier), and the readout. Gives
+/// the barrier's event and whether a Go To or a landing carried him, for a test's log.
+#[allow(clippy::too_many_arguments)]
+fn air_and_readout(hero: &mut Hero, scene: &Scene, near: Option<(&BodyInfo, DVec3)>, air_model: &Option<(ObjectRef, AirModel)>, time: &Time<Real>, sim: &SimTime, pos: UPos, height: Option<f64>, v: DVec3, speed: f64, carried_cam: Option<UPos>, carried_inertial: bool, dt: f64) -> (Option<BoomEvent>, bool) {
+    let (bodies, spin) = (scene.bodies, scene.spin);
+    // The readout.
+    let a_frame = hero.frame.body().and_then(|o| bodies.iter().find(|b| b.obj == o)).map_or(DVec3::ZERO, |b| gravity_at(bodies, b.pos));
+    // A Go To or a landing carries him at rest in his own frame (`follow_camera`): through the air he goes as fast as the camera
+    // goes over the ground. (The camera, not him: he swings round it as the view turns.)
+    let carried = carried_cam.zip(near).map(|(p, (b, _))| (b.obj, to_local(b, p)));
+    let rate = if sim.paused { 0.0 } else { sim.rate };
+    let carried_vel = match (carried, hero.carried_from, near) {
+        (Some((obj, now)), Some((from_obj, from)), Some((b, _))) if obj == from_obj => {
+            Some(b.orient * carried_velocity(now, from, time.delta_secs_f64(), carried_inertial, b.orient.inverse() * spin(b.obj), rate))
+        }
+        _ => None,
+    };
+    let through_air = match (carried, carried_vel) {
+        (Some(_), Some(cv)) => cv.length(),
+        (Some(_), None) => 0.0,
+        (None, _) => speed,
+    };
+    // The way that is.
+    let going = carried_vel.unwrap_or(v);
+    if let Some(d) = going.try_normalize().filter(|_| through_air > 1.0) {
+        hero.air_dir = d;
+    }
+    hero.carried_from = carried;
+    let air_here = air_model.as_ref().filter(|(o, _)| near.is_some_and(|(b, _)| b.obj == *o)).zip(height);
+    // D9, real physics: a Go To through the air booms and heats him as much as flying at that speed would, however fast (Shift+G
+    // from 400 km: 160 km/s at 8.6 Pa, about 26,000 K). F9's look is clamped at 10,000 K; past it only the shell and the trail grow.
+    hero.flow = air_here.map_or(Flow::vacuum(through_air), |((_, a), h)| a.flow(h, through_air));
+    hero.heat_k = air::ease_heat(hero.heat_k, hero.flow.skin_k, dt);
+    hero.fx.ease_gas(hero.flow.skin_k, hero.heat_k, dt);
+    // Past the barrier in air: a steady buffet on the view and speed lines (the user, 2026-11-07).
+    let buffet = if hero.state.on_foot() { 0.0 } else { controls::buffet(&hero.flow, hero.stacks) };
+    hero.buffet += (buffet - hero.buffet) * (1.0 - (-tune::BUFFET_EASE * dt).exp());
+    // F9's barrier.
+    let boom_event = hero.boom.step(&hero.flow, hero.clock);
+    match boom_event {
+        Some(BoomEvent::Boom(q)) => {
+            hero.sound.boom(q);
+            // The user: the camera shakes when he breaks the barrier (their mod's `SonicBoom.Fire`: `Kick(1)`).
+            hero.kick_camera(tune::KICK_BOOM);
+            if let Some((b, local)) = near {
+                hero.fx.add_ring(b.obj, local, b.orient.inverse() * hero.air_dir, hero.clock, fx::air_show(q, hero.flow.air.pressure_pa) as f32);
+            }
+        }
+        Some(BoomEvent::End) => {
+            hero.sound.supersonic_end();
+            hero.fx.pulse(hero.clock);
+        }
+        None => {}
+    }
+    // The readout's height is his soles', where there's anything to stand on: nothing when he stands.
+    let soles = near.filter(|(b, local)| (scene.footing)(b, *local) != Footing::Nothing).map_or(0.0, |_| tune::STAND_M);
+    hero.readout = Readout {
+        speed: through_air,
+        mach: hero.flow.in_air().then_some(hero.flow.mach),
+        height: height.map(|h| (h - soles).max(if soles > 0.0 { 0.0 } else { h })),
+        gravity_g: (gravity_at(bodies, pos) - a_frame).length() / 9.806_65,
+    };
+    (boom_event, carried.is_some())
+}
+
 /// One frame of him: every bit of his motion and the free camera's place, in `UniverseSet::Camera`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn hero_move(
@@ -1544,212 +1777,14 @@ pub(crate) fn hero_move(
         hero.short_fall = true;
     }
 
-    // His body: along the aim when slow, along his velocity when fast (F4).
-    let up_body = near.and_then(|(b, local)| camera::horizon_up(b, local)).unwrap_or(aim_up);
-    let level = |look: DVec3, up: DVec3| {
-        let flat = look - up * look.dot(up);
-        // Looking straight along his up: the view's own up tells his heading.
-        if flat.length() < 0.05 { facing(aim_up * -look.dot(up).signum(), up) } else { facing(flat, up) }
-    };
-    let dir = v.try_normalize().unwrap_or(fwd);
-    let climb_deg = dir.dot(up_body).clamp(-1.0, 1.0).asin().to_degrees();
-    let along = speed > tune::BODY_ALONG_VELOCITY_MS && hero.state == State::Flight;
-    // On his feet: towards where he's going, or the aim when he stands; held for a turn clip and a landing.
-    let holds = hero.director.turning() || hero.hold_body;
-    let landing = matches!(hero.state, State::Land | State::HardLanding);
-    let stands = hero.state == State::Grounded && !walking && speed < tune::GAIT_IDLE_MS.0;
-    let body_tau = if landing {
-        tune::LAND_UPRIGHT_TAU_S
-    } else if stands {
-        tune::STAND_TURN_TAU_S
-    } else {
-        tune::BODY_TAU_S
-    };
-    let target = if landing {
-        // Down from a head-first dive he's upright at once, still facing where he was going.
-        level(hero.rot * DVec3::NEG_Z, up_body)
-    } else if holds {
-        hero.rot
-    } else if hero.state == State::Grounded && !stands {
-        level(dir, up_body)
-    } else if hero.director.pose == Pose::HyperUp {
-        // Arm up: his head leads, and his back is to the camera.
-        let flat = fwd - dir * fwd.dot(dir);
-        facing(if flat.length() < 0.05 { -up_body } else { flat }, dir)
-    } else if along {
-        // (Straight along his up: the view's.)
-        facing(dir, if dir.dot(up_body).abs() > 0.95 { aim_up } else { up_body })
-    } else {
-        level(fwd, up_body)
-    };
-    hero.rot = hero.rot.slerp(target, 1.0 - (-dt / body_tau).exp()).normalize();
-
-    // The clips.
-    let body_inv = hero.rot.inverse();
-    let in_body = body_inv * v;
-    // (Fast flight steers towards the look: its lean says how far.)
-    let steer = body_inv * flight_in.wish.try_normalize().unwrap_or(if hero.fast { fwd } else { dir });
-    let slow = speed <= tune::BODY_ALONG_VELOCITY_MS;
-    let lean = if slow {
-        [(in_body.x / tune::FLY_MS) as f32, (in_body.y / tune::FLY_MS) as f32, (-in_body.z / tune::FLY_MS) as f32]
-    } else {
-        [(steer.x * 2.0) as f32, (steer.y * 2.0) as f32, 0.0]
-    };
-    let forwardish = dir.dot(fwd) > 0.7;
-    // On his feet: how far the aim is off where he faces.
-    let facing_now = hero.rot * DVec3::NEG_Z;
-    let aim_flat = fwd - up_body * fwd.dot(up_body);
-    let off_aim_deg = if hero.state == State::Grounded && aim_flat.length() > 0.05 {
-        facing_now.cross(aim_flat).dot(up_body).atan2(facing_now.dot(aim_flat)).to_degrees()
-    } else {
-        0.0
-    };
-    let air_moves = !hero.state.on_foot() && hero.state != State::Jump && !(hero.state == State::Falling && hero.short_fall);
-    let cue = Cue {
-        state: hero.state,
-        speed,
-        climb_deg,
-        sideways: slow && !forwardish,
-        lean: if air_moves { lean } else { [0.0; 3] },
-        keys: flight_in.any() || hero.cruise.is_some() || hero.fast && (input.w || input.s),
-        fast: hero.fast,
-        braking: hero.fast && input.s,
-        charging_ground: hero.space.charging && hero.state == State::Grounded,
-        charging_air: hero.space.charging && matches!(hero.state, State::Hover | State::Flight) && !hero.fast,
-        short_fall: hero.short_fall,
-        sliding: hero.sliding && hero.state == State::Grounded,
-        walking,
-        off_aim_deg: if hero.hold_body { 0.0 } else { off_aim_deg },
-    };
-    let hero_ref = &mut *hero;
-    hero_ref.director.update(&cue, &mut hero_ref.sampler, &assets.clips, dt as f32);
-    if leaves_hyper(was_hyper, hero_ref.state, hero_ref.director.tier) {
-        hero_ref.sound.leave_hyper();
-    }
-    if let Some(yaw) = hero.director.take_turned() {
-        hero.rot = (hero.rot * DQuat::from_rotation_y(yaw)).normalize();
-    }
-
-    // The cape's frame (`cape.rs`): what the cloth feels, in his model's axes. Clamped here while it's still f64: at 1000 c
-    // what changes in a frame doesn't fit the cloth's numbers.
-    if dt > 1e-4 {
-        let a_frame = hero.frame.body().and_then(|o| bodies.iter().find(|b| b.obj == o)).map_or(DVec3::ZERO, |b| gravity_at(&bodies, b.pos));
-        let felt = gravity_at(&bodies, pos) - a_frame - (v - hero.last_vel) / dt;
-        let felt = if felt.is_finite() { felt.clamp_length_max(tune::CAPE_ACCEL_MAX as f64 * 2.0) } else { DVec3::ZERO };
-        hero.felt += (felt - hero.felt) * (1.0 - (-dt / 0.05).exp());
-        let air = air_model.as_ref().filter(|(o, _)| near.is_some_and(|(b, _)| b.obj == *o)).zip(height).map_or(0.0, |((_, a), h)| a.at(h).density);
-        let to_model = (hero.rot.as_quat() * model_to_port_q()).inverse();
-        let turn = to_model * (was_rot.as_quat() * model_to_port_q());
-        hero.sampler.cape_in = CapeIn {
-            dt: dt as f32,
-            accel: to_model * hero.felt.as_vec3(),
-            wind: to_model * (-v).clamp_length_max(tune::CAPE_WIND_MAX_MS as f64).as_vec3(),
-            air: (air as f32 / tune::CAPE_AIR_FULL).clamp(0.0, 1.0),
-            turn: turn.normalize(),
-        };
-        hero.last_vel = v;
-    }
-
-    // The camera: exact, from his UPos (and the ground's new node, eased, as he's drawn). A floor over the ground of whatever it's in.
-    hero.zoom = camera::ease_zoom(hero.zoom, speed, dt);
-    let back = camera::offset(cam.rot, hero.dist + hero.zoom);
-    let eased = near.map_or(DVec3::ZERO, |(b, local)| b.orient * local.normalize_or(DVec3::Y) * hero.ease);
-    // F7: under `CAM_PULL_UNDER_M` out, the camera is pulled in along the line of sight when a building crosses it (at once), and
-    // let back out eased. (The line runs from his middle; the buildings are in the probe's body's frame.)
-    let off = back + eased;
-    let full = off.length();
-    let allowed = near.filter(|(b, _)| full < tune::CAM_PULL_UNDER_M && solids.on(b.obj)).map_or(full, |(b, local)| {
-        let cam_local = to_local(b, pos.offset_m(off));
-        (solids.clear_share(local, cam_local, tune::CAM_PULL_CLEAR_M) * full).clamp(tune::CAM_PULL_MIN_M.min(full), full)
-    });
-    hero.cam_pull = if allowed < hero.cam_pull { allowed } else { hero.cam_pull + (allowed - hero.cam_pull) * (1.0 - (-dt / tune::CAM_PULL_OUT_TAU_S).exp()) };
-    let mut cam_pos = pos.offset_m(off * (hero.cam_pull.min(full) / full.max(1e-9)));
-    for b in &bodies {
-        let rel = cam_pos.delta_m(b.pos);
-        // (As far out as `keep_camera_above_ground` looks, whose push he'd take for something else moving the camera.)
-        let top = b.terrain.map_or(b.radius, |t| t.top_radius().max(b.radius));
-        if rel.length() > top * b.shape.max_element().max(1.0) * 1.2 {
-            continue;
-        }
-        let local = b.orient.inverse() * rel;
-        if let Some(lifted) = camera::floored(ground(b, local), local) {
-            cam_pos = b.pos.offset_m(b.orient * lifted);
-        }
-    }
-    cam.pos = cam_pos;
-    hero.cam_written = cam_pos;
-    hero.world = (pos, hero.rot);
-    hero.carrier = hero.frame.body().and_then(|o| bodies.iter().find(|b| b.obj == o)).map(|b| {
-        let locked = hero.frame.turn_share(&scene) >= 0.5;
-        Follow { target: b.obj, last_pos: b.pos, last_rot: if locked { b.orient } else { DQuat::IDENTITY }, locked, sync: locked }
-    });
-
-    // The camera's shake and kick die out; the view widens by the kick, fast flight's speed and the stacks (the user's mod).
-    hero.shake = (hero.shake - tune::SHAKE_DECAY * dt).max(0.0);
-    hero.kick = (hero.kick - tune::KICK_DECAY * dt).max(0.0);
-    let share = if hero.fast { controls::speed_share(speed, controls::sound_speed(&hero.flow)) } else { 0.0 };
-    let fov_want = tune::FOV_KICK_DEG * hero.kick + tune::FOV_SPEED_DEG * share + tune::FOV_STACK_DEG * hero.stacks as f64;
-    hero.fov_add += (fov_want - hero.fov_add) * (1.0 - (-tune::FOV_EASE * dt).exp());
-
-    // The readout.
-    let a_frame = hero.frame.body().and_then(|o| bodies.iter().find(|b| b.obj == o)).map_or(DVec3::ZERO, |b| gravity_at(&bodies, b.pos));
-    // A Go To or a landing carries him at rest in his own frame (`follow_camera`): through the air he goes as fast as the camera
-    // goes over the ground. (The camera, not him: he swings round it as the view turns.)
-    let carried = carried_cam.zip(near).map(|(p, (b, _))| (b.obj, to_local(b, p)));
-    let rate = if sim.paused { 0.0 } else { sim.rate };
-    let carried_vel = match (carried, hero.carried_from, near) {
-        (Some((obj, now)), Some((from_obj, from)), Some((b, _))) if obj == from_obj => {
-            Some(b.orient * carried_velocity(now, from, time.delta_secs_f64(), carried_inertial, b.orient.inverse() * spin(b.obj), rate))
-        }
-        _ => None,
-    };
-    let through_air = match (carried, carried_vel) {
-        (Some(_), Some(cv)) => cv.length(),
-        (Some(_), None) => 0.0,
-        (None, _) => speed,
-    };
-    // The way that is.
-    let going = carried_vel.unwrap_or(v);
-    if let Some(d) = going.try_normalize().filter(|_| through_air > 1.0) {
-        hero.air_dir = d;
-    }
-    hero.carried_from = carried;
-    let air_here = air_model.as_ref().filter(|(o, _)| near.is_some_and(|(b, _)| b.obj == *o)).zip(height);
-    // D9, real physics: a Go To through the air booms and heats him as much as flying at that speed would, however fast (Shift+G
-    // from 400 km: 160 km/s at 8.6 Pa, about 26,000 K). F9's look is clamped at 10,000 K; past it only the shell and the trail grow.
-    hero.flow = air_here.map_or(Flow::vacuum(through_air), |((_, a), h)| a.flow(h, through_air));
-    hero.heat_k = air::ease_heat(hero.heat_k, hero.flow.skin_k, dt);
-    hero.fx.ease_gas(hero.flow.skin_k, hero.heat_k, dt);
-    // Past the barrier in air: a steady buffet on the view and speed lines (the user, 2026-11-07).
-    let buffet = if hero.state.on_foot() { 0.0 } else { controls::buffet(&hero.flow, hero.stacks) };
-    hero.buffet += (buffet - hero.buffet) * (1.0 - (-tune::BUFFET_EASE * dt).exp());
-    // F9's barrier.
-    let boom_event = hero.boom.step(&hero.flow, hero.clock);
-    match boom_event {
-        Some(BoomEvent::Boom(q)) => {
-            hero.sound.boom(q);
-            // The user: the camera shakes when he breaks the barrier (their mod's `SonicBoom.Fire`: `Kick(1)`).
-            hero.kick_camera(tune::KICK_BOOM);
-            if let Some((b, local)) = near {
-                hero.fx.add_ring(b.obj, local, b.orient.inverse() * hero.air_dir, hero.clock, fx::air_show(q, hero.flow.air.pressure_pa) as f32);
-            }
-        }
-        Some(BoomEvent::End) => {
-            hero.sound.supersonic_end();
-            hero.fx.pulse(hero.clock);
-        }
-        None => {}
-    }
-    // The readout's height is his soles', where there's anything to stand on: nothing when he stands.
-    let soles = near.filter(|(b, local)| (scene.footing)(b, *local) != Footing::Nothing).map_or(0.0, |_| tune::STAND_M);
-    hero.readout = Readout {
-        speed: through_air,
-        mach: hero.flow.in_air().then_some(hero.flow.mach),
-        height: height.map(|h| (h - soles).max(if soles > 0.0 { 0.0 } else { h })),
-        gravity_g: (gravity_at(&bodies, pos) - a_frame).length() / 9.806_65,
-    };
+    // His body's turn, the clips, the cape, the camera and the air with the readout: each a function above.
+    let (up_body, dir, climb_deg) = turn_body(hero, near, v, speed, fwd, aim_up, walking, dt);
+    play_clips(hero, &input, &assets, &flight_in, v, speed, fwd, dir, up_body, climb_deg, walking, was_hyper, dt);
+    cape_frame(hero, &bodies, near, &air_model, pos, height, v, was_rot, dt);
+    place_camera(hero, &mut cam, &scene, solids, near, pos, speed, dt);
+    let (boom_event, carried) = air_and_readout(hero, &scene, near, &air_model, &time, &sim, pos, height, v, speed, carried_cam, carried_inertial, dt);
     // A test's logs: the air, and his motion.
-    log_air(hero, &boom_event, height, carried.is_some());
+    log_air(hero, &boom_event, height, carried);
     log_trace(hero, &bodies, near, pos, &cam, up_body, &sim, height, speed, v);
 }
 
