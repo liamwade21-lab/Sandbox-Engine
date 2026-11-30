@@ -148,7 +148,8 @@ Each of these was learned from a bug. The notes named in brackets have the story
 
 - `crates/se_engine/src/NAME/CLAUDE.md`: the mod's rules and what went wrong, and a row for it in the table "Where the
   notes are" in the top `CLAUDE.md`.
-- `README.md`, "Mods": what the player gets and the controls. `PROGRESS.md`: where the work stands.
+- `docs/manual.md`, "Mods": what the player gets and the controls, and one row in the short `README.md`'s table of
+  mods. `PROGRESS.md`: where the work stands.
 - A large mod gets a plan first, `docs/spec-mods-NAME.md`, as the two existing ones.
 - If you change how mods work for all of them, change this file in the same commit.
 
@@ -161,4 +162,4 @@ Each of these was learned from a bug. The notes named in brackets have the story
 - [ ] With every mod off the pictures are bit for bit the ones from before the mod.
 - [ ] Both test suites pass, and a short scripted run shows the mod working.
 - [ ] The release zip, unpacked outside the project, runs the mod.
-- [ ] The notes, `README.md` and `PROGRESS.md` say what was added.
+- [ ] The notes, `docs/manual.md`, `README.md` and `PROGRESS.md` say what was added.

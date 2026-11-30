@@ -88,7 +88,7 @@ Defaults: Main 50, Retro 50, Turn 0.002, WarpBoostLog 12, Mass 18000 m/s^2, rad/
   Left/Right/Up/Down`, `ShipTurnLeft/Right/Up/Down/CW/CCW`, `ShipStopRotation`, `ShipStopEngines`,
   `ShipStopWarpDrive`, `ShipHoldAlt`, `ShipFlightAssist`, `ShipSyncVelocity`, and the autopilots `ShipFlyTo`,
   `ShipWarpTo`, `ShipGoTo`, `ShipRotateTo`, `ShipPrograde`, `ShipRetrograde`, `ShipRadial`, ... The keyboard
-  defaults are not in the executable strings; the port's bindings are listed in the README.
+  defaults are not in the executable strings; the port's bindings are listed in `docs/manual.md`.
 
 ## 3. Module config (`.cfg`)
 

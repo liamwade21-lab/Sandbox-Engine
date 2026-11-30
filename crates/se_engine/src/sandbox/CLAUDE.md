@@ -32,7 +32,7 @@ one pack in the assets folder since 2026-11-12 (see the rules below).
 
 ## Gotchas
 
-- The sandbox (`sandbox/`; README's "The sandbox" has the keys). Three modes (`sandbox::Mode`): `Walk` (the player owns the
+- The sandbox (`sandbox/`; `docs/manual.md`'s "The sandbox" has the keys). Three modes (`sandbox::Mode`): `Walk` (the player owns the
   camera and the keys: `ModControl::walker`, set every frame, gates the free camera's mouse, wheel and steering keys in
   `input_controls`, skips `travel_and_move`, hides the panels and the selection pointer), `Fly` (the port's free flight,
   untouched) and `Hero` (a mod plays; `ModControl::spawn_menu` frees the mouse for the Q menu). `read_input` (PreUpdate, before

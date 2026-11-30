@@ -16,7 +16,9 @@ into what they saw), and skip the settings and session.
 
 A private rebuild of SpaceEngine 0.991 in Rust (Bevy 0.20), drawn with Vulkan. It reads the
 game's own files from the SpaceEngine install at run time; nothing from the game is copied here.
-README.md explains the features, controls and command-line options; `docs/progress-archive.md` holds
+`docs/manual.md` explains the features, controls and command-line options (it was README.md until 2026-11-30; README.md is
+now the short GitHub page, the user's: "it is just so much text on that github page": keep it short, a new feature gets
+a line there at most and its detail goes in the manual); `docs/progress-archive.md` holds
 finished work's detailed notes moved out of PROGRESS.md; `docs/` holds the notes on
 SE's file formats and reverse engineering; `docs/missing_features.md` lists what still differs
 from SE. `.bugfinder/REPORT.md` is the 2026-11-01 bug hunt: what was found, fixed and left.
