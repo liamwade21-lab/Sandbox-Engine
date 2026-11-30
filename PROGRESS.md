@@ -1,6 +1,25 @@
 # Progress
 
-## Now (2026-11-29): the refactor pass's five "later" items, done (still nothing a player can notice)
+## Now (2026-11-30): the Sidewinder flies as fast on every planet as on Earth
+
+The user's report: the ship flew much slower on other planets than on Earth, as if something limited it. The cause was the
+air resistance the mod adds (ours, not Elite's): it grows with how thick a planet's air is, and the ship's own flight
+computer can only push so hard against it. Over Earth that never mattered; in Venus-thick air full throttle stopped at 27 m/s
+where Earth gives 161.
+
+The fix (one rule, `crates/elite-sim/src/air.rs`): air resistance never counts air thicker than Earth's at sea level. So the
+ship reaches the same speed on every planet that it reaches on Earth; planets with thin or no air, and Earth itself, fly as
+before. The user's words are in the code and the Sidewinder notes, so a later session does not put the old slowdown back.
+
+Checked: a new test flies a minute of full throttle through Venus's air and ends at the ship's full speed (160.8 m/s), the
+same as in Earth's air; and one short flight in the real game (about a minute: `sw put Venus 2`, full throttle for 15 s)
+reached 160.71 m/s in air of 61 kg/m3, where the old rule gave 26.8. The game the user plays is rebuilt. The mod's speeds
+with the landing gear down are still half (that is Elite's own rule, the same on Earth).
+
+Not done, and only if the user asks: taking air resistance out altogether (Elite itself has none; the ship would then be a
+little faster on Earth too when boosting).
+
+## Earlier (2026-11-29): the refactor pass's five "later" items, done (still nothing a player can notice)
 
 The first pass (next section) ended with five things "worth a later pass". The user asked for them the same day; all five
 are done, six commits (50be523 to 44cf236), none pushed. The game the user plays was rebuilt from the final code.

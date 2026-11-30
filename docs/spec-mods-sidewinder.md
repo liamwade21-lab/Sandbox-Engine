@@ -362,8 +362,10 @@ degrees from about 25 km; cooldown about 10 s after a drop; best turning at half
   which stops it. It can't land there.
 - **Real air acts only in thruster flight**, never in supercruise, orbital cruise or glide. Drag is
   `0.5 x density x speed² x area x 1.0` against the motion, with the area taken from the converted hull's own outline
-  along that direction and density from `AirModel`. Flight assist fights drag as it fights gravity, so the top speed
-  in thick air comes out lower by itself. Nothing here is tuned.
+  along that direction and density from `AirModel`. Flight assist fights drag as it fights gravity. Since 2026-11-30
+  the drag counts no air thicker than Earth's at sea level (1.225 kg/m³; the user: other planets flew much slower
+  than Earth, "i want to fly fast like on earth"), so no planet's air holds the ship under the speed it reaches on
+  Earth. Before that the top speed in thick air came out lower by itself (27 m/s over Venus).
 - **Hot air heats the ship** through Elite's own rule for a star's heat: the air's heat flow is turned into a flux
   and fed to the same function. If that rule can't be recovered from the exe (step 5.1), hot-air heat is left out and
   reported, not invented.
@@ -1216,6 +1218,16 @@ the radius 0.09 kg/m^3, 150 km under it 2.85 kg/m^3 with full down thrust settli
 floor the ship was stopped at 60 m/s and held there; and a glide into Jupiter from supercruise at -60 degrees entered 18.4
 km over the radius and ended (TerrainDanger) at 8.6 km, then normal flight sank through the air. Tests:
 `a_cubes_outline_and_the_drag`. `sw put NAME ALT_KM`.
+
+**Changed 2026-11-30 (the user's report: "when i fly on other planets the flight is much slower than when i fly on earth ...
+i want to fly fast like on earth").** The numbers above are why: Venus's air held full throttle to 26.8 m/s. The drag now
+counts no air thicker than Earth's at sea level (`elite_sim::air::DRAG_DENSITY_MOST`, 1.225 kg/m^3, the standard atmosphere's),
+so thick air drags as Earth's does and the ship reaches its own top speed on every body; thinner air and Earth itself fly as
+before (the port's Earth reads 1.246 kg/m^3 at 50 m, 2 % over 1.225, so where the drag is what limits it there, a boost at
+the ground, the ship gains about one per cent). Test: `thick_air_drags_no_more_than_earths` (a minute of full throttle in
+61.3 kg/m^3 ends at the speed it ends at in 1.225: 160.8 m/s, the block's top). Flown: `sw put Venus 2`, full throttle for
+15 s, 160.71 m/s in air of 61.1 kg/m^3 (80.36 m/s with the gear down, its half). The Venus and Jupiter speeds above are the
+old rule's.
 
 ### Step 4.2, first cut: the side panels (2026-11-14). **Built as a flat overlay (4.1's fallback); every function works**
 

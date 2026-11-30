@@ -71,7 +71,9 @@ files, the community's numbers) is in `re/elite/`, out of git. Elite's install (
   hardpoints|fire SECS|jump|target NAME|none|face|hyper NAME|put NAME ALT_KM`, with `SE_SANDBOX=1` (SpaceEngine's Alpha Centauri is "ALF Cen",
   its A "Rigil Kentaurus"; a barycentre's name stands for its brightest star). Stars heat the ship by `elite_sim::stars` every
   tick, and a star's emergency zone in supercruise is its exclusion zone (1.05 radii). Step 6.3 is ours (F): drag in thruster flight
-  only (`elite_sim::air`, the hull's outline from `AirState::areas`, density from `AirModel`); a gas giant has no exclusion zone,
+  only (`elite_sim::air`, the hull's outline from `AirState::areas`, density from `AirModel`, counted only up to Earth's at sea level,
+  `DRAG_DENSITY_MOST`: the user's 2026-11-30, "i want to fly fast like on earth", after Venus-thick air held the ship to 27 m/s;
+  never let thick air slow it under Earth's speed again without asking); a gas giant has no exclusion zone,
   glides by its radius and stops the ship at `giant_floor_m` (`floor_m`: its ground in `fly`'s collision only).
   The side panels are Elite's (`ui::focus`, `ui::panels`) while `UiLive`; otherwise the stand-ins in `panels.rs` (`Panels`, a resource; `fly` makes the Navigation rows and does the actions for both): while one is
   open `read_keys` quiets the flight keys Elite gives the UI (W S A D Q E, the arrows). The planet HUD reads `Pilot::planet`.
