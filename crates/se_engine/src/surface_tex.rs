@@ -735,4 +735,12 @@ mod tests {
         let none = climate_uniform(&sg::SurfaceGen { p: [sg::UNSET; sg::N_PARAMS], color: None, classes: Default::default() }, 1.0, false, false);
         assert_eq!((none[9].z, none[10].x), (0.0, 0.0));
     }
+
+    /// The biome tables are planet.wesl's `Biomes` field for field, with the slot counts the shader writes out as numbers.
+    #[test]
+    fn the_biome_record_matches_the_shader() {
+        use crate::shader_text::{assert_same_record, shader, source};
+        let consts = [("BIOME_SLOTS", BIOME_SLOTS), ("SOIL_SLOTS", SOIL_SLOTS), ("CLIMATE_VECS", CLIMATE_VECS)];
+        assert_same_record(&source("surface_tex.rs"), "BiomeUniform", &shader("planet.wesl"), "Biomes", &consts, &[]);
+    }
 }

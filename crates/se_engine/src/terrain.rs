@@ -4312,4 +4312,23 @@ mod tests {
             }
         }
     }
+
+    /// The ground's and the cloud layers' uniforms are their shaders' structs field for field: `PlanetUniform` is
+    /// planet.wesl's `Planet` (which calls the biome tables `biomes`), `CloudUniform` is clouds.wesl's `Clouds`, and
+    /// clouds.wesl declares the light record a second time.
+    #[test]
+    fn the_grounds_records_match_the_shaders() {
+        use crate::shader_text::{assert_same_record, rust_as_wgsl, shader, source, wgsl_fields};
+        let rust = source("terrain.rs");
+        let structs = [("AtmosphereParamsUniform", "AtmParams"), ("BiomeUniform", "Biomes"), ("crate::eclipse::EclipseLight", "EclipseLight")];
+        let mut planet = rust_as_wgsl(&rust, "PlanetUniform", &[], &structs);
+        // (The one field the two sides name differently.)
+        for field in planet.iter_mut().filter(|f| f.0 == "biome") {
+            field.0 = "biomes".to_string();
+        }
+        assert_eq!(planet, wgsl_fields(&shader("planet.wesl"), "Planet"), "PlanetUniform against the shader's Planet");
+        let clouds = shader("clouds.wesl");
+        assert_same_record(&rust, "CloudUniform", &clouds, "Clouds", &[], &structs);
+        assert_same_record(&rust, "PatchLight", &clouds, "PatchLight", &[("MAX_LIGHTS", MAX_LIGHTS)], &structs);
+    }
 }

@@ -148,6 +148,9 @@ port must work without the game installed). Since 2026-11-09 the user ships that
   with the two fades in `Inst::fades` (`pack4x8unorm`). The seasons fade out from half the trees'
   range, because the ground's forest colour has no seasons. The model record is `ModelGpu` (64
   bytes): scatter/gpu.rs's layouts take its size (`MODEL_SIZE`); change both shaders' `Model` with it.
+  Tests now fail when one side of the scatter's records changes alone (`shader_text.rs`, `docs/notes/rendering.md`): the
+  uniforms field for field (`the_scatters_records_match_the_shaders`), the plain-bytes records byte for byte
+  (`the_model_record_matches_the_shaders`, `the_cells_records_match_the_shader`, `the_probes_records_match_the_shader`).
 - Vegetation (the plan's step 3, on by default, `SE_SCATTER=0` or `scatter off` turns it off): bodies
   whose catalog Life has multicellular land life (`scatter::land_plants`, `Terrain::land_plants`) get
   trees and grass. Where: on Earth (any body with a colour map) from a 512-texel patch of its map round

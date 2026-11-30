@@ -2429,4 +2429,17 @@ mod tests {
             assert_eq!(f32::from_le_bytes(bytes[o..o + 4].try_into().unwrap()), i as f32, "{name} is not field {i}");
         }
     }
+
+    /// The clouds' shadow record is the same in the three places that declare it, field for field (`CloudShadow` here, in
+    /// `ground_light.wesl` and in `clouds.wesl`), and so is the ship's shadow record inside it.
+    #[test]
+    fn the_cloud_shadow_record_matches_the_shaders() {
+        let rust = source("volumetric_clouds.rs");
+        let structs = [("BeamRecord", "ShipBeam"), ("ShipShade", "ShipShade")];
+        for file in ["ground_light.wesl", "clouds.wesl"] {
+            let wgsl = shader(file);
+            assert_same_record(&rust, "CloudShadow", &wgsl, "CloudShadow", &[("MAX_LAYERS", MAX_LAYERS)], &structs);
+            assert_same_record(&rust, "ShipShade", &wgsl, "ShipShade", &[], &[]);
+        }
+    }
 }

@@ -1060,3 +1060,30 @@ impl<P: PhaseItem> RenderCommand<P> for DrawScatter {
         RenderCommandResult::Success
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::shader_text::{assert_same_record, rust_as_wgsl, shader, source, wgsl_fields};
+
+    /// The scatter's uniforms are the two shaders' structs field for field: the camera's and the material's whole, and
+    /// the body's whole in the draw shader, which reads its light and atmosphere. The cull shader declares only what
+    /// comes before those, so its `Body` is the front of `BodyGpu`. The structs both shaders declare (`Inst`, which the
+    /// cull writes and the draw reads, `Model`, `Camera`) are the same in each.
+    #[test]
+    fn the_scatters_records_match_the_shaders() {
+        let rust = source("scatter/gpu.rs");
+        let (cull, draw) = (shader("scatter.wesl"), shader("scatter_draw.wesl"));
+        let structs = [("crate::atmosphere::AtmosphereParamsUniform", "AtmParams"), ("crate::terrain::PatchLight", "PatchLight")];
+        assert_same_record(&rust, "BodyGpu", &draw, "Body", &[], &structs);
+        let body = rust_as_wgsl(&rust, "BodyGpu", &[], &structs);
+        let front = wgsl_fields(&cull, "Body");
+        assert_eq!(body[..front.len()], front[..], "the cull's Body against the front of BodyGpu");
+        for wgsl in [&cull, &draw] {
+            assert_same_record(&rust, "CameraGpu", wgsl, "Camera", &[], &[]);
+        }
+        assert_same_record(&rust, "MaterialGpu", &draw, "Material", &[], &[]);
+        for name in ["Inst", "Model", "Camera"] {
+            assert_eq!(wgsl_fields(&cull, name), wgsl_fields(&draw, name), "{name} in scatter.wesl and scatter_draw.wesl");
+        }
+    }
+}

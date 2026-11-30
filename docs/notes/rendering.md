@@ -44,9 +44,17 @@ out of it on 2026-11-29, word for word. Read it before working in this area; kee
   fails when a field, its place, its type or an array's length differs; `array_len`, `var_type` and `const_value` check a
   number a shader writes out. Tied so far (2026-11-29): the Sidewinder's palette, lights, scene and shadow records, the
   headlights' beam record, the hero's frame, light and effects records with the ground's records the frame nests
-  (the atmosphere's `AtmParams`, the light's `PatchLight` and its `EclipseLight`), and the ship's shade record (the older test in
-  `volumetric_clouds.rs`). A new record gets its one line in its own file's tests. The reader compares names, order and
-  types, not bytes: a record tied this way must derive `ShaderType`, which lays it out as WGSL does.
+  (the atmosphere's `AtmParams`, the light's `PatchLight` and its `EclipseLight`), the ship's shade record (the older test in
+  `volumetric_clouds.rs`), the ground's own (`PlanetUniform` with its biome tables, the cloud layers' `CloudUniform`, the
+  clouds' whole `CloudShadow`, the generator's `TgParams`) and the scatter's (`BodyGpu`, `CameraGpu`, `MaterialGpu`, and the
+  structs both scatter shaders declare: `Inst`, `Model`, `Camera`). A new record gets its one line in its own file's tests.
+  That reader compares names, order and types, not bytes: a record tied this way must derive `ShaderType`, which lays it
+  out as WGSL does. A plain-bytes record (`#[repr(C)]` with `bytemuck::Pod`, as the scatter's `ModelGpu`, `CellGpu`,
+  `PageGpu`, `PlaceJob` and the probe's four are) is laid out by Rust's rule instead, so it has its own check:
+  `assert_same_bytes(rust_src, "RustName", wgsl_src, "WgslName", renamed)` works out both sides' byte positions (WGSL's
+  alignment rules, nested structs taken in place, padding fields ignored) and fails when a scalar's kind or place, a
+  field's name or the size differs; it gives the size, to compare with `size_of`. Every one of these tests was seen to
+  fail with its shader changed alone (a one-sided edit, the built test exe run, the file put back).
 - GPU pipelines (`pipeline_watch.rs`): Bevy builds each one the first time something draws with it,
   and nothing using it is drawn until then; the NVIDIA driver takes 5-6 s for each planet.wesl
   variant. The ground's variants (terrain.rs `VertexNoise` x ground / skirt / sea) are built ahead at

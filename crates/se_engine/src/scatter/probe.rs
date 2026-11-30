@@ -859,4 +859,16 @@ mod tests {
         assert_eq!(s.list_collisions, 1);
         s.report();
     }
+
+    /// The probe's and the broken table's records are scatter.wesl's structs byte for byte. A probe record is the draw's
+    /// `Inst` and then the id: a building's width and depth go where a plant's fades do.
+    #[test]
+    fn the_probes_records_match_the_shader() {
+        use crate::shader_text::{assert_same_bytes, shader, source};
+        let (rust, wgsl) = (source("scatter/probe.rs"), shader("scatter.wesl"));
+        assert_eq!(assert_same_bytes(&rust, "ProbeHeadGpu", &wgsl, "ProbeHead", &[]) as u64, PROBE_HEAD_BYTES);
+        assert_eq!(assert_same_bytes(&rust, "ProbeRecGpu", &wgsl, "ProbeRec", &[("wd", "fades")]) as u64, PROBE_REC_BYTES);
+        assert_eq!(assert_same_bytes(&rust, "BrokenHeadGpu", &wgsl, "BrokenHead", &[]), std::mem::size_of::<BrokenHeadGpu>());
+        assert_eq!(assert_same_bytes(&rust, "BrokenEntryGpu", &wgsl, "BrokenEntry", &[]), std::mem::size_of::<BrokenEntryGpu>());
+    }
 }

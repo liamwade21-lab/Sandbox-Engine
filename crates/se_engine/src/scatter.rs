@@ -1174,4 +1174,15 @@ mod tests {
         build_cell_tree(cell, &far, &ancestors(&far), &mut tree, &mut page);
         assert_eq!(tree, vec![LEAF | NO_PAGE]);
     }
+
+    /// The cull's cell, page and job records are scatter.wesl's structs byte for byte (`Job` spells a job's tile and its
+    /// local position out as two scalars each).
+    #[test]
+    fn the_cells_records_match_the_shader() {
+        use crate::shader_text::{assert_same_bytes, shader, source};
+        let (rust, wgsl) = (source("scatter.rs"), shader("scatter.wesl"));
+        assert_eq!(assert_same_bytes(&rust, "CellGpu", &wgsl, "Cell", &[]), std::mem::size_of::<CellGpu>());
+        assert_eq!(assert_same_bytes(&rust, "PageGpu", &wgsl, "PageInfo", &[]), std::mem::size_of::<PageGpu>());
+        assert_eq!(assert_same_bytes(&rust, "PlaceJob", &wgsl, "Job", &[("tile", "tile_x"), ("local", "local_x")]), std::mem::size_of::<PlaceJob>());
+    }
 }

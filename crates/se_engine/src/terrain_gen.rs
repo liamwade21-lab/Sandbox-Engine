@@ -309,4 +309,20 @@ mod tests {
         let r = tgen.results.lock().unwrap();
         assert!(r.done.is_empty() && r.forgotten.is_empty());
     }
+
+    /// tg_height.wesl's `TgParams` spells SE's generator parameters out one vec4 a name where `TgParams` here has the
+    /// array `se`: as many of them, in front, then the three grid vectors under the same names.
+    #[test]
+    fn the_generators_record_matches_the_shader() {
+        use crate::shader_text::{array_len, as_wgsl, rust_fields, shader, source, wgsl_fields};
+        let rust = rust_fields(&source("terrain_gen.rs"), "TgParams");
+        let wgsl = wgsl_fields(&shader("tg_height.wesl"), "TgParams");
+        assert_eq!(rust[0].0, "se");
+        let named = array_len(&as_wgsl(&rust[0].1, &[], &[]));
+        assert_eq!(wgsl.len(), named + rust.len() - 1);
+        assert!(wgsl.iter().all(|f| f.1 == "vec4<f32>"), "{wgsl:?}");
+        assert!(rust[1..].iter().all(|f| f.1 == "Vec4"), "{rust:?}");
+        let names = |fields: &[(String, String)]| fields.iter().map(|f| f.0.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&wgsl[named..]), names(&rust[1..]));
+    }
 }

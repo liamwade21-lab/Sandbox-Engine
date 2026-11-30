@@ -1567,4 +1567,15 @@ mod tests {
             println!("{name:14} slices (width x depth of the unit box, fill): {}  worst {:.0}%", cells.join(" | "), worst * 100.0);
         }
     }
+
+    /// The model record is both scatter shaders' `Model` byte for byte, 64 bytes (scatter/gpu.rs's layouts take the size).
+    #[test]
+    fn the_model_record_matches_the_shaders() {
+        use crate::shader_text::{assert_same_bytes, shader, source};
+        let rust = source("scatter/library.rs");
+        for file in ["scatter.wesl", "scatter_draw.wesl"] {
+            assert_eq!(assert_same_bytes(&rust, "ModelGpu", &shader(file), "Model", &[]), std::mem::size_of::<ModelGpu>(), "{file}");
+        }
+        assert_eq!(std::mem::size_of::<ModelGpu>(), 64);
+    }
 }
