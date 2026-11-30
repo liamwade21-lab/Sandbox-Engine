@@ -1,4 +1,4 @@
-// The Viltrumite mod's hero: his light for this frame (viltrumite/draw.rs), one compute invocation a frame
+// The Viltrumite mod's hero: his light for this frame (viltrumite/light.rs), one compute invocation a frame
 // before the main pass, through the same function the scatter's trees and buildings use (ground_light.wesl
 // `point_light_at`). Once a frame instead of per vertex: it reads about 30 textures, and he has 165,706
 // vertices. Only his own draws read the result. The sandbox runs the same pass for the player's place (sandbox/light.rs): its

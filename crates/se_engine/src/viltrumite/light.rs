@@ -529,7 +529,15 @@ mod tests {
         let structs = [("LightBodyGpu", "LightBody"), ("AtmosphereParamsUniform", "AtmParams"), ("PatchLight", "PatchLight")];
         assert_same_record(&rust, "HeroFrameGpu", &frame, "HeroFrame", &[("MAX_BONES", MAX_BONES)], &structs);
         assert_same_record(&rust, "HeroLightGpu", &frame, "HeroLight", &[], &[]);
-        assert_same_record(&rust, "LightBodyGpu", &shader("ground_light.wesl"), "LightBody", &[], &[]);
+        let ground = shader("ground_light.wesl");
+        assert_same_record(&rust, "LightBodyGpu", &ground, "LightBody", &[], &[]);
+        // (And the ground's own records the frame nests: the atmosphere's, the light's, and the eclipses' inside that.)
+        let atmosphere = source("atmosphere.rs");
+        assert_same_record(&atmosphere, "AtmosphereParamsUniform", &shader("atmosphere_common.wesl"), "AtmParams", &[], &[]);
+        let lights = [("MAX_LIGHTS", crate::system::MAX_LIGHTS)];
+        assert_same_record(&source("terrain.rs"), "PatchLight", &ground, "PatchLight", &lights, &[("crate::eclipse::EclipseLight", "EclipseLight")]);
+        let casters = [("MAX_ECLIPSES", crate::atmosphere::MAX_ECLIPSES)];
+        assert_same_record(&atmosphere, "EclipseLight", &shader("eclipse.wesl"), "EclipseLight", &casters, &[]);
     }
 
     /// Measured on Jupiter's day side, the decks' own red over their tops' (scale height 20 km). A step down isn't allowed, nor light at the bottom.

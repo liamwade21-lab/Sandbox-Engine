@@ -46,18 +46,21 @@ pub fn rust_fields(src: &str, name: &str) -> Vec<(String, String)> {
     fields(src, name)
 }
 
-/// An array's length as Rust writes it: a number, a constant's name from `consts`, or those times or over one another
-/// (`PARTS * 2`, `BEAM_PROFILE_TEXELS / 4`).
+/// An array's length as Rust writes it: a number, a constant's name from `consts`, or those times or over one another,
+/// less another (`PARTS * 2`, `BEAM_PROFILE_TEXELS / 4`, `MAX_LIGHTS - 1`).
 fn length(expr: &str, consts: &[(&str, usize)]) -> usize {
     let value = |f: &str| {
         let f = f.trim();
         f.parse().ok().or_else(|| consts.iter().find(|c| c.0 == f).map(|c| c.1)).unwrap_or_else(|| panic!("no length for {f}"))
     };
     let product = |e: &str| e.split('*').map(value).product::<usize>();
-    match expr.split_once('/') {
+    let term = |e: &str| match e.split_once('/') {
         Some((over, under)) => product(over) / product(under),
-        None => product(expr),
-    }
+        None => product(e),
+    };
+    let mut terms = expr.split('-').map(term);
+    let first = terms.next().unwrap_or(0);
+    terms.fold(first, |left, t| left - t)
 }
 
 /// A Rust field's type as WGSL spells it: `Vec4` is `vec4<f32>`, `[T; N]` is `array<T, N>`. `consts` gives the array
@@ -129,6 +132,7 @@ mod tests {
         assert_eq!(array_len(&var_type(wgsl, "lights")), 12);
         assert_eq!(as_wgsl("[[Vec4; 3]; BONES]", &[("BONES", 128)], &[]), "array<array<vec4<f32>, 3>, 128>");
         assert_eq!(as_wgsl("[Vec4; TEXELS / 4]", &[("TEXELS", 1024)], &[]), "array<vec4<f32>, 256>");
+        assert_eq!(as_wgsl("[Vec4; LIGHTS - 1]", &[("LIGHTS", 4)], &[]), "array<vec4<f32>, 3>");
         assert_eq!(as_wgsl("LightGpu", &[], &[("LightGpu", "Light")]), "Light");
     }
 }

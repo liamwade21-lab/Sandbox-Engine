@@ -494,9 +494,10 @@ impl Sandbox {
         enter_walk(self);
     }
 
-    /// Into the free flight (what V gives) from the Sidewinder's seat, where the ship was (ARCHITECTURE.md A12): nothing is set
-    /// down, the camera stays where the seat wrote it. `by_ground`: the ship was by ground he could stand on, so the free
-    /// flight's assigned speed starts at V's running pace; in space it is left as it was.
+    /// Into the free flight, the camera staying where it was last written and nothing set down: what V gives the walker
+    /// (`sandbox_step`, at the frame's end), and what leaving the Sidewinder's seat away from the ground gives, where the
+    /// ship was (ARCHITECTURE.md A12). `by_ground`: he was on the ground, or the ship was by ground he could stand on, so
+    /// the free flight's assigned speed starts at V's running pace; in space it is left as it was.
     pub(crate) fn free_flight(&mut self, cam: &mut FlyCamera, by_ground: bool) {
         self.mode = Mode::Fly;
         self.pending = None;

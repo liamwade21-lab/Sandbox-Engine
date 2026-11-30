@@ -1868,7 +1868,7 @@ fn trace(in: FullscreenVertexOutput) -> Trace {
 }
 
 // Below a gas giant's deep deck the light is gone: the view fades to dark over two scale heights. Not what's right by the camera: the
-// dark is the distance the view has, and it would hide the Viltrumite mod's hero 6 m away (his own light goes as the depth, draw.rs).
+// dark is the distance the view has, and it would hide the Viltrumite mod's hero 6 m away (his own light goes as the depth, viltrumite/light.rs `deck_light`).
 fn giant_dark(l: vec4<f32>, dist: f32) -> vec4<f32> {
     if cv.giant.x < 0.5 {
         return l;

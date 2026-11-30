@@ -43,8 +43,10 @@ out of it on 2026-11-29, word for word. Read it before working in this area; kee
   both files' text: `assert_same_record(&source("FILE.rs"), "RustName", &shader("FILE.wesl"), "WgslName", consts, structs)`
   fails when a field, its place, its type or an array's length differs; `array_len`, `var_type` and `const_value` check a
   number a shader writes out. Tied so far (2026-11-29): the Sidewinder's palette, lights, scene and shadow records, the
-  headlights' beam record, the hero's frame, light and effects records, and the ship's shade record (the older test in
-  `volumetric_clouds.rs`). A new record gets its one line in its own file's tests.
+  headlights' beam record, the hero's frame, light and effects records with the ground's records the frame nests
+  (the atmosphere's `AtmParams`, the light's `PatchLight` and its `EclipseLight`), and the ship's shade record (the older test in
+  `volumetric_clouds.rs`). A new record gets its one line in its own file's tests. The reader compares names, order and
+  types, not bytes: a record tied this way must derive `ShaderType`, which lays it out as WGSL does.
 - GPU pipelines (`pipeline_watch.rs`): Bevy builds each one the first time something draws with it,
   and nothing using it is drawn until then; the NVIDIA driver takes 5-6 s for each planet.wesl
   variant. The ground's variants (terrain.rs `VertexNoise` x ground / skirt / sea) are built ahead at

@@ -453,7 +453,8 @@ mod tests {
         let mut played: Vec<String> = Vec::new();
         for path in &all {
             // (The game's code only: a file's tests, at its end, name sounds of their own.)
-            let text = std::fs::read_to_string(path).unwrap_or_default();
+            // (Line endings made one kind first: some of the project's files are CRLF.)
+            let text = std::fs::read_to_string(path).unwrap_or_default().replace("\r\n", "\n");
             let text = text.split("\n#[cfg(test)]\nmod tests").next().unwrap_or("");
             if path.starts_with(src.join("sandbox")) {
                 // (Every quoted script name in the sandbox's own files: `Cue::named`'s, a loop's, a choice between two.)
