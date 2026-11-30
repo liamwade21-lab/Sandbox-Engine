@@ -626,7 +626,7 @@ mod tests {
 
     /// A world of `rise_e`, `rise_n` (m a metre, east and north) and the ship's pieces.
     fn sloped(rise_e: f32, rise_n: f32) -> (SandboxWorld, TerrainGrid, std::sync::Arc<ShipShape>) {
-        let read = |rel: &str| std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/mods/sidewinder").join(rel)).map_err(|e| e.to_string());
+        let read = crate::sidewinder::assets::test_read;
         let shape = assets::load(&read).unwrap_or_else(|(f, why)| panic!("{f}: {why}")).assets.shape;
         let frame = LocalFrame::at(ObjectRef::Body(0), DVec3::ONE, DVec3::new(0.0, 0.0, 6.371e6));
         let mut w = SandboxWorld::new(frame, crate::sandbox::movement::TICK);

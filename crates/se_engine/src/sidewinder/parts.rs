@@ -610,7 +610,7 @@ mod tests {
     use super::*;
 
     fn files() -> super::super::assets::SidewinderAssets {
-        let read = |rel: &str| std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/mods/sidewinder").join(rel)).map_err(|e| e.to_string());
+        let read = crate::sidewinder::assets::test_read;
         super::super::assets::load(&read).unwrap_or_else(|(f, why)| panic!("{f}: {why}")).assets
     }
 

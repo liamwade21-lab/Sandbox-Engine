@@ -555,7 +555,7 @@ mod tests {
     /// Every module's item has its name in the shipped string table, and the list follows `panels::MODULES`.
     #[test]
     fn the_modules_have_elites_names() {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/mods/sidewinder/ui/strings/en.json");
+        let path = crate::sidewinder::assets::test_path("ui/strings/en.json");
         let text = elite_ui::Text::from_json(&std::fs::read(path).unwrap()).unwrap();
         for (item, ..) in ITEMS {
             assert!(text.contains(&format!("{item}_Name")), "{item}_Name is not in the string table");

@@ -32,7 +32,8 @@ files, the community's numbers) is in `re/elite/`, out of git. Elite's install (
   rules; in `se_core`: `elite.rs` the reader of Elite's open files, `elite_asset.rs` the mod's `.edm` model format and the
   `.binds` reader, `elite_rig.rs` Elite's rigs and state machines, `elite_chair.rs` the pilot chair's motion graph,
   `elite_sound/` the pure sound mixer; the spec's Build log says what each step did and `ARCHITECTURE.md` A5 to A8 how the
-  parts fit). The ship is Elite's own since 2026-11-16: the real hull `sidewinder`, the real cockpit `sidewinder_cockpit`,
+  parts fit; a test in `sidewinder/` opens the mod's shipped files through `assets::test_read`, `test_path` or
+  `test_dir`, never with a path of its own). The ship is Elite's own since 2026-11-16: the real hull `sidewinder`, the real cockpit `sidewinder_cockpit`,
   their materials, textures, rigs, state machines, lights, paint job, the chair's clips and the ship's sounds, converted
   from the decoded export (`re/elite/frea_export/sidewinder/decoded/`, `re/elite/frea_export/sidewinder_audio/`, out of
   git) into `crates/se_engine/assets/mods/sidewinder` (`models/*.edm`, `tex/*.dds`, `materials.json`, `ship.json`,

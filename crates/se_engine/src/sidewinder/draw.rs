@@ -362,7 +362,7 @@ mod tests {
     /// `ext_cockpit_chair`.
     #[test]
     fn the_sets_split_every_drawn_node() {
-        let read = |rel: &str| std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/mods/sidewinder").join(rel)).map_err(|e| e.to_string());
+        let read = crate::sidewinder::assets::test_read;
         let rig = assets::load(&read).unwrap_or_else(|(f, why)| panic!("{f}: {why}")).assets.rig;
         let drawn: Vec<&assets::ShipNode> = rig.nodes.iter().filter(|n| n.model.is_some()).collect();
         let (seat, outside): (Vec<&&assets::ShipNode>, Vec<&&assets::ShipNode>) = drawn.iter().partition(|n| n.group.inside());

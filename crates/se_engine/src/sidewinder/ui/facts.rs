@@ -401,7 +401,7 @@ mod tests {
     /// The lasers' name is the shipped string table's.
     #[test]
     fn the_laser_name_is_the_tables() {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/mods/sidewinder/ui/strings/en.json");
+        let path = crate::sidewinder::assets::test_path("ui/strings/en.json");
         let table: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
         assert_eq!(table["hpt_pulselaser_gimbal_small_name"].as_str(), Some(LASER_NAME));
     }

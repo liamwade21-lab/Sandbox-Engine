@@ -1050,7 +1050,7 @@ mod tests {
     use super::*;
 
     fn shipped() -> HoloFile {
-        let bytes = std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/mods/sidewinder").join(HOLO_FILE)).unwrap();
+        let bytes = std::fs::read(crate::sidewinder::assets::test_path(HOLO_FILE)).unwrap();
         HoloFile::parse(&bytes).unwrap()
     }
 
@@ -1105,7 +1105,7 @@ mod tests {
     /// Every model is normalised to its bounding sphere (the farthest vertex at 1) round its box's middle.
     #[test]
     fn the_models_are_normalised() {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/mods/sidewinder");
+        let dir = crate::sidewinder::assets::test_dir();
         for file in ["ui/hud3d/models/orrery.edm", OWN_MODEL] {
             let edm = parse_edm(&std::fs::read(dir.join(file)).unwrap()).unwrap();
             let m = gen_mesh(&edm, file).unwrap();

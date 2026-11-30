@@ -292,7 +292,7 @@ mod tests {
     fn the_screen_quiets_every_ship_action() {
         use super::super::super::panels::UiSets;
         use super::super::super::pilot::read_keys;
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/mods/sidewinder/binds");
+        let dir = crate::sidewinder::assets::test_path("binds");
         let read = |f: &str| se_core::elite_asset::Binds::parse(&std::fs::read_to_string(dir.join(f)).unwrap()).unwrap();
         let (binds, pad) = (read("KeyboardMouseOnly.binds"), read("ControlPad.binds"));
         let motion = bevy::input::mouse::AccumulatedMouseMotion::default();
@@ -325,7 +325,7 @@ mod tests {
     /// The refusals' and the automatic close's texts are the shipped string table's own.
     #[test]
     fn the_refusals_are_elites_own_text() {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/mods/sidewinder/ui/strings/en.json");
+        let path = crate::sidewinder::assets::test_path("ui/strings/en.json");
         let table: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
         for (key, text) in [REFUSE_SUPERCRUISE, REFUSE_THROTTLE, CLOSE_SPEED] {
             assert_eq!(table[key].as_str(), Some(text), "{key}");

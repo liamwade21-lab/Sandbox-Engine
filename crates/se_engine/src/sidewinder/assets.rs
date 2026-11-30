@@ -761,6 +761,25 @@ pub fn load(read: &dyn Fn(&str) -> Result<Vec<u8>, String>) -> Result<Loaded, Fa
     })
 }
 
+/// For tests: the mod's shipped folder (`assets/mods/sidewinder`). The game itself finds it through
+/// `config::asset_file`, never this way.
+#[cfg(test)]
+pub(crate) fn test_dir() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/mods/sidewinder")
+}
+
+/// For tests: the path of one of the mod's shipped files (or folders).
+#[cfg(test)]
+pub(crate) fn test_path(rel: &str) -> std::path::PathBuf {
+    test_dir().join(rel)
+}
+
+/// For tests: one of the mod's shipped files read, as `load` and its like take a reader.
+#[cfg(test)]
+pub(crate) fn test_read(rel: &str) -> Result<Vec<u8>, String> {
+    std::fs::read(test_path(rel)).map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -809,9 +828,7 @@ mod tests {
         }
     }
 
-    fn read_mod(rel: &str) -> Result<Vec<u8>, String> {
-        std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/mods/sidewinder").join(rel)).map_err(|e| e.to_string())
-    }
+    use crate::sidewinder::assets::test_read as read_mod;
 
     /// The mod's files with one drawn material's slot or attribute taken out of `materials.json` (in memory: the folder is
     /// untouched) are refused at load, the error naming the material and what it lacks (so the Mods row greys and `draw`

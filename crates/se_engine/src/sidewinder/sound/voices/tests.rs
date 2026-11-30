@@ -1423,7 +1423,7 @@ fn plain_mix(clip: &Arc<Clip>) -> Vec<f32> {
 /// to the compressor times the gain after it is its whole gain, and it runs fewer effects than its way holds.
 #[test]
 fn the_shipped_sub_mix_is_the_supercruise_bus() {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/mods/sidewinder/sounds.json");
+    let path = crate::sidewinder::assets::test_path("sounds.json");
     let bank = Arc::new(se_core::elite_sound::parse_sounds(&std::fs::read(path).unwrap()).unwrap());
     let sub = bank.submix().expect("a sub-mix in the shipped data");
     assert_eq!((sub.bus.0, sub.slot, sub.effect.0), (0xaa29_9971, 3, 0x87c7_2d00));
@@ -1460,7 +1460,7 @@ fn the_shipped_sub_mix_is_the_supercruise_bus() {
 /// under the chain's guard (`filter::CHAIN_BOUND`), so the guard cannot mute a legitimate boost.
 #[test]
 fn every_sounds_chain_fits() {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/mods/sidewinder/sounds.json");
+    let path = crate::sidewinder::assets::test_path("sounds.json");
     let bank = se_core::elite_sound::parse_sounds(&std::fs::read(path).unwrap()).unwrap();
     let most = bank.file.objects.keys().map(|id| bank.fx_stages(*id).len()).max().unwrap_or(0);
     use se_core::elite_sound::data::{Accumulation, EqBand, Effect};
@@ -1529,7 +1529,7 @@ fn every_effect_on_a_bus_is_linear_where_it_acts() {
     r.hold(&v, 1.0);
     r.supercruise_trip(5.0, 3.0);
     r.jump_trip(3.0);
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/mods/sidewinder/sounds.json");
+    let path = crate::sidewinder::assets::test_path("sounds.json");
     let bank = se_core::elite_sound::parse_sounds(&std::fs::read(path).unwrap()).unwrap();
     let mut checked = 0;
     for (sound, _) in bank.file.objects.iter().filter(|(_, o)| matches!(o, se_core::elite_sound::Object::Sound(_))) {
@@ -1685,7 +1685,7 @@ fn no_bus_compressor_would_act_on_the_ui() {
     use super::super::ui::EMITTER;
     let mut r = Run::new(true);
     r.taps = Some(Taps::new(&r.mixer));
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/mods/sidewinder/sounds.json");
+    let path = crate::sidewinder::assets::test_path("sounds.json");
     let bank = Arc::new(se_core::elite_sound::parse_sounds(&std::fs::read(path).unwrap()).unwrap());
     let listed: std::collections::HashSet<Id> = bank.file.ship_events.iter().chain(&bank.file.open_events).map(|n| se_core::elite_sound::event_id(n)).collect();
     let ui: Vec<Id> = bank.file.events.keys().copied().filter(|id| !listed.contains(id)).collect();
@@ -2002,7 +2002,7 @@ fn supercruise_voices_cost() {
     let mono = set.iter().filter(|(c, _, _)| c.channels == 1).count();
     // (Then every voice placed, as a gear motor's cue is: panned, with its attenuation `258639ce`'s curves, its emitter
     // moving round the head every block: the positioning's cost on top.)
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/mods/sidewinder/sounds.json");
+    let path = crate::sidewinder::assets::test_path("sounds.json");
     let bank = se_core::elite_sound::parse_sounds(&std::fs::read(path).unwrap()).unwrap();
     let Some(se_core::elite_sound::Object::Attenuation(att)) = bank.file.objects.get(&Id(0x2586_39ce)) else { panic!("no attenuation 258639ce") };
     let placement = Arc::new(Placement::new(true, Some(att)).unwrap());

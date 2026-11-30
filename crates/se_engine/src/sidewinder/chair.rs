@@ -399,9 +399,7 @@ mod tests {
         world[ancestor].as_dmat4().inverse().transform_point3(world[bone].w_axis.truncate().as_dvec3())
     }
 
-    fn read_mod(rel: &str) -> Result<Vec<u8>, String> {
-        std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/mods/sidewinder").join(rel)).map_err(|e| e.to_string())
-    }
+    use crate::sidewinder::assets::test_read as read_mod;
 
     const MODEL: &str = "models/cockpit_chair.edm";
 

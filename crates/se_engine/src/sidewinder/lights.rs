@@ -969,7 +969,7 @@ mod tests {
     /// (-Z) from in front of the cockpit.
     #[test]
     fn the_list_and_its_ranges() {
-        let read = |rel: &str| std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/mods/sidewinder").join(rel)).map_err(|e| e.to_string());
+        let read = crate::sidewinder::assets::test_read;
         let rig = super::super::assets::load(&read).unwrap_or_else(|(f, why)| panic!("{f}: {why}")).assets.rig;
         let list = LightList::new(&rig, &rig.static_pose(true)).unwrap();
         assert_eq!((list.hull, list.lamps.len()), (47, 84), "the hull's 47 slots, the cockpit's 37");
@@ -1054,7 +1054,7 @@ mod tests {
     #[test]
     #[ignore]
     fn print_cockpit_lamps() {
-        let read = |rel: &str| std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/mods/sidewinder").join(rel)).map_err(|e| e.to_string());
+        let read = crate::sidewinder::assets::test_read;
         let a = super::super::assets::load(&read).unwrap_or_else(|(f, why)| panic!("{f}: {why}")).assets;
         let list = LightList::new(&a.rig, &a.rig.static_pose(true)).unwrap();
         let eye = Vec3::from_array(a.eye);

@@ -185,7 +185,7 @@ mod tests {
     /// Every fg and bg material the shipped layout holds gives its values and flags.
     #[test]
     fn the_shipped_materials_read() {
-        let bytes = std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/mods/sidewinder/ui/layout.json")).unwrap();
+        let bytes = std::fs::read(crate::sidewinder::assets::test_path("ui/layout.json")).unwrap();
         let layout = se_core::elite_ui_layout::parse_layout(&bytes).unwrap();
         use se_core::elite_ui_layout::MaterialTag;
         for (name, m) in &layout.materials {

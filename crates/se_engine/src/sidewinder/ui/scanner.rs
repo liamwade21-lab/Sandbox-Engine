@@ -781,7 +781,7 @@ mod tests {
     /// The shipped file reads: its meshes, its materials' luminances (8, 24, 8: the notes' 1.7), the table.
     #[test]
     fn the_shipped_radar_reads() {
-        let bytes = std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/mods/sidewinder").join(RADAR_FILE)).unwrap();
+        let bytes = std::fs::read(crate::sidewinder::assets::test_path(RADAR_FILE)).unwrap();
         let f = RadarFile::parse(&bytes).unwrap();
         assert_eq!(f.ranges_m, TABLE.to_vec());
         let lum: Vec<f32> = ["radar_radarplane", "radar_radarplayer", "radar_radarrangeindicator"].iter().map(|m| f.materials[*m].value("pLuminance").unwrap()).collect();

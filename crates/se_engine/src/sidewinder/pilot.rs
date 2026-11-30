@@ -2289,7 +2289,7 @@ mod tests {
     }
 
     fn shipped(name: &str) -> se_core::elite_asset::Binds {
-        let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/mods/sidewinder/binds").join(name);
+        let p = crate::sidewinder::assets::test_path("binds").join(name);
         se_core::elite_asset::Binds::parse(&std::fs::read_to_string(p).unwrap()).unwrap()
     }
 
@@ -2360,7 +2360,7 @@ mod tests {
     /// The modal and page sets are the shipped `ui/controls.json`'s members (the modal set's on-foot button left out).
     #[test]
     fn the_ui_sets_are_the_shipped_ones() {
-        let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/mods/sidewinder/ui/controls.json");
+        let p = crate::sidewinder::assets::test_path("ui/controls.json");
         let c: serde_json::Value = serde_json::from_slice(&std::fs::read(p).unwrap()).unwrap();
         let names = |set: &str| c[set].as_array().unwrap().iter().map(|b| b["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
         let modal: Vec<String> = names("bindings_interfacemodal").into_iter().filter(|n| !n.starts_with("Humanoid")).collect();

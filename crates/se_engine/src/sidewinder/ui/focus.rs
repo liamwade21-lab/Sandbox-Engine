@@ -312,7 +312,7 @@ mod tests {
     use super::*;
 
     fn machine() -> Focus {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/mods/sidewinder/ui/focus.json");
+        let path = crate::sidewinder::assets::test_path("ui/focus.json");
         Focus::from_json(&std::fs::read(path).unwrap()).unwrap()
     }
 
@@ -320,7 +320,7 @@ mod tests {
     /// reached states name (but the cut maps') is one the seat reads.
     #[test]
     fn the_seat_reads_every_button_the_machine_takes() {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/mods/sidewinder");
+        let dir = crate::sidewinder::assets::test_dir();
         let binds = se_core::elite_asset::Binds::parse(&std::fs::read_to_string(dir.join("binds/KeyboardMouseOnly.binds")).unwrap()).unwrap();
         for b in UI_BUTTONS {
             let bound = binds.get(b).is_some_and(|a| a.keys().any(|k| !k.key.is_empty()));

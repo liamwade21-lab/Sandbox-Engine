@@ -492,7 +492,7 @@ mod tests {
     use super::*;
 
     fn layout() -> Layout {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/mods/sidewinder/ui/layout.json");
+        let path = crate::sidewinder::assets::test_path("ui/layout.json");
         se_core::elite_ui_layout::parse_layout(&std::fs::read(path).unwrap()).unwrap()
     }
 

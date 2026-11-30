@@ -131,7 +131,7 @@ mod tests {
     /// slot of the hull's unflagged lights (so the ship's own outside materials light with the same slots).
     #[test]
     fn headlights_fill_the_record() {
-        let read = |rel: &str| std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/mods/sidewinder").join(rel)).map_err(|e| e.to_string());
+        let read = crate::sidewinder::assets::test_read;
         let rig = super::super::assets::load(&read).unwrap_or_else(|(f, why)| panic!("{f}: {why}")).assets.rig;
         let list = LightList::new(&rig, &rig.static_pose(true)).expect("the list");
         let slots = headlight_slots(&list);
@@ -150,7 +150,7 @@ mod tests {
     #[test]
     fn a_headlight_with_exposure_on_takes_the_ships_factor() {
         use super::super::lights::{exposure_factor, PanelGlow};
-        let read = |rel: &str| std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/mods/sidewinder").join(rel)).map_err(|e| e.to_string());
+        let read = crate::sidewinder::assets::test_read;
         let rig = super::super::assets::load(&read).unwrap_or_else(|(f, why)| panic!("{f}: {why}")).assets.rig;
         let mut list = LightList::new(&rig, &rig.static_pose(true)).expect("the list");
         let i = headlight_slots(&list).into_iter().find(|&i| list.lamps[i].spot).expect("a spot");

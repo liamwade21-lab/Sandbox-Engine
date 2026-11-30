@@ -1313,7 +1313,7 @@ mod tests {
     use se_core::elite_ship::{parse_materials, parse_ship};
 
     fn shipped() -> (se_core::elite_ship::Materials, Paint) {
-        let read = |rel: &str| std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/mods/sidewinder").join(rel)).unwrap();
+        let read = |rel: &str| crate::sidewinder::assets::test_read(rel).unwrap();
         (parse_materials(&read("materials.json")).unwrap(), parse_ship(&read("ship.json")).unwrap().paint)
     }
 

@@ -412,7 +412,7 @@ mod tests {
     /// of the scope's, under its own file name.
     #[test]
     fn every_movie_has_its_interface_and_name() {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/mods/sidewinder/ui");
+        let dir = crate::sidewinder::assets::test_path("ui");
         let tables: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("sound_tables.json")).unwrap()).unwrap();
         let interfaces = tables["interfaces"].as_object().unwrap();
         for m in ALL {

@@ -974,9 +974,7 @@ mod tests {
     use se_core::elite_chair::{Chair, ChairInputs, ChairSkeleton};
     use se_core::elite_ship::{parse_chair_clips, parse_chair_graph};
 
-    fn read(rel: &str) -> Result<Vec<u8>, String> {
-        std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/mods/sidewinder").join(rel)).map_err(|e| e.to_string())
-    }
+    use crate::sidewinder::assets::test_read as read;
 
     fn shipped() -> Loaded {
         assets::load(&read).unwrap_or_else(|(f, why)| panic!("{f}: {why}"))
@@ -1173,7 +1171,7 @@ mod tests {
         assert_eq!(pick(&c, eye, ahead, l, eye + ahead * 30000.0), (None, None));
         // The shader is still what `pick` and `blend` mirror, line for line (the comparisons, the weight, the first-and-second
         // rule, the blend), and the fade's thresholds are still read as `pick` reads them.
-        let src = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/shaders/moment_shadow.wesl")).unwrap();
+        let src = crate::shader_text::shader("moment_shadow.wesl");
         let src: Vec<&str> = src.lines().map(str::trim).collect();
         for line in [
             "let lo = fade.y;",

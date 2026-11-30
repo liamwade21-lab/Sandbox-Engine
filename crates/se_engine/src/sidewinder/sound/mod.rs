@@ -788,7 +788,7 @@ mod tests {
     use super::*;
 
     fn shipped() -> Arc<SoundBank> {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/mods/sidewinder/sounds.json");
+        let path = crate::sidewinder::assets::test_path("sounds.json");
         Arc::new(se_core::elite_sound::parse_sounds(&std::fs::read(path).unwrap()).unwrap())
     }
 
