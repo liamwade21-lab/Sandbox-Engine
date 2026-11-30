@@ -457,6 +457,11 @@ fn sphere_dir(lat_deg: f64, lon_deg: f64) -> DVec3 {
     DVec3::new(lat.cos() * lon.cos(), lat.sin(), -lat.cos() * lon.sin())
 }
 
+/// A direction of the body's frame as latitude and longitude (degrees): `sphere_dir` the other way.
+fn lat_lon(d: DVec3) -> (f64, f64) {
+    (d.y.asin().to_degrees(), (-d.z).atan2(d.x).to_degrees())
+}
+
 /// Put him on a body at a latitude and longitude, facing `heading` degrees from north: the camera goes there now (so the
 /// ground there loads) and he's set down once it's known.
 #[allow(clippy::too_many_arguments)]
@@ -860,17 +865,18 @@ pub(crate) fn sandbox_step(
         ask.capsule = Some(ProbeCapsule { from: cam.pos, to: cam.pos, margin_m: solids::BUILDING_REACH_M, both: false, trees_m: solids::TREE_REACH_M });
     }
     if let Some(to) = leave.or(lost.then_some(Mode::Fly)).filter(|_| sb.mode == Mode::Walk) {
-        sb.mode = to;
-        sb.pending = None;
         if to == Mode::Fly {
             // (Nothing asks the probe now; a mod that takes over asks for itself. What is solid stays as it is.)
             probe.clear();
             // The free flight's assigned velocity is whatever it was left at (100 km/s at a fresh start): from standing on
             // the ground that is a kilometre a frame. A running pace to begin with, as SE sets on landing; the wheel changes it.
-            cam.speed = cam.speed.min(FLIGHT_START_SPEED);
-        }
-        if let Some(w) = sb.world.as_mut() {
-            w.park_player();
+            sb.free_flight(&mut cam, true);
+        } else {
+            sb.mode = to;
+            sb.pending = None;
+            if let Some(w) = sb.world.as_mut() {
+                w.park_player();
+            }
         }
     }
     if control.walker != (sb.mode == Mode::Walk) {
@@ -931,13 +937,13 @@ fn world_frame(sb: &mut Sandbox, cam: &mut FlyCamera, data: &SeData, input: &Wal
             }
             sb.pending = None;
             sb.placed = false;
-            let d = (ground / b.shape).normalize();
+            let (lat, lon) = lat_lon((ground / b.shape).normalize());
             let land = (ground / b.shape).length() - b.radius_m;
             info!(
                 "sandbox: set down on {} at {:.4} {:.4}, {:.1} m over the ground, which is {land:.0} m over the body's radius{}",
                 data.catalog.display_name(b.obj),
-                d.y.asin().to_degrees(),
-                (-d.z).atan2(d.x).to_degrees(),
+                lat,
+                lon,
                 feet * UNIT_M,
                 if terrain.has_ocean && land <= 0.0 { " (the sea)" } else { "" }
             );
@@ -950,13 +956,9 @@ fn world_frame(sb: &mut Sandbox, cam: &mut FlyCamera, data: &SeData, input: &Wal
     false
 }
 
-/// The rest of the frame, once there is a world: its ground field, the ticks and the camera.
-#[allow(clippy::too_many_arguments)]
-fn step_world(sb: &mut Sandbox, world: &mut SandboxWorld, b: &SystemBody, terrain: &Terrain, gm: f64, input: &WalkInput, dt: f32, cam: &mut FlyCamera, data: &SeData, near: &Near) {
-    // The ground field: made when there is none, when he has walked off from the anchor, or when the terrain under it changed
-    // (finer nodes arrive over the first half minute).
-    let walking = sb.mode == Mode::Walk;
-    let at = sb.player.origin.as_dvec3() * UNIT_M as f64;
+/// The ground field under him: made when there is none, when he has walked off from the anchor, or when the terrain under
+/// it changed (finer nodes arrive over the first half minute). `at`: where he stands in the frame (m) as the frame began.
+fn keep_ground_field(sb: &mut Sandbox, world: &mut SandboxWorld, b: &SystemBody, terrain: &Terrain, walking: bool, at: DVec3) {
     let reach = REBASE_M.min(b.radius_m * REBASE_RADII);
     if sb.build.is_none() && sb.pending.is_none() {
         let far = walking && sb.placed && at.truncate().length() > reach;
@@ -1047,6 +1049,14 @@ fn step_world(sb: &mut Sandbox, world: &mut SandboxWorld, b: &SystemBody, terrai
             }
         }
     }
+}
+
+/// The rest of the frame, once there is a world: its ground field, the ticks and the camera.
+#[allow(clippy::too_many_arguments)]
+fn step_world(sb: &mut Sandbox, world: &mut SandboxWorld, b: &SystemBody, terrain: &Terrain, gm: f64, input: &WalkInput, dt: f32, cam: &mut FlyCamera, data: &SeData, near: &Near) {
+    let walking = sb.mode == Mode::Walk;
+    let at = sb.player.origin.as_dvec3() * UNIT_M as f64;
+    keep_ground_field(sb, world, b, terrain, walking, at);
 
     // The buildings and trees round him, as the probe last listed them: solid (while he walks; off foot they stay as they
     // were, so what leans on them goes on leaning).
@@ -1146,10 +1156,7 @@ fn step_world(sb: &mut Sandbox, world: &mut SandboxWorld, b: &SystemBody, terrai
         sb.forward = fwd;
         let frame = &world.frame;
         let to_world = b.orient * frame.rotation();
-        cam.pos = b.pos.offset_m(b.orient * frame.to_body(eye.as_dvec3()));
-        cam.rot = crate::camera::look_rotation(to_world * fwd.as_dvec3(), to_world * up.as_dvec3()).normalize();
-        bind_camera(cam, b);
-        cam.eye_floor_m = Some(EYE_FLOOR_M);
+        write_eye_camera(cam, b, frame, eye, crate::camera::look_rotation(to_world * fwd.as_dvec3(), to_world * up.as_dvec3()).normalize());
         if sb.log_state {
             sb.log_state = false;
             info!("sandbox: {}", crate::skate::describe(sk));
@@ -1157,7 +1164,7 @@ fn step_world(sb: &mut Sandbox, world: &mut SandboxWorld, b: &SystemBody, terrai
         return;
     }
     // The camera: his eyes, between the last two ticks.
-    let k = (sb.accumulator / TICK).clamp(0.0, 1.0);
+    let k = sb.tick_fraction();
     let origin = if sb.placed { sb.prev_origin.lerp(sb.player.origin, k) } else { sb.player.origin };
     let view_z = sb.prev_view_z + (sb.player.view_z() - sb.player.step_smooth - sb.prev_view_z) * k;
     let eye = (origin + Vec3::Z * view_z) * UNIT_M;
@@ -1166,10 +1173,8 @@ fn step_world(sb: &mut Sandbox, world: &mut SandboxWorld, b: &SystemBody, terrai
     sb.forward = sb.view_forward(0.0, 0.0);
     let frame = &world.frame;
     let to_world = b.orient * frame.rotation();
-    cam.pos = b.pos.offset_m(b.orient * frame.to_body(eye.as_dvec3()));
-    cam.rot = (crate::camera::look_rotation(to_world * fwd.as_dvec3(), to_world * DVec3::Z) * DQuat::from_rotation_z(-(sb.punch.angle.z as f64).to_radians())).normalize();
-    bind_camera(cam, b);
-    cam.eye_floor_m = Some(EYE_FLOOR_M);
+    let rot = (crate::camera::look_rotation(to_world * fwd.as_dvec3(), to_world * DVec3::Z) * DQuat::from_rotation_z(-(sb.punch.angle.z as f64).to_radians())).normalize();
+    write_eye_camera(cam, b, frame, eye, rot);
     if sb.log_state {
         sb.log_state = false;
         log_state(sb, world, data, b);
@@ -1262,10 +1267,19 @@ fn near_plane(sb: Res<Sandbox>, mut proj: Query<&mut Projection, With<crate::cam
     }
 }
 
+/// The camera at his eyes (`eye`: the sandbox's frame, m), turned by `rot` (the universe's axes) and bound to the body as of
+/// this frame (`bind_camera`): the one way the walker and the skater write it.
+fn write_eye_camera(cam: &mut FlyCamera, b: &SystemBody, frame: &LocalFrame, eye: Vec3, rot: DQuat) {
+    cam.pos = b.pos.offset_m(b.orient * frame.to_body(eye.as_dvec3()));
+    cam.rot = rot;
+    bind_camera(cam, b);
+    cam.eye_floor_m = Some(EYE_FLOOR_M);
+}
+
 fn log_state(sb: &Sandbox, world: &SandboxWorld, data: &SeData, b: &SystemBody) {
     let p = &sb.player;
     let d = (world.frame.to_body(p.origin.as_dvec3() * UNIT_M as f64) / b.shape).normalize();
-    let (lat, lon) = (d.y.asin().to_degrees(), (-d.z).atan2(d.x).to_degrees());
+    let (lat, lon) = lat_lon(d);
     let ground = world.terrain().and_then(|t| t.height(p.origin.x * UNIT_M, p.origin.y * UNIT_M));
     info!(
         "sandbox: mode {:?} placed {} on {} at {lat:.5} {lon:.5}; origin {:.1} {:.1} {:.1} u, {:.3} m over the field's ground; velocity {:.1} {:.1} {:.1} u/s (speed {:.1}); ground {:?}; ducked {}; yaw {:.1} pitch {:.1}; gravity {:.3} m/s2; props {}; solid: {} buildings, {} trees ({} pieces, {} waiting for him to step out); tick {}",
@@ -1421,6 +1435,14 @@ mod tests {
             let d = sphere_dir(lat, lon);
             assert!((d.length() - 1.0).abs() < 1e-12);
             assert!((d.y.asin().to_degrees() - lat).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn lat_lon_undoes_sphere_dir() {
+        for (lat, lon) in [(0.0, 0.0), (-43.7, 171.9), (51.2, -1.8), (80.0, 135.0), (-2.3, -179.0)] {
+            let (a, o) = lat_lon(sphere_dir(lat, lon));
+            assert!((a - lat).abs() < 1e-9 && (o - lon).abs() < 1e-9, "{lat} {lon}: {a} {o}");
         }
     }
 
