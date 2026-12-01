@@ -115,9 +115,9 @@ git, and `re/` must be kept).
 - The super run (Shift held, W twice; the user's 2026-12-01 "visually feel the speed he is going on foot"): up to `SUPER_RUN_MS` (550 m/s, Mach
   1.6) on the ground. `ground::walk_step` takes `WalkIn::fast` (`FastFeet`, `fast_feet`): the speed eased at its own accel and brake, the heading
   turned at a rate (keys up to 120 degrees off; further round they only brake); it stays on while `Hero::coast` (set by the super run, cleared on
-  foot at or under `SUPER_RUN_FROM_MS`, in a hover or flight, when he's placed), so letting go brakes him in under 2 s instead of `WALK_ACCEL`'s
+  foot once he's down to the speed the keys ask, a stop with none, in a hover or flight, when he's placed), so letting go brakes him in under 2 s instead of `WALK_ACCEL`'s
   40 s skate. Go by `coast`, never by speed alone: a slide down a steep slope passes the sprint's speed too. Its boom is F9's own: `air_and_readout` steps the barrier whatever his state (the start's old fake
-  `stack_boom` went: it never set the cooldown, so two booms). On foot past `SUPER_RUN_FROM_MS` (`hero::feet_fast`) the buffet, speed lines,
+  `stack_boom` went: it never set the cooldown, so two booms). On foot while `coast` (`hero::feet_fast`) the buffet, speed lines,
   widening view and fast flight's loops come in, so Space into fast flight changes nothing of them; Space on a super run takes off as it goes
   down (no tap-or-charge wait), climbs at least a launch's 15 degrees for `TAKE_OFF_RISE_S`, sets `ramp_t` (W held, `fast_step` never sees it
   pressed) and `take_off_level` (a look under `FLY_LEVEL_DEG` down flies level until the view goes further down; else he dived straight back to

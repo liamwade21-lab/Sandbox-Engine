@@ -323,8 +323,8 @@ pub struct Hero {
     pub tap_w: f64,
     pub tap_s: f64,
     pub super_run: bool,
-    /// On his feet on a super run or coming down from one, faster than `SUPER_RUN_FROM_MS` (`hero::feet_fast`): its brake and
-    /// turn, its roar and view; a ledge's fall keeps it, to land running.
+    /// On his feet on a super run or coming down from one, until he's down to the speed the keys ask (a stop with none): its brake
+    /// and turn, its roar and view (`hero::feet_fast`); a ledge's fall keeps it, to land running.
     pub coast: bool,
     pub rise_t: f64,
     /// Off a super run into fast flight: a shallow look down flies level until the view goes further down (`FLY_LEVEL_DEG`).

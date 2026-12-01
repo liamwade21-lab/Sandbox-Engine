@@ -915,13 +915,15 @@ fn run_dust(hero: &mut Hero, scene: &Scene, near: Option<(&BodyInfo, DVec3)>, sp
     let size = (tune::RUN_DUST_M.0 + (tune::RUN_DUST_M.1 - tune::RUN_DUST_M.0) * k * (2.0 - k)) * past;
     // Plumes rising, every `RUN_DUST_RING_EVERY`th low along the ground (an odd number, so both feet throw both).
     hero.dust_n = hero.dust_n.wrapping_add(1);
-    let style = if (scene.footing)(b, local) == Footing::Sea {
+    let sea = (scene.footing)(b, local) == Footing::Sea;
+    let style = if sea {
         Style::Spray
     } else if hero.dust_n % tune::RUN_DUST_RING_EVERY == 0 {
         Style::Ring
     } else {
         Style::Plume
     };
+    let size = if sea { size * tune::RUN_SPRAY_SHARE } else { size };
     hero.dust_t = hero.clock;
     feet_wake(hero, size, style, if left { -tune::WAKE_SIDE } else { tune::WAKE_SIDE });
 }
@@ -1816,9 +1818,11 @@ pub(crate) fn hero_move(
             Frame::Attached { local_vel, .. } => local_vel.length(),
             Frame::Free { .. } => 0.0,
         };
+        // (Its brake lasts down to the speed the keys now ask, a stop with none: handed to the walk's acceleration at the sprint's
+        // speed, he glided on for another 1.5 s.)
         if hero.super_run {
             hero.coast = true;
-        } else if over_ground <= tune::SUPER_RUN_FROM_MS {
+        } else if over_ground <= if walking { speed } else { 0.0 } + 0.01 {
             hero.coast = false;
         }
         let fast = hero.coast.then_some(FastFeet { accel: tune::SUPER_RUN_ACCEL, brake: tune::SUPER_RUN_BRAKE, turn: tune::SUPER_RUN_TURN });

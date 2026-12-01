@@ -582,14 +582,13 @@ pub const GROUND_CHARGE_HOLD_S: f32 = 0.42;
 /// Super run (Shift held, W twice, on the ground; the user, 2026-12-01: "visually feel the speed he is going on foot"): up to this
 /// speed (m/s: Mach 1.6 at sea level, so he breaks the barrier and F9's boom goes off as it does in flight), gaining
 /// `SUPER_RUN_ACCEL` (Mach 1 at sea level about 2 s in), slowing at `SUPER_RUN_BRAKE` when let go, its heading turning to the keys
-/// at `SUPER_RUN_TURN` (1/s). Faster than `SUPER_RUN_FROM_MS` he's still coming down from one: its brake and turn, not the walk's.
+/// at `SUPER_RUN_TURN` (1/s). Coming down from one he keeps its brake and turn down to the speed the keys ask (`Hero::coast`).
 pub const SUPER_RUN_MS: f64 = 550.0;
 pub const SUPER_RUN_ACCEL: f64 = 170.0;
 pub const SUPER_RUN_BRAKE: f64 = 320.0;
 pub const SUPER_RUN_TURN: f64 = 2.5;
 /// Keys up to this far off the way a super run goes turn it (degrees); further round (S, the view swung right round) they brake it.
 pub const SUPER_RUN_TURN_MOST_DEG: f64 = 120.0;
-pub const SUPER_RUN_FROM_MS: f64 = SPRINT_MS * 1.3;
 /// At least this fast (m/s), coming down from a super run, he runs over the sea; slower he's in it (the splash and the hover).
 pub const SEA_RUN_MS: f64 = 60.0;
 /// A super run's look: his body leans forward by up to `SUPER_RUN_LEAN_DEG` from the sprint's speed to `SUPER_RUN_LEAN_FULL_MS`,
@@ -619,6 +618,8 @@ pub const RUN_DUST_GAP_S: f64 = 0.05;
 /// The footfalls' dust rises as plumes, and every this many goes out low along the ground (`Style::Ring`); odd, so it isn't always the
 /// same foot's.
 pub const RUN_DUST_RING_EVERY: u32 = 3;
+/// Over the sea it's spray this share of the dust's size (spray is thrown thicker and further: braking it buried him).
+pub const RUN_SPRAY_SHARE: f64 = 0.5;
 pub const BOOM_DUST_M: f64 = 18.0;
 /// Space off a super run: into fast flight this much up (of his speed, along his up).
 pub const RUN_TAKE_OFF_UP: f64 = 0.2;

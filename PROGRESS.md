@@ -22,8 +22,15 @@ the middle of the screen, and running and super running going smoothly into flig
   used to dip straight back to skim the ground with his legs dangling), and near the ground a slight downward look
   flies level instead of sinking (Ctrl or a steeper look still lands him).
 - **The keys** are a short column in the bottom left corner (they were a line over his feet).
-- **Checked** in the game in Kansas (`.optimize/bench/hero_superrun.sh`): the speeds, the boom at Mach 1.00, the dust
-  from behind and from the side, both take-offs; all 724 engine tests pass, with new ones for the super run's steering.
+- **Checked** in the game in Kansas (`.optimize/bench/hero_superrun.sh`): 550 m/s about 3 s in, the boom at Mach 1.00,
+  a stop from 550 m/s in 1.75 s, the dust from behind and from the side (none of it ahead of him, braking or not),
+  both take-offs (off a super run he climbs to about 340 m and holds it; off a plain run 3 m); off the coast at 25 N
+  120 E he ran onto the sea at 550 m/s on its surface with spray, and slowing under 60 m/s splashed into the hover. All
+  724 engine tests pass, with new ones for the super run's steering. A review found five faults (dust overtaking him
+  when he stopped, a hover floor too high, the take-off diving back, a steep slope's slide setting off the super run's
+  sound and brake, a plain ledge fall counted as landing running), all fixed and checked again.
+- **Not tried in the game:** a super run into buildings or up a steep mountainside, landing running off a ledge, the
+  Moon (dust, no boom), your 3440x1440 screen, and any of the sounds (nothing here can listen).
 - **Please try:** whether 550 m/s, 3 s to get there and the dust's size feel right (all in `viltrumite/tune.rs`).
 
 ## Earlier (2026-12-01): Omni-Man walks and runs with Garry's Mod's animations
