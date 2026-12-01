@@ -1271,12 +1271,14 @@ pub struct GmodSkeleton {
 
 impl GmodInstall {
     /// A model's bones, attachments and sequences (the first blend of each), from its .mdl alone.
-    /// A sequence whose animation lives in an external `.ani` block has the bind pose for every frame.
+    /// Animations kept in the model's `.ani` file are read from it; where that file isn't there (the game's pack ships
+    /// none), they have the bind pose for every frame.
     pub fn skeleton(&self, mdl_path: &str) -> Result<GmodSkeleton, GmodError> {
         let norm = norm_path(mdl_path);
         let base = norm.strip_suffix(".mdl").unwrap_or(&norm).to_string();
         let mdl = self.read(&format!("{base}.mdl")).ok_or_else(|| GmodError::NotFound(format!("{base}.mdl")))?;
-        read_skeleton(&mdl).map_err(|e| match e {
+        let ani = self.ani_of(&mdl);
+        read_skeleton(&mdl, ani.as_deref()).map_err(|e| match e {
             GmodError::Bad(s) => GmodError::Bad(format!("model {mdl_path}: {s}")),
             other => other,
         })
@@ -1464,13 +1466,63 @@ fn decode_frame(
     Ok(out)
 }
 
-/// All frames of one `mstudioanimdesc_t` at `ad`. Sections are followed as `pAnim` does; an animation in an
-/// external block (a .ani file) or with no data gives the bind pose.
+/// Where a model's animation data is: the .mdl itself (block 0), or a block of its `.ani` file (the player models'
+/// `m_anm.mdl` keeps every animation there).
+struct AnimSource<'a> {
+    mdl: &'a [u8],
+    ani: Option<&'a [u8]>,
+    /// The .ani's blocks (`mstudioanimblock_t`): where each starts and ends in it. Block 0 is the .mdl.
+    blocks: Vec<(usize, usize)>,
+}
+
+impl<'a> AnimSource<'a> {
+    fn new(mdl: &'a [u8], ani: Option<&'a [u8]>) -> Result<Self, GmodError> {
+        let mut blocks = Vec::new();
+        if ani.is_some() {
+            // studiohdr_t: numanimblocks 352, animblockindex 356; each block's datastart and dataend.
+            let n = count_at(mdl, 352)?.min(65_536);
+            let at = u32_at(mdl, 356)? as usize;
+            for k in 0..n {
+                let (start, end) = (i32_at(mdl, at + k * 8)?, i32_at(mdl, at + k * 8 + 4)?);
+                blocks.push((start.max(0) as usize, end.max(0) as usize));
+            }
+        }
+        Ok(AnimSource { mdl, ani, blocks })
+    }
+
+    /// The bytes holding the `mstudioanim_t` list at (`block`, `index`) of the animdesc at `ad` (`pAnimBlock`), and where
+    /// in them it starts; None when it isn't there (no data, or a block of a .ani we haven't got).
+    fn locate(&self, ad: usize, block: i32, index: i32) -> Option<(&'a [u8], usize)> {
+        if block == 0 {
+            return (index > 0).then(|| (self.mdl, ad + index as usize));
+        }
+        let (start, end) = *self.blocks.get(usize::try_from(block).ok()?)?;
+        let ani = self.ani?;
+        let p = start.checked_add(usize::try_from(index).ok()?)?;
+        (p < end.min(ani.len())).then_some((ani, p))
+    }
+}
+
+/// The `.ani` file a model's animation blocks are in, when it names one (studiohdr_t: szanimblocknameindex 348,
+/// numanimblocks 352).
+fn ani_name(mdl: &[u8]) -> Option<String> {
+    let blocks = i32_at(mdl, 352).ok()?;
+    let name = i32_at(mdl, 348).ok()?;
+    if blocks <= 0 || name <= 0 {
+        return None;
+    }
+    let s = cstr_at(mdl, name as usize);
+    (!s.is_empty()).then_some(s)
+}
+
+/// All frames of one `mstudioanimdesc_t` at `ad`. Sections and blocks are followed as `pAnim` does; an animation in a
+/// block we haven't got, or with no data, gives the bind pose.
 fn decode_animation(
-    mdl: &[u8],
+    src: &AnimSource,
     ad: usize,
     bases: &[BoneBase],
 ) -> Result<(f32, bool, Vec<Vec<([f32; 3], [f32; 4])>>), GmodError> {
+    let mdl = src.mdl;
     let fps = f32_at(mdl, ad + 8)?;
     let flags = i32_at(mdl, ad + 12)?;
     let num_frames = (i32_at(mdl, ad + 16)?.max(1) as usize).min(ANIM_FRAMES_MAX + 1);
@@ -1485,7 +1537,7 @@ fn decode_animation(
     let mut frames = Vec::with_capacity(num_frames);
     for f in 0..num_frames {
         // Where this frame's list starts and which frame of it we want (None: bind pose).
-        let located: Option<(usize, usize)> = if all_zeros {
+        let located: Option<(&[u8], usize, usize)> = if all_zeros {
             None
         } else if section_frames > 0 {
             let sf = section_frames as usize;
@@ -1496,39 +1548,77 @@ fn decode_animation(
             };
             let so = rel(ad, section_index)? + section * 8;
             let (block, index) = (i32_at(mdl, so)?, i32_at(mdl, so + 4)?);
-            (block == 0 && index > 0).then(|| (ad + index as usize, local))
+            src.locate(ad, block, index).map(|(b, start)| (b, start, local))
         } else {
-            (anim_block == 0 && anim_index > 0).then(|| (ad + anim_index as usize, f))
+            src.locate(ad, anim_block, anim_index).map(|(b, start)| (b, start, f))
         };
         frames.push(match located {
-            Some((start, local)) => decode_frame(mdl, start, local, bases, delta)?,
+            Some((b, start, local)) => decode_frame(b, start, local, bases, delta)?,
             None => rest_frame(bases, delta),
         });
     }
     Ok((fps, delta, frames))
 }
 
-fn read_matrix3x4(b: &[u8], o: usize) -> Result<[[f32; 4]; 3], GmodError> {
-    let mut m = [[0.0; 4]; 3];
-    for (r, row) in m.iter_mut().enumerate() {
-        for (c, v) in row.iter_mut().enumerate() {
-            *v = f32_at(b, o + (r * 4 + c) * 4)?;
-        }
-    }
-    Ok(m)
+/// An animation's root motion (`mstudiomovement_t`, 44 bytes: endframe 0, motionflags 4, v0 8, v1 12, angle 16,
+/// vector 20, position 32): where the root has got to by `end_frame`, in units of model space.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GmodMovement {
+    pub end_frame: i32,
+    pub v0: f32,
+    pub v1: f32,
+    pub angle: f32,
+    pub position: [f32; 3],
 }
 
-fn read_skeleton(mdl: &[u8]) -> Result<GmodSkeleton, GmodError> {
-    if mdl.get(0..4) != Some(b"IDST") {
-        return bad("mdl: bad signature");
-    }
-    let version = i32_at(mdl, 4)?;
-    if !(44..=49).contains(&version) {
-        return bad(format!("mdl version {version}"));
+/// One animation of a sequence's blend grid, every frame.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GmodAnimation {
+    pub name: String,
+    pub fps: f32,
+    pub delta: bool,
+    /// `frames[f][bone]` = (position, quaternion xyzw), relative to the parent bone.
+    pub frames: Vec<Vec<([f32; 3], [f32; 4])>>,
+    pub movement: Vec<GmodMovement>,
+}
+
+/// A sequence with every animation of its blend grid: `grid[0]` across (the first pose parameter) by `grid[1]` down.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GmodBlendSequence {
+    pub name: String,
+    pub looping: bool,
+    pub grid: [usize; 2],
+    /// The pose parameter of each axis ("" for none) and its value at each column, and at each row (`pPoseKey`).
+    pub params: [String; 2],
+    pub keys: [Vec<f32>; 2],
+    /// Row by row: the animation at column x, row y is `animations[y * grid[0] + x]`.
+    pub animations: Vec<GmodAnimation>,
+    pub events: Vec<GmodEvent>,
+}
+
+impl GmodInstall {
+    /// The model's animation file, when its animations live in one.
+    fn ani_of(&self, mdl: &[u8]) -> Option<Vec<u8>> {
+        self.read(&ani_name(mdl)?)
     }
 
-    // studiohdr_t: numbones 156, boneindex 160, numlocalanim 180, localanimindex 184, numlocalseq 188,
-    // localseqindex 192, numlocalattachments 240, localattachmentindex 244.
+    /// One sequence of a model with every animation of its blend grid (a player's `walk_all`: nine, from back-left to
+    /// forward-right), each in full, from its .mdl and its .ani.
+    pub fn blend_sequence(&self, mdl_path: &str, sequence: &str) -> Result<GmodBlendSequence, GmodError> {
+        let norm = norm_path(mdl_path);
+        let base = norm.strip_suffix(".mdl").unwrap_or(&norm).to_string();
+        let mdl = self.read(&format!("{base}.mdl")).ok_or_else(|| GmodError::NotFound(format!("{base}.mdl")))?;
+        let ani = self.ani_of(&mdl);
+        read_blend_sequence(&mdl, ani.as_deref(), sequence).map_err(|e| match e {
+            GmodError::Bad(s) => GmodError::Bad(format!("model {mdl_path}: {s}")),
+            other => other,
+        })
+    }
+}
+
+/// The bones of a model and what their animation data is relative to.
+fn read_bones(mdl: &[u8]) -> Result<(Vec<GmodBone>, Vec<BoneBase>), GmodError> {
+    // studiohdr_t: numbones 156, boneindex 160.
     let num_bones = count_at(mdl, 156)?;
     let bone_index = u32_at(mdl, 160)? as usize;
     let mut bones = Vec::with_capacity(num_bones);
@@ -1558,6 +1648,141 @@ fn read_skeleton(mdl: &[u8]) -> Result<GmodSkeleton, GmodError> {
             rot_scale: vec3_at(mdl, o + 84)?,
         });
     }
+    Ok((bones, bases))
+}
+
+/// The events of the sequence whose `mstudioseqdesc_t` is at `o`.
+fn read_events(mdl: &[u8], o: usize) -> Result<Vec<GmodEvent>, GmodError> {
+    let num_events = count_at(mdl, o + 24)?;
+    let event_index = rel(o, i32_at(mdl, o + 28)?)?;
+    let mut events = Vec::with_capacity(num_events);
+    for e in 0..num_events {
+        // mstudioevent_t, 80 bytes: cycle 0, event 4, type 8, options 12 (64 bytes), name 76.
+        let eo = event_index + e * 80;
+        let opt = bytes_at::<64>(mdl, eo + 12)?;
+        let end = opt.iter().position(|&c| c == 0).unwrap_or(64);
+        let name_off = i32_at(mdl, eo + 76)?;
+        events.push(GmodEvent {
+            cycle: f32_at(mdl, eo)?,
+            event: i32_at(mdl, eo + 4)?,
+            kind: i32_at(mdl, eo + 8)?,
+            options: String::from_utf8_lossy(&opt[..end]).into_owned(),
+            name: if name_off != 0 { cstr_at(mdl, rel(eo, name_off)?) } else { String::new() },
+        });
+    }
+    Ok(events)
+}
+
+fn read_blend_sequence(mdl: &[u8], ani: Option<&[u8]>, sequence: &str) -> Result<GmodBlendSequence, GmodError> {
+    if mdl.get(0..4) != Some(b"IDST") {
+        return bad("mdl: bad signature");
+    }
+    let (_, bases) = read_bones(mdl)?;
+    let src = AnimSource::new(mdl, ani)?;
+    let (num_anim, anim_index) = (count_at(mdl, 180)?, u32_at(mdl, 184)? as usize);
+    let (num_seq, seq_index) = (count_at(mdl, 188)?, u32_at(mdl, 192)? as usize);
+    // studiohdr_t: numlocalposeparameters 300, localposeparamindex 304; mstudioposeparamdesc_t is 20 bytes, its name first.
+    let (num_params, param_index) = (count_at(mdl, 300)?, u32_at(mdl, 304)? as usize);
+    let param_name = |p: i32| -> Result<String, GmodError> {
+        if p < 0 || p as usize >= num_params {
+            return Ok(String::new());
+        }
+        let po = param_index + p as usize * 20;
+        Ok(cstr_at(mdl, rel(po, i32_at(mdl, po)?)?))
+    };
+    let want = sequence.to_ascii_lowercase();
+    for i in 0..num_seq {
+        // mstudioseqdesc_t: label 4, flags 12, numblends 56, animindexindex 60, groupsize 68 and 72, paramindex 76 and
+        // 80, posekeyindex 160.
+        let o = seq_index + i * 212;
+        if cstr_at(mdl, rel(o, i32_at(mdl, o + 4)?)?).to_ascii_lowercase() != want {
+            continue;
+        }
+        let grid = [i32_at(mdl, o + 68)?.max(1) as usize, i32_at(mdl, o + 72)?.max(1) as usize];
+        if grid[0] * grid[1] > 64 {
+            return bad(format!("sequence {sequence}: a blend grid of {}x{}", grid[0], grid[1]));
+        }
+        let list = rel(o, i32_at(mdl, o + 60)?)?;
+        let posekeys = i32_at(mdl, o + 160)?;
+        let mut keys = [Vec::new(), Vec::new()];
+        if posekeys != 0 {
+            let at = rel(o, posekeys)?;
+            for (axis, k) in keys.iter_mut().enumerate() {
+                let first = if axis == 0 { 0 } else { grid[0] };
+                for n in 0..grid[axis] {
+                    k.push(f32_at(mdl, at + (first + n) * 4)?);
+                }
+            }
+        }
+        let mut animations = Vec::with_capacity(grid[0] * grid[1]);
+        // All of a grid's frames together under one animation's limit (a corrupt file could otherwise ask for 64 of them).
+        let mut frames_left = ANIM_FRAMES_MAX;
+        for k in 0..grid[0] * grid[1] {
+            let index = i16_at(mdl, list + k * 2)?;
+            if index < 0 || index as usize >= num_anim {
+                return bad(format!("sequence {sequence}: animation {index}"));
+            }
+            // mstudioanimdesc_t, 100 bytes: name 4, numframes 16, nummovements 20, movementindex 24.
+            let ad = anim_index + index as usize * 100;
+            let frames = i32_at(mdl, ad + 16)?.max(1) as usize;
+            if frames > frames_left {
+                return bad(format!("sequence {sequence}: more than {ANIM_FRAMES_MAX} frames in its grid"));
+            }
+            frames_left -= frames;
+            let (fps, delta, frames) = decode_animation(&src, ad, &bases)?;
+            let num_moves = count_at(mdl, ad + 20)?.min(1024);
+            let moves_at = rel(ad, i32_at(mdl, ad + 24)?)?;
+            let movement = (0..num_moves)
+                .map(|m| {
+                    let mo = moves_at + m * 44;
+                    Ok(GmodMovement {
+                        end_frame: i32_at(mdl, mo)?,
+                        v0: f32_at(mdl, mo + 8)?,
+                        v1: f32_at(mdl, mo + 12)?,
+                        angle: f32_at(mdl, mo + 16)?,
+                        position: vec3_at(mdl, mo + 32)?,
+                    })
+                })
+                .collect::<Result<Vec<_>, GmodError>>()?;
+            animations.push(GmodAnimation { name: cstr_at(mdl, rel(ad, i32_at(mdl, ad + 4)?)?), fps, delta, frames, movement });
+        }
+        return Ok(GmodBlendSequence {
+            name: want,
+            looping: i32_at(mdl, o + 12)? & 1 != 0,
+            grid,
+            params: [param_name(i32_at(mdl, o + 76)?)?, param_name(i32_at(mdl, o + 80)?)?],
+            keys,
+            animations,
+            events: read_events(mdl, o)?,
+        });
+    }
+    Err(GmodError::NotFound(format!("sequence {sequence}")))
+}
+
+fn read_matrix3x4(b: &[u8], o: usize) -> Result<[[f32; 4]; 3], GmodError> {
+    let mut m = [[0.0; 4]; 3];
+    for (r, row) in m.iter_mut().enumerate() {
+        for (c, v) in row.iter_mut().enumerate() {
+            *v = f32_at(b, o + (r * 4 + c) * 4)?;
+        }
+    }
+    Ok(m)
+}
+
+fn read_skeleton(mdl: &[u8], ani: Option<&[u8]>) -> Result<GmodSkeleton, GmodError> {
+    if mdl.get(0..4) != Some(b"IDST") {
+        return bad("mdl: bad signature");
+    }
+    let version = i32_at(mdl, 4)?;
+    if !(44..=49).contains(&version) {
+        return bad(format!("mdl version {version}"));
+    }
+
+    // studiohdr_t: numlocalanim 180, localanimindex 184, numlocalseq 188, localseqindex 192, numlocalattachments 240,
+    // localattachmentindex 244.
+    let (bones, bases) = read_bones(mdl)?;
+    let num_bones = bones.len();
+    let src = AnimSource::new(mdl, ani)?;
 
     let num_att = count_at(mdl, 240)?;
     let att_index = u32_at(mdl, 244)? as usize;
@@ -1590,24 +1815,7 @@ fn read_skeleton(mdl: &[u8]) -> Result<GmodSkeleton, GmodError> {
         let name = cstr_at(mdl, rel(o, i32_at(mdl, o + 4)?)?).to_ascii_lowercase();
         let activity = cstr_at(mdl, rel(o, i32_at(mdl, o + 8)?)?);
         let flags = i32_at(mdl, o + 12)?;
-
-        let num_events = count_at(mdl, o + 24)?;
-        let event_index = rel(o, i32_at(mdl, o + 28)?)?;
-        let mut events = Vec::with_capacity(num_events);
-        for e in 0..num_events {
-            // mstudioevent_t, 80 bytes: cycle 0, event 4, type 8, options 12 (64 bytes), name 76.
-            let eo = event_index + e * 80;
-            let opt = bytes_at::<64>(mdl, eo + 12)?;
-            let end = opt.iter().position(|&c| c == 0).unwrap_or(64);
-            let name_off = i32_at(mdl, eo + 76)?;
-            events.push(GmodEvent {
-                cycle: f32_at(mdl, eo)?,
-                event: i32_at(mdl, eo + 4)?,
-                kind: i32_at(mdl, eo + 8)?,
-                options: String::from_utf8_lossy(&opt[..end]).into_owned(),
-                name: if name_off != 0 { cstr_at(mdl, rel(eo, name_off)?) } else { String::new() },
-            });
-        }
+        let events = read_events(mdl, o)?;
 
         // The first blend's animation, and the last one's first frame when there are several.
         let num_blends = i32_at(mdl, o + 56)?;
@@ -1621,7 +1829,7 @@ fn read_skeleton(mdl: &[u8]) -> Result<GmodSkeleton, GmodError> {
             }
             let ad = anim_index + index as usize * 100;
             if !decoded.contains_key(&ad) {
-                let d = decode_animation(mdl, ad, &bases)?;
+                let d = decode_animation(&src, ad, &bases)?;
                 decoded.insert(ad, d);
             }
             Ok(decoded.get(&ad).cloned())
@@ -2906,6 +3114,77 @@ mod tests {
             let limit = 60.0f32.max(bind_reach * 1.25);
             assert!(n > 0 && far < limit, "{path}: a skinned vertex is {far} units from the origin in {} (limit {limit})", idle.name);
         }
+    }
+
+    /// The player's walk and run live in `m_anm.ani`: read from it they move, and they move the way their root motion says.
+    #[test]
+    fn player_gaits_come_from_the_ani_file() {
+        let Some(g) = install() else { return };
+        let angle = |a: [f32; 4], b: [f32; 4]| 2.0 * (a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3]).abs().min(1.0).acos().to_degrees();
+        let skel = g.skeleton("models/m_anm.mdl").unwrap();
+        let thigh = skel.bones.iter().position(|b| b.name == "ValveBiped.Bip01_L_Thigh").unwrap();
+        for (seq, forward, units) in [("walk_all", "a_WalkN", 80.0), ("run_all_01", "a_RunN", 125.9)] {
+            let s = g.blend_sequence("models/m_anm.mdl", seq).unwrap();
+            assert_eq!(s.grid, [3, 3], "{seq}");
+            assert_eq!(s.params, ["move_y".to_string(), "move_x".to_string()], "{seq}");
+            assert_eq!(s.keys, [vec![-1.0, 0.0, 1.0], vec![-1.0, 0.0, 1.0]], "{seq}");
+            let a = s.animations.iter().find(|a| a.name == forward).unwrap_or_else(|| panic!("{seq}: no {forward}"));
+            assert!(a.frames.len() > 15 && a.fps == 30.0, "{forward}: {} frames at {}", a.frames.len(), a.fps);
+            // The thigh swings: tens of degrees over the cycle, and away from the bind pose.
+            let swing = a.frames.iter().map(|f| angle(f[thigh].1, a.frames[0][thigh].1)).fold(0.0f32, f32::max);
+            let off_bind = a.frames.iter().map(|f| angle(f[thigh].1, skel.bones[thigh].quat)).fold(0.0f32, f32::max);
+            assert!(swing > 20.0 && off_bind > 10.0, "{forward}: the thigh swings {swing} degrees, {off_bind} from bind");
+            // Forward is +x, and the last frame's root has gone the movement record's way.
+            let m = a.movement.last().unwrap();
+            assert!((m.position[0] - units).abs() < 0.5 && m.position[1].abs() < 0.5, "{forward}: {:?}", m.position);
+        }
+        // `skeleton` reads the same file: its first blend of walk_all (the walk back and left) moves.
+        let walk = skel.sequences.iter().find(|q| q.name == "walk_all").unwrap();
+        let swing = walk.frames.iter().map(|f| angle(f[thigh].1, walk.frames[0][thigh].1)).fold(0.0f32, f32::max);
+        assert!(swing > 10.0, "walk_all's first blend: {swing} degrees");
+    }
+
+    /// The player's idle, walk and runs for the Viltrumite mod's converter (`re/viltrumite/tools/convert.py`, which
+    /// retargets them onto the hero): `gaits.json` (the bones, each sequence's grid, events and animations' root motion)
+    /// and `gaits.bin` (every frame's bones, position and quaternion, as little-endian f32), into `re/viltrumite/gmod`
+    /// or `SE_GMOD_GAITS_OUT`. Read from the install: run it again only if the sequences wanted change.
+    #[test]
+    #[ignore]
+    fn export_player_gaits() {
+        let Some(g) = install() else { return };
+        let out = std::env::var_os("SE_GMOD_GAITS_OUT")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../re/viltrumite/gmod"));
+        std::fs::create_dir_all(&out).unwrap();
+        let mdl = "models/m_anm.mdl";
+        let skel = g.skeleton(mdl).unwrap();
+        let bones: Vec<_> = skel.bones.iter().map(|b| serde_json::json!({"name": b.name, "parent": b.parent, "pos": b.pos, "quat": b.quat})).collect();
+        let mut bin: Vec<u8> = Vec::new();
+        let mut sequences = Vec::new();
+        for name in ["idle_all_01", "walk_all", "run_all_01", "run_all_02"] {
+            let s = g.blend_sequence(mdl, name).unwrap();
+            let mut anims = Vec::new();
+            for a in &s.animations {
+                let offset = bin.len() / 4;
+                for f in &a.frames {
+                    for (p, q) in f {
+                        for v in p.iter().chain(q) {
+                            bin.extend_from_slice(&v.to_le_bytes());
+                        }
+                    }
+                }
+                let moves: Vec<_> = a.movement.iter().map(|m| serde_json::json!({"end_frame": m.end_frame, "v0": m.v0, "v1": m.v1, "angle": m.angle, "position": m.position})).collect();
+                anims.push(serde_json::json!({"name": a.name, "fps": a.fps, "delta": a.delta, "frames": a.frames.len(), "offset": offset, "movement": moves}));
+                println!("{name}: {} {} frames, moves {:?}", a.name, a.frames.len(), a.movement.iter().map(|m| (m.end_frame, m.position)).collect::<Vec<_>>());
+            }
+            let events: Vec<_> = s.events.iter().map(|e| serde_json::json!({"cycle": e.cycle, "event": e.event, "kind": e.kind, "options": e.options, "name": e.name})).collect();
+            println!("{name}: grid {:?} params {:?} keys {:?} events {:?}", s.grid, s.params, s.keys, s.events.iter().map(|e| (e.cycle, e.event, &e.options, &e.name)).collect::<Vec<_>>());
+            sequences.push(serde_json::json!({"name": s.name, "looping": s.looping, "grid": s.grid, "params": s.params, "keys": s.keys, "events": events, "animations": anims}));
+        }
+        let doc = serde_json::json!({"model": mdl, "floats_per_bone": 7, "bones": bones, "sequences": sequences});
+        std::fs::write(out.join("gaits.json"), serde_json::to_string_pretty(&doc).unwrap()).unwrap();
+        std::fs::write(out.join("gaits.bin"), &bin).unwrap();
+        println!("wrote {} ({} bones, {:.1} MB of frames)", out.display(), skel.bones.len(), bin.len() as f64 / 1e6);
     }
 
     #[test]

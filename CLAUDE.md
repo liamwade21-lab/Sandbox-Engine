@@ -72,7 +72,9 @@ folder is read. New notes go in the area's file, not here.
   them with the port (the user: they are free to use), in its assets folder. The Viltrumite
   powers mod is the second exception (the user, 2026-11-06): the Omni-Man model and the parts of a GTA 5
   Superman mod it uses are converted once, by a tool outside the game, into `crates/se_engine/assets/mods/viltrumite`,
-  shipped the same way since 2026-11-09. The game has no GTA format readers. Any other game's assets stay in their installs.
+  shipped the same way since 2026-11-09. The game has no GTA format readers. Since 2026-12-01 his idle, walk and runs are
+  Garry's Mod's player animations (the user: "use Garry's Mod's walking and running animations"), retargeted onto him by
+  the same tool into that folder's `clips.sevc` (the Viltrumite notes say how). Any other game's assets stay in their installs.
 - Garry's Mod's files are packs in the game's own assets (`assets/gmod/*.pak`, made by `copy_garrys_mod`); its install is
   never read while the game runs (the user, 2026-11-12: "only space engine should be loaded"). Never commit a file over
   100 MB: a push with one in its history fails. The full rule: the sandbox's notes.

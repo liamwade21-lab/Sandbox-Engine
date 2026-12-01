@@ -23,7 +23,7 @@ use crate::universe::SimTime;
 use crate::volumetric_clouds::VolumetricClouds;
 
 use super::air::{self, AirModel, Boom, BoomEvent, Flow};
-use super::anim::{Layer, Sampler};
+use super::anim::{BLEND_LAYERS, LEAN_LAYERS, Layer, Sampler};
 use super::camera;
 use super::controls::{self, SpaceEvent};
 use super::cape::CapeIn;
@@ -275,6 +275,11 @@ pub enum Pose {
     HoverCharge,
 }
 
+/// The gaits of the walk's blend, slowest first, as the clips are named.
+const GAITS: [&str; 3] = ["walk", "run", "sprint"];
+/// A gait's directions (`convert.py`'s `COMPASS`): forward (the plain name), then round to his right in 45-degree steps.
+const GAIT_DIRS: [&str; 8] = ["", "_ne", "_e", "_se", "_s", "_sw", "_w", "_nw"];
+
 /// The clips he plays, found once.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Clips {
@@ -284,12 +289,37 @@ pub struct Clips {
     /// Left, right, up, down.
     fast_lean: [Option<u16>; 4],
     hyper_lean: [Option<u16>; 4],
+    /// Each gait's clips by direction (`GAITS`, `GAIT_DIRS`). The sprint's sideways and backward ones are the run's, and a set
+    /// without directions (the stand-ins) has its forward clip every way.
+    gaits: [[Option<u16>; 8]; 3],
+    /// Each of those clips' phase at its left-foot landing (`foot_l` over the clip's length): the blend's phase 0. A clip's
+    /// own, never its gait's: the sprint's borrowed run clips land when the run's do, and timed by the sprint's fast run
+    /// the same clip was mixed with itself an eighth of a cycle apart.
+    landing: [[f32; 8]; 3],
+    /// Each gait's blend phase where its right foot swings past the planted left (`pass`): setting off starts there.
+    start: [f32; 3],
 }
 
 impl Clips {
     fn find(set: &ClipSet) -> Clips {
         let one = |name: &str| super::clip_named(set, name);
+        // (A missing direction is no fault: the forward clip, or for the sprint the run's, stands in. Not logged.)
+        let quiet = |name: &str| set.find(name).map(|i| i as u16);
+        let gaits = GAITS.map(|g| {
+            let forward = quiet(g);
+            GAIT_DIRS.map(|d| quiet(&format!("{g}{d}")).or_else(|| if g == "sprint" { quiet(&format!("run{d}")) } else { None }).or(forward))
+        });
+        // A clip's event as a share of its length.
+        let share = |clip: Option<u16>, name: &str| {
+            let k = clip.and_then(|i| set.clips.get(i as usize));
+            k.and_then(|k| set.events_of(k).iter().find(|e| e.name == name).map(|e| e.time / k.duration.max(1e-6)))
+        };
+        let landing = gaits.map(|dirs| dirs.map(|c| share(c, "foot_l").unwrap_or(0.0)));
+        let start = [0, 1, 2].map(|g| share(gaits[g][0], "pass").map_or(0.0, |p| (p - landing[g][0]).rem_euclid(1.0)));
         Clips {
+            gaits,
+            landing,
+            start,
             pose: [
                 one("bf_idle"),
                 one("bf_idle_arms_crossed"),
@@ -342,6 +372,13 @@ pub struct Director {
     started: bool,
     /// A turn clip has ended: his body takes over this much of the root's turn (radians about his up, + to his left).
     turned: Option<f64>,
+    /// The walk's blend (`locomotion`): its phase (0 to 1, his left foot landing at 0), the idle's own clock (s), and the
+    /// way he moves in his body's axes (right, forward), smoothed.
+    phase: f32,
+    idle_t: f32,
+    move_dir: [f32; 2],
+    /// How much of the blend was moving last frame (the rest the idle): from 0 he sets off (`Clips::start`).
+    moving: f32,
 }
 
 /// One frame's facts for the clips.
@@ -365,6 +402,8 @@ pub struct Cue {
     pub walking: bool,
     /// On his feet: how far the aim is off where he faces (degrees, + to his left).
     pub off_aim_deg: f64,
+    /// On his feet: the way he moves over the ground in his body's axes (right, forward), of length 1; zeros standing.
+    pub move_dir: [f32; 2],
     /// The user's mod's controls: fast flight (its flying pose from the start), S braking it, Space charging on the ground (the
     /// crouch) or hovering (`thor@chargeflight_no_hammer_air`).
     pub fast: bool,
@@ -407,12 +446,130 @@ impl Director {
         self.go_at(s, pose, 0.0, 1.0, fade);
     }
 
-    /// `pose` from `time` into its clip, at `rate`.
+    /// `pose` from `time` into its clip, at `rate`. (The walk's blend stops: its other slots are emptied.)
     fn go_at(&mut self, s: &mut Sampler, pose: Pose, time: f32, rate: f32, fade: f32) {
         let Some(clips) = self.clips else { return };
         self.pose = pose;
         s.crossfade(fade);
         s.layers[0] = Layer { clip: clips.of(pose), time, weight: 1.0, rate, ..Layer::default() };
+        s.layers[BLEND_LAYERS].fill(Layer::default());
+    }
+
+    /// The walk's blend is playing: standing or on the move.
+    fn in_blend(&self) -> bool {
+        matches!(self.pose, Pose::GroundIdle | Pose::Walk | Pose::Run | Pose::Sprint)
+    }
+
+    /// The walk's phase: 0 to 1, his left foot landing at 0 (`hero feet`).
+    pub fn phase(&self) -> f32 {
+        self.phase
+    }
+
+    /// Into the walk's blend from another pose, easing from the pose as it stands; moving, as setting off from standing.
+    fn enter_blend(&mut self, s: &mut Sampler, fade: f32) {
+        s.crossfade(fade);
+        self.moving = 0.0;
+        self.pose = Pose::GroundIdle;
+    }
+
+    /// On his feet, standing to sprinting, as Garry's Mod's player does (`walk_all`, `run_all_01`, `run_all_02`; the user,
+    /// 2026-12-01): the two gaits either side of his speed blended by it, each the two of its eight directions either side
+    /// of the way he moves in his body's axes, and the idle under them where the stride must shrink below the slowest
+    /// rate. One phase drives every clip (each gait's from its forward clip's left-foot landing), so the feet land
+    /// together whatever the mix, and it runs at his speed over the blend's stride: the planted foot keeps pace with the
+    /// ground. Writes the base slot and `BLEND_LAYERS`, each clip weighted by its share so far (a weighted mean), all on
+    /// clocks of this function's (rate 0). Its pose is a label: standing or the gait that has most of it.
+    fn locomotion(&mut self, c: &Cue, s: &mut Sampler, set: &ClipSet, clips: &Clips, dt: f32) {
+        let clip_of = |i: Option<u16>| i.and_then(|i| set.clips.get(i as usize)).filter(|k| k.duration > 0.0);
+        // The gaits by speed: 0 the walk, 1 the run, 2 the sprint, eased across each blend.
+        let band = |v: f64, (a, b): (f64, f64)| {
+            let t = ((v - a) / (b - a)).clamp(0.0, 1.0) as f32;
+            t * t * (3.0 - 2.0 * t)
+        };
+        let g = band(c.speed, tune::GAIT_BLEND_RUN_MS) + band(c.speed, tune::GAIT_BLEND_SPRINT_MS);
+        let lo = (g as usize).min(1);
+        let up = (g - lo as f32).clamp(0.0, 1.0);
+        // The way he moves, in eighths of a turn from forward towards his right.
+        if c.move_dir != [0.0; 2] {
+            // Turned towards the new way by the angle between (eased as a vector, a straight reversal never turned).
+            let k = 1.0 - (-dt / tune::MOVE_DIR_TAU_S).exp();
+            let (now, want) = (self.move_dir[0].atan2(self.move_dir[1]), c.move_dir[0].atan2(c.move_dir[1]));
+            let turn = (want - now + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+            let a = if self.move_dir == [0.0; 2] { want } else { now + turn * k };
+            self.move_dir = [a.sin(), a.cos()];
+        } else if self.move_dir == [0.0; 2] {
+            self.move_dir = [0.0, 1.0];
+        }
+        let eighth = self.move_dir[0].atan2(self.move_dir[1]).rem_euclid(std::f32::consts::TAU) / std::f32::consts::FRAC_PI_4;
+        let (d0, t) = ((eighth as usize) % 8, eighth.fract());
+        let d1 = (d0 + 1) % 8;
+        let parts = [(lo, d0, (1.0 - up) * (1.0 - t)), (lo, d1, (1.0 - up) * t), (lo + 1, d0, up * (1.0 - t)), (lo + 1, d1, up * t)];
+        // The blend's stride (m a cycle) and cycles a second at rate 1.
+        let (mut stride, mut cps, mut sum) = (0.0f32, 0.0f32, 0.0f32);
+        for &(gait, dir, w) in &parts {
+            if let Some(k) = clip_of(clips.gaits[gait][dir]) {
+                stride += w * k.stride_speed * k.duration;
+                cps += w / k.duration;
+                sum += w;
+            }
+        }
+        let natural = if sum > 0.0 { stride / sum * cps / sum } else { 0.0 };
+        let (rate_lo, rate_hi) = tune::STRIDE_RATE;
+        let speed = c.speed as f32;
+        // Slow: the slowest rate, and the idle takes what the stride can't give.
+        let (rate, moving) = if natural <= 0.0 || speed <= 0.0 {
+            (rate_lo as f32, 0.0)
+        } else if speed >= rate_lo as f32 * natural {
+            ((speed / natural).min(rate_hi as f32), 1.0)
+        } else {
+            (rate_lo as f32, speed / (rate_lo as f32 * natural))
+        };
+        if moving > 0.0 {
+            // Setting off: where the right foot swings past the planted left, the stride's moment nearest standing (the
+            // left stays where it stood; from the landing, the right foot slid back under him).
+            if self.moving <= 0.0 {
+                self.phase = clips.start[lo];
+            }
+            self.phase = (self.phase + rate * cps / sum * dt).rem_euclid(1.0);
+        }
+        self.moving = moving;
+        let idle = clips.of(Pose::GroundIdle);
+        if let Some(k) = clip_of(idle) {
+            self.idle_t = (self.idle_t + dt).rem_euclid(k.duration);
+        }
+        // The idle, then the moving clips.
+        let mut slots = [Layer::default(); 1 + BLEND_LAYERS.end - BLEND_LAYERS.start];
+        let (mut n, mut so_far) = (0usize, 0.0f32);
+        let mut put = |clip: Option<u16>, time: f32, w: f32| {
+            if clip.is_none() || w <= 1e-4 || n >= slots.len() {
+                return;
+            }
+            so_far += w;
+            slots[n] = Layer { clip, time, weight: if n == 0 { 1.0 } else { w / so_far }, rate: 0.0, ..Layer::default() };
+            n += 1;
+        };
+        put(idle, self.idle_t, 1.0 - moving);
+        for &(gait, dir, w) in &parts {
+            let clip = clips.gaits[gait][dir];
+            let time = clip_of(clip).map_or(0.0, |k| (self.phase + clips.landing[gait][dir]).rem_euclid(1.0) * k.duration);
+            put(clip, time, w / sum.max(1e-6) * moving);
+        }
+        if n == 0 {
+            // No clip at all (a set without them): his rest pose, as before.
+            slots[0] = Layer { clip: idle, time: self.idle_t, weight: 1.0, ..Layer::default() };
+        }
+        s.layers[0] = slots[0];
+        s.layers[BLEND_LAYERS].copy_from_slice(&slots[1..]);
+        let idle_under = if self.pose == Pose::GroundIdle { tune::GAIT_IDLE_MS.0 } else { tune::GAIT_IDLE_MS.1 };
+        self.pose = if c.speed < idle_under {
+            Pose::GroundIdle
+        } else if g < 0.5 {
+            Pose::Walk
+        } else if g < 1.5 {
+            Pose::Run
+        } else {
+            Pose::Sprint
+        };
     }
 
     /// A turn clip is playing: his body holds still for it, its root does the turning.
@@ -425,25 +582,8 @@ impl Director {
         self.turned.take()
     }
 
-    /// The gait for this speed, coming from the one he has.
-    fn gait(&self, speed: f64) -> Pose {
-        let moving = matches!(self.pose, Pose::Walk | Pose::Run | Pose::Sprint);
-        let idle = if moving { tune::GAIT_IDLE_MS.1 } else { tune::GAIT_IDLE_MS.0 };
-        let run = if matches!(self.pose, Pose::Run | Pose::Sprint) { tune::GAIT_RUN_MS.1 } else { tune::GAIT_RUN_MS.0 };
-        let sprint = if self.pose == Pose::Sprint { tune::GAIT_SPRINT_MS.1 } else { tune::GAIT_SPRINT_MS.0 };
-        if speed < idle {
-            Pose::GroundIdle
-        } else if speed >= sprint {
-            Pose::Sprint
-        } else if speed >= run {
-            Pose::Run
-        } else {
-            Pose::Walk
-        }
-    }
-
     /// On his feet, and in a jump or a short fall: the clips of F4's table.
-    fn on_foot(&mut self, c: &Cue, s: &mut Sampler, set: &ClipSet, clips: &Clips) {
+    fn on_foot(&mut self, c: &Cue, s: &mut Sampler, set: &ClipSet, clips: &Clips, dt: f32) {
         let clip_of = |p: Pose| clips.of(p).and_then(|i| set.clips.get(i as usize));
         let event = |p: Pose, name: &str| clip_of(p).and_then(|k| set.events_of(k).iter().find(|e| e.name == name)).map(|e| e.time);
         let time = s.layers[0].time;
@@ -491,51 +631,33 @@ impl Director {
             }
             _ if self.turning() => {
                 if c.walking {
-                    let want = self.gait(c.speed.max(tune::GAIT_IDLE_MS.0));
-                    let at = event(want, "foot_l").unwrap_or(0.0);
-                    self.go_at(s, want, at, 1.0, tune::FADE_GAIT_S);
+                    self.enter_blend(s, tune::FADE_GAIT_S);
+                    self.locomotion(c, s, set, clips, dt);
                 } else if time >= end {
                     // His body takes the root's turn over, and the pose as it stands goes the other way: no jump.
                     let deg = if self.pose == Pose::TurnLeft { tune::TURN_CLIP_DEG } else { -tune::TURN_CLIP_DEG };
                     self.turned = Some(deg.to_radians());
                     s.rebase_yaw(deg.to_radians() as f32);
-                    self.go(s, Pose::GroundIdle, tune::FADE_S);
+                    self.enter_blend(s, tune::FADE_S);
+                    self.locomotion(c, s, set, clips, dt);
                 }
             }
             _ => {
-                let want = self.gait(c.speed);
-                let walked = matches!(self.pose, Pose::Walk | Pose::Run | Pose::Sprint);
-                if want != self.pose {
-                    match want {
-                        Pose::GroundIdle => {
-                            let fade = if matches!(self.pose, Pose::Land | Pose::LandHard) { tune::FADE_UP_S } else { tune::FADE_S };
-                            self.go(s, Pose::GroundIdle, fade);
-                        }
-                        _ => {
-                            // Starting: on left-foot contact. Changing gait: at the same place in the stride.
-                            let at = event(want, "foot_l").unwrap_or(0.0);
-                            let at = if walked && end > 0.0 {
-                                let was = event(self.pose, "foot_l").unwrap_or(0.0);
-                                let share = ((time - was) / end).rem_euclid(1.0);
-                                at + share * clip_of(want).map_or(0.0, |k| k.duration)
-                            } else {
-                                at
-                            };
-                            let fade = if matches!(self.pose, Pose::Land | Pose::LandHard) { tune::FADE_UP_S } else { tune::FADE_GAIT_S };
-                            self.go_at(s, want, at, 1.0, fade);
-                        }
-                    }
-                } else if want == Pose::GroundIdle && !c.walking && c.off_aim_deg.abs() > tune::TURN_CLIP_OVER_DEG {
+                if !self.in_blend() {
+                    // From a landing, a crouch or a jump: easing in from the pose as it stands.
+                    let fade = if matches!(self.pose, Pose::Land | Pose::LandHard) {
+                        tune::FADE_UP_S
+                    } else if c.speed >= tune::GAIT_IDLE_MS.0 {
+                        tune::FADE_GAIT_S
+                    } else {
+                        tune::FADE_S
+                    };
+                    self.enter_blend(s, fade);
+                }
+                self.locomotion(c, s, set, clips, dt);
+                if self.pose == Pose::GroundIdle && !c.walking && c.off_aim_deg.abs() > tune::TURN_CLIP_OVER_DEG {
                     let turn = if c.off_aim_deg > 0.0 { Pose::TurnLeft } else { Pose::TurnRight };
                     self.go(s, turn, tune::FADE_GAIT_S);
-                }
-                // A gait's clock by his speed over its stride, in the rate the spec allows.
-                if matches!(self.pose, Pose::Walk | Pose::Run | Pose::Sprint) {
-                    let stride = clip_of(self.pose).map_or(0.0, |k| k.stride_speed as f64);
-                    if stride > 0.0 {
-                        let (lo, hi) = tune::STRIDE_RATE;
-                        s.layers[0].rate = (c.speed / stride).clamp(lo, hi) as f32;
-                    }
                 }
             }
         }
@@ -555,7 +677,7 @@ impl Director {
         self.tier = tier_at(self.tier, c.speed);
         self.still = if c.state == State::Hover { self.still + dt } else { 0.0 };
         if c.state.on_foot() || c.state == State::Jump || (c.state == State::Falling && c.short_fall) {
-            self.on_foot(c, s, set, &clips);
+            self.on_foot(c, s, set, &clips, dt);
             self.set_leans(c, s, set, &clips, dt);
             return;
         }
@@ -630,9 +752,7 @@ impl Director {
             }
             _ => (none, none, none),
         };
-        s.layers[1] = a;
-        s.layers[2] = b;
-        s.layers[3] = d;
+        s.layers[LEAN_LAYERS].copy_from_slice(&[a, b, d]);
     }
 }
 
@@ -1152,7 +1272,12 @@ fn play_clips(hero: &mut Hero, input: &ModInput, assets: &HeroAssets, flight_in:
         0.0
     };
     let air_moves = !hero.state.on_foot() && hero.state != State::Jump && !(hero.state == State::Falling && hero.short_fall);
+    // On his feet, the way he goes over the ground in his body's axes (+X his right, -Z his front): what the walk's blend
+    // picks its directions by, so his feet follow the real motion while his body turns to it.
+    let flat = DVec2::new(in_body.x, -in_body.z);
+    let move_dir = if hero.state.on_foot() && flat.length() > tune::MOVE_DIR_MIN_MS { (flat / flat.length()).as_vec2().to_array() } else { [0.0; 2] };
     let cue = Cue {
+        move_dir,
         state: hero.state,
         speed,
         climb_deg,
@@ -2028,7 +2153,24 @@ mod tests {
         assert_eq!(d.pose, Pose::FallLoop, "the loop stays");
     }
 
-    /// F4's table on foot, by the real clips: standing, the gaits by speed at their stride's rate, the jump's clips, the landings.
+    /// The walk's blend's clips this frame: (name, weight it ends with in the weighted mean), heaviest first, leaving out
+    /// what has under a hundredth (the way he moves is smoothed: the last way dies away).
+    fn blend_of(s: &Sampler, set: &ClipSet) -> Vec<(String, f32)> {
+        let mut out: Vec<(String, f32)> = Vec::new();
+        for l in std::iter::once(&s.layers[0]).chain(&s.layers[BLEND_LAYERS]) {
+            let Some(c) = l.clip else { continue };
+            for o in &mut out {
+                o.1 *= 1.0 - l.weight;
+            }
+            out.push((set.clips[c as usize].name.clone(), l.weight));
+        }
+        out.retain(|o| o.1 > 0.01);
+        out.sort_by(|a, b| b.1.total_cmp(&a.1));
+        out
+    }
+
+    /// F4's table on foot, by the real clips (Garry's Mod's, since 2026-12-01): standing, the gaits by speed, the
+    /// directions by the way he moves, the stride's rate in its limits; then the jump's clips and the landings.
     #[test]
     fn the_clips_on_foot_follow_his_speed() {
         let Some(set) = real_clips() else { return };
@@ -2046,23 +2188,63 @@ mod tests {
         assert_eq!(d.pose, Pose::GroundIdle);
         let name = |s: &Sampler| set.clips[s.layers[0].clip.unwrap() as usize].name.clone();
         assert_eq!(name(&s), "idle");
-        // Starting: on left-foot contact.
-        let walk = Cue { speed: tune::WALK_MS, walking: true, ..stand };
+        assert_eq!(blend_of(&s, &set).len(), 1, "standing is the idle alone");
+        // Walking forward: the walk alone, from where his right foot swings past the left, its phase at his speed over its
+        // stride (the phase counts from his left foot's landing).
+        let walk = Cue { speed: tune::WALK_MS, walking: true, move_dir: [0.0, 1.0], ..stand };
         d.update(&walk, &mut s, &set, dt);
         assert_eq!(d.pose, Pose::Walk);
+        assert_eq!(name(&s), "walk");
         let walk_clip = &set.clips[s.layers[0].clip.unwrap() as usize];
-        let foot = set.events_of(walk_clip).iter().find(|e| e.name == "foot_l").unwrap().time;
-        assert!((s.layers[0].time - foot).abs() < 1e-3, "{}", s.layers[0].time);
-        // The rate is the speed over the stride, within the spec's limits.
-        let rate = (tune::WALK_MS as f32 / walk_clip.stride_speed).clamp(0.7, 1.5);
-        assert!((s.layers[0].rate - rate).abs() < 1e-3, "{}", s.layers[0].rate);
+        let cycles = tune::WALK_MS as f32 / (walk_clip.stride_speed * walk_clip.duration);
+        let event = |name: &str| set.events_of(walk_clip).iter().find(|e| e.name == name).unwrap().time;
+        let (foot, pass) = (event("foot_l"), event("pass"));
+        let start = (pass - foot) / walk_clip.duration;
+        assert!(start > 0.1 && start < 0.5, "the right foot passes {start} of a cycle after the left lands");
+        assert!((d.phase() - start - cycles * dt).abs() < 1e-4, "phase {} after a frame", d.phase());
+        assert!((s.layers[0].time - pass - cycles * dt * walk_clip.duration).abs() < 1e-3, "{}", s.layers[0].time);
+        assert_eq!(s.layers[0].rate, 0.0, "the blend's clocks are the director's");
+        // Each way: its own clip (from back to forward too: eased as a vector, a straight reversal never turned); between two,
+        // both.
+        for (dir, want) in [([1.0, 0.0], "walk_e"), ([0.0, -1.0], "walk_s"), ([0.0, 1.0], "walk"), ([-0.70710677, 0.70710677], "walk_nw")] {
+            step(Cue { move_dir: dir, ..walk }, 0.5, &mut d, &mut s);
+            let b = blend_of(&s, &set);
+            assert_eq!((b[0].0.as_str(), b.len()), (want, 1), "{dir:?}: {b:?}");
+        }
+        let half = std::f32::consts::FRAC_PI_8;
+        step(Cue { move_dir: [half.sin(), half.cos()], ..walk }, 0.5, &mut d, &mut s);
+        let b = blend_of(&s, &set);
+        assert_eq!(b.len(), 2, "{b:?}");
+        assert!(b.iter().all(|(n, w)| (n == "walk" || n == "walk_ne") && (w - 0.5).abs() < 0.02), "{b:?}");
+        // Slow, the idle takes over what the slowest rate can't give: the stride shrinks.
+        step(Cue { speed: 0.5, ..walk }, 0.3, &mut d, &mut s);
+        let b = blend_of(&s, &set);
+        let natural = walk_clip.stride_speed * tune::STRIDE_RATE.0 as f32;
+        assert!(b.iter().any(|(n, w)| n == "walk" && (w - 0.5 / natural).abs() < 0.02), "{b:?}");
+        assert!(b.iter().any(|(n, _)| n == "idle"), "{b:?}");
+        // Between the walk and the run, both.
+        let mid = (tune::GAIT_BLEND_RUN_MS.0 + tune::GAIT_BLEND_RUN_MS.1) / 2.0;
+        step(Cue { speed: mid, ..walk }, 0.3, &mut d, &mut s);
+        let b = blend_of(&s, &set);
+        assert!(b.len() == 2 && b.iter().all(|(n, w)| (n == "walk" || n == "run") && (w - 0.5).abs() < 0.02), "{b:?}");
         step(Cue { speed: tune::RUN_MS, ..walk }, 0.2, &mut d, &mut s);
         assert_eq!(d.pose, Pose::Run);
+        assert_eq!(blend_of(&s, &set)[0].0, "run");
         step(Cue { speed: tune::SPRINT_MS, ..walk }, 0.2, &mut d, &mut s);
         assert_eq!(d.pose, Pose::Sprint);
-        // Hugely over the stride the rate stops at its limit.
-        step(Cue { speed: 40.0, ..walk }, 0.1, &mut d, &mut s);
-        assert_eq!(s.layers[0].rate, 1.5);
+        assert_eq!(blend_of(&s, &set)[0].0, "sprint");
+        // The sprint keeps pace (Garry's Mod's fast run at 1.9 times), the super run stops at the rate's limit.
+        let sprint = &set.clips[s.layers[0].clip.unwrap() as usize];
+        let rate = |d: &mut Director, s: &mut Sampler, c: Cue| {
+            let before = d.phase();
+            d.update(&c, s, &set, dt);
+            (d.phase() - before).rem_euclid(1.0) / dt * sprint.duration
+        };
+        let r = rate(&mut d, &mut s, Cue { speed: tune::SPRINT_MS, ..walk });
+        assert!((r - tune::SPRINT_MS as f32 / sprint.stride_speed).abs() < 0.01 && r < 2.0, "sprint rate {r}");
+        step(Cue { speed: 80.0, ..walk }, 0.1, &mut d, &mut s);
+        let r = rate(&mut d, &mut s, Cue { speed: 80.0, ..walk });
+        assert!((r - tune::STRIDE_RATE.1 as f32).abs() < 0.01, "super run rate {r}");
         step(stand, 0.2, &mut d, &mut s);
         assert_eq!(d.pose, Pose::GroundIdle);
         // Off the ground.
@@ -2085,6 +2267,63 @@ mod tests {
         assert_eq!(d.pose, Pose::GroundIdle);
         step(Cue { state: State::Hover, ..default() }, 0.1, &mut d, &mut s);
         assert_eq!(d.pose, Pose::Idle);
+    }
+
+    /// The planted foot keeps pace with the ground (the user's 2026-12-01: no foot sliding). Posed by the real model and clips
+    /// at each gait's speed and in the blends between, every way he can go, the sole that's down moves back under him at his
+    /// speed (in the model, where he stands still), within a tenth.
+    #[test]
+    fn the_planted_foot_keeps_pace_with_the_ground() {
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets/mods/viltrumite");
+        let (Ok(mb), Some(set)) = (std::fs::read(root.join("omniman.sevm")), real_clips()) else { return };
+        let model = se_core::hero_asset::parse_model(&mb).unwrap();
+        let soles = super::super::ground::Soles::of(&model).unwrap();
+        let dt = 1.0f32 / 60.0;
+        let mut worst = (0.0f32, String::new());
+        for speed in [1.0, tune::WALK_MS, 3.3, tune::RUN_MS, 7.5, tune::SPRINT_MS] {
+            for (dx, dy) in [(0.0f32, 1.0f32), (1.0, 0.0), (0.0, -1.0), (-1.0, 0.0), (0.70710677, 0.70710677), (-0.70710677, -0.70710677)] {
+                let mut d = Director::default();
+                let mut s = Box::<Sampler>::default();
+                let c = Cue { state: State::Grounded, speed, walking: true, move_dir: [dx, dy], ..default() };
+                for _ in 0..60 {
+                    d.update(&c, &mut s, &set, dt);
+                    s.advance(&set, dt);
+                }
+                // Each frame each foot's sole points: their heights and places along his way.
+                let mut seen: Vec<[[(f32, f32); 8]; 2]> = Vec::new();
+                for _ in 0..240 {
+                    d.update(&c, &mut s, &set, dt);
+                    s.advance(&set, dt);
+                    s.sample(&model, &set);
+                    seen.push(soles.points(|i| s.world(i)).map(|pts| pts.map(|p| (p.z, p.x * dx + p.y * dy))));
+                }
+                // The point a foot that's down (within 1.5 cm of the lowest any gets) stands on, followed to the next frame
+                // (so the roll from heel to ball doesn't count), should go back at his speed: the median of it.
+                let low = seen.iter().flatten().flatten().map(|p| p.0).fold(f32::MAX, f32::min);
+                let mut paces: Vec<f32> = Vec::new();
+                for w in seen.windows(2) {
+                    for k in 0..2 {
+                        let (i, p) = w[0][k].iter().enumerate().min_by(|a, b| a.1.0.total_cmp(&b.1.0)).unwrap();
+                        if p.0 < low + 0.015 {
+                            paces.push((p.1 - w[1][k][i].1) / dt);
+                        }
+                    }
+                }
+                paces.sort_by(f32::total_cmp);
+                let pace = paces.get(paces.len() / 2).copied().unwrap_or(0.0);
+                let off = (pace / speed as f32 - 1.0).abs();
+                eprintln!("{speed:5.2} m/s way ({dx:+.2}, {dy:+.2}): the planted sole goes back at {pace:.2} m/s ({} frames down)", paces.len());
+                // (At a sprint only straight ahead lasts: he turns to his way in a fifth of a second, and any other way the
+                // run's clips stand in, at the rate's limit. Straight to the side, Garry's Mod's walk and run step on
+                // different parts of the foot: a fifth is allowed there.)
+                let reachable = speed <= tune::RUN_MS || dy > 0.9;
+                let allowed = if dx.abs() > 0.9 { 0.2 } else { 0.1 };
+                if reachable && off / allowed > worst.0 {
+                    worst = (off / allowed, format!("{speed} m/s way ({dx}, {dy}): {pace:.2}, {:.0} % off", off * 100.0));
+                }
+            }
+        }
+        assert!(worst.0 < 1.0, "the planted foot slides: {}", worst.1);
     }
 
     /// Over 70 degrees off the aim he plays a turn clip, his body holding still; when it ends his body takes the root's turn over
@@ -2150,7 +2389,9 @@ mod tests {
             d.update(&lean, &mut s, &set, dt);
             s.advance(&set, dt);
         }
-        let layer = s.layers[2];
+        // (The leans' second slot is the side's.)
+        let side = LEAN_LAYERS.start + 1;
+        let layer = s.layers[side];
         let clip = &set.clips[layer.clip.unwrap() as usize];
         assert!(clip.name.ends_with("left_add") && clip.lean(), "{}", clip.name);
         assert!((layer.time / clip.duration - 0.5).abs() < 0.02, "{}", layer.time);
@@ -2160,13 +2401,13 @@ mod tests {
         for _ in 0..240 {
             d.update(&other, &mut s, &set, dt);
         }
-        let clip = &set.clips[s.layers[2].clip.unwrap() as usize];
+        let clip = &set.clips[s.layers[side].clip.unwrap() as usize];
         assert!(clip.name.ends_with("right_add"), "{}", clip.name);
         // No lean: no weight.
         let straight = Cue { lean: [0.0; 3], ..lean };
         for _ in 0..600 {
             d.update(&straight, &mut s, &set, dt);
         }
-        assert!(s.layers[2].weight < 0.01, "{}", s.layers[2].weight);
+        assert!(s.layers[side].weight < 0.01, "{}", s.layers[side].weight);
     }
 }

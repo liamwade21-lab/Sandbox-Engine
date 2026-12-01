@@ -1,19 +1,29 @@
-//! His animation sampler (spec F13): four fixed layers over the bones' rest poses, local nlerp with the
+//! His animation sampler (spec F13): fixed layers over the bones' rest poses, local nlerp with the
 //! sign fixed, parent-first forward kinematics, no allocation per frame, no Bevy animation.
 //!
 //! Layer order is the order they are applied. A full clip (not `CLIP_PARTIAL`) sends every bone under its
 //! mask to the clip's pose, and a bone without a track to its rest pose. A partial clip moves only the bones
-//! it has tracks for. The slots: 0 the base clip, 1-3 the leans, 4 a masked action (step 8), 5 free.
+//! it has tracks for. The slots: 0 the base clip, 1-4 the rest of the walk's blend on his feet (`BLEND_LAYERS`:
+//! each a full clip weighted by its share so far, so 0-4 come to a weighted mean), 5-7 the leans, 8 a masked
+//! action (step 8), 9 free.
 //!
 //! A crossfade starts from a frozen copy of the pose as it stands ([`Sampler::crossfade`]), not from a second
 //! running clip: it can't pop however often the base changes, and it takes no slots.
+
+use std::ops::Range;
 
 use bevy::math::{Affine3A, Quat, Vec3, Vec4};
 use se_core::hero_asset::{Clip, ClipSet, HeroModel, MAX_BONES};
 
 use super::cape::{Cape, CapeIn};
 
-pub const LAYERS: usize = 6;
+pub const LAYERS: usize = 10;
+/// The walk's blend over the base (`hero.rs` `Director::locomotion`): its idle, gaits and directions.
+pub const BLEND_LAYERS: Range<usize> = 1..5;
+/// The leans' three slots.
+pub const LEAN_LAYERS: Range<usize> = 5..8;
+/// A masked action over everything (`impact.rs`).
+pub const ACTION_LAYER: usize = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Layer {
@@ -198,6 +208,19 @@ impl Sampler {
         for (i, b) in model.bones.iter().take(n).enumerate() {
             self.skin[i] = self.world[i] * Affine3A::from_mat4(b.inverse_bind);
         }
+    }
+
+    /// Where the base and its blend put his lowest sole (`Clip::ground_z`), each clip by its share of the weighted mean
+    /// the slots come to (a later slot of weight w keeps 1 - w of what was before it). None with no clip in slot 0.
+    pub fn base_ground_z(&self, clips: &ClipSet) -> Option<f32> {
+        let gz = |l: &Layer| l.clip.and_then(|c| clips.clips.get(c as usize)).map(|k| k.ground_z);
+        let mut z = gz(&self.layers[0])?;
+        for l in &self.layers[BLEND_LAYERS] {
+            if let (Some(g), w) = (gz(l), l.weight.clamp(0.0, 1.0)) {
+                z += (g - z) * w;
+            }
+        }
+        Some(z)
     }
 
     /// A bone in model space.

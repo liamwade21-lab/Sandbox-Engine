@@ -78,7 +78,8 @@ cargo run --release -p se_engine
 Sandbox Engine is free software under the [GNU GPL v3.0](LICENSE). It is not affiliated with or endorsed by
 SpaceEngine or Cosmographic Software, Valve, Electronic Arts or Frontier Developments.
 
-- Props, weapons and sounds from Garry's Mod and Half-Life 2 by Valve.
+- Props, weapons and sounds from Garry's Mod and Half-Life 2 by Valve, and the Omni-Man mod's walking and running
+  animations from Garry's Mod's player animations.
 - Trees, cars and street props from Megaton Rainfall by Pentadimensional Games.
 - The Omni-Man mod's sounds and animations from the GTA V mod "Superman V2.2" by JulioNIB (NIB Mods).
 - The Skate 3 skater, animations, data and sounds from Skate 3 by Electronic Arts. The mod is built on the

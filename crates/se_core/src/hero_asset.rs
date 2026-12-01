@@ -897,7 +897,14 @@ mod tests {
         let s = parse_clips(&std::fs::read(real_dir().join("clips.sevc")).expect("clips.sevc")).unwrap();
         check_pair(&m, &s).unwrap();
         assert_eq!(s.fps, 30.0);
-        assert_eq!(s.clips.len(), F4_CLIPS.len());
+        assert_eq!(s.clips.len(), F4_CLIPS.len() + GAIT_DIRECTIONS.len());
+        // The walk's and the run's seven other ways (Garry's Mod's blend grids, 2026-12-01; the sprint's are the run's): loops
+        // with a stride, on the gait's own left-foot landing.
+        for name in GAIT_DIRECTIONS {
+            let c = s.clip(name).unwrap_or_else(|| panic!("clip {name} is missing"));
+            assert!(c.looping() && !c.partial() && c.stride_speed > 0.5, "{name}: stride {}", c.stride_speed);
+            assert!(s.events_of(c).iter().any(|e| e.name == "foot_l"), "{name}");
+        }
         // Every clip the plan's state table names (F4), by the names later steps will use.
         for name in F4_CLIPS {
             let c = s.clip(name).unwrap_or_else(|| panic!("clip {name} is missing"));
@@ -1027,12 +1034,13 @@ mod tests {
         }
     }
 
-    /// The stand-in idle's breath: its chest and neck turn under a degree or so, and must not read as "at rest".
+    /// The idle's breath (Garry's Mod's since 2026-12-01; the stand-in's before): its chest turns a degree or so, and must
+    /// not read as "at rest". (Garry's Mod's idle holds the neck to the chest.)
     #[test]
-    fn the_stand_in_idle_breathes() {
+    fn the_idle_breathes() {
         let (m, s) = real_clips();
         let idle = s.clip("idle").unwrap();
-        for (bone, least) in [("SKEL_Spine2", 0.2), ("SKEL_Spine3", 0.5), ("SKEL_Neck_1", 0.1)] {
+        for (bone, least) in [("SKEL_Spine2", 0.2), ("SKEL_Spine3", 0.5)] {
             let i = m.bones.iter().position(|b| b.name == bone).unwrap() as u16;
             let t = s.tracks_of(idle).iter().find(|t| t.bone == i).unwrap_or_else(|| panic!("{bone} has no track"));
             let most = (0..idle.frames).map(|f| turn(&s, t, 0, f)).fold(0.0, f32::max);
@@ -1150,6 +1158,11 @@ mod tests {
         "bf_fast_to_idle", "flying_grab_punching", "flying_grab_punching3", "ground_punch", "thunderclap", "thunderclap_flying",
         // The controls round (spec D16): the charged punch and the hover's charge pose.
         "charge_attack", "thor@chargeflight_no_hammer_air",
+    ];
+
+    /// The gaits' other ways (convert.py's `COMPASS`), beside `walk` and `run` forward.
+    const GAIT_DIRECTIONS: &[&str] = &[
+        "walk_ne", "walk_e", "walk_se", "walk_s", "walk_sw", "walk_w", "walk_nw", "run_ne", "run_e", "run_se", "run_s", "run_sw", "run_w", "run_nw",
     ];
 
     /// The real files, corrupted and cut short: errors, never a panic.

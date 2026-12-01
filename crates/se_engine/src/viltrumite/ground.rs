@@ -308,7 +308,7 @@ pub fn flight_lands(into: f64, ctrl: bool, footing: Footing) -> bool {
 // ---- His feet ------------------------------------------------------------------------------------------------------
 
 /// How many points of each sole are followed.
-const SOLE_POINTS: usize = 8;
+pub const SOLE_POINTS: usize = 8;
 
 /// A few points under each foot, each rigid with its foot or toe bone, found once from his mesh: the lowest in his bind
 /// pose (feet flat), at the heel, the ball and either side of it. (The mesh's vertices go once it's on the GPU.)
@@ -343,6 +343,11 @@ impl Soles {
         Some(Soles { sides })
     }
 
+    /// Each foot's sole points in model space (left, right): the heel's and the ball's corners.
+    pub fn points(&self, world: impl Fn(usize) -> Affine3A) -> [[Vec3; SOLE_POINTS]; 2] {
+        self.sides.map(|side| side.map(|(b, p)| Vec3::from(world(b as usize).transform_point3a(Vec3A::from(p)))))
+    }
+
     /// Each foot's lowest point in model space (left, right).
     pub fn lowest(&self, world: impl Fn(usize) -> Affine3A) -> [Vec3; 2] {
         self.sides.map(|side| {
@@ -358,6 +363,13 @@ pub struct Feet {
     pub gap: [f64; 2],
     /// The lower foot's ground under the ground at his middle (m).
     pub lower: f64,
+    /// Each sole's points in the body's frame (m), and which is lowest: `hero feet` follows the one a planted foot stands on
+    /// to the next frame (the lowest changes as the foot rolls from heel to ball: that's no slide).
+    pub pts: [[DVec3; SOLE_POINTS]; 2],
+    pub low: [usize; 2],
+    /// Each sole's lowest point's height in his model (m): against the clip's `ground_z`, down by the animation, whatever
+    /// the ground does (on a slope the uphill foot meets the ground in mid-swing: no foot IK).
+    pub model_z: [f32; 2],
 }
 
 /// Where the soles are against the ground, given the model's turn into the body's frame and how far his root is drawn over
@@ -366,12 +378,17 @@ pub fn feet_on(s: &Soles, world: impl Fn(usize) -> Affine3A, to_local: Mat3A, mi
     let up = middle.normalize_or(DVec3::Y);
     let mid = ground(middle).radial;
     let mut f = Feet::default();
-    for (k, p) in s.lowest(world).into_iter().enumerate() {
-        let d = Vec3::from(to_local * Vec3A::from(p)).as_dvec3();
-        let at = middle + up * up_lift + d;
+    for (k, pts) in s.points(world).into_iter().enumerate() {
+        let i = (0..SOLE_POINTS).min_by(|&a, &c| pts[a].z.total_cmp(&pts[c].z)).unwrap_or(0);
+        for (o, p) in f.pts[k].iter_mut().zip(pts) {
+            *o = middle + up * up_lift + Vec3::from(to_local * Vec3A::from(p)).as_dvec3();
+        }
+        let at = f.pts[k][i];
         let g = ground(at).radial;
         f.gap[k] = at.length() - g;
         f.lower = f.lower.max(mid - g);
+        f.low[k] = i;
+        f.model_z[k] = pts[i].z;
     }
     f
 }
@@ -383,8 +400,9 @@ pub fn post_pose(hero: &mut Hero, clips: &ClipSet, body: Option<&(BodyInfo, DVec
     let on_foot = hero.state.on_foot();
     // (A full-body action over the base, the ground punch or the clap, puts its own soles on the ground: `impact.rs`.)
     let action = hero.sampler.layers[super::impact::ACTION_LAYER];
-    let layer = if action.weight >= 0.5 && action.mask & 1 != 0 { action } else { hero.sampler.layers[0] };
-    let ground_z = layer.clip.and_then(|i| clips.clips.get(i as usize)).map(|k| k.ground_z as f64);
+    // (The walk's blend: its clips' soles by their shares.)
+    let ground_z = if action.weight >= 0.5 && action.mask & 1 != 0 { action.clip.and_then(|i| clips.clips.get(i as usize)).map(|k| k.ground_z) } else { hero.sampler.base_ground_z(clips) };
+    let ground_z = ground_z.map(f64::from);
     let target = match ground_z.filter(|_| on_foot) {
         // (`ground_z` is where the clip's lowest sole gets to: his root's that far over the ground.)
         Some(z) => -z - tune::STAND_M,
@@ -410,13 +428,27 @@ pub fn post_pose(hero: &mut Hero, clips: &ClipSet, body: Option<&(BodyInfo, DVec
             _ => (-1, 0.0),
         };
         let moved = hero.root_drop - was;
-        let l0 = sampler_time(&hero.sampler);
+        // A planted sole's slide over the ground (m/s): how far the point it stands on went along the ground since last
+        // frame, both frames down by the animation (within `PLANTED_M` of the clips' lowest sole, and the lower foot, or
+        // level with it; -1 otherwise). The
+        // no-sliding check of the walk's blend.
+        let up = body.map_or(DVec3::Y, |(_, local)| local.normalize_or(DVec3::Y));
+        let down = |k: usize| ground_z.is_some_and(|z| (f.model_z[k] as f64) < z + PLANTED_M) && f.model_z[k] <= f.model_z[1 - k] + 0.005;
+        let slide = |k: usize| match &trace.last {
+            Some((pts, low, was)) if dt > 1e-6 && was[k] && down(k) => {
+                let d = f.pts[k][low[k]] - pts[k][low[k]];
+                (d - up * d.dot(up)).length() / dt
+            }
+            _ => -1.0,
+        };
+        let (slide_l, slide_r) = (slide(0), slide(1));
+        trace.last = Some((f.pts, f.low, [down(0), down(1)]));
         trace.write(&format!(
-            "{:.4},{:?},{:?},{:.3},{:.3},{},{:.1},{:.4},{:.4},{:.4},{:.4},{:.4},{:.4},{:.4}\n",
+            "{:.4},{:?},{:?},{:.3},{:.3},{},{:.1},{:.4},{:.4},{:.4},{:.4},{:.4},{:.4},{:.4},{:.3},{:.3}\n",
             hero.clock,
             hero.state,
             hero.director.pose,
-            l0,
+            hero.director.phase(),
             hero.readout.speed,
             level,
             hero.slope_deg,
@@ -427,14 +459,16 @@ pub fn post_pose(hero: &mut Hero, clips: &ClipSet, body: Option<&(BodyInfo, DVec
             hero.clip_lift,
             hero.ease,
             height,
+            slide_l,
+            slide_r,
         ));
     }
     lift
 }
 
-fn sampler_time(s: &super::anim::Sampler) -> f32 {
-    s.layers[0].time
-}
+/// A sole this close over the clip's lowest is down (m), for `hero feet`'s slide: a planted foot stands within 4 mm of it
+/// (the leg IK of 2026-12-01), and Garry's Mod's walk carries its free foot 5 to 13 mm over the ground late in its swing.
+const PLANTED_M: f64 = 0.006;
 
 #[cfg(test)]
 mod tests {

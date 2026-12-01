@@ -639,7 +639,7 @@ pub fn dev_command(world: &mut World, arg: &str) {
             hero.boom_log = if rest.eq_ignore_ascii_case("off") {
                 None
             } else {
-                open_log(rest, "clock,state,height,speed,mach,pressure,density,q,skin_k,heat_k,boom,event,carried,glow,shell,trail,cone", "hero boom").map(|out| Trace { out, body: None })
+                open_log(rest, "clock,state,height,speed,mach,pressure,density,q,skin_k,heat_k,boom,event,carried,glow,shell,trail,cone", "hero boom").map(|out| Trace { out, body: None, last: None })
             };
         }
         "dist" => world.resource_mut::<Hero>().dist = rest.parse().unwrap_or(tune::CAM_DIST_M),
@@ -653,7 +653,7 @@ pub fn dev_command(world: &mut World, arg: &str) {
             hero.trace = if file.eq_ignore_ascii_case("off") {
                 None
             } else {
-                open_log(file, "clock,jd,rate,attached,state,pose,x,y,z,height,speed,vx,vy,vz,seen_x,seen_y,seen_z,roll", "hero trace").map(|out| Trace { out, body })
+                open_log(file, "clock,jd,rate,attached,state,pose,x,y,z,height,speed,vx,vy,vz,seen_x,seen_y,seen_z,roll", "hero trace").map(|out| Trace { out, body, last: None })
             };
         }
         "feet" => {
@@ -661,7 +661,7 @@ pub fn dev_command(world: &mut World, arg: &str) {
             hero.feet = if rest.eq_ignore_ascii_case("off") {
                 None
             } else {
-                open_log(rest, "clock,state,pose,time,speed,level,slope,gap_l,gap_r,lower,root_drop,clip_lift,ease,height", "hero feet").map(|out| Trace { out, body: None })
+                open_log(rest, "clock,state,pose,phase,speed,level,slope,gap_l,gap_r,lower,root_drop,clip_lift,ease,height,slide_l,slide_r", "hero feet").map(|out| Trace { out, body: None, last: None })
             };
         }
         "clip" => {
@@ -720,6 +720,8 @@ pub fn dev_command(world: &mut World, arg: &str) {
 pub struct Trace {
     out: std::io::BufWriter<std::fs::File>,
     body: Option<ObjectRef>,
+    /// `hero feet`: last frame's sole points in the body's frame, which was lowest, and whether each foot was down.
+    last: Option<([[DVec3; ground::SOLE_POINTS]; 2], [usize; 2], [bool; 2])>,
 }
 
 impl Trace {

@@ -385,7 +385,9 @@ mod tests {
         let Some((m, c)) = real() else { return };
         let swing = |frames: &[f32]| {
             let mut s = Box::<Sampler>::default();
+            // (Held still: Garry's Mod's idle sways, and the cloth is what's tested.)
             s.play(c.find("idle").unwrap() as u16, 0.0);
+            s.layers[0].rate = 0.0;
             let (mut t, mut k, mut next, mut out) = (0.0_f64, 0, 2.5_f64, Vec::new());
             let mut was = Vec3::ZERO;
             while t < 4.0 {

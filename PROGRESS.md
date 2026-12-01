@@ -1,6 +1,40 @@
 # Progress
 
-## Now (2026-11-30): version 1.3.1 is out, on GitHub and the Wadeball Mod Collection
+## Now (2026-12-01): Omni-Man walks and runs with Garry's Mod's animations
+
+Your goal: the Viltrumite mod's walk and run looked clunky; use Garry's Mod's walking and running animations so moving
+feels natural, smooth and responsive, without foot sliding.
+
+- **What made it clunky:** the walk, run and sprint were home-made stand-ins (keyed by formulas, waiting for Mixamo
+  files that never came), one clip at a time with a hard switch between them, played at a rate clamped so the feet slid
+  whenever his speed was off the clip's (and all the time while speeding up or slowing down).
+- **Now:** his idle, walk, run and sprint are Garry's Mod's own player animations (`m_anm.mdl`: the walk, the run and the
+  fast run, in all eight directions each), retargeted onto his skeleton. In the game they are one smooth blend, as in
+  Garry's Mod: by his speed (standing to walking to running to sprinting, no switching) and by the way he moves against
+  the way he faces (forward, sideways, backward and between: while he turns, his legs step the way he is really going).
+  Each plays at the pace that keeps his planted foot still on the ground; slow, the stride shrinks instead.
+- **How:** the Garry's Mod reader learned to read the `.ani` animation files and whole blend grids; a test exports the
+  animations from your Garry's Mod install once (the game never reads the install: the result is baked into the mod's
+  own `clips.sevc`); the Viltrumite converter retargets them and measures each clip's real stride from its feet
+  (Garry's Mod's own numbers are up to a fifth off).
+- **Fixed on the way** (Garry's Mod's skeleton differs from his): its animations face a quarter turn from its bind pose
+  (he walked sideways); its up axis taken from the bind pose rolled every animation 2.9 degrees (one foot higher than
+  the other); its Half-Life "nerd neck" (your word: 33 degrees forward) and its foot shape are no longer copied, only
+  their motion; his legs are split otherwise than its, so leg IK now puts his ankles and soles where Garry's Mod's are
+  (his planted foot used to rise 3 cm a stride); its scuffing swing foot is lifted clear instead of dipping under
+  the ground; and where its walk skims the heel forward along the ground into each step, his foot stays 1.5 cm up
+  until it has stopped, so it lands still.
+- **Checked:** a new test poses the real model in every gait and direction and measures the planted foot: it keeps
+  pace with the ground within 1-3 % up to 7.5 m/s every way, and at the sprint straight ahead. In the game on flat
+  ground (`.optimize/bench/hero_walk.sh`, Kansas) the planted foot of a straight walk slides 0.04 m/s (most 0.1),
+  the run's and sprint's about 4 % of the speed, standing nothing; side views show the neck upright.
+- **Known and left:** setting off and stopping blend in and out of standing over about a tenth of a second (as Garry's
+  Mod's own), and setting off sideways he turns on his planted feet (the controls: he faces where he goes). The turns
+  on the spot are still the old stand-ins.
+- **Controls are unchanged:** he still turns to face where he walks. Full strafing (he keeps facing where you look and
+  walks sideways or backwards, as in Garry's Mod) would be a small change, if you want it.
+
+## Earlier (2026-11-30): version 1.3.1 is out, on GitHub and the Wadeball Mod Collection
 
 - **Released as 1.3.1** (your go: "commit the update to github and upload the game to my wadeball mod collection
   website"): the players' zip is `release\Sandbox-Engine-1.3.1-windows.zip` (823.7 MiB), a GitHub Release (v1.3.1, the
@@ -488,9 +522,9 @@ heat, shields, supercruise, the glide, hyperspace). README's "Faulcon DeLacy Sid
     orbit, and from the ground climbing out over the horizon), Alpha Centauri in 34 s, Betelgeuse refused. The run and the sprint are
     new: leaning in, high knees, heel kicked up, a hop between steps, the arms pumping, the planted foot not sliding.
   - **Next:** step 11 (the rest of the spec's checks, the mod-off picture check, costs, notes).
-  - **For you to judge (U3):** how it all feels and sounds; every number is in `crates/se_engine/src/viltrumite/tune.rs`. The walk, the
-    run and sprint (now a solved running stride), turns and the first two punches are still stand-ins until you put the 8 Mixamo clips in `re/viltrumite/mixamo` and re-run the
-    converter (U1); the mod author's note on reusing assets is still to read (U2).
+  - **For you to judge (U3):** how it all feels and sounds; every number is in `crates/se_engine/src/viltrumite/tune.rs`. The idle,
+    walk, run and sprint are Garry's Mod's since 2026-12-01; the turns on the spot and the first two punches are still stand-ins until you put
+    those Mixamo clips in `re/viltrumite/mixamo` and re-run the converter (U1); the mod author's note on reusing assets is still to read (U2).
   - **Known and left:** the uphill foot sinks on slopes over about 30 degrees (no foot IK); with the 3D clouds off his glow and trail
     show through flat clouds; in thin air at high speed the cape can stand up like a flag; deep in Jupiter with the mod off one shade in
     0.2 % of a nearly black picture differs (step 7's fix there).

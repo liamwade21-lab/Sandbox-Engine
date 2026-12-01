@@ -6,7 +6,7 @@
 //!   punches the ground (`ground_punch`: down to it by its `contact`, a 6 m crater). The right button held charges the thunderclap and
 //!   letting go claps (`thunderclap`, `thunderclap_flying`: held at `hold`, the clap at `clap`): a ring of 30 to 150 m by the charge, dust
 //!   kicked up when over the ground; it breaks nothing. `start` reads the buttons before the frame's keys (a ground punch or a clap holds
-//!   them: `Action::locks`), `act` runs the clock after his step. Their layer is the sampler's slot 4 (`ActLayer`).
+//!   them: `Action::locks`), `act` runs the clock after his step. Their layer is the sampler's slot 8 (`ActLayer`).
 //! - **Blasts** (`Hero.blasts`, a fixed list drained each frame): what an impact leaves, for `update_impacts`: a crater with its dust, dust
 //!   alone (a punch into the ground, the sea's splash, the clap's ring of dust), a shake.
 //! - **The pools** (`Impacts`, made on first enable): 32 craters, each kept in its body's frame (as terrain.rs keeps its nodes) and freed
@@ -47,8 +47,8 @@ use super::ground::{self, Footing};
 use super::hero::State;
 use super::{Hero, smooth, tune};
 
-/// The action layer's slot in the sampler (`anim.rs`: 4 a masked action).
-pub const ACTION_LAYER: usize = 4;
+/// The action layer's slot in the sampler (`anim.rs`: 8 a masked action).
+pub const ACTION_LAYER: usize = super::anim::ACTION_LAYER;
 
 /// What the buttons are doing (F4's Punch, Ground punch, Thunderclap rows).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

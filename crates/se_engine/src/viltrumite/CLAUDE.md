@@ -20,6 +20,25 @@ git, and `re/` must be kept).
   `mods::check_sound` (the guard, and the decoder's own panic caught) before anything plays it. A looping Ogg's length must be a whole number of 2048 samples
   (`make_loop`): otherwise the encoder pads the end with silence and the loop gaps. The Mixamo clips: FBX files in `re/viltrumite/mixamo`, re-run, they replace the stand-ins
   (`Clip::stand_in`); the retarget needs the file's rest pose to be the T-pose and warns if not; `make_test_fbx.py` and `--check-test-fbx` test the route without them.
+  **His idle, walk, run and sprint are Garry's Mod's player's** (the user, 2026-12-01: "use Garry's Mod's walking and running animations"): `m_anm.mdl`'s
+  `walk_all`, `run_all_01`, `run_all_02` (its fast run is the sprint), all eight directions of each blend grid (`walk`, `walk_ne` ... `walk_nw`, `COMPASS`; the
+  sprint has only its forward clip, the rest are the run's), and the grid's middle `a_WalkC` as `idle`. Their data is in `m_anm.ani`, which `se_core::gmod`
+  reads since then (`AnimSource`, `blend_sequence`); `cargo test -p se_core --release --lib export_player_gaits -- --ignored` writes them from the install to
+  `re/viltrumite/gmod` (out of git), and convert.py's `gmod_clips` retargets them with `retarget(.., rig=VALVE_RIG)` (`--only-clips` re-makes just the clips,
+  every other file byte for byte). Gotchas of that route: ValveBiped's bind pose faces -y but its animations +x (`anim_forward` turns the clip, or he walked
+  sideways); its up is +z (`up`: taken from the bind pose's 2.9-degree lean it became a sideways roll in the animations, one foot a centimetre higher);
+  its neck leans 33 degrees under a head that looks ahead, and its foot's ankle-to-toe line slopes otherwise than his (`keep_facing` for the neck, head,
+  feet and toes: copied, he had the user's "nerd neck" and looked at the ground, and his feet pointed down); a Source model stands on its origin
+  (`ground_at_origin`). His legs are split otherwise than ValveBiped's (thigh and shin equal), so bone directions alone left his planted foot rising
+  3 cm a stride: `leg_ik` puts his ankles where the source's are (by the hips' scale), then his lowest sole as high as the source's toe or heel
+  (from their rest heights), lowering his hips over the clip if a target is out of reach (`legs_ik`). Garry's Mod's swinging toe passes under
+  where a planted one stands (its feet scuff): that dip is taken as clearance (the `abs` in `retarget`), or the free foot was his lowest and he
+  stood on it. And its walk brings the heel down 0.13 s before the foot stops and skims it forward into the landing: a foot still going
+  forward over the ground is kept `SWING_CLEAR_M` (1.5 cm) up, by its speed over the ground against his (`travel`, from each clip's root
+  motion), so it lands still. A clip's `stride_speed` is how fast its planted foot's contact point goes back (`contact_speed`), not Garry's Mod's root motion: that
+  is up to a fifth off its own feet (the fast run strides at 6.12 m/s, its root motion says 5.80). Directions are placed by each animation's root motion's
+  way, never by its name or grid place. A gait's clips all carry its forward clip's `foot_l`, `foot_r` (Source blends a grid at one cycle, as made).
+  Without the exported files convert.py warns and falls back to Mixamo or the stand-ins.
   Clips that aren't plain loops: the 14 lean clips (`CLIP_LEAN`) are one-way ramps, sampled at `lean * duration` and never looped or mirrored (a held lean would come and go); `fall` settles and
   goes on as `fall_loop`; walks, runs and sprints are never mirrored (`close_loop`'s `mirror`: the feet would slide backwards). Normalise quaternions before comparing them: their length errors read as a degree of turn.
   First enable looks inside every `Need` by its extension (`mods::check_files`: `parse_dds`, `check_sehm`, `check_sound`), so a new kind of file gets its check there; a refusal greys the row
@@ -77,8 +96,22 @@ git, and `re/` must be kept).
   G is his while the mod is on (`camera.rs` `input_controls` skips its Go To; `ModInput::g_pressed`). A pick off the markers goes to
   the port's own sky pick as `CommandQueue::click` and is checked over the next frames (`Hero.pick_wait`). The trip estimate
   (`trip_time`) uses `step_speed` itself: change the speed rule there and the 5-minute reach follows. Messages from `hero_move` go
-  through `Hero.note` (shown by `lock_keys`). The run and sprint clips are `run_clip` in convert.py (a solved stance foot, their own
-  stride speed); the walk is still `gait_deltas`.
+  through `Hero.note` (shown by `lock_keys`).
+- His feet's clips (`hero.rs` `Director::locomotion`, the user's 2026-12-01): one blend from standing to sprinting, as Garry's Mod's player
+  does. The two gaits either side of his speed (`GAIT_BLEND_RUN_MS`, `GAIT_BLEND_SPRINT_MS`), each the two of its eight directions either side of the
+  way he moves in his body's axes (`Cue::move_dir`: his body still turns to his way, so steady walking is the forward clip and the side and back
+  clips show only while it turns), and the idle under them where the stride must shrink below `STRIDE_RATE`'s slowest. One phase drives every
+  clip (0 his left foot landing, each clip's offset its own `foot_l`: the sprint's borrowed run clips land when the run's do; setting off from standing it starts at the gait's `pass`, where the
+  right foot swings past the planted left: from the landing the right foot slid back under him), at his speed over the blend's stride: the planted foot keeps
+  pace with the ground (`the_planted_foot_keeps_pace_with_the_ground` measures it on the real model: 1-3 % off in 2026-12-01's clips, 10 % allowed,
+  20 % straight to the side; at a sprint only straight ahead is checked: any other way the run's clips stand in and stop at the rate's limit, 2,
+  Garry's Mod's own, and he turns to his way in a fifth of a second). The blend fills slot 0 and `anim::BLEND_LAYERS` (1-4) on clocks of its own (rate 0), each
+  clip weighted by its share so far; the leans are 5-7, the action 8. `go_at` empties the blend's slots: anything leaving the blend must go
+  through it. `post_pose` takes the blend's `ground_z` (`Sampler::base_ground_z`). Its pose (GroundIdle, Walk, Run, Sprint) is only a label.
+  `hero feet`'s log has the phase and each planted sole's slide over the ground (`slide_l`, `slide_r`, m/s, -1 when not down). Down is by the
+  animation (the lower foot, within 6 mm of the clips' lowest sole: Garry's Mod's walk carries its free foot 5-13 mm over the ground late in its swing), never by the gap to the ground: on a slope the uphill foot meets the
+  ground in mid-swing (no foot IK) and read as a 5 m/s slide. Measure the walk on flat ground (`.optimize/bench/hero_walk.sh`, in Kansas); the slide
+  is followed on one sole point, never the lowest, which jumps from heel to ball as the foot rolls.
 - The mod's effects in the air (`viltrumite/fx.rs`, `hero_fx.wesl`; spec F9): one additive pass after the clouds (`CloudsPassSet`), no depth
   attachment, no vertex buffers, one record buffer written in place; it reads the depth for a soft edge and the clouds' `CloudTextures::drawn`
   for what's behind them. The look is in `tune.rs`; `hero cruise V [M]` holds a speed and height whatever the view does (`hero aim` then goes round
@@ -97,7 +130,7 @@ git, and `re/` must be kept).
   holds the radius's 1 atm all the way down): Jupiter 17 atm at -100 km, where he falls at 63 m/s.
 - The mod's impacts (`viltrumite/impact.rs`; spec F11, step 8): `impact::start` reads the buttons before the frame's keys and before
   `Frame::carry` (a ground punch from a jump or a fall turns him to Hover, and a state changed after the carry throws him by the ground's
-  turn, 7.75 m at Earth's equator), and `impact::act` runs the action after his step (`Hero.action`, its layer the sampler's slot 4, its clock its own: rate 0); a ground punch or a clap holds
+  turn, 7.75 m at Earth's equator), and `impact::act` runs the action after his step (`Hero.action`, its layer the sampler's slot 8 (`anim::ACTION_LAYER`), its clock its own: rate 0); a ground punch or a clap holds
   his keys (`Action::locks`). What an impact leaves goes into `Hero.blasts` (8, drained every frame by `update_impacts`), never straight
   into the pools. The pools (`Impacts`: 32 craters, 64 bursts, made at first enable) run while he's on or while they hold anything
   (`ModControl::aftermath` is "the pools hold something", set by `update_impacts` even while he's on, or turning him off would stop them

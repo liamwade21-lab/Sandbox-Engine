@@ -8,16 +8,28 @@ pub const RUN_MS: f64 = 5.0;
 pub const SPRINT_MS: f64 = 11.0;
 /// Shift held this long before the run turns into a sprint.
 pub const SPRINT_AFTER_S: f64 = 1.5;
-/// The clip's rate over its stride speed stays between these.
-pub const STRIDE_RATE: (f64, f64) = (0.7, 1.5);
+/// The walk's blend plays at his speed over its stride, between these rates (`hero.rs` `Director::locomotion`). Under the
+/// first the idle takes the rest, so the stride shrinks and the planted foot still keeps pace with the ground; the second
+/// is Garry's Mod's own cap (`GM:UpdateAnimation`): the sprint, its fast run, needs 1.8 at 11 m/s.
+pub const STRIDE_RATE: (f64, f64) = (0.6, 2.0);
 /// The jump's impulse up (m/s), no drag rising: Earth 40 m, the Moon about 242 m.
 pub const JUMP_MS: f64 = 28.0;
 /// How fast he reaches the speed the keys ask for, and comes to a stop (m/s2).
 pub const WALK_ACCEL: f64 = 12.0;
-/// Gaits by speed, rising and falling (m/s): idle under the first, walk under the second, run under the third.
+/// Standing as against moving, rising and falling (m/s): what the walk's blend calls itself (turn clips start only
+/// standing).
 pub const GAIT_IDLE_MS: (f64, f64) = (0.35, 0.2);
-pub const GAIT_RUN_MS: (f64, f64) = (3.2, 2.8);
+/// The walk's blend from the walk into the run, and from the run into the sprint (m/s): all the slower gait under the
+/// first, all the faster over the second, eased between. Garry's Mod's walk strides at 2.1 m/s at rate 1 (4.2 at most),
+/// its run at 5.5 (3.3 at the slowest), its fast run at 5.8.
+pub const GAIT_BLEND_RUN_MS: (f64, f64) = (2.4, 4.2);
+pub const GAIT_BLEND_SPRINT_MS: (f64, f64) = (6.0, 9.0);
+/// A jump at more than this is a sprinting one (its sound).
 pub const GAIT_SPRINT_MS: (f64, f64) = (8.0, 7.0);
+/// The way he moves in his body's axes, as the walk's blend takes it: smoothed with this time constant (s), and taken
+/// only over this speed (m/s; slower, the last way stays).
+pub const MOVE_DIR_TAU_S: f32 = 0.06;
+pub const MOVE_DIR_MIN_MS: f64 = 0.05;
 /// A gait's crossfade (s), and from standing to walking.
 pub const FADE_GAIT_S: f32 = 0.2;
 /// How fast his body turns to the aim while he stands (s): his feet don't step for it.
