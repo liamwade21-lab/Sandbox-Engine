@@ -477,8 +477,8 @@ pub(super) fn play_sounds(
         flying: matches!(hero.state, State::Hover | State::Flight),
         charging,
         charge,
-        // (A dive roars too, as in the user's mod.)
-        fast: hero.fast || hero.dive,
+        // (A dive roars too, as in the user's mod; so does a super run, the user's "feel the speed he is going on foot".)
+        fast: hero.fast || hero.dive || super::hero::feet_fast(&hero),
         supersonic: super::controls::supersonic(&hero.flow, speed),
         stacks: hero.stacks,
         share: super::controls::speed_share(speed, super::controls::sound_speed(&hero.flow)) as f32,

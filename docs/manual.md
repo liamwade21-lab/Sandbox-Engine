@@ -290,22 +290,22 @@ first mod is **Viltrumite powers** (plan: `docs/spec-mods-viltrumite-powers.md`)
 
 While he is on the panels are hidden and a small readout (speed, Mach in air, height, gravity, heat) stands in the corner:
 
-Since 2026-11-07 the controls are the ones of your own Viltrumite mod (`C:\Users\liamw\Desktop\Viltrumite`); a line at the bottom of
-the screen shows the keys for what he's doing, a cross marks the middle and a bar under it shows a charge.
+Since 2026-11-07 the controls are the ones of your own Viltrumite mod (`C:\Users\liamw\Desktop\Viltrumite`); a column in the bottom
+left corner shows the keys for what he's doing (since 2026-12-01; it was a line over his feet), a cross marks the middle and a bar under it shows a charge.
 
 | Input | What he does |
 |---|---|
 | Mouse | Looks; in fast flight it steers. Below the atmosphere's height the view keeps the horizon level, above it it's free |
 | Space on the ground | Tap: take off into a hover. Hold: charge (a crouch, a rumble, the charge sound, the bar), let go: launch into fast flight where you look, at least 15 degrees up, faster the longer it charged. A full charge (1.4 s) breaks the sound barrier: a boom |
 | Ctrl+Space on the ground | Super jump, 28 m/s up: 40 m on Earth, 242 m on the Moon |
-| W, A, S, D hovering | Move at 20 m/s where you look (look up and W to rise); Ctrl goes straight down and sets him down on the ground |
+| W, A, S, D hovering | Move at 20 m/s where you look (look up and W to rise); Ctrl goes straight down and sets him down on the ground. Near the ground a look less than 20 degrees down flies level, about 3 m up, instead of skimming the ground |
 | W twice | From a hover into fast flight |
 | Space hovering | Tap: drop (real gravity and drag; an orbit if he's fast enough). Hold, let go: a launch into fast flight where you look |
 | W, S in fast flight | Faster (300 m/s after 1 s, 3 km/s after 3 s, 30 km/s after 6 s; in air that's the limit; in space it doubles every second: light speed about 13 s later, 1000 c about 23 s later, easing near anything), slower. No keys: he keeps his speed. Over the ground he skims along it, never down into it |
 | S twice | Out of fast flight into a hover |
 | Ctrl in fast flight | Dive straight down into a cratering landing; let go before the ground to pull up into a hover |
 | Space held past the barrier | When the bar is full (0.7 s) let go: a boost stack, 1.5 times the speed and a boom each, up to 5. S, a dive, a hover or dropping under the barrier ends them |
-| Shift + W on the ground | Run, 5 m/s; held 1.5 s, sprint, 11 m/s. Shift held and W twice: a super run at 80 m/s with a boom at its start; tap Space while running and he takes off into fast flight at that speed |
+| Shift + W on the ground | Run, 9 m/s; held 1.5 s, sprint, 15 m/s. Shift held and W twice: a super run, up to 550 m/s (Mach 1.6 at sea level) in about 3 s, leaning into the speed and banking into turns; the mouse steers, and letting go of W or Shift brakes him to a stop in under 2 s. Past the speed of sound the real boom goes off as in flight, with a ring of dust; dust kicks up behind his feet (spray over the sea, which he runs over while he's fast), and the roar, buffet, speed lines and wider view of fast flight come in. Press Space during it and he takes off at once into fast flight at that speed, climbing for a moment, then flying level until you look more than 20 degrees down. Tap Space on a plain run and he rises to 3 m, carrying on |
 | X | Drop, as a tap of Space hovering |
 | Space while falling | Stops the fall at once: he hovers where he is |
 | Z | Stop dead, in the air; on the ground he just stops walking |
@@ -317,7 +317,7 @@ the screen shows the keys for what he's doing, a cross marks the middle and a ba
 | Left button | Click: a punch (a 5 m reach); quick clicks chain a combo, the fourth the superman punch. Hold, then let go: a charged punch (from 0.55 s, full at 2.2 s, the bar shows it) that blows up where it lands, a crater where that's near the ground. Aimed 45 degrees or more down within 15 m of the ground, a click is a ground punch: down to the ground and a 6 m crater |
 | Right button | Hold to charge the thunderclap (0.4 to 2.5 s), let go to clap: a ring of air 30 to 150 m in radius by the charge, and dust kicked up when he's over the ground |
 
-Breaking the sound barrier (by real physics, or a boost stack, or a super run's start) shakes the camera and widens the view for a
+Breaking the sound barrier (by real physics, on foot too, or a boost stack) shakes the camera and widens the view for a
 moment; fast flight widens it a little with speed and each stack. Past the barrier in air the view buffets steadily (more with Mach
 and each stack) and faint speed lines run out from the middle of the screen. The air rushes past by his speed in any flight, and past
 the barrier (or in a dive) the roar plays too. All his sounds are twice as loud as before (your note: too quiet). Each boost stack

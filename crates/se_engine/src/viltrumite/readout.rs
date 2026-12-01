@@ -199,7 +199,7 @@ fn speed_lines(ctx: &egui::Context, hero: &Hero) {
 }
 
 /// The user's own Viltrumite mod's aids (its `Hud.cs`): a cross in the middle, the charge bar under it (gold when full; a punch's shows a
-/// tick where it becomes a charged one), and the keys for what he's doing in a line near the bottom.
+/// tick where it becomes a charged one), and the keys for what he's doing in a column in the bottom left corner.
 fn guide(ctx: &egui::Context, hero: &Hero) {
     use super::controls;
     use super::impact::Action;
@@ -234,22 +234,23 @@ fn guide(ctx: &egui::Context, hero: &Hero) {
     let speed = hero.flow.speed;
     let super_on = hero.fast && controls::supersonic(&hero.flow, speed);
     let line = controls::prompt(hero.state, hero.fast, hero.dive, super_on, hero.stacks, hero.space.charging, hero.super_run, hero.lock.is_some());
-    let size = (screen.height() / 72.0).clamp(11.0, 28.0);
+    // A column in the bottom left corner, a key to a line (the user, 2026-12-01: "not in the middle of the screen"; it sat over his
+    // feet, where the dust is).
+    let size = (screen.height() / 80.0).clamp(10.0, 22.0);
+    let margin = (screen.height() * 0.025).max(8.0);
     egui::Area::new(egui::Id::new("hero_guide_line"))
-        .anchor(egui::Align2::CENTER_BOTTOM, [0.0, -screen.height() * 0.12])
+        .anchor(egui::Align2::LEFT_BOTTOM, [margin, -margin])
         .interactable(false)
         .order(egui::Order::Foreground)
         .show(ctx, |ui| {
-            egui::Frame::new().fill(egui::Color32::from_black_alpha(107)).inner_margin(egui::Margin::symmetric((size * 0.9) as i8, (size * 0.35) as i8)).show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = size * 0.3;
-                    for (i, item) in line.split('|').enumerate() {
-                        if i > 0 {
-                            ui.add_space(size * 1.2);
-                        }
+            egui::Frame::new().fill(egui::Color32::from_black_alpha(96)).corner_radius(size * 0.3).inner_margin(egui::Margin::symmetric((size * 0.7) as i8, (size * 0.45) as i8)).show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = size * 0.25;
+                egui::Grid::new("hero_guide_keys").num_columns(2).spacing([size * 0.7, size * 0.25]).show(ui, |ui| {
+                    for item in line.split('|') {
                         let (key, what) = item.split_once(':').unwrap_or((item, ""));
                         ui.label(egui::RichText::new(key).size(size).color(egui::Color32::from_rgb(255, 211, 107)));
                         ui.label(egui::RichText::new(what).size(size).color(egui::Color32::from_rgb(237, 237, 230)));
+                        ui.end_row();
                     }
                 });
             });

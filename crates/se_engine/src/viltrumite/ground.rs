@@ -122,6 +122,19 @@ pub struct WalkIn {
     pub speed: f64,
     /// Gravity here (m/s2).
     pub gravity: f64,
+    /// A super run, or coming down from one: its own speed and turn (`FastFeet`), not the walk's `WALK_ACCEL`.
+    pub fast: Option<FastFeet>,
+}
+
+/// How a super run moves (the user, 2026-12-01: "more polished"): its speed eased towards the asked one at `accel` (m/s2) up and
+/// `brake` down, and its heading turned towards the keys at `turn` (1/s), so it carves round at speed instead of skidding along a
+/// straight line as the walk's accelerations would. Keys far behind the way he goes only brake him. Fast enough
+/// (`SEA_RUN_MS`) he runs over the sea.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FastFeet {
+    pub accel: f64,
+    pub brake: f64,
+    pub turn: f64,
 }
 
 /// What a walking step came to.
@@ -212,6 +225,8 @@ pub fn walk_step(frame: &mut Frame, s: &Scene, i: &WalkIn, dt: f64) -> WalkOut {
         let across = across + (want - across).clamp_length_max(reach);
         let down = (down + i.gravity * slope_deg.to_radians().sin() * tune::SLIDE_SHARE * dt).min(tune::SLIDE_MAX_MS);
         v = across + downhill * down;
+    } else if let Some(f) = i.fast {
+        v = fast_feet(v, wish, i.speed, &f, dt);
     } else {
         v += (target - v).clamp_length_max(reach);
     }
@@ -252,7 +267,8 @@ pub fn walk_step(frame: &mut Frame, s: &Scene, i: &WalkIn, dt: f64) -> WalkOut {
         out.event = WalkEvent::Held;
         return out;
     }
-    if (s.footing)(b, p1) == Footing::Sea {
+    let sea = (s.footing)(b, p1) == Footing::Sea;
+    if sea && !(i.fast.is_some() && v.length() >= tune::SEA_RUN_MS) {
         out.speed = v.length();
         *local_pos = p1.normalize_or(up) * (g1.radial + s.stand_m);
         *local_vel = DVec3::ZERO;
@@ -277,6 +293,21 @@ pub fn walk_step(frame: &mut Frame, s: &Scene, i: &WalkIn, dt: f64) -> WalkOut {
     *local_vel = v;
     *level = g1.level;
     out
+}
+
+/// A super run's velocity one step on (`FastFeet`): `v` and `wish` (unit, or zero to stop) along the ground. The heading turns
+/// towards the keys at `turn`, the speed eases to `speed` at `accel` up and `brake` down; keys more than `SUPER_RUN_TURN_MOST_DEG` off
+/// the way he goes, or none, only brake (he doesn't U-turn at Mach 1).
+pub fn fast_feet(v: DVec3, wish: DVec3, speed: f64, f: &FastFeet, dt: f64) -> DVec3 {
+    let now = v.length();
+    let ahead = v.try_normalize();
+    let (dir, want) = match ahead {
+        Some(d) if wish != DVec3::ZERO && d.dot(wish) > tune::SUPER_RUN_TURN_MOST_DEG.to_radians().cos() => (super::hero::slerp_dir(d, wish, 1.0 - (-f.turn * dt).exp()), speed),
+        Some(d) => (d, 0.0),
+        None => (wish, speed),
+    };
+    let next = if want > now { (now + f.accel * dt).min(want) } else { (now - f.brake * dt).max(want) };
+    dir * next
 }
 
 /// The three kinds of touchdown (Numbers to tune). `into`: his speed into the ground; `speed`: over it. A fast glancing touch is
@@ -348,7 +379,8 @@ impl Soles {
         self.sides.map(|side| side.map(|(b, p)| Vec3::from(world(b as usize).transform_point3a(Vec3A::from(p)))))
     }
 
-    /// Each foot's lowest point in model space (left, right).
+    /// Each foot's lowest point in model space (left, right). (The tests' only: the game follows `points`.)
+    #[cfg(test)]
     pub fn lowest(&self, world: impl Fn(usize) -> Affine3A) -> [Vec3; 2] {
         self.sides.map(|side| {
             side.iter().map(|&(b, p)| Vec3::from(world(b as usize).transform_point3a(Vec3A::from(p)))).min_by(|a, c| a.z.total_cmp(&c.z)).unwrap_or(Vec3::ZERO)
@@ -524,11 +556,47 @@ mod tests {
 
     const DT: f64 = 1.0 / 60.0;
 
+    /// A super run's step: up at its acceleration to the speed asked, round to the keys at its turn rate without losing speed,
+    /// down at its brake when the keys go, and keys behind him only brake (no U-turn at speed).
+    #[test]
+    fn a_super_run_carves_round_and_brakes_hard() {
+        let f = FastFeet { accel: tune::SUPER_RUN_ACCEL, brake: tune::SUPER_RUN_BRAKE, turn: tune::SUPER_RUN_TURN };
+        let run = |mut v: DVec3, wish: DVec3, speed: f64, secs: f64| {
+            for _ in 0..(secs / DT).round() as usize {
+                v = fast_feet(v, wish, speed, &f, DT);
+            }
+            v
+        };
+        // From standing: Mach 1 at sea level (343 m/s) about 2 s in, the top a little later.
+        let v = run(DVec3::ZERO, DVec3::X, tune::SUPER_RUN_MS, 2.0);
+        assert!((v.length() - tune::SUPER_RUN_ACCEL * 2.0).abs() < 1.0 && v.length() > 300.0 && v.length() < 400.0, "{v}");
+        assert!(v.normalize().dot(DVec3::X) > 0.9999, "{v}");
+        let v = run(v, DVec3::X, tune::SUPER_RUN_MS, 2.0);
+        assert!((v.length() - tune::SUPER_RUN_MS).abs() < 1e-9);
+        // A right angle's turn at the top: most of the way round in a second, the speed kept.
+        let turned = run(v, DVec3::Z, tune::SUPER_RUN_MS, 1.0);
+        assert!((turned.length() - tune::SUPER_RUN_MS).abs() < 1e-6);
+        assert!(turned.normalize().dot(DVec3::Z) > 0.9, "{turned}");
+        // Just past a right angle it's still a turn.
+        let wide = run(v, DVec3::new(-0.3, 0.0, 1.0).normalize(), tune::SUPER_RUN_MS, 2.0);
+        assert!((wide.length() - tune::SUPER_RUN_MS).abs() < 1e-6 && wide.normalize().dot(DVec3::new(-0.3, 0.0, 1.0).normalize()) > 0.9, "{wide}");
+        // Keys behind him: straight on, braking; none: braking, to a stop in under 2 s.
+        let back = run(v, -DVec3::X, tune::SUPER_RUN_MS, 0.5);
+        assert!(back.normalize().dot(DVec3::X) > 0.9999 && (back.length() - (tune::SUPER_RUN_MS - tune::SUPER_RUN_BRAKE * 0.5)).abs() < 1.0, "{back}");
+        let stop = run(v, DVec3::ZERO, tune::WALK_MS, 0.5);
+        assert!((stop.length() - (tune::SUPER_RUN_MS - tune::SUPER_RUN_BRAKE * 0.5)).abs() < 1.0, "{stop}");
+        assert_eq!(run(v, DVec3::ZERO, tune::WALK_MS, 2.0), DVec3::ZERO);
+        assert!(tune::SUPER_RUN_MS / tune::SUPER_RUN_BRAKE < 2.0);
+        // Coming down to a walk's speed with the keys still held: there, and no lower.
+        let slow = run(DVec3::X * 100.0, DVec3::X, tune::WALK_MS, 2.0);
+        assert!((slow.length() - tune::WALK_MS).abs() < 1e-9, "{slow}");
+    }
+
     #[test]
     fn he_stands_exactly_on_it_and_reaches_his_speed_at_the_acceleration_asked() {
         world(R, |_| Ground { radial: R, level: Some(9) }, land, |s, _| {
             let mut f = standing(at(0.0, 0.0, 1.0));
-            let i = WalkIn { wish: DVec3::X, speed: 5.0, gravity: 9.8 };
+            let i = WalkIn { wish: DVec3::X, speed: 5.0, gravity: 9.8, ..WalkIn::default() };
             let mut t = 0.0;
             while t < 5.0 / tune::WALK_ACCEL - DT {
                 walk_step(&mut f, s, &i, DT);
@@ -556,7 +624,7 @@ mod tests {
         for (deg, climbs) in [(30.0, true), (48.0, true), (53.0, false), (65.0, false), (80.0, false)] {
             world(R, ramp(deg), land, |s, _| {
                 let mut f = standing(at(0.5, 0.0, 1.0));
-                let i = WalkIn { wish: DVec3::X, speed: 5.0, gravity: 9.8 };
+                let i = WalkIn { wish: DVec3::X, speed: 5.0, gravity: 9.8, ..WalkIn::default() };
                 let mut most: f64 = 0.0;
                 for _ in 0..240 {
                     walk_step(&mut f, s, &i, DT);
@@ -574,7 +642,7 @@ mod tests {
         world(R, ramp(60.0), land, |s, _| {
             let mut f = standing(at(40.0, 0.0, 40.0 * 60f64.to_radians().tan() + 1.0));
             let start = place(&f).0.length();
-            let i = WalkIn { wish: DVec3::X, speed: 5.0, gravity: 9.8 };
+            let i = WalkIn { wish: DVec3::X, speed: 5.0, gravity: 9.8, ..WalkIn::default() };
             let mut o = WalkOut::default();
             for _ in 0..60 {
                 o = walk_step(&mut f, s, &i, DT);
@@ -658,7 +726,7 @@ mod tests {
                 *local_vel = DVec3::X * 3.0;
             }
             f.carry(s, DT, Motion::Held, UPos::ZERO);
-            let o = walk_step(&mut f, s, &WalkIn { wish: DVec3::X, speed: 3.0, gravity: 9.8 }, DT);
+            let o = walk_step(&mut f, s, &WalkIn { wish: DVec3::X, speed: 3.0, gravity: 9.8, ..WalkIn::default() }, DT);
             assert_eq!(o.event, WalkEvent::Ledge);
             let (p0, _) = place(&f);
             // The fall's first frame, as `hero_move` runs it.
@@ -694,7 +762,7 @@ mod tests {
             if let Frame::Attached { local_vel, .. } = &mut f {
                 *local_vel = DVec3::X * 3.0;
             }
-            let o = walk_step(&mut f, s, &WalkIn { wish: DVec3::X, speed: 3.0, gravity: 9.8 }, DT);
+            let o = walk_step(&mut f, s, &WalkIn { wish: DVec3::X, speed: 3.0, gravity: 9.8, ..WalkIn::default() }, DT);
             assert_eq!(o.event, WalkEvent::Ledge);
             // His feet are where they were: the fall starts there.
             assert!((place(&f).0.length() - (R + 1.0)).abs() < 1e-3);
@@ -716,7 +784,7 @@ mod tests {
         world(R, |_| Ground { radial: R - 500.0, level: None }, land, |s, _| {
             let mut f = standing(at(0.0, 0.0, 1.0));
             let before = place(&f).0;
-            let o = walk_step(&mut f, s, &WalkIn { wish: DVec3::X, speed: 5.0, gravity: 9.8 }, DT);
+            let o = walk_step(&mut f, s, &WalkIn { wish: DVec3::X, speed: 5.0, gravity: 9.8, ..WalkIn::default() }, DT);
             assert_eq!(o.event, WalkEvent::Held);
             assert_eq!(place(&f).0, before);
         });
@@ -730,7 +798,7 @@ mod tests {
             if let Frame::Attached { local_vel, .. } = &mut f {
                 *local_vel = DVec3::X * 5.0;
             }
-            let o = walk_step(&mut f, s, &WalkIn { wish: DVec3::X, speed: 5.0, gravity: 9.8 }, DT);
+            let o = walk_step(&mut f, s, &WalkIn { wish: DVec3::X, speed: 5.0, gravity: 9.8, ..WalkIn::default() }, DT);
             assert_eq!(o.event, WalkEvent::Sea);
             assert_eq!(place(&f).1, DVec3::ZERO);
             // The splash goes by what he was doing, not what the keys asked for.

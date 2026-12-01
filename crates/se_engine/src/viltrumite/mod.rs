@@ -323,7 +323,17 @@ pub struct Hero {
     pub tap_w: f64,
     pub tap_s: f64,
     pub super_run: bool,
+    /// On his feet on a super run or coming down from one, faster than `SUPER_RUN_FROM_MS` (`hero::feet_fast`): its brake and
+    /// turn, its roar and view; a ledge's fall keeps it, to land running.
+    pub coast: bool,
     pub rise_t: f64,
+    /// Off a super run into fast flight: a shallow look down flies level until the view goes further down (`FLY_LEVEL_DEG`).
+    pub take_off_level: bool,
+    /// The dust behind his feet (`hero::run_dust`): the walk's phase last frame, and his clock at the last burst.
+    pub dust_phase: f32,
+    pub dust_t: f64,
+    /// Bursts so far (which is a plume).
+    pub dust_n: u32,
     /// The camera's shake and kick (0..~1, dying out), and how much wider the view is (degrees, eased): `impact::apply_shake`.
     pub shake: f64,
     pub kick: f64,
@@ -407,7 +417,12 @@ impl Default for Hero {
             tap_w: f64::NEG_INFINITY,
             tap_s: f64::NEG_INFINITY,
             super_run: false,
+            coast: false,
             rise_t: 0.0,
+            take_off_level: false,
+            dust_phase: 0.0,
+            dust_t: f64::NEG_INFINITY,
+            dust_n: 0,
             shake: 0.0,
             kick: 0.0,
             fov_add: 0.0,
@@ -582,7 +597,7 @@ fn key_named(name: &str) -> Option<KeyCode> {
 
 /// `hero keys KEYS SECS` | `aim Y P` | `state` | `probe ...` (`breakable::dev_command`) | `solid ...` (`solid::dev_command`) | `trace FILE [BODY] | off` | `feet FILE | off` | `boom FILE | off` | `cruise V [M] | off` | `air` | `dist M` | `soil on|off` | `hold on|off` | `shadow on|off` | `orbit K` | `clip NAME|auto` | `light auto|free` | `crater [R]` | `dust [SIZE]` | `splash [SIZE]` | `impacts` | `sound ...` (`sound::dev_command`):
 /// test runs have no keyboard or mouse. `keys`: KEYS joined with + (`w+shift`; also `lmb`, `rmb`), held SECS real seconds (0:
-/// for a frame); `off` lets go. `aim`: turn Y degrees about his up, and pitch P degrees over his level (his horizon near a body,
+/// for a frame), a key of the last set still in the new one staying down; `off` lets go. `aim`: turn Y degrees about his up, and pitch P degrees over his level (his horizon near a body,
 /// the view's own in space). `trace`: one line a frame to FILE, his place in BODY's frame (else the nearest's). `orbit`: falling
 /// from here at K x the circular speed round the nearest body, the way he looks. `cruise`: flying at V m/s over the body's ground,
 /// level, the way he looks at first (M metres over the ground, else where he is), whatever the view does after that, so a test's view
@@ -607,6 +622,10 @@ pub fn dev_command(world: &mut World, arg: &str) {
                     _ => warn!("hero keys: no key '{name}'"),
                 }
             }
+            // A key in both the old set and the new stays down (not pressed again: W held while Space is tapped).
+            let (keys, buttons) = (dev.keys.clone(), dev.buttons.clone());
+            dev.release.retain(|k| !keys.contains(k));
+            dev.release_buttons.retain(|b| !buttons.contains(b));
         }
         "aim" => {
             let v: Vec<f64> = rest.split_whitespace().filter_map(|s| s.parse().ok()).collect();

@@ -173,7 +173,7 @@ pub fn prompt(state: super::hero::State, fast: bool, dive: bool, super_on: bool,
     }
     match state {
         _ if charging => "Release Space:Launch".to_string(),
-        State::Grounded | State::Land | State::HardLanding if super_run => "Shift+W:Super run|Space:Take off".to_string() + off,
+        State::Grounded | State::Land | State::HardLanding if super_run => "Hold Shift+W:Super run|Mouse:Steer|Let go:Stop|Space:Fast flight".to_string() + off,
         State::Grounded | State::Land | State::HardLanding => {
             "Space:Fly (hold: launch)|Ctrl+Space:Jump|Shift+W:Run|Shift+2xW:Super run|LMB:Punch (hold: charge)|RMB:Thunderclap".to_string() + off
         }

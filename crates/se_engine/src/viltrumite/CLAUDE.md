@@ -104,14 +104,32 @@ git, and `re/` must be kept).
   clip (0 his left foot landing, each clip's offset its own `foot_l`: the sprint's borrowed run clips land when the run's do; setting off from standing it starts at the gait's `pass`, where the
   right foot swings past the planted left: from the landing the right foot slid back under him), at his speed over the blend's stride: the planted foot keeps
   pace with the ground (`the_planted_foot_keeps_pace_with_the_ground` measures it on the real model: 1-3 % off in 2026-12-01's clips, 10 % allowed,
-  20 % straight to the side; at a sprint only straight ahead is checked: any other way the run's clips stand in and stop at the rate's limit, 2,
-  Garry's Mod's own, and he turns to his way in a fifth of a second). The blend fills slot 0 and `anim::BLEND_LAYERS` (1-4) on clocks of its own (rate 0), each
+  20 % straight to the side; at a sprint only straight ahead is checked: any other way the run's clips stand in and stop at the rate's limit, 2.5
+  (Garry's Mod's own 2, raised on 2026-12-01 for his faster run and sprint, 9 and 15 m/s), and he turns to his way in a fifth of a second). The blend fills slot 0 and `anim::BLEND_LAYERS` (1-4) on clocks of its own (rate 0), each
   clip weighted by its share so far; the leans are 5-7, the action 8. `go_at` empties the blend's slots: anything leaving the blend must go
   through it. `post_pose` takes the blend's `ground_z` (`Sampler::base_ground_z`). Its pose (GroundIdle, Walk, Run, Sprint) is only a label.
   `hero feet`'s log has the phase and each planted sole's slide over the ground (`slide_l`, `slide_r`, m/s, -1 when not down). Down is by the
   animation (the lower foot, within 6 mm of the clips' lowest sole: Garry's Mod's walk carries its free foot 5-13 mm over the ground late in its swing), never by the gap to the ground: on a slope the uphill foot meets the
   ground in mid-swing (no foot IK) and read as a 5 m/s slide. Measure the walk on flat ground (`.optimize/bench/hero_walk.sh`, in Kansas); the slide
   is followed on one sole point, never the lowest, which jumps from heel to ball as the foot rolls.
+- The super run (Shift held, W twice; the user's 2026-12-01 "visually feel the speed he is going on foot"): up to `SUPER_RUN_MS` (550 m/s, Mach
+  1.6) on the ground. `ground::walk_step` takes `WalkIn::fast` (`FastFeet`, `fast_feet`): the speed eased at its own accel and brake, the heading
+  turned at a rate (keys up to 120 degrees off; further round they only brake); it stays on while `Hero::coast` (set by the super run, cleared on
+  foot at or under `SUPER_RUN_FROM_MS`, in a hover or flight, when he's placed), so letting go brakes him in under 2 s instead of `WALK_ACCEL`'s
+  40 s skate. Go by `coast`, never by speed alone: a slide down a steep slope passes the sprint's speed too. Its boom is F9's own: `air_and_readout` steps the barrier whatever his state (the start's old fake
+  `stack_boom` went: it never set the cooldown, so two booms). On foot past `SUPER_RUN_FROM_MS` (`hero::feet_fast`) the buffet, speed lines,
+  widening view and fast flight's loops come in, so Space into fast flight changes nothing of them; Space on a super run takes off as it goes
+  down (no tap-or-charge wait), climbs at least a launch's 15 degrees for `TAKE_OFF_RISE_S`, sets `ramp_t` (W held, `fast_step` never sees it
+  pressed) and `take_off_level` (a look under `FLY_LEVEL_DEG` down flies level until the view goes further down; else he dived straight back to
+  skim the ground). A hover within `FLY_LEVEL_NEAR_M` of the ground does the same for such a look and keeps `TAKE_OFF_HEIGHT_M` over it (a plain
+  run's take-off used to dip back and skim the ground in the hover's pose). The dust behind his feet is `run_dust`: a `BlastKind::Wake` at each
+  footfall of the blend's phase (0 and 0.5), from the 64-burst pool (the farthest goes first when it's full: punches' dust too). A wake burst
+  moves each frame in `update_impacts`, never faster than he goes its way less `WAKE_BACK_MS` (or it flies on past him when he brakes or turns),
+  and lives half as long: left still it would be behind the chase camera within a frame or two (never move one the frame it rose: it was a step
+  ahead of him then). Plumes, every third low along the ground (`RUN_DUST_RING_EVERY`, odd so both feet throw both); `hero impacts` logs each
+  burst's place ahead of him and to his right; he runs over the sea faster than `SEA_RUN_MS` (spray there), and lands running off
+  a ledge while `coast` (`touch_down`, short of `HARD_LANDING_MS` into the ground). His legs: the blend's rate cap rises past the sprint to
+  `SUPER_STRIDE_RATE` (`stride_cap`); his body leans and banks in `turn_body`. Bench: `.optimize/bench/hero_superrun.sh OUT [stop|fly|run]`.
 - The mod's effects in the air (`viltrumite/fx.rs`, `hero_fx.wesl`; spec F9): one additive pass after the clouds (`CloudsPassSet`), no depth
   attachment, no vertex buffers, one record buffer written in place; it reads the depth for a soft edge and the clouds' `CloudTextures::drawn`
   for what's behind them. The look is in `tune.rs`; `hero cruise V [M]` holds a speed and height whatever the view does (`hero aim` then goes round

@@ -29,7 +29,7 @@ use super::controls::{self, SpaceEvent};
 use super::cape::CapeIn;
 use super::frames::{Frame, Ground, Motion, Outcome, Scene, height_over, to_local};
 use super::fx::{self, FxState};
-use super::ground::{self, Footing, Landing, WalkEvent, WalkIn};
+use super::ground::{self, FastFeet, Footing, Landing, WalkEvent, WalkIn};
 use super::impact::{self, Blast, BlastKind, Style};
 use super::readout::Readout;
 use super::solid::Solids;
@@ -275,6 +275,12 @@ pub enum Pose {
     HoverCharge,
 }
 
+/// The walk's blend's fastest rate at this speed: `STRIDE_RATE`'s top, rising past the sprint to `SUPER_STRIDE_RATE` (a super run).
+fn stride_cap(speed: f64) -> f32 {
+    let k = ((speed - tune::SPRINT_MS) / (tune::SUPER_STRIDE_FULL_MS - tune::SPRINT_MS)).clamp(0.0, 1.0);
+    (tune::STRIDE_RATE.1 + (tune::SUPER_STRIDE_RATE - tune::STRIDE_RATE.1) * k) as f32
+}
+
 /// The gaits of the walk's blend, slowest first, as the clips are named.
 const GAITS: [&str; 3] = ["walk", "run", "sprint"];
 /// A gait's directions (`convert.py`'s `COMPASS`): forward (the plain name), then round to his right in 45-degree steps.
@@ -514,13 +520,13 @@ impl Director {
             }
         }
         let natural = if sum > 0.0 { stride / sum * cps / sum } else { 0.0 };
-        let (rate_lo, rate_hi) = tune::STRIDE_RATE;
+        let (rate_lo, rate_hi) = (tune::STRIDE_RATE.0, stride_cap(c.speed));
         let speed = c.speed as f32;
         // Slow: the slowest rate, and the idle takes what the stride can't give.
         let (rate, moving) = if natural <= 0.0 || speed <= 0.0 {
             (rate_lo as f32, 0.0)
         } else if speed >= rate_lo as f32 * natural {
-            ((speed / natural).min(rate_hi as f32), 1.0)
+            ((speed / natural).min(rate_hi), 1.0)
         } else {
             (rate_lo as f32, speed / (rate_lo as f32 * natural))
         };
@@ -818,6 +824,7 @@ fn turn_on(hero: &mut Hero, cam: &mut FlyCamera) {
     hero.clip_lift = 0.0;
     hero.root_drop = 0.0;
     hero.shift_t = 0.0;
+    (hero.super_run, hero.coast) = (false, false);
     hero.state_t = 0.0;
     hero.short_fall = false;
     hero.sliding = false;
@@ -869,7 +876,57 @@ fn feet_dust(hero: &mut Hero, size: f64, style: Style) {
     }
 }
 
-/// A boom of the controls' own (a boost stack, the super run's start), outside F9's barrier: its sound loud by `q` (Pa), a ring where
+/// Dust at his feet carried off along the ground with him (`BlastKind::Wake`): his velocity over the ground less `WAKE_BACK_MS`, and
+/// `side` (of his speed) out to his right (negative: his left).
+fn feet_wake(hero: &mut Hero, size: f64, style: Style, side: f64) {
+    if let Frame::Attached { obj, local_pos, local_vel, .. } = hero.frame {
+        let up = local_pos.normalize_or(DVec3::Y);
+        let feet = local_pos - up * tune::STAND_M;
+        let right = local_vel.cross(up).normalize_or_zero();
+        let speed = local_vel.length();
+        let drift = local_vel * ((speed - tune::WAKE_BACK_MS).max(0.0) / speed.max(1e-9)) + right * side * speed;
+        hero.blasts.push(Blast { obj, local: feet, kind: BlastKind::Wake(size, style, drift), shake_m: 0.0 });
+    }
+}
+
+/// On his feet on a super run or still coming down from one (`Hero::coast`): the speed's roar, buffet, speed lines and widening view,
+/// as fast flight has them, so Space into fast flight goes straight on with them. (Not by speed alone: a slide down a steep slope
+/// passes the sprint's speed too.)
+pub fn feet_fast(hero: &Hero) -> bool {
+    hero.state.on_foot() && hero.coast
+}
+
+/// Dust behind his feet at speed (the user, 2026-12-01: "dust kicking up behind his feet"): a burst at each footfall of the walk's
+/// blend (its phase through 0, the left foot, and 0.5, the right), at most one every `RUN_DUST_GAP_S`, bigger with his speed and past
+/// the barrier; spray over the sea. Each is carried along in his wake, out to that foot's side, slowing (`feet_wake`): it streams
+/// back past the camera behind him (left where it rose, it would be behind the camera at once).
+fn run_dust(hero: &mut Hero, scene: &Scene, near: Option<(&BodyInfo, DVec3)>, speed: f64) {
+    let phase = hero.director.phase();
+    let last = std::mem::replace(&mut hero.dust_phase, phase);
+    let (from, full) = tune::RUN_DUST_MS;
+    if hero.state != State::Grounded || speed < from || hero.clock - hero.dust_t < tune::RUN_DUST_GAP_S {
+        return;
+    }
+    let left = phase < last;
+    let footfall = left || (last < 0.5 && phase >= 0.5);
+    let Some((b, local)) = near.filter(|_| footfall) else { return };
+    let k = ((speed - from) / (full - from)).clamp(0.0, 1.0);
+    let past = if controls::supersonic(&hero.flow, speed) { tune::RUN_DUST_SUPER } else { 1.0 };
+    let size = (tune::RUN_DUST_M.0 + (tune::RUN_DUST_M.1 - tune::RUN_DUST_M.0) * k * (2.0 - k)) * past;
+    // Plumes rising, every `RUN_DUST_RING_EVERY`th low along the ground (an odd number, so both feet throw both).
+    hero.dust_n = hero.dust_n.wrapping_add(1);
+    let style = if (scene.footing)(b, local) == Footing::Sea {
+        Style::Spray
+    } else if hero.dust_n % tune::RUN_DUST_RING_EVERY == 0 {
+        Style::Ring
+    } else {
+        Style::Plume
+    };
+    hero.dust_t = hero.clock;
+    feet_wake(hero, size, style, if left { -tune::WAKE_SIDE } else { tune::WAKE_SIDE });
+}
+
+/// A boom of the controls' own (a boost stack), outside F9's barrier: its sound loud by `q` (Pa), a ring where
 /// he is, the camera's kick.
 fn stack_boom(hero: &mut Hero, near: Option<(&BodyInfo, DVec3)>, q: f64) {
     hero.sound.boom(q.max(1.0e4));
@@ -924,6 +981,13 @@ fn touch_down(hero: &mut Hero, s: &Scene, into: f64, out: &Outcome) {
     let Some(b) = s.bodies.iter().find(|b| b.obj == obj) else { return };
     hero.state_t = 0.0;
     match (s.footing)(b, local_pos) {
+        // Off a ledge on a super run, or coming down from one: he runs on from where he lands, with a puff of dust, short of a
+        // fall hard enough to crater (a glancing touch at that speed would otherwise be a crash and a dead stop).
+        Footing::Land if hero.short_fall && hero.coast && into < tune::HARD_LANDING_MS => {
+            hero.state = State::Grounded;
+            hero.frame.set_local_velocity(out.along);
+            feet_dust(hero, (1.0 + into * 0.15).min(6.0), Style::Plume);
+        }
         Footing::Land => match ground::landing_of(into, out.speed) {
             Landing::Soft => {
                 hero.state = State::Grounded;
@@ -992,7 +1056,12 @@ fn keys_before_carry(hero: &mut Hero, input: &ModInput, scene: &Scene, aim_now: 
     // Ctrl+Space on the ground: the super jump (D1; Space alone takes off now).
     let jump = input.space_pressed && input.ctrl && hero.state == State::Grounded && !travelling && !busy;
     let space_ok = !travelling && !busy && !jump && !hero.dive && matches!(hero.state, State::Grounded | State::Hover | State::Flight);
-    let space_ev = if space_ok {
+    // On a super run Space takes off as it goes down: at that speed it's always fast flight, so there's no waiting to tell a tap from
+    // a charge (`SpaceEvent::Tap`'s super run branch).
+    let space_ev = if space_ok && input.space_pressed && hero.state == State::Grounded && hero.super_run {
+        hero.space.cancel();
+        SpaceEvent::Tap
+    } else if space_ok {
         let full = if super_on { tune::STACK_CHARGE_S } else { tune::LAUNCH_CHARGE_S };
         hero.space.step(input.space_pressed, input.space, now, dt, full)
     } else {
@@ -1028,15 +1097,22 @@ fn keys_before_carry(hero: &mut Hero, input: &ModInput, scene: &Scene, aim_now: 
     match space_ev {
         SpaceEvent::Started => hero.sound.charge_start(),
         SpaceEvent::Tap => match hero.state {
-            State::Grounded if hero.super_run && speed_now >= tune::FAST_MIN_MS => {
-                // Off a super run: straight into fast flight at its speed, a little up.
+            State::Grounded if hero.super_run => {
+                // Off a super run: straight into fast flight at its speed (at least fast flight's least), a little up, the run's
+                // roar, buffet and widening going straight on. Its ramp starts at that speed: W is still held, so `fast_step`
+                // never sees it pressed and would otherwise climb from where an old flight left it.
                 let v = hero.frame.velocity(&scene);
                 let up = up_now.unwrap_or(DVec3::Y);
-                let dir = (v.normalize_or(aim_now) + up * 0.2).normalize();
+                let speed = speed_now.max(tune::FAST_MIN_MS);
+                let dir = (v.normalize_or(aim_now) + up * tune::RUN_TAKE_OFF_UP).normalize();
+                feet_wake(hero, (1.5 + speed / 60.0).min(8.0), Style::Plume, 0.0);
                 hero.state = State::Flight;
                 hero.fast = true;
                 hero.super_run = false;
-                hero.frame.set_velocity(&scene, dir * speed_now);
+                hero.ramp_t = ramp_time(speed);
+                hero.rise_t = tune::TAKE_OFF_RISE_S;
+                hero.take_off_level = true;
+                hero.frame.set_velocity(&scene, dir * speed);
                 hero.sound.boost_start();
             }
             State::Grounded => {
@@ -1088,9 +1164,14 @@ fn keys_before_carry(hero: &mut Hero, input: &ModInput, scene: &Scene, aim_now: 
     let tap_w = !travelling && !busy && controls::double_tap(&mut hero.tap_w, input.w_pressed, now);
     let tap_s = !travelling && !busy && controls::double_tap(&mut hero.tap_s, input.s_pressed, now);
     match hero.state {
-        State::Grounded if tap_w && input.shift && !hero.space.charging => {
+        State::Grounded if tap_w && input.shift && !hero.space.charging && !hero.super_run => {
+            // The push-off: dust out along the ground and up at his feet, a kick of the camera, fast flight's whoosh. Its boom is
+            // F9's own, when he passes the barrier (`air_and_readout`), as in flight.
             hero.super_run = true;
-            stack_boom(hero, near_now, hero.flow.q.max(1.0));
+            feet_dust(hero, 2.5, Style::Ring);
+            feet_dust(hero, 1.5, Style::Plume);
+            hero.kick_camera(tune::KICK_SUPER_RUN);
+            hero.sound.boost_start();
         }
         // (Locked on, W alone: off to it.)
         State::Hover | State::Flight if (tap_w || (input.w && hero.lock.is_some() && !travelling && !busy)) && !hero.fast && !hero.space.charging => {
@@ -1232,7 +1313,19 @@ fn turn_body(hero: &mut Hero, near: Option<(&BodyInfo, DVec3)>, v: DVec3, speed:
     } else if holds {
         hero.rot
     } else if hero.state == State::Grounded && !stands {
-        level(dir, up_body)
+        // A super run: leaning into the speed, and banking into a turn by its pull against gravity.
+        let k = ((speed - tune::SPRINT_MS) / (tune::SUPER_RUN_LEAN_FULL_MS - tune::SPRINT_MS)).clamp(0.0, 1.0);
+        if k > 0.0 && dt > 1e-4 {
+            let accel = (v - hero.last_vel) / dt;
+            let side = dir.cross(up_body).normalize_or_zero();
+            let g = hero.readout.gravity_g.max(0.05) * 9.806_65;
+            let most = tune::SUPER_RUN_BANK_DEG.to_radians();
+            let bank = (accel.dot(side) / g).atan().clamp(-most, most) * k;
+            let lean = (k * (2.0 - k)) * tune::SUPER_RUN_LEAN_DEG.to_radians();
+            level(dir, up_body) * DQuat::from_rotation_x(-lean) * DQuat::from_rotation_z(-bank)
+        } else {
+            level(dir, up_body)
+        }
     } else if hero.director.pose == Pose::HyperUp {
         // Arm up: his head leads, and his back is to the camera.
         let flat = fwd - dir * fwd.dot(dir);
@@ -1369,7 +1462,7 @@ fn place_camera(hero: &mut Hero, cam: &mut FlyCamera, scene: &Scene, solids: &So
     // The camera's shake and kick die out; the view widens by the kick, fast flight's speed and the stacks (the user's mod).
     hero.shake = (hero.shake - tune::SHAKE_DECAY * dt).max(0.0);
     hero.kick = (hero.kick - tune::KICK_DECAY * dt).max(0.0);
-    let share = if hero.fast { controls::speed_share(speed, controls::sound_speed(&hero.flow)) } else { 0.0 };
+    let share = if hero.fast || feet_fast(hero) { controls::speed_share(speed, controls::sound_speed(&hero.flow)) } else { 0.0 };
     let fov_want = tune::FOV_KICK_DEG * hero.kick + tune::FOV_SPEED_DEG * share + tune::FOV_STACK_DEG * hero.stacks as f64;
     hero.fov_add += (fov_want - hero.fov_add) * (1.0 - (-tune::FOV_EASE * dt).exp());
 }
@@ -1409,7 +1502,7 @@ fn air_and_readout(hero: &mut Hero, scene: &Scene, near: Option<(&BodyInfo, DVec
     hero.heat_k = air::ease_heat(hero.heat_k, hero.flow.skin_k, dt);
     hero.fx.ease_gas(hero.flow.skin_k, hero.heat_k, dt);
     // Past the barrier in air: a steady buffet on the view and speed lines (the user, 2026-11-07).
-    let buffet = if hero.state.on_foot() { 0.0 } else { controls::buffet(&hero.flow, hero.stacks) };
+    let buffet = if hero.state.on_foot() && !feet_fast(hero) { 0.0 } else { controls::buffet(&hero.flow, hero.stacks) };
     hero.buffet += (buffet - hero.buffet) * (1.0 - (-tune::BUFFET_EASE * dt).exp());
     // F9's barrier.
     let boom_event = hero.boom.step(&hero.flow, hero.clock);
@@ -1420,6 +1513,11 @@ fn air_and_readout(hero: &mut Hero, scene: &Scene, near: Option<(&BodyInfo, DVec
             hero.kick_camera(tune::KICK_BOOM);
             if let Some((b, local)) = near {
                 hero.fx.add_ring(b.obj, local, b.orient.inverse() * hero.air_dir, hero.clock, fx::air_show(q, hero.flow.air.pressure_pa) as f32);
+                // On his feet the shock throws the ground's dust out round him too.
+                if hero.state.on_foot() {
+                    let style = if (scene.footing)(b, local) == Footing::Sea { Style::Spray } else { Style::Ring };
+                    feet_wake(hero, tune::BOOM_DUST_M, style, 0.0);
+                }
             }
         }
         Some(BoomEvent::End) => {
@@ -1713,9 +1811,20 @@ pub(crate) fn hero_move(
         } else {
             tune::RUN_MS
         };
+        // A super run, or still coming down from one: its own speed and turn.
+        let over_ground = match hero.frame {
+            Frame::Attached { local_vel, .. } => local_vel.length(),
+            Frame::Free { .. } => 0.0,
+        };
+        if hero.super_run {
+            hero.coast = true;
+        } else if over_ground <= tune::SUPER_RUN_FROM_MS {
+            hero.coast = false;
+        }
+        let fast = hero.coast.then_some(FastFeet { accel: tune::SUPER_RUN_ACCEL, brake: tune::SUPER_RUN_BRAKE, turn: tune::SUPER_RUN_TURN });
         if let Some((b, local)) = near {
             let a_frame = gravity_at(&bodies, b.pos);
-            let i = WalkIn { wish: b.orient.inverse() * wish, speed, gravity: (gravity_at(&bodies, b.pos.offset_m(b.orient * local)) - a_frame).length() };
+            let i = WalkIn { wish: b.orient.inverse() * wish, speed, gravity: (gravity_at(&bodies, b.pos.offset_m(b.orient * local)) - a_frame).length(), fast };
             let out = ground::walk_step(&mut hero.frame, &scene, &i, dt);
             hero.ease += out.ease;
             hero.slope_deg = out.slope_deg;
@@ -1776,7 +1885,22 @@ pub(crate) fn hero_move(
             let nv = match lock_way {
                 // Locked on: W flies him there at the lock's speed; without it he goes on as fast flight does, never faster than it.
                 Some(way) => super::lock::fly(v, if lock_go { way.heading } else { fwd }, lock_go, s, steer, cap, way.remaining, dt),
-                None => controls::fast_step(v, &mut hero.ramp_t, fwd, w, input.w_pressed, s, steer, cap, dt),
+                None => {
+                    // Just off a super run: climbing at least a launch's angle for the take-off's rise, so he leaves the ground
+                    // even with the view a little down; after it, a look less than `FLY_LEVEL_DEG` down flies level until the view
+                    // goes further down (or he slows out of fast flight): he'd otherwise dive straight back to skim the ground.
+                    let shallow = fwd.dot(up) > -tune::FLY_LEVEL_DEG.to_radians().sin();
+                    hero.take_off_level &= shallow;
+                    let aim = if hero.rise_t > 0.0 {
+                        hero.rise_t -= dt;
+                        controls::launch_dir(fwd, up)
+                    } else if hero.take_off_level && fwd.dot(up) < 0.0 {
+                        (fwd - up * fwd.dot(up)).normalize_or(fwd)
+                    } else {
+                        fwd
+                    };
+                    controls::fast_step(v, &mut hero.ramp_t, aim, w, input.w_pressed, s, steer, cap, dt)
+                }
             };
             if s && nv.length() < tune::FAST_MIN_MS * 0.9 {
                 // Braked out of fast flight: a hover.
@@ -1786,16 +1910,29 @@ pub(crate) fn hero_move(
             }
             hero.frame.set_velocity(&scene, nv);
         } else {
-            let mut nv = flight_step(v, &flight_in, fwd, cap, dt);
+            // Near the ground a shallow look down holds his height: the view's usual tilt would otherwise take him down to skim
+            // the ground in the hover's pose (off a run's take-off within a second; the user's "not clunky"). Ctrl or a steeper
+            // look still take him down.
+            // (And over rising ground he keeps `TAKE_OFF_HEIGHT_M` over it, as a take-off's rise does.)
+            let over = near.map_or(f64::INFINITY, |(b, local)| local.length() - ground(b, local).radial - tune::STAND_M);
+            let shallow = fwd.dot(up) > -tune::FLY_LEVEL_DEG.to_radians().sin();
+            let wish_down = flight_in.wish.dot(up);
+            let level = over < tune::FLY_LEVEL_NEAR_M && shallow && !input.ctrl && flight_in.any() && wish_down <= 0.0;
+            let held = if level { FlightIn { wish: (flight_in.wish - up * wish_down).normalize_or_zero() } } else { flight_in };
+            let mut nv = flight_step(v, &held, fwd, cap, dt);
+            if level && over < tune::TAKE_OFF_HEIGHT_M {
+                nv += up * ((tune::TAKE_OFF_HEIGHT_M - over) * 2.0 - nv.dot(up)).max(0.0);
+            }
             if hero.space.charging {
                 nv = v * (-tune::CHARGE_HOLD_RATE * dt).exp();
             }
-            // Just off the ground: up to a comfortable height.
+            // Just off the ground: up to a comfortable height, W held or not (off a run W is held, and with the view a little
+            // down he'd have dipped straight back to skim the ground).
             if hero.rise_t > 0.0 {
                 hero.rise_t -= dt;
                 if let Some((b, local)) = near {
                     let h = local.length() - ground(b, local).radial - tune::STAND_M;
-                    if h < tune::TAKE_OFF_HEIGHT_M && input.forward <= 0.0 {
+                    if h < tune::TAKE_OFF_HEIGHT_M {
                         let want = (tune::TAKE_OFF_HEIGHT_M - h) * 3.0;
                         nv += up * (want - nv.dot(up)).max(0.0);
                     }
@@ -1808,6 +1945,13 @@ pub(crate) fn hero_move(
                 hero.frame.set_velocity(&scene, nv);
             }
         }
+    }
+    // The super run is his feet's alone (a ledge's fall keeps it, to land running).
+    if matches!(hero.state, State::Hover | State::Flight) {
+        (hero.super_run, hero.coast) = (false, false);
+    }
+    if hero.state != State::Flight || !hero.fast || hero.dive {
+        hero.take_off_level = false;
     }
     // Fast flight, the dive and the stacks are flight's alone; the stacks last only past the barrier.
     if hero.state != State::Flight {
@@ -1908,6 +2052,7 @@ pub(crate) fn hero_move(
     cape_frame(hero, &bodies, near, &air_model, pos, height, v, was_rot, dt);
     place_camera(hero, &mut cam, &scene, solids, near, pos, speed, dt);
     let (boom_event, carried) = air_and_readout(hero, &scene, near, &air_model, &time, &sim, pos, height, v, speed, carried_cam, carried_inertial, dt);
+    run_dust(hero, &scene, near, speed);
     // A test's logs: the air, and his motion.
     log_air(hero, &boom_event, height, carried);
     log_trace(hero, &bodies, near, pos, &cam, up_body, &sim, height, speed, v);
@@ -2233,7 +2378,8 @@ mod tests {
         step(Cue { speed: tune::SPRINT_MS, ..walk }, 0.2, &mut d, &mut s);
         assert_eq!(d.pose, Pose::Sprint);
         assert_eq!(blend_of(&s, &set)[0].0, "sprint");
-        // The sprint keeps pace (Garry's Mod's fast run at 1.9 times), the super run stops at the rate's limit.
+        // The sprint keeps pace (Garry's Mod's fast run at 2.45 times), a super run stops at the rate's limit, which rises with
+        // its speed to `SUPER_STRIDE_RATE`.
         let sprint = &set.clips[s.layers[0].clip.unwrap() as usize];
         let rate = |d: &mut Director, s: &mut Sampler, c: Cue| {
             let before = d.phase();
@@ -2241,10 +2387,14 @@ mod tests {
             (d.phase() - before).rem_euclid(1.0) / dt * sprint.duration
         };
         let r = rate(&mut d, &mut s, Cue { speed: tune::SPRINT_MS, ..walk });
-        assert!((r - tune::SPRINT_MS as f32 / sprint.stride_speed).abs() < 0.01 && r < 2.0, "sprint rate {r}");
-        step(Cue { speed: 80.0, ..walk }, 0.1, &mut d, &mut s);
-        let r = rate(&mut d, &mut s, Cue { speed: 80.0, ..walk });
-        assert!((r - tune::STRIDE_RATE.1 as f32).abs() < 0.01, "super run rate {r}");
+        assert!((r - tune::SPRINT_MS as f32 / sprint.stride_speed).abs() < 0.01 && r < tune::STRIDE_RATE.1 as f32, "sprint rate {r}");
+        for (speed, want) in [(80.0, stride_cap(80.0)), (tune::SUPER_STRIDE_FULL_MS, tune::SUPER_STRIDE_RATE as f32), (550.0, tune::SUPER_STRIDE_RATE as f32)] {
+            step(Cue { speed, ..walk }, 0.1, &mut d, &mut s);
+            let r = rate(&mut d, &mut s, Cue { speed, ..walk });
+            assert!((r - want).abs() < 0.01, "super run rate {r} at {speed} m/s");
+        }
+        assert!(stride_cap(80.0) > tune::STRIDE_RATE.1 as f32 && stride_cap(80.0) < tune::SUPER_STRIDE_RATE as f32);
+        assert_eq!(stride_cap(tune::SPRINT_MS), tune::STRIDE_RATE.1 as f32);
         step(stand, 0.2, &mut d, &mut s);
         assert_eq!(d.pose, Pose::GroundIdle);
         // Off the ground.
@@ -2280,7 +2430,7 @@ mod tests {
         let soles = super::super::ground::Soles::of(&model).unwrap();
         let dt = 1.0f32 / 60.0;
         let mut worst = (0.0f32, String::new());
-        for speed in [1.0, tune::WALK_MS, 3.3, tune::RUN_MS, 7.5, tune::SPRINT_MS] {
+        for speed in [1.0, tune::WALK_MS, 3.3, 7.5, tune::RUN_MS, 12.0, tune::SPRINT_MS] {
             for (dx, dy) in [(0.0f32, 1.0f32), (1.0, 0.0), (0.0, -1.0), (-1.0, 0.0), (0.70710677, 0.70710677), (-0.70710677, -0.70710677)] {
                 let mut d = Director::default();
                 let mut s = Box::<Sampler>::default();

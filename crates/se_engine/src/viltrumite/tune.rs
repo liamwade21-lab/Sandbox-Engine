@@ -4,14 +4,20 @@
 
 // ---- Walking (step 5) ----
 pub const WALK_MS: f64 = 1.8;
-pub const RUN_MS: f64 = 5.0;
-pub const SPRINT_MS: f64 = 11.0;
+/// The run and the sprint (the user, 2026-12-01: "the basic run to be faster because he has superpowers"; they were 5 and 11): as
+/// fast as Garry's Mod's clips keep his planted foot still at `STRIDE_RATE`'s top.
+pub const RUN_MS: f64 = 9.0;
+pub const SPRINT_MS: f64 = 15.0;
 /// Shift held this long before the run turns into a sprint.
 pub const SPRINT_AFTER_S: f64 = 1.5;
 /// The walk's blend plays at his speed over its stride, between these rates (`hero.rs` `Director::locomotion`). Under the
 /// first the idle takes the rest, so the stride shrinks and the planted foot still keeps pace with the ground; the second
-/// is Garry's Mod's own cap (`GM:UpdateAnimation`): the sprint, its fast run, needs 1.8 at 11 m/s.
-pub const STRIDE_RATE: (f64, f64) = (0.6, 2.0);
+/// is Garry's Mod's own cap (2, `GM:UpdateAnimation`) raised for his faster run and sprint: the sprint, its fast run, needs 2.45 at
+/// 15 m/s (the run 1.7 at 9). Faster than the sprint (a super run) the cap rises to `SUPER_STRIDE_RATE` by `SUPER_STRIDE_FULL_MS`:
+/// no rate keeps up with Mach 1 (the feet slide there, under the dust), and over about 5 a cycle is under 8 frames at 60 a second.
+pub const STRIDE_RATE: (f64, f64) = (0.6, 2.5);
+pub const SUPER_STRIDE_RATE: f64 = 4.5;
+pub const SUPER_STRIDE_FULL_MS: f64 = 120.0;
 /// The jump's impulse up (m/s), no drag rising: Earth 40 m, the Moon about 242 m.
 pub const JUMP_MS: f64 = 28.0;
 /// How fast he reaches the speed the keys ask for, and comes to a stop (m/s2).
@@ -20,12 +26,12 @@ pub const WALK_ACCEL: f64 = 12.0;
 /// standing).
 pub const GAIT_IDLE_MS: (f64, f64) = (0.35, 0.2);
 /// The walk's blend from the walk into the run, and from the run into the sprint (m/s): all the slower gait under the
-/// first, all the faster over the second, eased between. Garry's Mod's walk strides at 2.1 m/s at rate 1 (4.2 at most),
-/// its run at 5.5 (3.3 at the slowest), its fast run at 5.8.
+/// first, all the faster over the second, eased between. Garry's Mod's walk strides at 2.0 m/s at rate 1, its run at 5.4 (13.4
+/// at `STRIDE_RATE`'s top), its fast run at 6.1 (15.3): the run plays alone up to 9.5 m/s, the sprint alone from 13.
 pub const GAIT_BLEND_RUN_MS: (f64, f64) = (2.4, 4.2);
-pub const GAIT_BLEND_SPRINT_MS: (f64, f64) = (6.0, 9.0);
+pub const GAIT_BLEND_SPRINT_MS: (f64, f64) = (9.5, 13.0);
 /// A jump at more than this is a sprinting one (its sound).
-pub const GAIT_SPRINT_MS: (f64, f64) = (8.0, 7.0);
+pub const GAIT_SPRINT_MS: (f64, f64) = (13.0, 12.0);
 /// The way he moves in his body's axes, as the walk's blend takes it: smoothed with this time constant (s), and taken
 /// only over this speed (m/s; slower, the last way stays).
 pub const MOVE_DIR_TAU_S: f32 = 0.06;
@@ -560,6 +566,12 @@ pub const DIVE_PULL_UP_SHARE: f64 = 0.25;
 pub const FAST_TO_HOVER_SHARE: f64 = 0.35;
 /// A tap of Space on the ground takes him up to this height (m) over the first `TAKE_OFF_RISE_S` of the hover.
 pub const TAKE_OFF_HEIGHT_M: f64 = 3.0;
+/// Hovering within `FLY_LEVEL_NEAR_M` of the ground, a look less than `FLY_LEVEL_DEG` under the level flies level, not down (and
+/// keeps `TAKE_OFF_HEIGHT_M` over rising ground): the view's usual tilt took him back down off a take-off to skim the ground in the
+/// hover's pose. A shallow glide comes down to it and no lower (it skimmed the ground before; Ctrl or a steeper look land him).
+/// Fast flight off a super run holds level for such a look too (`Hero::take_off_level`), until the view goes further down.
+pub const FLY_LEVEL_NEAR_M: f64 = 5.0;
+pub const FLY_LEVEL_DEG: f64 = 20.0;
 pub const TAKE_OFF_RISE_S: f64 = 0.8;
 /// A ground launch goes at least this far over the level (degrees).
 pub const LAUNCH_MIN_UP_DEG: f64 = 15.0;
@@ -567,8 +579,51 @@ pub const LAUNCH_MIN_UP_DEG: f64 = 15.0;
 pub const CHARGE_HOLD_RATE: f64 = 5.0;
 /// The ground charge's crouch: `charge_flight_stopped` held at this time into it (s; its launch is at 0.5).
 pub const GROUND_CHARGE_HOLD_S: f32 = 0.42;
-/// Super run (Shift held, W twice, on the ground): this speed (m/s), with a boom at its start.
-pub const SUPER_RUN_MS: f64 = 80.0;
+/// Super run (Shift held, W twice, on the ground; the user, 2026-12-01: "visually feel the speed he is going on foot"): up to this
+/// speed (m/s: Mach 1.6 at sea level, so he breaks the barrier and F9's boom goes off as it does in flight), gaining
+/// `SUPER_RUN_ACCEL` (Mach 1 at sea level about 2 s in), slowing at `SUPER_RUN_BRAKE` when let go, its heading turning to the keys
+/// at `SUPER_RUN_TURN` (1/s). Faster than `SUPER_RUN_FROM_MS` he's still coming down from one: its brake and turn, not the walk's.
+pub const SUPER_RUN_MS: f64 = 550.0;
+pub const SUPER_RUN_ACCEL: f64 = 170.0;
+pub const SUPER_RUN_BRAKE: f64 = 320.0;
+pub const SUPER_RUN_TURN: f64 = 2.5;
+/// Keys up to this far off the way a super run goes turn it (degrees); further round (S, the view swung right round) they brake it.
+pub const SUPER_RUN_TURN_MOST_DEG: f64 = 120.0;
+pub const SUPER_RUN_FROM_MS: f64 = SPRINT_MS * 1.3;
+/// At least this fast (m/s), coming down from a super run, he runs over the sea; slower he's in it (the splash and the hover).
+pub const SEA_RUN_MS: f64 = 60.0;
+/// A super run's look: his body leans forward by up to `SUPER_RUN_LEAN_DEG` from the sprint's speed to `SUPER_RUN_LEAN_FULL_MS`,
+/// and banks into a turn by its pull against gravity, at most `SUPER_RUN_BANK_DEG`.
+pub const SUPER_RUN_LEAN_DEG: f64 = 14.0;
+pub const SUPER_RUN_LEAN_FULL_MS: f64 = 200.0;
+pub const SUPER_RUN_BANK_DEG: f64 = 22.0;
+/// Dust behind his feet (the user, 2026-12-01: "dust kicking up behind his feet"): a burst at each footfall (at most one every
+/// `RUN_DUST_GAP_S`) faster than `RUN_DUST_MS.0`, its size from the first to the second of `RUN_DUST_M` by `RUN_DUST_MS.1`, and
+/// `RUN_DUST_SUPER` times that past the barrier. The sea throws spray instead. Breaking the barrier on foot raises a ring of dust
+/// `BOOM_DUST_M` across with the air's ring.
+pub const RUN_DUST_MS: (f64, f64) = (35.0, 340.0);
+pub const RUN_DUST_M: (f64, f64) = (1.5, 6.0);
+/// Dust he kicks up at speed is carried along at his velocity less `WAKE_BACK_MS` (m/s, and `WAKE_SIDE` of his speed out to the
+/// foot's side), slowing with `WAKE_TAU_S` (s), as the air behind a runner drags it: it streams back round him and past the camera
+/// for a few tenths of a second (a puff takes 0.1 s to show), instead of being behind the camera at once.
+pub const WAKE_BACK_MS: f64 = 18.0;
+pub const WAKE_SIDE: f64 = 0.04;
+pub const WAKE_TAU_S: f64 = 3.0;
+pub const WAKE_LIFE_SHARE: f64 = 0.5;
+/// It never goes faster than he does its way less `WAKE_BACK_MS` and this much a second of its age (m/s2; at a steady speed its own
+/// slowing falls back faster), so braking he isn't buried in it; with him elsewhere (another body, the mod off) it settles in this (s).
+pub const WAKE_FALL_MS2: f64 = 80.0;
+pub const WAKE_ALONE_TAU_S: f64 = 0.3;
+pub const RUN_DUST_SUPER: f64 = 1.6;
+pub const RUN_DUST_GAP_S: f64 = 0.05;
+/// The footfalls' dust rises as plumes, and every this many goes out low along the ground (`Style::Ring`); odd, so it isn't always the
+/// same foot's.
+pub const RUN_DUST_RING_EVERY: u32 = 3;
+pub const BOOM_DUST_M: f64 = 18.0;
+/// Space off a super run: into fast flight this much up (of his speed, along his up).
+pub const RUN_TAKE_OFF_UP: f64 = 0.2;
+/// The super run's push-off kicks the camera this much (of `KICK_BOOM`).
+pub const KICK_SUPER_RUN: f64 = 0.45;
 /// The camera's kick: a boom 1, a launch from the first to the second by its charge, a stack's boom `KICK_STACK`, a charged punch
 /// up to `KICK_PUNCH`. It shakes by 0.8 of it and widens the view by `FOV_KICK_DEG` at 1.
 pub const KICK_BOOM: f64 = 1.0;

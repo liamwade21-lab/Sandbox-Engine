@@ -268,6 +268,11 @@ pub enum BlastKind {
     Crater(f64),
     /// Dust alone, this size (m).
     Dust(f64, Style),
+    /// Dust kicked up by something fast going by (a super run's feet): this size, carried off at this velocity (m/s, the body's frame)
+    /// along the ground, slowing with `WAKE_TAU_S` and never faster than he goes that way less `WAKE_BACK_MS`, as the air behind a
+    /// runner drags it along (`update_impacts`). Left still on the ground it would be behind the camera within a frame or two at Mach
+    /// 1; it lives `WAKE_LIFE_SHARE` of plain dust's life (out of the chase camera's view sooner, it would fill the pool).
+    Wake(f64, Style, DVec3),
     /// Only the shake.
     Shake,
 }
@@ -679,6 +684,8 @@ struct Burst {
     hold: f64,
     quads: u8,
     seed: f32,
+    /// Carried along the ground at this (m/s, the body's frame), `local` moving with it (`BlastKind::Wake`); zero for the rest.
+    drift: DVec3,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -959,7 +966,7 @@ pub(super) fn update_impacts(
         let airy = b.terrain.is_some_and(|t| t.atmosphere.is_some());
         let gravity = (hero.readout.gravity_g * 9.806_65).max(0.05);
         let pressure = hero.flow.air.pressure_pa;
-        let dust = |im: &mut Impacts, size: f64, style: Style| {
+        let dust = |im: &mut Impacts, size: f64, style: Style, drift: DVec3| {
             let hold = if pressure > tune::BOOM_AIR_PA.1 { (0.3 + 0.06 * size) * (pressure / 1e5).clamp(1e-3, 10.0).powf(0.15) } else { 0.0 };
             let throw = size * if style == Style::Spray { 2.6 } else { 2.0 };
             let flight = (2.0 * throw / gravity).clamp(2.0, tune::DUST_VACUUM_MAX_S);
@@ -978,7 +985,9 @@ pub(super) fn update_impacts(
             let quads = (tune::DUST_QUADS.0 as f64 + size * tune::DUST_QUADS.1).clamp(tune::DUST_QUADS.0 as f64, 64.0) as u8;
             let seed = im.new_seed();
             let i = slot_for(&im.bursts, |x: &Burst| info(x.obj).map_or(f64::INFINITY, |(xb, _)| world(&xb, x.local).delta_m(cam.pos).length()));
-            im.bursts[i] = Some(Burst { obj: b.obj, local: at, normal, born: clock, size, life, style, colour, gravity, hold, quads, seed });
+            let drift = drift - normal * drift.dot(normal);
+            let life = if drift == DVec3::ZERO { life } else { life * tune::WAKE_LIFE_SHARE };
+            im.bursts[i] = Some(Burst { obj: b.obj, local: at, normal, born: clock, size, life, style, colour, gravity, hold, quads, seed, drift });
         };
         match blast.kind {
             BlastKind::Crater(radius) => {
@@ -996,9 +1005,10 @@ pub(super) fn update_impacts(
                     im.craters[i] = Some(Crater { obj: b.obj, dir, radial, normal, radius, born: clock, seed, yaw: seed as f64 * std::f64::consts::TAU });
                     info!("viltrumite: crater {i}, {radius:.1} m, {:.0} m from the camera", from_cam);
                 }
-                dust(im, radius * tune::DUST_OF_CRATER, Style::Plume);
+                dust(im, radius * tune::DUST_OF_CRATER, Style::Plume, DVec3::ZERO);
             }
-            BlastKind::Dust(size, style) => dust(im, size, style),
+            BlastKind::Dust(size, style) => dust(im, size, style, DVec3::ZERO),
+            BlastKind::Wake(size, style, drift) => dust(im, size, style, drift),
             BlastKind::Shake => {}
         }
         push_shake(im, blast.shake_m, from_cam, clock);
@@ -1025,6 +1035,26 @@ pub(super) fn update_impacts(
         if slot.is_some_and(|x| clock - x.born >= x.life || info(x.obj).is_none()) {
             *slot = None;
         }
+    }
+    // Dust in his wake goes on along the ground, slowing, and never faster than he goes its way less `WAKE_BACK_MS` and `WAKE_FALL_MS2`
+    // a second of its age: when he brakes or turns it falls back behind him instead of flying on past him, and doesn't pile up round
+    // him and the camera either. With him elsewhere (another body, far out, the mod off) it settles in `WAKE_ALONE_TAU_S`.
+    let runner = match hero.frame {
+        Frame::Attached { obj, local_vel, .. } if control.hero => Some((obj, local_vel)),
+        _ => None,
+    };
+    // (Not the frame it rose: it rose where his step this frame took him, and moving it now would put it a step ahead of him.)
+    for x in im.bursts.iter_mut().flatten().filter(|x| x.drift != DVec3::ZERO && x.born < clock) {
+        let dir = x.drift.normalize();
+        let speed = match runner.filter(|(o, _)| *o == x.obj) {
+            Some((_, v)) => {
+                let back = tune::WAKE_BACK_MS + tune::WAKE_FALL_MS2 * (clock - x.born);
+                (x.drift.length() * (-dt / tune::WAKE_TAU_S).exp()).min((v.dot(dir) - back).max(0.0))
+            }
+            None => x.drift.length() * (-dt / tune::WAKE_ALONE_TAU_S).exp(),
+        };
+        x.drift = if speed > 0.01 { dir * speed } else { DVec3::ZERO };
+        x.local += x.drift * dt;
     }
     // (Step 10: broken buildings keep the aftermath going too, until they're back.)
     let live = im.live() || !broken.list.is_empty();
@@ -1066,9 +1096,10 @@ pub(super) fn update_impacts(
         r.dust[i] = FxDustGpu::default();
         let Some(x) = slot else { continue };
         let Some((b, _)) = info(x.obj) else { continue };
-        nearer(world(&b, x.local));
+        let now = world(&b, x.local);
+        nearer(now);
         r.dust[i] = FxDustGpu {
-            at: world(&b, x.local).delta_m(cam.pos).as_vec3().extend((clock - x.born) as f32),
+            at: now.delta_m(cam.pos).as_vec3().extend((clock - x.born) as f32),
             up: (b.orient * x.normal).as_vec3().extend(x.size as f32),
             look: Vec3::from_array(x.colour).extend(x.seed),
             motion: Vec4::new(x.life as f32, x.gravity as f32, x.hold as f32, x.style as u32 as f32),
@@ -1163,7 +1194,16 @@ pub(super) fn update_impacts(
             .flatten()
             .map(|x| {
                 let d = info(x.obj).map_or(f64::NAN, |(b, _)| world(&b, x.local).delta_m(cam.pos).length());
-                format!("{:?} {:.1} m {:.1}/{:.1} s, {} quads, held {:.2} s, {d:.0} m from the camera", x.style, x.size, clock - x.born, x.life, x.quads, x.hold)
+                // (How far ahead of him along the way he goes, on his body: a wake's dust should never be.)
+                let (ahead, right) = match hero.frame {
+                    Frame::Attached { obj, local_pos, local_vel, .. } if obj == x.obj => {
+                        let way = local_vel.normalize_or_zero();
+                        let off = x.local - local_pos;
+                        (off.dot(way), off.dot(way.cross(local_pos.normalize_or(DVec3::Y))))
+                    }
+                    _ => (f64::NAN, f64::NAN),
+                };
+                format!("{:?} {:.1} m {:.1}/{:.1} s, {} quads, held {:.2} s, {d:.0} m from the camera, {ahead:+.0} m ahead of him, {right:+.0} m to his right, drift {:.0} m/s", x.style, x.size, clock - x.born, x.life, x.quads, x.hold, x.drift.length())
             })
             .collect();
         info!("hero impacts: {} craters, {} bursts {bursts:?}, aftermath {}, shake {:?}", im.crater_count(), bursts.len(), control.aftermath, im.shake_now);

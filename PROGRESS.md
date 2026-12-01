@@ -1,6 +1,32 @@
 # Progress
 
-## Now (2026-12-01): Omni-Man walks and runs with Garry's Mod's animations
+## Now (2026-12-01, later): a faster run, a polished super run that breaks the sound barrier, the keys in a corner
+
+Your goal: a more polished super run (Shift held, W twice), a faster basic run (he has superpowers), the same sonic
+boom as in flight and dust kicking up behind his feet when he runs past the speed of sound, the on-screen keys out of
+the middle of the screen, and running and super running going smoothly into flight with Space.
+
+- **Faster run:** the run is 9 m/s (was 5) and the sprint 15 m/s (was 11). The Garry's Mod clips play up to 2.5 times
+  their own pace (was 2), so his planted foot still keeps pace (about 3.5 % slide in Kansas, as before).
+- **Super run:** up to 550 m/s (Mach 1.6 at sea level) in about 3 s, from any speed. It used to be 80 m/s, reached in
+  7 s, with a boom at its start (at 0 m/s) and a 40 s skate to a stop when let go. Now the mouse steers it in smooth
+  turns, letting go stops him in under 2 s, he leans into the speed and banks into turns, his legs pump faster, and he
+  runs over the sea while he's fast. Falling off a ledge at speed he lands running instead of cratering to a stop.
+- **Past the speed of sound on foot:** the real boom of flight (sound, camera kick, the ring of air, which shows as an
+  arch over him), a ring of dust round his feet, and from then on the roar, the buffet, speed lines and the wider view
+  that fast flight has. Dust (spray over the sea) kicks up at every footfall from about 35 m/s, bigger with speed and
+  past the barrier; it is carried along in his wake, so it streams back past the camera instead of vanishing behind it.
+  On airless ground (the Moon) there is dust but no boom or roar: no air.
+- **Into flight:** on a super run Space takes off the moment it's pressed, into fast flight at that speed, climbing for
+  a moment; the roar and the rest go straight on. Off a plain run a tap of Space now rises to 3 m with W held too (it
+  used to dip straight back to skim the ground with his legs dangling), and near the ground a slight downward look
+  flies level instead of sinking (Ctrl or a steeper look still lands him).
+- **The keys** are a short column in the bottom left corner (they were a line over his feet).
+- **Checked** in the game in Kansas (`.optimize/bench/hero_superrun.sh`): the speeds, the boom at Mach 1.00, the dust
+  from behind and from the side, both take-offs; all 724 engine tests pass, with new ones for the super run's steering.
+- **Please try:** whether 550 m/s, 3 s to get there and the dust's size feel right (all in `viltrumite/tune.rs`).
+
+## Earlier (2026-12-01): Omni-Man walks and runs with Garry's Mod's animations
 
 Your goal: the Viltrumite mod's walk and run looked clunky; use Garry's Mod's walking and running animations so moving
 feels natural, smooth and responsive, without foot sliding.
