@@ -2,6 +2,13 @@
 
 ## Now (2026-12-01, later): a faster run, a polished super run that breaks the sound barrier, the keys in a corner
 
+- **Released as 1.4.0** (yours: "update my wadeball mod collection website with the game update and push to github"):
+  it has this and the Garry's Mod walk and run below. The players' zip is `release\Sandbox-Engine-1.4.0-windows.zip`
+  (823.7 MiB), a GitHub Release (v1.4.0, the latest), and the Wadeball Mod Collection's entry points at it (version,
+  date, changelog, and its credits name Garry's Mod for the walk and run). Tested as a player gets it (unzipped outside
+  the project, empty settings folders): it found its files beside the exe and all three mods, and a super run reached
+  Mach 1.64 with the dust. All commits are pushed.
+
 Your goal: a more polished super run (Shift held, W twice), a faster basic run (he has superpowers), the same sonic
 boom as in flight and dust kicking up behind his feet when he runs past the speed of sound, the on-screen keys out of
 the middle of the screen, and running and super running going smoothly into flight with Space.
