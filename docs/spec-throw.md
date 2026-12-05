@@ -211,8 +211,10 @@ All through US's own creation path (the decompile's `body-creation.md`, "BC", wi
   orientation come from the catalog's rotation at that moment; from then on the sim owns them.
 - **A star as a target.** A body at or above `1.4898e29` kg is a star (stars §1), `Realistic`, with the catalog's age
   if it has one, else US's default.
-- **A rock.** The panel's size is a diameter. Rock is US's Terrestrial mix before its random factors (silicate 0.75,
-  iron 0.25), Iron is pure iron, Ice is pure water. US's own Add list has no rocks by size, so the mass is the
+- **A rock.** The panel's size is a diameter. Rock is US's Terrestrial mix with US's own random factors drawn once
+  from a fixed seed (the name "Rock"), so it is always the same mix: 66 % silicate, 34 % iron. (The plain 0.75 /
+  0.25 puts the iron core's edge exactly on a boundary of US's 100-layer model, where rounding alone moves the mass
+  by 1 %; US's own planets are always randomised and never sit there.) Iron is pure iron, Ice is pure water. US's own Add list has no rocks by size, so the mass is the
   "consistent mass" for that radius (BC §8.1 column C: the `EstimateCompositionAndMassFromRadius` loop). US replaces
   a small body's radius by its "uncompressed" radius and then eases it to the model's (BC §5.6); a tuning factor is
   set so the rock keeps the diameter the panel shows.

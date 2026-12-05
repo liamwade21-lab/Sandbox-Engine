@@ -43,7 +43,7 @@ crates/se_engine/src/throw/     the game: owns up to four `UsWorld`s, feeds them
 | `crates/se_core/src/usim/` | yes | the core (modules below) |
 | `crates/se_core/src/usim/materials/table.rs` | yes | US's 13 materials as Rust constants, written by the tool test `gen_usim_materials`, never by hand |
 | `crates/se_core/tests/usim_data/` | yes | trimmed golden traces and self-test values, written by the tool test `trim_usim_traces`, never by hand; a few MB at most |
-| `crates/se_core/tests/usim_*.rs` | yes | acceptance tests that run whole scenes |
+| `crates/se_core/src/usim/acceptance/` | yes | `#[cfg(test)]`: the harness that rebuilds a recorded scene and replays it, the acceptance tests against the recordings and the game's own self-tests, the trimming tool. Inside the crate so it can prime the integrator; its module doc holds the table of every tolerance not met yet and why |
 | `crates/se_engine/src/throw/`, `assets/shaders/usim/`, `assets/usim/` | yes | the game side (P2 on) |
 
 ## Modules (the core)
@@ -104,7 +104,9 @@ is added to `se_core` without the orchestrator's yes (it has glam, libm, serde, 
   edit(&mut self, id: BodyId, edit: BodyEdit) -> Result<(), UsimError>   // applied at `write_ecs_data_system`
   step_frame(&mut self, input: FrameInput<'_>) -> FrameOutput
   body(id), bodies(), pairs(), settings(), settings_mut(), quirks(), config(), state(), simulation(), report()
-  FrameInput { delta_time: f32, speed: f64, budget: SubstepBudget, fps: f32, tick_count: i32 }
+  FrameInput { delta_time: f32, smooth_delta_time: f32, speed: f64, budget: SubstepBudget, fps: f32, tick_count: i32 }
+      // smooth_delta_time: Unity's `Time.smoothDeltaTime` (US eases radius and density with it); a caller with a
+      // fixed frame time passes the same value as delta_time
   SubstepBudget::{ Unbudgeted, Fixed(i32), RealTime(&mut dyn FnMut() -> f64) }   // the caller's clock, in seconds
   FrameOutput { advance_time: f64, step_count: i32 }
   ```
@@ -117,7 +119,36 @@ is added to `se_core` without the orchestrator's yes (it has glam, libm, serde, 
     tolerances.
   - The real-time substep budget only learns on frames run with `SubstepBudget::RealTime`: the game passes it on
     every frame; tests use `Unbudgeted` or `Fixed`.
-  - The table of every live system, in order, with its module and whether it is built, is the header of `frame.rs`.
+  - The table of every live system, in order, with its module and whether it is built, is the header of
+    `frame/mod.rs`.
+  - **A body's first frame.** US starts a new body's Hermite intermediates at zero, which moves it by millimetres
+    compared with a body that has been running. A scene rebuilt from a recording's frame 0 must prime them as US's
+    state after its own frame 0 has them (T2's replay test shows how), or it will not match the recording.
+  - Mathematical points (barycentres, Lagrange points) are not built: this feature never creates one.
+  - **Rebuilding a recorded scene** (found by T4's review): each starting body needs its recorded material buckets
+    (the `comp` column), its core and surface temperature, the composition's tuning-factor signal and the
+    `SIMULATE_RADIUS` tag US gives every body with a composition. Without buckets nothing resizes a body, and a
+    merge runs wrong after its first frames. In US a radius follows its mass two frames late, then eases.
+  - Collision pairs that US has stripped of their `CollisionPair` component stay in the store with `removed` set
+    (their `ImpactEvent` lives on); everything that wants live pairs goes through `live_pairs`.
+- **As built by T8, making bodies (`usim::create`, re-exported from `usim`):**
+  ```rust
+  rock(radius_m: f64, mix: RockMix, keep_radius: bool, surface_temperature: Option<f32>) -> Result<Body, UsimError>
+  from_mass_and_radius(name: &str, mass_kg: f64, radius_m: f64, spin: Option<Spin>,
+                       surface_temperature: Option<f32>, random: &mut CreationRandom) -> Result<Body, UsimError>
+  from_known_composition(mass_kg, radius_m, buckets: &[(i32, f64)], spin, surface_temperature) -> Result<Body, UsimError>
+  from_mass_and_mix(name, mass_kg, mix: MassMix, surface_temperature) -> Result<Body, UsimError>
+  RockMix::{Rock, Iron, Ice}; Spin { axis: DVec3, rotation_period_s: f64 }; CreationRandom::new(seed: i32)
+  known_body(name) -> Option<&'static KnownBody>   // US's own 23 Solar System bodies, by name
+  create::launch::{distance_and_initial_velocity, auto_launch_velocity, spawn_position, launch_velocity, ..}
+  ```
+  - The caller sets the place and the velocity on the returned `Body`, then `UsWorld::add_body`.
+  - `surface_temperature: Some(t)` starts the body at that temperature; `None` is US's freshly added body, which
+    snaps to its equilibrium temperature on its first frame (2.7 K while no sun shines on it: before P7 the game
+    always passes `Some`).
+  - `from_mass_and_radius` keeps the given radius (it sets the radius-keeping flag before the first radius update,
+    as US's moon path does); `rock(.., keep_radius: true, ..)` likewise.
+  - US's body creation draws from .NET's `System.Random`, not Unity's generator: `rng::DotNetRandom`.
 
 ## Standards
 
@@ -183,5 +214,42 @@ is added to `se_core` without the orchestrator's yes (it has glam, libm, serde, 
     `throw::dev_command(world, arg)` as it does for `hero`; `throw/dev.rs` holds the arms. P2a's arms:
     `throw override NAME scale S`, `throw override NAME offset X Y Z` (km, added to the orbit's place each frame),
     `throw override NAME gone`, `throw override NAME star LUM_SUNS TEMP_K`, `throw override off`.
-- **B3 The bridge (P2b; after the core's tier 1):** the spec's "Architecture" section is the starting design
-  (`ThrowWorlds`, the anchor, the handedness flip at the boundary, time). Settled here before it starts.
+- **B3 The bridge (P2b): collisions that run and ride their target.**
+  - **Files, one job each** (`crates/se_engine/src/throw/`): `worlds.rs` (the resource `ThrowWorlds`: up to four
+    `Collision`s, starting one, adding a thrown body, ending one), `bridge.rs` (the system that steps every world
+    each frame and writes what the rest of the game reads), `frames.rs` (the pure conversions between a world's
+    numbers and SE's: places, turns, spins; tested without Bevy), `draw.rs` (the stand-in drawing), `dev.rs` (the
+    `throw` command's arms), `tune.rs` (every number that is ours and not US's, each with its reason).
+  - **`Collision`** = the target's `ObjectRef`, its `UsWorld`, which world body stands for which catalog body
+    (the target; later the suns), the list of what was thrown (id and kind), the `Quirks` it was started with, and
+    how far its clock lags the game's.
+  - **The anchor.** A world's coordinates are f64 metres from its target's place on its catalog orbit this frame,
+    `Ephemeris::position(target, jd)` (the bridge runs before `update_bodies`, so it asks the ephemeris itself). The
+    target starts at (0, 0, 0) with zero velocity; a thrown body's velocity is relative to the target. The anchor is
+    a freely falling frame, so leaving the star out is right to first order.
+  - **No mirror flip.** The core's numbers are used as right-handed, in SE's universe axes: `SE = anchor + world`.
+    US's maths (cross products, quaternion products) is the same arithmetic in either handedness, so a world fed
+    SE's vectors is self-consistent; Unity's left-handedness only matters for US's meshes and textures, which is
+    the look's business (P8). (This replaces the spec's assumed flip.) What must be checked instead: US takes a
+    body's pole to be its own +Y. If SE's body frame differs, `frames.rs` holds the one fixed turn between them,
+    proved by a test with a spinning, tilted body: after N frames the world's orientation equals the catalog's for
+    the same instant.
+  - **A frame.** In `PostUpdate`, `UniverseSet::Simulate`, after `SystemSteps::Select` and before
+    `SystemSteps::Bodies`: for each collision, `step_frame` with Bevy's frame time (f32), the same as smooth time,
+    `SimTime.rate` as the speed (0 when paused or when time runs backwards: the worlds freeze), the real-time
+    substep budget with a clock that runs N times fast for N running worlds (each takes its share), the frame rate,
+    the tick count. In a test run's fixed-frame timing the budget is `Unbudgeted`, so runs repeat. Then: each world
+    body that stands for a catalog body writes its `BodyOverride` (place = anchor + metres, turn, radius, mass,
+    `gone` when it died); every other body goes into the list `ThrownBodies` (place as `UPos`, radius, turn,
+    temperature, kind, the collision it belongs to), rebuilt each frame, which is all the drawing reads. The core's
+    `report` of the frame is kept on the collision for the sound and the effects of later phases.
+  - **Starting a collision**: the target is made with `usim::create::from_mass_and_radius` from the catalog's mass,
+    radius, name, spin and turn at that instant; a thrown rock with `create::rock(.., keep_radius: true)`. A thrown
+    body joins through `add_body` (US's own first frames). A thrown body that is unbound and more than 1,000 target
+    radii away is removed. Everything ends when the active system or the catalog's revision changes.
+  - **Stand-in drawing** (replaced in P8): one sphere mesh and two materials for everything (lit grey for thrown
+    bodies, unlit orange for fragments), drawn from a fixed pool of entities made once; nothing is made per body.
+  - **Dev commands** (the spec's table): `throw rock|iron|ice DIAM_KM SPEED_KMS [TARGET [LAT LON]]`, `throw place
+    KIND SIZE X Y Z VX VY VZ [TARGET]`, `throw reset [TARGET]`, `throw state`, `throw trace FILE`, `throw quirks
+    us|game`. The camera is the launch point for `throw rock`: 3 radii of the thrown body ahead of it, on the line
+    to the target.

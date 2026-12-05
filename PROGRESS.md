@@ -15,15 +15,14 @@ until the feature is fully complete."
   Universe Sandbox a thrown neutron star is swallowed by Earth, because the bigger ball always wins).
 - **Tasks** (`[x]` = built, checked and committed):
   - P1, the physics core (`crates/se_core/src/usim`), checked against recordings of the real game:
-    - [ ] T1 the foundation: bodies, the clock, the order of a frame (built and reviewed; its six small fixes are
-      with T2 and T3; committed together with them)
-    - [ ] T2 gravity and motion
-    - [ ] T3 materials and sizes; Universe Sandbox's random numbers
-    - [ ] T4 collisions and merging
-    - [ ] T5 heat
-    - [ ] T6 fragments and break-up
-    - [ ] T7 the recordings compared (six collisions, the game's own self-tests)
-    - [ ] T8 making bodies (rocks by size, a catalog planet, stars)
+    - T1 to T6 and T8 are written and each was reviewed by a second agent (all passed, with small fixes that are
+      in): the foundation, gravity and motion, materials and Universe Sandbox's random numbers, collisions, heat,
+      fragments, making bodies. They are committed together once T7's tests pass.
+    - [ ] T7 the recordings compared (six collisions, the game's own self-tests): being written
+    - How close it is to the real game so far, replaying its recorded Earth-Moon impact: before the hit the
+      positions agree to a ten-trillionth of a metre; first contact on the same frame; 1,592 fragments against
+      1,595; the Moon gone on the same frame. **One mismatch is open:** our fragments fall back about a quarter
+      faster, which leaves Earth 0.2 % too heavy after 300 frames. A reviewer is looking for the cause.
   - P2, connect it to the game (**try-point A** at its end):
     - [ ] P2a catalog bodies can be moved, resized and removed for a while (`BodyOverrides`): built, reviewed and
       committed (aa13de2). Try it in a test run: `throw override Earth scale 0.5`, `... gone`, `throw override off`.
@@ -39,11 +38,16 @@ until the feature is fully complete."
   - [ ] P8 Universe Sandbox's look; the tool that copies its files
   - [ ] P9 the collision sound and the shake
   - [ ] P10 the fixes on and checked, speed, the manual, a release build
-- **Next:** T2 and T3 are being written, side by side. Then T4 and T5, the P2a fixes, T6, T7 and T8.
+- **Next:** T7 and the P2a fixes are being written, side by side. Then P2b (the bridge, try-point A) beside P4.
 - **To carry on in a new session:** type `/project-coordinator` and keep the session on Fable. The builders are Opus
   "executor" agents, the reviewers "checker" agents; the coordinator writes no code. The core's tests:
   `cargo test -p se_core usim`.
-- **Lessons (verified):** none yet.
+- **Lessons (verified):**
+  - A scene rebuilt from a recording needs each body's recorded materials, temperatures and the radius tag, and
+    the integrator "primed"; without them it drifts after the first frames (`docs/architecture-throw.md`).
+  - Universe Sandbox makes bodies with .NET's random generator, not Unity's.
+  - `serde_json` is one digit off on 17-digit numbers: tools copy numbers as text.
+  - A builder that hits something its brief does not cover stops and asks; that has worked every time.
 
 ## Before (2026-12-04): flying up with the arm out points him the way he goes; the arm only past 31 km/s
 
