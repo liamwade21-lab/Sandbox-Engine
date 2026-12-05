@@ -23,12 +23,15 @@ until the feature is fully complete."
       agree to a ten-trillionth of a metre; first contact on the same frame; 1,592 fragments against 1,595; the
       Moon gone on the same frame. The list of what does not match yet, each with its cause, is the table at the
       top of `crates/se_core/src/usim/acceptance/mod.rs`.
-    - [ ] T6 fixes, being written: Universe Sandbox makes a third of its fragments out of gas that puffs up at
-      about 1.3 km/s; that step was planned for later, so our gas fragments fell back too early and left Earth
-      0.2 % too heavy. Also two faults a review found (a bad frame-rate reading could switch fragment decay off for
-      a whole session; one random stream drew differently from the real game).
-    - Open: in the recorded Earth-into-Earth scene the merged planet drains away to nothing; ours keeps its mass.
-      The cause is being looked for (the decompile calls that recording "not a tight reference").
+    - [x] T6 fixes (20f3afb): gas fragments now puff up as in the real game (a third of Universe Sandbox's
+      fragments are gas; that step had been planned for later, so ours fell back too early); a bad frame-rate
+      reading can no longer switch fragment decay off; one random stream now draws as the real game's does.
+    - [x] T9 (c8040d1): why two recorded scenes still part from ours, each proved by a test. Earth hit by Mars at
+      an angle: the real Mars sheds 8 % of itself from its surface (tides and shedding: P4a, being built).
+      Earth into Earth: the real merged planet boils away from a 740,000 K surface (mass loss: P7).
+    - Known until P5: a hit planet's surface gets far too hot (100,000 K), because in Universe Sandbox a planet's
+      surface temperature comes from its surface map, which is P5. Gas fragments are born at that temperature and
+      grow too fast. The tests feed the recorded temperature in to check everything else.
   - P2, connect it to the game (**try-point A** at its end):
     - [ ] P2a catalog bodies can be moved, resized and removed for a while (`BodyOverrides`): built, reviewed and
       committed (aa13de2). Try it in a test run: `throw override Earth scale 0.5`, `... gone`, `throw override off`.
@@ -36,17 +39,26 @@ until the feature is fully complete."
       pointer, stations and a gone star's glare follow. A second review found more: on a planet shrunk below about
       half its size a walking player falls through the ground, and very slow size changes lose precision. That
       second fix round is queued.
-    - [ ] P2b the bridge: collisions run and ride their target, stand-in drawing, the `throw` test commands
+    - [x] P2b the bridge (c7c9e9b): in a test run `throw rock 3475 10 Earth` sends a Moon-sized rock into Earth:
+      contact, a gradual merge, about 1,570 fragments (orange dots), Earth ends heavier and larger; `throw reset`
+      puts everything back. Up to four at once.
+    - [ ] P2b fixes, being written (a review tried to break the bridge: no crash, but the hit planet's turn
+      slipped out of step with the clock, a rock thrown from far away was deleted as a "miss", a huge rock could
+      start beyond the planet, and gas fragments were drawn as balls that fill the screen)
+    - [x] The player on foot through a real impact (b47b956; re-tested by a second agent): standing in New York
+      while a Moon-sized rock hits the far side, he stays on the ground at the same spot.
   - [ ] P3 the Throw button and panel, aiming, the path line, up to four collisions (**try-point B**)
-  - [ ] P4 tides, break-up near a planet, explosions
+  - P4, the core's second tier:
+    - [ ] P4a tides, the shape of a body, break-up near a planet, shedding: being written
+    - [ ] P4b explosions
   - [ ] P5 the surface map on the graphics card: heat, craters, oceans
   - [ ] P6 the ground really changes: craters seen and walked in (**try-point C**)
   - [ ] P7 stars, black holes, atmospheres; the suns' heat
   - [ ] P8 Universe Sandbox's look; the tool that copies its files
   - [ ] P9 the collision sound and the shake
   - [ ] P10 the fixes on and checked, speed, the manual, a release build
-- **Next:** the T6 fixes and P2b (the bridge, try-point A) are being written, side by side. Then the second
-  round of on-foot fixes, P3 (the panel) and P4 (tides).
+- **Next:** P4a and the P2b fixes are being written, side by side. Then a release build for try-point A, P3
+  (the panel) and P4b.
 - **To carry on in a new session:** type `/project-coordinator` and keep the session on Fable. The builders are Opus
   "executor" agents, the reviewers "checker" agents; the coordinator writes no code. The core's tests:
   `cargo test -p se_core usim`.
