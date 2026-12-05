@@ -2,6 +2,9 @@
 
 **Updated:** 2026-11-24 (A10 and its addendum: Elite's ship UI; A11: the parked ship is a sandbox prop). Executors follow this exactly; only the orchestrator changes it.
 
+**Other features' architecture:** Throw (Universe Sandbox's physics, the `/project-coordinator` run of 2026-12-05) is
+in `docs/architecture-throw.md`; a session working on Throw reads that file, not this one.
+
 **Scope of this file:** finishing the Sidewinder mod: Elite Dangerous's original assets (hull, textures and materials,
 cockpit, chair, animation, ship audio) in the game, the ship's systems, and the flight's remaining rules and numbers.
 Everything else about the project is in `CLAUDE.md`, and the mod's own structure is in `docs/spec-mods-sidewinder.md`

@@ -42,6 +42,7 @@ folder is read. New notes go in the area's file, not here.
 | Testing and measuring | `docs/notes/testing.md` | speed measurements (`SE_PERF`, `perf`), other galaxies and nebulae, settings save/load, freeing disk space, proving a refactor changed nothing (`.audit/tools/proof`) |
 | What players get, the ownership check, the Mods menu | `docs/notes/assets-and-mods.md` | `config.rs`, `ownership.rs`, `mods.rs`, a release |
 | Adding a new mod | `crates/se_engine/assets/mods/README.md` (the user's 2026-11-30: pointers for new sessions and people; hand-written, ships with the game) | making a mod's folder, its `mod.cfg`, its module, anything in `mods.rs` that every mod goes through. Keep it current in the same commit |
+| Throw (Universe Sandbox's physics: bodies thrown at planets) | `docs/architecture-throw.md`, and what it does in `docs/spec-throw.md` | `crates/se_core/src/usim`, `crates/se_engine/src/throw`, `assets/usim`, `assets/shaders/usim`; nothing there "repairs" an oddity of Universe Sandbox without a `Quirks` switch |
 
 ## Build and play
 

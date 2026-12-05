@@ -1,25 +1,42 @@
 # Progress
 
-## Now (2026-12-05): the spec for throwing bodies at planets (Universe Sandbox's physics) is written
+## Now (2026-12-05): Throw is being built (Universe Sandbox's physics; a `/project-coordinator` run)
 
-Your goal: a "throw a body at a planet" tab in free flight, run by Universe Sandbox's physics from the decompile in
-`C:\Users\liamw\Desktop\us decomp`.
+Your goal: a "throw a body at a planet" tab in free flight, run by Universe Sandbox's physics. You said: "do not stop
+until the feature is fully complete."
 
-- **Nothing is built yet.** The spec is `docs/spec-throw.md`. Your fifteen answers are its "Decisions" table:
-  everything at once; only the target and the thrown body react; time left alone; it lasts until Reset or leaving; a
-  Throw button with a side panel; a click throws; from in front of the camera; Universe Sandbox's own look and sound,
-  its files copied and shipped; the ground really changes; up to four collisions; rocks and stars to throw; a path
-  preview, sound and shake; the obvious bugs fixed.
-- **For you to do:** paste `docs/prompt-us-decompile-look.md` into the decompile session. The look, the sound, the
-  exact bodies to throw and a review of the bug fixes wait on its answer.
-- **Choices I made that you can overrule** (listed under the spec's table): the system's suns only light and heat a
-  collision; a collision rides its target's fixed orbit; a slow collision falls behind instead of slowing the game
-  clock; a click also selects the target; the aim is straight at the spot under the cursor.
-- **Things to know:** fragments still pass through each other (not a simple fix); craters are broad smooth bowls
-  underfoot (Universe Sandbox's surface map is about 20 to 40 km a point on an Earth-sized planet); which bugs are
-  fixed is my pick (26 of about 100), in the spec's "Bugs" section.
-- **Next:** build phase P1 of the spec (the physics core, checked against the recordings of the real game). P1 to P7
-  can start before the decompile session answers.
+- **Where things are.** What it does: `docs/spec-throw.md`. How the code is organised: `docs/architecture-throw.md`.
+  The decompile: `C:\Users\liamw\Desktop\us decomp` (its second pass is done; the spec is updated with it).
+- **Nothing is playable yet.** The first thing you can try is try-point A, after P2.
+- **What the decompile's answer changed** (the spec lists these as choices you can overrule): Universe Sandbox draws
+  no impact flash, fireball or fragment trails and has only one sound (the collision), so neither have we; SE's own
+  sky, clouds, bloom and exposure stay; craters you can walk in are our own addition from its crater map; of the
+  planned bug fixes two were dropped (they made things worse), and three new ones were added (the biggest: in
+  Universe Sandbox a thrown neutron star is swallowed by Earth, because the bigger ball always wins).
+- **Tasks** (`[x]` = built, checked and committed):
+  - P1, the physics core (`crates/se_core/src/usim`), checked against recordings of the real game:
+    - [ ] T1 the foundation: bodies, the clock, the order of a frame
+    - [ ] T2 gravity and motion
+    - [ ] T3 materials and sizes; Universe Sandbox's random numbers
+    - [ ] T4 collisions and merging
+    - [ ] T5 heat
+    - [ ] T6 fragments and break-up
+    - [ ] T7 the recordings compared (six collisions, the game's own self-tests)
+    - [ ] T8 making bodies (rocks by size, a catalog planet, stars)
+  - [ ] P2 connect it to the game: bodies that move and vanish, stand-in drawing, test commands (**try-point A**)
+  - [ ] P3 the Throw button and panel, aiming, the path line, up to four collisions (**try-point B**)
+  - [ ] P4 tides, break-up near a planet, explosions
+  - [ ] P5 the surface map on the graphics card: heat, craters, oceans
+  - [ ] P6 the ground really changes: craters seen and walked in (**try-point C**)
+  - [ ] P7 stars, black holes, atmospheres; the suns' heat
+  - [ ] P8 Universe Sandbox's look; the tool that copies its files
+  - [ ] P9 the collision sound and the shake
+  - [ ] P10 the fixes on and checked, speed, the manual, a release build
+- **Next:** T1 is being written. Then T2 and T3 side by side, T4 and T5 side by side, T6, T7 and T8.
+- **To carry on in a new session:** type `/project-coordinator` and keep the session on Fable. The builders are Opus
+  "executor" agents, the reviewers "checker" agents; the coordinator writes no code. The core's tests:
+  `cargo test -p se_core usim`.
+- **Lessons (verified):** none yet.
 
 ## Before (2026-12-04): flying up with the arm out points him the way he goes; the arm only past 31 km/s
 

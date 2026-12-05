@@ -1,6 +1,9 @@
 # Throw: Universe Sandbox's physics in free flight
 
-Status: spec, written 2026-12-05 from an interview with the user. Nothing is built yet.
+Status: spec, written 2026-12-05 from an interview with the user; revised the same day with the decompile session's
+second pass (the look, the sound, the files, body creation, the review of the fixes: section "What the decompile
+answered"). Being built by a `/project-coordinator` run: how the code is organised is `docs/architecture-throw.md`,
+where the build stands is `PROGRESS.md`.
 
 Sources this spec leans on and never restates:
 - The decompile of Universe Sandbox ("US"): `C:\Users\liamw\Desktop\us decomp`. Start at its
@@ -24,8 +27,7 @@ It looks and sounds like US. Everything goes back to normal with Reset, on leavi
 
 ## What the user must do
 
-1. Paste `docs/prompt-us-decompile-look.md` into the decompile session. The look, the sound, the list of things to
-   throw and the review of the bug fixes all wait on its answer (phases P7 to P9 below; P1 to P6 can start now).
+1. ~~Paste the prompt into the decompile session.~~ Done 2026-12-05; its answer is in.
 2. Keep Universe Sandbox installed until the copy tool has run once (it reads the install).
 3. Try the game at the try-points in "Implementation order".
 
@@ -60,6 +62,19 @@ Decisions made while writing (the user can overrule any of them):
 - **The aim is straight at the spot under the cursor.** Gravity bends the path, so the preview marker, not the cursor,
   shows where it lands.
 
+Decisions made from the decompile's answer (2026-12-05; the user can overrule any of them):
+- **SE's own sky and clouds stay.** US's atmosphere shell and cloud pictures (214 MB) are not copied; SE's sky and
+  clouds fade with the simulated atmosphere's mass the way US's do.
+- **SE's own bloom, exposure and tone mapping stay.** One frame can have only one such chain. US's glow maths is
+  ported exactly and one strength number is set against US's own pictures.
+- **Only what US sounds.** US has one physics sound, the collision. Launching, a break-up and a supernova are silent
+  there, so they are silent here. US's music is not copied.
+- **The shake is SE's own** (US has none), as this spec already had it.
+- **Craters you can walk in are SE's own.** US never moves the ground's shape for a crater; it only shades and heats
+  it. D9 asked for ground that really changes, so SE moves it from US's own crater map.
+- **A switch only for a reviewed fix.** The decompile reviewed 26 fixes and found 4 more worth one. Only those are
+  switches; every other oddity of US is ported as it is.
+
 ## Goals
 
 - G1. One click throws a chosen body at a body the player can see, from the camera, at a set size and speed.
@@ -86,8 +101,11 @@ Decisions made while writing (the user can overrule any of them):
 
 - **The decompile is free to use** (D15). Translate the C# line for line where that is the surest way to match it.
 - **US's files** (D13) are written only by the copy tool, never by hand:
-  `cargo test -p se_engine --release copy_universe_sandbox -- --ignored --nocapture`, built from the file list the
-  decompile session returns. They go in `crates/se_engine/assets/usim/` and ship. Credit Giant Army in the manual.
+  `cargo test -p se_engine --release copy_universe_sandbox -- --ignored --nocapture`, written from the decompile's
+  `asset-list.md` (its extractor `tools/extract_usim_assets.py` is the reference, with a sha256 list). They go in
+  `crates/se_engine/assets/usim/` and ship. Only what the look and the sound here use is copied: of the list's 92
+  required files (118.9 MB), not the atmosphere and cloud pictures (SE's own sky stays) and not the music. No file
+  over 100 MB. Credit Giant Army in the manual.
 - **US's number tables** come from the decompile's `data/`, written by a tool, never by hand: the 13 materials
   (`data/t08/materials.json`) as a generated Rust file in `se_core`; the star, white dwarf, neutron star and brown dwarf
   grids (`data/t12/*.csv`, 1.5 MB) as files in `assets/usim/tables/`, found through `config::asset_file`.
@@ -112,8 +130,8 @@ Plain Rust, no Bevy, so `cargo test -p se_core` runs every check.
 - `UsWorld::step_frame(real_dt: f32, speed: f64, budget)` runs one frame of port guide §1.1 in US's order
   (`data/t01/order.txt`), with the substep chain of §1.2. Every body field of port guide §3.2 exists with US's type
   (f64, with the f32 exceptions of §5.1). All numbers stay in US's own frame and units inside the core.
-- `Quirks` holds one switch per quirk of port guide §6. `Quirks::universe_sandbox()` keeps them all;
-  `Quirks::game()` turns the fixes on.
+- `Quirks` holds one switch per reviewed fix ("Bugs: kept and fixed"). `Quirks::universe_sandbox()` has them all
+  off; `Quirks::game()` turns the default fixes on.
 - The core reports what happened each frame for the engine to show and sound: a body added or gone (with US's kill
   reason), contact started, mass moved, fragments born, a break-up, a supernova, a body turned black hole.
 - The surface grid's CPU side lives here too (tile bookkeeping, the event records, the readback consumers). The
@@ -144,11 +162,13 @@ Systems run in `PostUpdate`, `UniverseSet::Simulate`, after `universe::advance_t
 - **Handedness.** US is taken to be Unity's left-handed, Y-up frame [assumed, port guide §3.1]; SE is right-handed.
   The core keeps US's numbers; the engine converts at the boundary, flipping pseudovectors (spin, torque) and the
   quaternion's vector part. One test with a spinning body proves the mapping.
-- **Suns that only shine.** Every star of the active system is added to every collision as a body with `Luminosity`,
-  `RadiationSource` and `NBodyMember`, with `LockPosition`, without `Attractor` and without `CanCollide` (US's
-  emitters are exactly the bodies with the first three, therm §5.2). Its position is rewritten from its orbit each
-  frame through US's own edit path (arch §5.7). It must not shorten anyone's time step (the `LockPosition` quirk,
-  arch §7) and must not enter the tidal sum; the decompile session is asked to confirm the component set (request F).
+- **Suns that only shine.** Every star of the active system is added to every collision as a light-only body, with
+  exactly the set the decompile settled (its `light-only-suns.md` §3.1; port guide §9.6): `Position`, `Luminosity`,
+  `RadiationSource`, `NBodyMember` with `safeTimestep` = `f64::MAX`, `Mass` above `1.4898358999999998E+29` kg, and
+  `Radius` above 0. Without `Attractor`, `Attracted`, `CanCollide` and `StellarState`. Its position is written after
+  the integrator, at the frame's end time, and the suns are added again after every reset. The bodies they heat need
+  `Albedo`. A primary below the star mass line (a brown dwarf) is left out. These bodies only heat the simulation:
+  on screen the suns keep SE's own light, so untouched planets look as before.
   A star that is itself a collision's target is a full body there, and the other collisions read its changed
   luminosity from `BodyOverride`.
 - **Back to SE.** After a world's frame, each sim body that stands for a catalog body writes its `BodyOverride`:
@@ -181,7 +201,8 @@ Systems run in `PostUpdate`, `UniverseSet::Simulate`, after `universe::advance_t
 
 ### Making bodies
 
-All through US's own creation path (mat §5.11; the exact formulas are request D of the decompile prompt).
+All through US's own creation path (the decompile's `body-creation.md`, "BC", with `body-creation/launching.md` and
+`seeding.md`; port guide §9.5).
 
 - **A target from the catalog.** Mass and radius are known, so: US's type hint by mass, radius and density, the
   prototype mix with US's name-seeded random factors (`SeedFromName` on SE's name), then
@@ -190,14 +211,19 @@ All through US's own creation path (mat §5.11; the exact formulas are request D
   orientation come from the catalog's rotation at that moment; from then on the sim owns them.
 - **A star as a target.** A body at or above `1.4898e29` kg is a star (stars §1), `Realistic`, with the catalog's age
   if it has one, else US's default.
-- **A rock.** The panel's size is a diameter. Rock is US's terrestrial mix without the random factors (silicate 0.75,
-  iron 0.25), Iron is pure iron, Ice is pure water. The mass comes from US's radius-only path. [To confirm against
-  US's own rock, iron and ice bodies, request D2.]
-- **A star or a dead star.** The panel's size is a mass. Presets, to be replaced by US's own Add-panel entries when the
-  decompile lists them: red dwarf 0.2, Sun-like 1, giant star 5, white dwarf 0.6, neutron star 1.4, black hole 5 solar
-  masses (its radius is its Schwarzschild radius, stars §5.7).
-- **The target's surface tile** is seeded from SE: elevation from SE's own height generator at each texel
-  (US's custom-data path, `CopyFromArray`), and the water amount chosen so that US's sea level equals SE's.
+- **A rock.** The panel's size is a diameter. Rock is US's Terrestrial mix before its random factors (silicate 0.75,
+  iron 0.25), Iron is pure iron, Ice is pure water. US's own Add list has no rocks by size, so the mass is the
+  "consistent mass" for that radius (BC §8.1 column C: the `EstimateCompositionAndMassFromRadius` loop). US replaces
+  a small body's radius by its "uncompressed" radius and then eases it to the model's (BC §5.6); a tuning factor is
+  set so the rock keeps the diameter the panel shows.
+- **A star or a dead star.** The panel's size is a mass. Presets: red dwarf 0.2, Sun-like 1, giant star 5, white
+  dwarf 0.6, neutron star 1.4, black hole 5 solar masses. What is safe (BC §5.7): a `Realistic` star only below
+  11.0 solar masses, with an age inside its row of US's table (log age 6.6 to 6.65 works for every such mass); at
+  11 and above the star is made with `Realistic = false`. White dwarfs at most 1.39, neutron stars below 1.977. A
+  black hole's radius is its Schwarzschild radius × 0.99999.
+- **The target's surface tile** is seeded from SE (BC §5.9, `seeding.md`): elevation from SE's own height generator
+  at each texel, written as `y = (h − base) / ElevationRange`, and water as `max(L − y, 0)` with L chosen so that US's
+  sea level equals SE's, under the conditions `seeding.md` gives for nothing to move on the first frame.
   **Starting a collision must not visibly change the planet.**
 
 ## The panel and the throw
@@ -227,7 +253,7 @@ THROW
 ```
 
 - Size: a logarithmic slider. Rocks: diameter 1 km to 40,000 km. Stars: 0.08 to 50 solar masses; white dwarf 0.2 to
-  1.35; neutron star 1.1 to 2.5; black hole 3 to 1e9. The preset buttons set the slider.
+  1.35; neutron star 1.1 to 1.95 (US has none from 1.977 up); black hole 3 to 1e9. The preset buttons set the slider.
 - Speed: a logarithmic slider, 0.1 to 1,000 km/s, and a typed value up to 299,792 km/s. Default 10 km/s, US's own
   launch default (`AddBodyTool.cs:63`). It is the speed at launch, relative to the target.
 - The panel's choices are remembered for the play session only.
@@ -314,21 +340,31 @@ A `throw` arm in `run_commands` (`camera.rs:1298`), copied from the `hero` arm (
 - **Nothing harms the player.** If the body they stand on is destroyed, they are put into free flight
   (`Sandbox::free_flight()`, `sandbox/mod.rs:501`) where they were, and the props go.
 
-## Look (D8, waits for the decompile)
+## Look (D8)
 
-What is wanted, each piece rebuilt from the decompile session's answer to request A:
+US's look turned out simpler than its code suggests. What it really draws, and so what is built (the build table is
+port guide §9.2, rows 1 to 16; its values are the SpaceGoggles view of §9.4, which US starts in):
 
-| Thing | Look |
-|---|---|
-| A thrown rock | US's look for a new rocky, icy or iron body |
-| A thrown star or dead star | SE's star sphere and sprite and the light it casts on the system's bodies, with US's glow; US's black-hole lensing |
-| Fragments | US's fragment look: colour and glow by temperature and material, fading as they cool, trails |
-| The hit planet | SE's own ground, with US's phase colours (lava, ice, snow, water), glow and crater shading laid over it wherever the tile differs from its start, so untouched ground is unchanged |
-| Impacts, break-ups, supernovae | US's flash, shockwave, shell and light |
-| Clouds and atmosphere | react as US's do, if US's do |
+| Thing | US's look, as built here | Port guide §9.2 |
+|---|---|---|
+| A thrown rock | a lumpy (small) or round (big) ball coloured by its outer solid material over two of US's 16 height maps | row 8 |
+| A thrown star, white dwarf or neutron star | SE's own star sphere and sprite and the light it casts, fed from the simulation. US has no corona or flare; SE's stay | rows 9, 10 |
+| A black hole | US's screen-space lens: black inside its radius, the picture pulled in out to 4 radii; no disc, no glow | row 15 |
+| Fragments | US's rock meshes in dull browns and greys, glowing by temperature through a blackbody ramp and bloom. They do not fade: they vanish when they die. No trails | row 1 |
+| Gas | soft puffs that fade as they lose energy, drawn back to front (US forgets to sort them: fixed) | row 2 |
+| The hit planet | SE's own ground, with US's phase colours (lava, water, ice, snow), heat glow and crater shading laid over it wherever the tile differs from its start, so untouched ground is unchanged; trees and city lights fade by US's own temperature, pressure and liquid tests | row 5 |
+| Two bodies merging | nothing special in US: two balls cut into each other, and the contact glows on both | row 6 |
+| An impact | no flash, fireball or plume exists in US. What shows is the heat glow, the fragments, and small glow marks where fragments land. A shockwave ring shows only on a star, white dwarf or neutron star that is hit | rows 11, 12 |
+| A break-up | nothing of its own: the body goes and its hot fragments show | row 13 |
+| A supernova | 20 to 60 glowing blobs flying out, and one light that follows the light curve and ends with the nova (US leaves it on: fixed) | row 14 |
+| Hot bodies | anything hotter than about 676 K lights its neighbours, in US's colours and strength | row 10 |
+| Clouds and atmosphere | SE's own, fading with the simulated atmosphere's mass as US's do; US's clouds never react to an impact | row 7 |
 
-Until that answer arrives, **stand-ins** are used so the physics can be built and tried: lit spheres for thrown
-bodies, glowing dots for fragments, a plain temperature-to-colour glow on the ground. They are replaced in P8, not kept.
+Not built, because US does not have them and the user asked for US's look: an impact flash or fireball, fragment
+trails, fragment colours by material, glow sprites, an accretion disc on a thrown black hole (port guide §9.3).
+
+Until P8, **stand-ins** are used so the physics can be built and tried: lit spheres for thrown bodies, glowing dots
+for fragments, a plain temperature-to-colour glow on the ground. They are replaced in P8, not kept.
 
 How it is drawn, whatever the look:
 - Thrown bodies and fragments are the engine's own lightweight entities, never catalog records.
@@ -341,66 +377,84 @@ How it is drawn, whatever the look:
 - New pipelines are built ahead where the ground's are (`pipeline_watch.rs`, `WARM_ORDER`), so the first throw does not
   make the planet vanish for seconds.
 
-## Sound and shake (D12, waits for the decompile)
+## Sound and shake (D12)
 
-- The sounds are US's own, copied by the tool (D13), played on the events the core reports: launch, contact, merging,
-  break-up, supernova. Volume and pitch follow US's rules (request B).
-- Camera shake is SE's own unless the decompile finds one in US (no file in its code is named for it): only when the
+- US has **one** physics sound: the collision (the decompile's `audio.md`; port guide §9.2 row 17). Three clips
+  (large, medium, small), chosen by the crater's opening angle; only for two major bodies with an impactor denser
+  than 2,000 kg/m³; volume `Scale × (1 − d / (100 R))²`, pitch random in 0.8 to 1.2, placed in 3D; at most 15 a frame
+  and 256 alive. It is played through `pitched_audio.rs` (two clips are at 6,210 Hz, a rate the audio library's own
+  converter is not safe at) at SE's "Sound effects" volume (US's own default is 0: a fresh US is silent).
+- Launching, a break-up and a supernova have no sound in US, so none here. Two of US's sound bugs are fixed: no new
+  sounds while the physics is frozen, and a sound whose body is gone is dropped.
+- Camera shake is SE's own (US has none): only when the
   camera is on the target's ground or within 5 target radii of a contact, its strength from the impact's power,
   tunable in `throw/tune.rs`, and off in photo mode.
 - Nothing here can listen: sound is checked by the log (decoded, playing, finished) and by the user.
 
 ## Bugs: kept and fixed (D14)
 
-- Every quirk in port guide §6 is a named switch in `Quirks`. Off means US's behaviour, bit for bit as far as the
-  port goes; on means the fix the port guide's last column gives.
+- A switch in `Quirks` exists for each fix the decompile reviewed (its `fix-review.md`, "FR", which gives the exact
+  corrected code, a worked example and the risk for each). Off means US's behaviour, bit for bit as far as the port
+  goes. Every other oddity of US (port guide §6 lists about a hundred) is ported as it is.
 - **Tests of the port run with every fix off**, against the worked examples, the golden traces and the self-tests.
   That is what proves the physics is US's.
 - **The game runs with the fixes below on.** A fix is chosen when the bug breaks a conservation law, makes nonsense
-  (NaN, bodies that never die), or shows plainly to a player, and when the fix is local. Everything not listed is kept.
+  (NaN, bodies that never die), or shows plainly to a player, and when FR found the fix contained.
 - Each fix has its own test (the conserved amount now holds, the nonsense is gone), and the six golden collisions,
   run with the fixes on, must still end close to US's: the starting bodies' final masses within 2 %, the fragment
   count within 10 %, unless the fix is aimed at exactly that.
-- The decompile session reviews this list (request E); a fix it shows to be less local than it looks is dropped.
 
-| Tier | Fixed by default | Why |
+| FR id | Fixed by default | Why, and what FR said |
 |---|---|---|
-| 1 | Two zero-radius bodies give NaN (grav §5.4) | nonsense |
-| 1 | The torque kick needs all three components non-zero (grav §5.11) | plainly a slip |
-| 1 | Tiny masses turn negative; no finite guard on radius or density (arch §5.7) | nonsense |
-| 1 | The pair hash overflows and ignores the version (coll §5.1) | two pairs can share a key |
-| 1 | A fragment count of 0 gives a NaN volume (frag §5.1) | nonsense |
-| 1 | Total break-up makes M(1.005 + 0.995/n) of mass (frag §5.5) | mass is created |
-| 1 | The parent gets no recoil when fragments fly off (frag §5.8) | momentum is lost |
-| 1 | RNG seed 0 gives infinite speeds; a floor goes negative (frag §7) | nonsense |
-| 1 | T⁴ overflows above about 4.3e9 K (therm §7) | nonsense |
-| 1 | Particles with a start energy of 0 never die (expl §5.10) | fragments that stay forever |
-| 2 | The shedding budget resets every frame, so spin and Roche shedding need a high time speed (frag §5.4) | at 1x nothing sheds; only if the Roche tests still hold (break-up at 15,000 km, none at 20,000 km) |
-| 2 | The crater's centre texel gets no crater (SI §7) | a pillar tens of km wide in the middle of a walkable crater |
-| 2 | Records with atlas index −1 write into tile 0 (SI §5.5) | heat and craters on the wrong body |
-| 2 | Eligibility-granted surfaces keep a 1 m elevation range (SI §5.1) | craters 1 m deep |
-| 2 | Craters keep deepening past their duration (SI §7) | craters that never stop |
-| 2 | Negative layer heights (SI §5.8) | nonsense |
-| 2 | Every liquid boils each frame from about 1.006 × the critical pressure up; the phase cap creates liquid (STF §5.5.1) | "oceans cannot boil above 1 atm"; mass is created |
-| 2 | Impact heat is re-applied on every paused frame (SI §4) | pausing cooks the planet |
-| 2 | The flow limiter creates mass when a step is under 1 s (STF §5.4.2) | at 1x a frame is 1/60 s: oceans would grow |
-| 3 | Radiation pressure divides by 4d², not 4πd² (therm §5.2) | plainly a slip |
-| 3 | Supernova flux only grows and is counted twice (therm §5.9) | a planet stays cooked for ever |
-| 3 | Gas fragments copy the parent's whole mix and give no recoil (frag §5.10) | rock leaves as "gas"; momentum is lost |
-| 3 | Radiation force piles up while paused; star flux stays with no star (therm §7) | pausing pushes bodies; a dead star still heats |
-| 3 | Neutron-star luminosity is raised to the power twice; the nova's progenitor shines 1 W (stars §7) | a thrown neutron star would cook everything |
-| 3 | A black hole's mass gain is undone next frame (stars §5.7) | black holes never grow |
-| 3 | `AffectedByCollision` is sticky; two star tests disagree at the line (stars §7) | plainly slips |
+| T1.1 | Two zero-radius bodies give NaN (grav §5.4) | nonsense; one line |
+| T1.2 | The torque kick needs all three components non-zero (grav §5.11) | plainly a slip; one word |
+| T1.3 | Tiny masses turn negative; no finite guard on radius or density (arch §5.7) | nonsense; one clean-up pass after the writers |
+| T1.4 | The pair hash overflows and ignores the version (coll §5.1) | two pairs can share a key; the ordered pair becomes the key |
+| T1.5 | A fragment count of 0 gives a NaN volume (frag §5.1) | nonsense; the guard only |
+| T1.6 | Total break-up makes M(1.005 + 0.995/n) of mass (frag §5.5) | mass is created; the mass sum only |
+| T1.8 | RNG seed 0 gives infinite speeds (frag §7) | nonsense |
+| T1.9 | T⁴ overflows above about 4.3e9 K (therm §7) | nonsense |
+| T1.10 | Particles with a start energy of 0 never die (expl §5.10) | fragments that stay forever |
+| T2.1 | The shedding budget resets every frame, so spin and Roche shedding need a high time speed (frag §5.4) | at 1x nothing sheds; with the backlog capped to one frame's worth |
+| T2.2 | The crater's centre texel gets no crater (SI §7) | a pillar tens of km wide in the middle of a walkable crater |
+| T2.3 | Records with atlas index −1 write into tile 0 (SI §5.5) | heat and craters on the wrong body; a guard in each of 8 kernels |
+| T2.4 | Eligibility-granted surfaces keep a 1 m elevation range (SI §5.1) | craters 1 m deep |
+| T2.5 | Craters keep deepening past their duration (SI §7) | craters that never stop |
+| T2.6 | Negative layer heights (SI §5.8) | nonsense |
+| T2.7a | The phase cap creates liquid (STF §5.5.1) | mass is created; the joint cap only |
+| T2.8 | Impact events are re-applied on every paused frame (SI §4) | pausing piles material on the planet; three systems gated |
+| T2.9 | The flow limiter creates mass when a step is under 1 s (STF §5.4.2) | at 1x a frame is 1/60 s: oceans would grow; liquid and gas |
+| T3.1 | Radiation pressure divides by 4d², not 4πd² (therm §5.2) | plainly a slip |
+| T3.2 | Supernova flux only grows and is counted twice (therm §5.9) | a planet stays cooked for ever |
+| T3.3 | Gas fragments copy the parent's whole mix and give no recoil (frag §5.10) | rock leaves as "gas"; momentum is lost |
+| T3.4 | Radiation force piles up while paused; star flux stays with no star (therm §7) | pausing pushes bodies; a dead star still heats |
+| T3.5 | Neutron-star luminosity is raised to the power twice; the Type Ia progenitor shines 1 W (stars §7) | a thrown neutron star would cook everything |
+| T3.6 | A black hole's mass gain is undone next frame (stars §5.7, coll §5.4) | black holes never grow. FR: medium risk, and it departs from the recording R8 on purpose; checked again in P10 |
+| T3.7 | `AffectedByCollision` is sticky; two star tests disagree at the line (stars §7) | plainly slips |
+| N1 | The body that survives a collision is the one with the larger radius, not the larger mass (FR §7) | a thrown neutron star is swallowed by Earth, and a big ice ball swallows Earth. FR: high risk, one switch with its companion N1b (fragments of the smaller body use the right density), with new test scenes; checked again in P10 |
+| N2 | The merged spin is divided by the moment of inertia from before the merge (FR §7) | a slip; one argument |
+| N4 | A black hole inside a planet breaks it into only 10 pieces (FR §7) | a slip; one field |
+
+Built as switches but off by default: T2.7b, the boiling point (FR: needs a clamp at the critical temperature and US's
+behaviour is partly tuned around the bug; tried in P10).
+
+Dropped after the review:
+- The parent's recoil when fragments fly off (T1.7). Fragments feel gravity but never pull back, so recoil alone
+  about doubles the momentum error in five of the six recorded collisions. Not built.
+- A hard cap on the fragments of one event (part of T1.5): ten recorded scenes make more than 1,023.
 
 Kept on purpose, though they look like bugs (the ones a player may notice):
+- The merge never moves the survivor toward the mass it swallows (N3): the whole merge's timing follows from it.
 - Fragments pass through each other and through thrown bodies' fragments; they only merge back into big bodies
   (coll §5.1). Colliding 2,048 fragments with each other is not a simple fix.
 - The softening laws, the time-step formula, the collision sweep, friction's rules, the merge leaving the primary where
   it is, fragments spawning inside their source, the impact ring's 4,000 K floor, iron and rock using water's heat
   numbers, the stale density (port guide §6.1, §6.2). The game's behaviour is tuned around these; changing one changes
   every collision in ways nothing here can check.
-- Realistic stars above about 12 solar masses die on their first frame (stars §7): the Giant preset stays under that
-  until the decompile says how US's own giants avoid it (request D3).
+- Realistic stars from 11 solar masses up die on their first frame (stars §7): such a star is made with
+  `Realistic = false` ("Making bodies").
+- A black hole's victim vanishes; only its momentum is kept (settled by the second recording). With T3.6 on, its mass
+  is kept too.
 
 ## Edge cases
 
@@ -456,7 +510,8 @@ In the game (`runport.sh`, short runs, each picture taken twice):
 10. Four collisions at once; Reset of one; leaving the system and coming back restores everything.
 11. Starting a collision changes nothing visible on the target (a picture before and after, compared).
 12. The surface kernels against the decompile's worked values (`throw selftest`).
-13. The look, side by side with US's reference pictures if the decompile session can make them (request G).
+13. The look, side by side with US's own pictures of the same scenes (the decompile's `runtime/captures2/`, one
+    picture every 30th frame; contact sheets in its `data/t25/sheets/`), and the sound against its `sound.csv`.
 
 ## Implementation order
 
@@ -472,12 +527,11 @@ are done (D1). **Try-points** are where the user can play it in a build.
 | P5 | The surface on the GPU: atlas, kernels, readbacks (steps 14-16), seeded from SE's terrain and sea | Verification 11, 12 |
 | P6 | The ground really changes: displacement, the CPU copy, walking, cities and trees | **Try-point C**; Verification 7 |
 | P7 | The core, tier 3: radiation, atmospheres, stars, black holes (step 18); the suns; the star list in the panel | Verification 1 (step 18), 9 |
-| P8 | The look, from the decompile's answer; the copy tool | Verification 13 |
-| P9 | Sound and shake | the log, and the user's ears |
+| P8 | The look (port guide §9.2, rows 1 to 16); the copy tool | Verification 13 |
+| P9 | The collision sound (row 17) and the shake | the log, US's `sound.csv`, and the user's ears |
 | P10 | The fixes on by default, checked; performance; `docs/manual.md`, one line in `README.md`, `throw/CLAUDE.md` | Verification 4, 5; "Performance" |
 
-P1 to P7 need nothing from the decompile session except D (body creation) for exact starting bodies; until then P2
-uses the creation rules as mat §5.11 gives them.
+The tasks inside each phase, and where the build stands, are in `PROGRESS.md`.
 
 ## Codebase impact
 
@@ -499,10 +553,9 @@ uses the creation rules as mat §5.11 gives them.
 
 ## Open questions
 
-For the decompile session (all in `docs/prompt-us-decompile-look.md`): the whole look and sound (A, B), the file list
-(C), exact body creation and US's own bodies to throw (D), the review of the fixes (E), the light-only suns (F), and,
-if the game can be run again, reference pictures, whether a black hole's victim vanishes, and what entity IDs alone
-change (G).
+Left open by the decompile (its port guide §8 and `REPORT.md`): whether US's phase-colour texture is decoded from
+sRGB twice; the fragments' sampler states; why a hot body's light lags; the impact job's random seeds; and how
+Vulkan's NaN behaviour differs from D3D's in the kernels.
 
 For whoever builds it:
 - Can `se_engine`'s tests make a GPU device? If so the kernel checks become real tests; if not they stay behind
@@ -514,16 +567,16 @@ For whoever builds it:
 - Whether SE's lighting can take thrown stars as extra lights the way it takes a binary's two stars.
 - US's frame-rate averaging window behind the fragment budget (frag §9.7).
 
-## What the decompile still owes
+## What the decompile answered (second pass, 2026-12-05)
 
-Listed so the two sides agree on what "done" means for the decompile's second pass:
+Everything asked in `docs/prompt-us-decompile-look.md` came back; its `docs/REPORT.md` has the overview.
 
-| Request | Needed by | Blocks |
+| Request | Where the answer is (in the decompile's `docs/`) | Used by |
 |---|---|---|
-| A. The look: fragments, the planet's surface from the atlas, impacts, merging, break-ups and supernovae, stars, black holes, gas, a new rock | "Look" | P8 |
-| B. Sound: events, triggers, parameters, banks | "Sound and shake" | P9 |
-| C. The exact files to copy and an extraction script | the copy tool | P8, P9 |
-| D. Body creation: formulas, defaults, US's own list of bodies, stars from a mass, launching, seeding a tile from outside heights | "Making bodies" | exact starts in P2, P5, P7 |
-| E. The fix list reviewed | "Bugs" | P10 |
-| F. The light-only suns' component set | "Frames" | P7 |
-| G. Reference pictures and the two open physics items (optional) | Verification 13 | nothing |
+| A. The look | `systems/rendering-fragments.md`, `rendering-surface.md`, `rendering-impacts.md`, `rendering-stars.md` and their sub-folders; the 404 render shaders in `shaders/render/`; the mapping onto SE in `sandbox-engine-port.md` §9 | P8 |
+| B. Sound | `systems/audio.md`; the clips decoded in `data/t20/audio/` | P9 |
+| C. The files to copy | `systems/asset-list.md`, `tools/extract_usim_assets.py` | the copy tool, P8 |
+| D. Body creation | `systems/body-creation.md` and `body-creation/` (launching, seeding); `data/t21/` | P1 (T8), P2, P5, P7 |
+| E. The fix list reviewed | `systems/fix-review.md` | "Bugs", every phase |
+| F. The light-only suns | `systems/light-only-suns.md` | P7 |
+| G. Pictures and the two open physics items | `runtime-findings-2.md`, `runtime/captures2/` | Verification 13 |
