@@ -292,6 +292,10 @@ pub struct Body {
     pub managed: Option<Box<ManagedBody>>,
     /// Added but not yet initialised: invisible to every system until `Simulation.Update`'s `TryInitBodies`.
     pub(crate) pending: bool,
+    /// P5's `Surface.TemperatureSurface.z` once a GPU readback has arrived (`ReadbackReceived`, STF §5): such a grid
+    /// body's `Temperature.Surface` comes only from it (therm §5.7 `TemperatureFromSurface`) and the single-point step
+    /// (therm §5.6) leaves it alone. P5 writes it; until then only the acceptance harness does, with a recording's values.
+    pub(crate) surface_readback: Option<f32>,
 }
 
 impl Body {
@@ -382,6 +386,7 @@ impl Body {
             pending_destruction: None,
             managed,
             pending: false,
+            surface_readback: None,
         }
     }
 }

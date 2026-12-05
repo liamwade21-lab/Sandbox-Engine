@@ -129,7 +129,9 @@ pub struct Settings {
     /// US's `ThreadSafeRandom.Seed` (`ThreadSafeRandom.cs:22-39`), which seeds the world's `ThreadSafeRandom` stream
     /// (each fragment's `StartEnergy`, frag §5.6) when it is first drawn from. The golden captures set 12345; in play US
     /// takes it from the clock (`DateTime.Now.Millisecond` + the thread id), so the caller passes its own clock's value.
-    /// 0 is an ordinary seed here (US reads its clock for 0).
+    /// 0 is an ordinary seed here (US reads its clock for 0). It takes effect only until the first fragment is
+    /// instantiated: the stream is made from it at its first draw and kept, so a change after that (`settings_mut`)
+    /// changes nothing.
     pub random_seed: i32,
 }
 

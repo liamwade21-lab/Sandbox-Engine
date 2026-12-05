@@ -3,12 +3,13 @@
 
 use glam::DVec3;
 
-use super::equations::{escape_velocity, lens_volume, normalize, sphere_area, sphere_volume};
+use super::equations::{escape_velocity, lens_volume, normalize, sphere_area};
 use super::{has_n_body_member, live_pairs, CollisionFlags, ImpactEvent, ImpactState};
 use crate::usim::body::Tags;
 use crate::usim::config::{math_max, FragmentationFlags, G_LITERAL};
 use crate::usim::fragment::TotalFragmentation;
 use crate::usim::ids::PairId;
+use crate::usim::maths::sphere_volume;
 use crate::usim::report::ReportEvent;
 use crate::usim::world::{Command, CommandBuffer, UsWorld};
 

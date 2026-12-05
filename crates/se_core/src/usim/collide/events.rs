@@ -4,13 +4,14 @@
 
 use super::equations::{
     estimated_crater_diameter, estimated_crater_radius, fragment_distribution, lens_radius, normalize, shockwave_speed,
-    sphere_volume, surface_gravity_acceleration, total_fragment_volume, utilities_scale, velocity_to_reach_altitude,
+    surface_gravity_acceleration, total_fragment_volume, utilities_scale, velocity_to_reach_altitude,
 };
 use super::{live_pairs, pair_bodies, ImpactEvent, ImpactState, IMPACT_BUDGET_MULTIPLIER, SHOCKWAVE_NOMINAL_SPEED};
 use crate::usim::body::Tags;
 use crate::usim::config::{cs_double_to_int, math_max, math_min, G_VMIN};
 use crate::usim::fragment::ImpactFragmentationEvent;
 use crate::usim::materials::math_lerp;
+use crate::usim::maths::sphere_volume;
 use crate::usim::quirks::Quirks;
 use crate::usim::report::ReportEvent;
 use crate::usim::spin::{quat_inverse, rotate_f32};

@@ -5,14 +5,17 @@
 //! is re-rounded; computed ones (sums, quantiles, the R5 differences) are parsed with `str::parse` and written in
 //! Rust's shortest round-trip form.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::io::BufRead;
 use std::path::{Path, PathBuf};
 
 use glam::DVec3;
 
-use super::trace::{self, col, int, num, rel, vec3, FragmentEvents, FragmentStats, FRAGMENT_STATS_EVERY, HEADER};
+use super::trace::{
+    self, col, int, num, rel, vec3, FragmentEvents, FragmentKind, FragmentSample, FragmentStats, MassChange,
+    FRAGMENT_STATS_EVERY, HEADER,
+};
 use super::SCENES;
 
 /// The R5 run kept whole, and the other three (golden-traces §2, §4).
@@ -105,9 +108,12 @@ fn frames(path: &Path) -> (String, impl Iterator<Item = FrameRows> + use<>) {
     (header, frames)
 }
 
+/// A fragment's (index, version), as recorded (text).
+type Key = (String, String);
+
 /// golden-traces §3's fragment statistics from one frame's rows: the alive non-starting bodies, about the heaviest
 /// starting body alive.
-fn fragment_stats(rows: &FrameRows) -> FragmentStats {
+fn fragment_stats(rows: &FrameRows, kinds: &HashMap<Key, FragmentKind>) -> FragmentStats {
     let split = |l: &String| l.split(',').map(str::to_string).collect::<Vec<String>>();
     let alive = |c: &Vec<String>| c[col::ALIVE] == "1";
     let primary = rows
@@ -120,17 +126,124 @@ fn fragment_stats(rows: &FrameRows) -> FragmentStats {
             let c: Vec<&str> = c.iter().map(String::as_str).collect();
             (vec3(&c, col::P), vec3(&c, col::V))
         });
-    let fragments: Vec<(f64, f64, DVec3, DVec3)> = rows
+    let fragments: Vec<FragmentSample> = rows
         .others
         .iter()
         .map(split)
         .filter(alive)
         .map(|c| {
+            let kind = kinds.get(&(c[col::INDEX].clone(), c[col::VERSION].clone())).copied().unwrap_or(FragmentKind::Built);
             let c: Vec<&str> = c.iter().map(String::as_str).collect();
-            (num(c[col::MASS]), num(c[col::DENSITY]), vec3(&c, col::P), vec3(&c, col::V))
+            (num(c[col::MASS]), num(c[col::DENSITY]), vec3(&c, col::P), vec3(&c, col::V), kind)
         })
         .collect();
     FragmentStats::new(rows.frame, fragments.into_iter(), primary)
+}
+
+/// `FragmentKind::Volatile`'s test: another birth of the frame has the same `mass` and `density` (text).
+fn is_volatile_birth(frame_births: &[Vec<String>], birth: &[String]) -> bool {
+    frame_births.iter().filter(|b| b[7] == birth[7] && b[9] == birth[9]).count() >= 2
+}
+
+/// `FragmentKind::Shed`'s test on a fragment's row of its first frame: its centre is `R − r` from an alive starting
+/// body's, to 1e-6 R (impact fragments sit 0.5 r deeper; fragments are made after the frame's integration, so the rows
+/// of that frame hold the places they were made at).
+fn is_shed(rows: &FrameRows, fragment: &[&str]) -> bool {
+    let p = vec3(fragment, col::P);
+    let r = num(fragment[col::RADIUS]);
+    rows.starting.iter().any(|l| {
+        let c: Vec<&str> = l.split(',').collect();
+        let radius = num(c[col::RADIUS]);
+        c[col::ALIVE] == "1" && ((p - vec3(&c, col::P)).length() - (radius - r)).abs() < 1e-6 * radius
+    })
+}
+
+/// The starting bodies' (index, version): the rows of frame 0 whose `initial` is 1.
+fn starting_ids(path: &Path) -> HashSet<Key> {
+    let (_, mut frames) = frames(path);
+    let first = frames.next().expect("frame 0");
+    assert_eq!(first.frame, 0);
+    first
+        .starting
+        .iter()
+        .map(|l| {
+            let c: Vec<&str> = l.split(',').collect();
+            (c[col::INDEX].to_string(), c[col::VERSION].to_string())
+        })
+        .collect()
+}
+
+/// The `SUMMARY_COLUMNS` of every row of `summary.csv`, as recorded.
+fn summary(path: &Path) -> (String, Vec<String>) {
+    let mut it = lines(path);
+    let header: Vec<String> = it.next().expect("summary header").split(',').map(str::to_string).collect();
+    let pick: Vec<usize> = trace::SUMMARY_COLUMNS
+        .iter()
+        .map(|name| header.iter().position(|h| h == name).unwrap_or_else(|| panic!("summary.csv has no {name}")))
+        .collect();
+    let rows = it
+        .map(|l| {
+            let c: Vec<&str> = l.split(',').collect();
+            pick.iter().map(|&i| c[i]).collect::<Vec<_>>().join(",")
+        })
+        .collect();
+    (trace::SUMMARY_COLUMNS.join(","), rows)
+}
+
+/// `events.csv` (golden-traces §1: `frame,step,kind,index,version,bodyId,name,mass,radius,density,detail`) per frame,
+/// each fragment counted by its kind; the starting bodies' `death` rows as recorded and their `masschange` rows' frame,
+/// index, version, mass and detail.
+fn per_frame_events(
+    events: &[Vec<String>],
+    starting: &HashSet<Key>,
+    kinds: &HashMap<Key, FragmentKind>,
+) -> (BTreeMap<i64, FragmentEvents>, Vec<String>, Vec<String>) {
+    let (mut per_frame, mut starting_deaths, mut masschange) = (BTreeMap::new(), Vec::new(), Vec::new());
+    for c in events {
+        let key = (c[3].clone(), c[4].clone());
+        let is_starting = starting.contains(&key);
+        let kind = kinds.get(&key).copied().unwrap_or(FragmentKind::Built);
+        match c[2].as_str() {
+            "death" if is_starting => starting_deaths.push(c.join(",")),
+            "death" => {
+                let f: &mut FragmentEvents = per_frame.entry(int(&c[0])).or_default();
+                match kind {
+                    FragmentKind::Built => {
+                        f.deaths += 1;
+                        f.death_mass += num(&c[7]);
+                        f.gas_deaths += (num(&c[9]) < 2000.0) as usize;
+                    }
+                    FragmentKind::Shed => f.shed_deaths += 1,
+                    FragmentKind::Volatile => f.volatile_deaths += 1,
+                }
+            }
+            "birth" => {
+                assert!(!is_starting, "a starting body born: {c:?}");
+                let f: &mut FragmentEvents = per_frame.entry(int(&c[0])).or_default();
+                match kind {
+                    FragmentKind::Built => {
+                        f.births += 1;
+                        f.birth_mass += num(&c[7]);
+                        f.gas_births += (num(&c[9]) < 2000.0) as usize;
+                    }
+                    FragmentKind::Shed => {
+                        f.shed_births += 1;
+                        f.shed_birth_mass += num(&c[7]);
+                    }
+                    FragmentKind::Volatile => {
+                        f.volatile_births += 1;
+                        f.volatile_birth_mass += num(&c[7]);
+                    }
+                }
+            }
+            "masschange" => {
+                assert!(is_starting, "a mass change of a body that is not a starting body: {c:?}");
+                masschange.push([&c[0], &c[3], &c[4], &c[7], &c[10]].map(String::as_str).join(","));
+            }
+            kind => panic!("unknown event kind {kind}"),
+        }
+    }
+    (per_frame, starting_deaths, masschange)
 }
 
 /// The `scene.json` values of `SCENE_VALUES`, as recorded (strings as they are, booleans `true`/`false`).
@@ -156,66 +269,49 @@ fn scene_values(dir: &Path) -> Vec<String> {
 fn trim_scene(source: &Path, out: &Path) -> u64 {
     std::fs::create_dir_all(out).expect("the scene's folder");
     let mut bytes = 0;
+    let starting = starting_ids(&source.join("frames.csv"));
+    let mut it = lines(&source.join("events.csv"));
+    let events_header = it.next().expect("events header");
+    let events: Vec<Vec<String>> = it.map(|l| l.split(',').map(str::to_string).collect()).collect();
+    let mut births: BTreeMap<i64, Vec<Vec<String>>> = BTreeMap::new();
+    for c in events.iter().filter(|c| c[2] == "birth") {
+        births.entry(int(&c[0])).or_default().push(c.clone());
+    }
+    // Volatile births from events.csv alone; shed ones from their first frame's rows, met before any later frame's
+    // statistics need them.
+    let mut kinds: HashMap<Key, FragmentKind> = births
+        .values()
+        .flat_map(|frame| frame.iter().filter(|b| is_volatile_birth(frame, b)).map(|b| ((b[3].clone(), b[4].clone()), FragmentKind::Volatile)))
+        .collect();
     // frames.csv: the starting bodies' rows, and the fragments' statistics every 10th frame.
     let (header, frames) = frames(&source.join("frames.csv"));
     let (mut starting_rows, mut stats) = (Vec::new(), Vec::new());
-    let mut starting: HashSet<(String, String)> = HashSet::new();
     for rows in frames {
-        if rows.frame == 0 {
-            starting = rows
-                .starting
-                .iter()
-                .map(|l| {
-                    let c: Vec<&str> = l.split(',').collect();
-                    (c[col::INDEX].to_string(), c[col::VERSION].to_string())
-                })
-                .collect();
+        if let Some(born) = births.get(&rows.frame) {
+            let born: HashSet<Key> = born.iter().map(|b| (b[3].clone(), b[4].clone())).collect();
+            for l in &rows.others {
+                let c: Vec<&str> = l.split(',').collect();
+                let key = (c[col::INDEX].to_string(), c[col::VERSION].to_string());
+                if born.contains(&key) && !kinds.contains_key(&key) && is_shed(&rows, &c) {
+                    kinds.insert(key, FragmentKind::Shed);
+                }
+            }
         }
         if rows.frame % FRAGMENT_STATS_EVERY == 0 {
-            stats.push(fragment_stats(&rows).to_csv());
+            stats.push(fragment_stats(&rows, &kinds).to_csv());
         }
         starting_rows.extend(rows.starting);
     }
     bytes += write(out, trace::BODIES, &header, &starting_rows);
     bytes += write(out, trace::FRAGMENTS, FragmentStats::CSV_HEADER, &stats);
-    // summary.csv whole.
-    let mut summary = lines(&source.join("summary.csv"));
-    let summary_header = summary.next().expect("summary header");
-    bytes += write(out, trace::SUMMARY, &summary_header, &summary.collect::<Vec<_>>());
-    // events.csv: births and deaths of the others per frame; the starting bodies' deaths as recorded.
-    let mut events = lines(&source.join("events.csv"));
-    let events_header = events.next().expect("events header");
-    let mut per_frame: BTreeMap<i64, FragmentEvents> = BTreeMap::new();
-    let mut starting_deaths = Vec::new();
-    for l in events {
-        let c: Vec<&str> = l.split(',').collect();
-        let key = (c[3].to_string(), c[4].to_string());
-        let is_starting = starting.contains(&key);
-        match c[2] {
-            "death" if is_starting => starting_deaths.push(l.clone()),
-            "death" => {
-                let e = per_frame.entry(int(c[0])).or_default();
-                e.deaths += 1;
-                e.death_mass += num(c[7]);
-                e.gas_deaths += (num(c[9]) < 2000.0) as usize;
-            }
-            "birth" => {
-                assert!(!is_starting, "a starting body born: {l}");
-                let e = per_frame.entry(int(c[0])).or_default();
-                e.births += 1;
-                e.birth_mass += num(c[7]);
-                e.gas_births += (num(c[9]) < 2000.0) as usize;
-            }
-            "masschange" => {}
-            kind => panic!("unknown event kind {kind}"),
-        }
-    }
-    let rows: Vec<String> = per_frame
-        .iter()
-        .map(|(f, e)| format!("{f},{},{:e},{},{:e},{},{}", e.births, e.birth_mass, e.deaths, e.death_mass, e.gas_births, e.gas_deaths))
-        .collect();
+    // events.csv: births and deaths of the others per frame, by kind; the starting bodies' deaths and mass changes.
+    let (per_frame, starting_deaths, masschange) = per_frame_events(&events, &starting, &kinds);
+    let rows: Vec<String> = per_frame.iter().map(|(f, x)| x.to_csv(*f)).collect();
     bytes += write(out, trace::FRAGMENT_EVENTS, FragmentEvents::CSV_HEADER, &rows);
     bytes += write(out, trace::STARTING_DEATHS, &events_header, &starting_deaths);
+    bytes += write(out, trace::MASSCHANGE, MassChange::CSV_HEADER, &masschange);
+    let (summary_header, summary_rows) = summary(&source.join("summary.csv"));
+    bytes += write(out, trace::SUMMARY, &summary_header, &summary_rows);
     bytes += write(out, trace::SCENE, "key,value", &scene_values(source));
     bytes
 }

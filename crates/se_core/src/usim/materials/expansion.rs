@@ -4,8 +4,8 @@
 
 use super::{guard_density, guard_radius, material, HYDROGEN};
 use crate::usim::body::Tags;
-use crate::usim::collide::equations::{smoothstep, sphere_volume};
 use crate::usim::config::math_min;
+use crate::usim::maths::{smoothstep, sphere_volume};
 use crate::usim::world::UsWorld;
 
 /// `universalGasConst` (`ExpansionSystem.cs:414`).

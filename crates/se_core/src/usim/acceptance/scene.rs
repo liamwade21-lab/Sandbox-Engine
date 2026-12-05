@@ -2,8 +2,8 @@
 //!
 //! The rules, each found by an earlier task's review: start from `frames.csv` frame 0, not from the preset; build each
 //! starting body with `create::from_known_composition` from its recorded buckets (`comp`), then set what frame 0
-//! records (mass, radius, the stale `Density`, place, velocity, spin, core and surface temperature); keep the
-//! composition's tuning-factor signal except where the recording shows the body relaxing (R3a's Ceres); prime the
+//! records (mass, radius, the stale `Density`, place, velocity, spin, core and surface temperature); give the
+//! tuning-factor signal as US's loader does (`determines_tuning_factor`: not to Solar System objects); prime the
 //! Hermite intermediates as US's are after its own frame 0 (unprimed, a new body moves by millimetres); step each frame
 //! with the recording's frame time, speed and frame rate, unbudgeted, and check its advance and step count.
 
@@ -11,10 +11,11 @@ use std::collections::HashMap;
 
 use glam::DVec3;
 
-use super::trace::{FragmentStats, SummaryRow, Trace, FRAGMENT_STATS_EVERY};
+use super::trace::{FragmentKind, FragmentStats, SummaryRow, Trace, FRAGMENT_STATS_EVERY};
 use crate::usim::body::{Body, BodyKind, Tags};
 use crate::usim::config::{OrbitalSafeTimestepMode, Settings, G_LITERAL};
-use crate::usim::create::from_known_composition;
+use crate::usim::create::{from_known_composition, known_body, KnownKind};
+use crate::usim::fragment::BodyOrigin;
 use crate::usim::frame::{FrameInput, SubstepBudget};
 use crate::usim::gravity;
 use crate::usim::ids::{BodyId, KillReason};
@@ -22,9 +23,61 @@ use crate::usim::quirks::Quirks;
 use crate::usim::report::{ParticleDeath, ReportEvent};
 use crate::usim::world::UsWorld;
 
-/// Starting bodies loaded out of equilibrium, which US gave no tuning-factor signal: their radius relaxes to the
-/// model's before contact (golden-traces §2; R3a's Ceres grows from 392,629 m at frame 0 to 393,921 m at frame 59).
-const NO_SIGNAL: [(&str, &str); 1] = [("R3a", "Ceres")];
+/// A body's `FragmentKind` by its `FragmentInfo.origin`: the port's later phases' fragments (none yet) are counted
+/// apart, as the trimmed recordings count theirs.
+fn kind(b: &Body) -> FragmentKind {
+    match b.fragment_info.map(|f| f.origin) {
+        Some(BodyOrigin::SurfaceFragmentation) => FragmentKind::Shed,
+        Some(BodyOrigin::Volatilization) => FragmentKind::Volatile,
+        _ => FragmentKind::Built,
+    }
+}
+
+/// Whether US gave a starting body the tuning-factor signal (`DetermineTuningFactor`), which a recording does not
+/// carry: the scene's loader decides it from the body's database table, which the body's name gives. `DatabaseToPlanet`
+/// sets `NeedsSetTuningFactor` for a planet with a radius (`DatabaseToBody.cs:545`), `DatabaseToMoon` for a moon with
+/// one (`:798`), `DatabaseToSolarSystemObject` never (`:876-1010`); a name the database lacks is a made body, which
+/// always has it (BC §5). So R3a's Ceres, a Solar System object, relaxes to the model's radius before contact
+/// (golden-traces §2: 392,629 m at frame 0, 393,921 m at frame 59).
+fn determines_tuning_factor(name: &str) -> bool {
+    known_body(name).is_none_or(|k| k.kind != KnownKind::SolarSystemObject)
+}
+
+/// Where a replay's starting bodies take their surface temperature from (golden-traces §4: US's real planets read
+/// theirs from P5's GPU surface grid, therm §5.7).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SurfaceSource {
+    /// The port's own single-point step (therm §5.6), as the game runs until P5.
+    Port,
+    /// The recording's: each frame, each starting body's `surface_readback` is its recorded `tsurf` of that frame, as
+    /// P5's readback will supply it (US records the value `TemperatureFromSurface` set during the frame, which the
+    /// frame's fragments are born with: R3d's Earth's fragments of frame 155 carry its 739,761.875 K of frame 155).
+    Recorded,
+}
+
+/// An entity-id set for a replay: `shift` placeholder entities take the lowest indices while the starting bodies are
+/// added, then go (the starting bodies' indices rise by `shift`); then `cycles` more placeholders are made and dropped
+/// one by one, each bumping the version of the lowest free index. The first collision pair takes that index, so every
+/// set gives the pair (whose id seeds the impact fragments, frag §5.0) and the fragments other ids.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct IdSet {
+    pub shift: usize,
+    pub cycles: usize,
+}
+
+/// The id sets the "own IDs" spread is measured over; the first is the port's own (no placeholder). Their first pairs:
+/// (2, 1), (0, 2), (2, 2), (0, 4), (0, 3), (0, 6), (0, 5), (0, 7), (0, 8) (index, version) in a two-body scene.
+pub(super) const ID_SETS: [IdSet; 9] = [
+    IdSet { shift: 0, cycles: 0 },
+    IdSet { shift: 1, cycles: 0 },
+    IdSet { shift: 0, cycles: 1 },
+    IdSet { shift: 2, cycles: 2 },
+    IdSet { shift: 3, cycles: 1 },
+    IdSet { shift: 1, cycles: 4 },
+    IdSet { shift: 5, cycles: 3 },
+    IdSet { shift: 7, cycles: 5 },
+    IdSet { shift: 10, cycles: 6 },
+];
 
 /// A starting body's state at the end of a frame.
 #[derive(Clone, Debug, PartialEq)]
@@ -69,6 +122,9 @@ pub(super) struct Deaths {
     pub other: usize,
     /// Of all those, the gas bodies (`Density.IsGas` at their last frame).
     pub gas: usize,
+    /// The removals of later phases' fragments (`FragmentKind`), in none of the above.
+    pub shed: usize,
+    pub volatile: usize,
 }
 
 impl Deaths {
@@ -85,12 +141,20 @@ pub(super) struct FrameResult {
     pub step_count: i32,
     /// The starting bodies, in the trace's order; `None` once gone.
     pub bodies: Vec<Option<Snapshot>>,
+    /// Births of `FragmentKind::Built` bodies.
     pub births: usize,
     /// Of those, the gas bodies (`Density.IsGas`).
     pub gas_births: usize,
+    /// Births of later phases' fragments (`FragmentKind`).
+    pub shed_births: usize,
+    pub volatile_births: usize,
     pub deaths: Deaths,
     /// Every `FRAGMENT_STATS_EVERY`th frame.
     pub fragments: Option<FragmentStats>,
+    /// Σ m v over every body in the world (`summary.csv`'s `momX`-`momZ`), kg m/s.
+    pub momentum: DVec3,
+    /// Σ m over every body in the world (`summary.csv`'s `totalMass`), kg.
+    pub total_mass: f64,
 }
 
 /// A recorded scene rebuilt in a `UsWorld`.
@@ -100,11 +164,10 @@ pub(super) struct Replay<'t> {
     /// The starting bodies, in the trace's order.
     pub ids: Vec<BodyId>,
     fps: f32,
-    /// A diagnostic stand-in for P5's surface grid: before each frame, the starting bodies take the recording's surface
-    /// temperature of the frame before (US computes it on the GPU grid; the port's single-point path heats a 70 m slab).
-    pub feed_surface_temperature: bool,
-    /// The other bodies' densities at the end of the last frame (a removed body's is gone with it).
-    densities: HashMap<BodyId, f64>,
+    /// Where the starting bodies' surface temperature comes from.
+    pub surface: SurfaceSource,
+    /// The other bodies' densities and kinds at the end of the last frame (a removed body's are gone with it).
+    densities: HashMap<BodyId, (f64, FragmentKind)>,
     /// Index = frame; `results[0]` is the rebuilt frame 0.
     pub results: Vec<FrameResult>,
 }
@@ -186,40 +249,40 @@ fn starting_body(t: &Trace, k: usize) -> Body {
     b.angular_velocity.value = row.w;
     let temperature = b.temperature.as_mut().expect("a celestial has a temperature");
     temperature.core = row.tcore.unwrap_or_else(|| panic!("{}: {} has no core temperature", t.scene, row.name));
-    if NO_SIGNAL.contains(&(t.scene.as_str(), row.name.as_str())) {
+    if !determines_tuning_factor(&row.name) {
         b.tags.remove(Tags::DETERMINE_TUNING_FACTOR);
     }
     b
 }
 
 impl<'t> Replay<'t> {
-    /// The scene at its recorded frame 0, primed.
-    pub(super) fn new(trace: &'t Trace) -> Replay<'t> {
-        Replay::with_ids_shifted(trace, 0)
-    }
-
-    /// The same, with every entity index moved: `shift` placeholder entities take the lowest indices while the starting
-    /// bodies are added, then go, so the starting bodies' indices rise by `shift` and the first fragments take the
-    /// freed ones. US seeds its random streams from entity ids, so this shows how much a result owes to the ids alone
+    /// The scene at its recorded frame 0, primed, with the port's surface temperature and the entity-id set `ids`
+    /// (`ID_SETS[0]` is the port's own). US seeds its random streams from entity ids (the impact
+    /// fragments' from the collision pair's, frag §5.0), so the id sets show how much a result owes to the ids alone
     /// (golden-traces §4: "a port with its own IDs").
-    pub(super) fn with_ids_shifted(trace: &'t Trace, shift: usize) -> Replay<'t> {
+    pub(super) fn with_ids(trace: &'t Trace, ids: IdSet) -> Replay<'t> {
         let s0: &SummaryRow = &trace.summary[0];
         assert!(trace.summary.iter().all(|r| r.unbudgeted), "{}: a budgeted frame", trace.scene);
         let mut w = UsWorld::new(settings(trace), Quirks::universe_sandbox(), s0.target_speed);
-        let placeholders: Vec<BodyId> = (0..shift)
-            .map(|_| {
-                let mut b = Body::new(BodyKind::Other);
-                b.mass.value = 1.0;
-                b.radius.value = 1.0;
-                w.add_body(b).expect("a placeholder")
-            })
-            .collect();
-        let ids: Vec<BodyId> = (0..trace.starting().len())
+        let placeholder = |w: &mut UsWorld| {
+            let mut b = Body::new(BodyKind::Other);
+            b.mass.value = 1.0;
+            b.radius.value = 1.0;
+            w.add_body(b).expect("a placeholder")
+        };
+        let drop = |w: &mut UsWorld, id| w.remove_body(id, KillReason::Deletion).expect("still waiting to join: dropped at once");
+        let placeholders: Vec<BodyId> = (0..ids.shift).map(|_| placeholder(&mut w)).collect();
+        let starting: Vec<BodyId> = (0..trace.starting().len())
             .map(|k| w.add_body(starting_body(trace, k)).expect("a valid starting body"))
             .collect();
         for id in placeholders {
-            w.remove_body(id, KillReason::Deletion).expect("still waiting to join: dropped at once");
+            drop(&mut w, id);
         }
+        for _ in 0..ids.cycles {
+            let id = placeholder(&mut w);
+            drop(&mut w, id);
+        }
+        let ids = starting;
         // US's clock after frame 0: 3 substeps taken (two of 1E-05 s in the load frames, then frame 0's).
         w.state.step_count = s0.step_count;
         w.state.advance_time = s0.advance;
@@ -235,18 +298,18 @@ impl<'t> Replay<'t> {
             b.jerk.intermediate_value = b.jerk.value;
         }
         let fps: f32 = trace.value("FPSCounter.FPS").parse().expect("an f32 frame rate");
-        let mut replay = Replay { trace, w, ids, fps, feed_surface_temperature: false, densities: HashMap::new(), results: Vec::new() };
-        let first = replay.result(0, s0.advance, s0.step_count, Default::default(), (0, 0));
+        let mut replay = Replay { trace, w, ids, fps, surface: SurfaceSource::Port, densities: HashMap::new(), results: Vec::new() };
+        let first = replay.result(0, s0.advance, s0.step_count, Default::default(), [0; 4]);
         replay.results.push(first);
         replay
     }
 
-    fn result(&mut self, frame: i64, advance: f64, step_count: i32, deaths: Deaths, births: (usize, usize)) -> FrameResult {
+    fn result(&mut self, frame: i64, advance: f64, step_count: i32, deaths: Deaths, births: [usize; 4]) -> FrameResult {
         self.densities = self
             .w
             .bodies()
             .filter(|(id, b)| !b.is_pending() && !self.ids.contains(id))
-            .map(|(id, b)| (id, b.density.value))
+            .map(|(id, b)| (id, (b.density.value, kind(b))))
             .collect();
         let fragments = (frame % FRAGMENT_STATS_EVERY == 0).then(|| {
             let primary = self
@@ -259,7 +322,7 @@ impl<'t> Replay<'t> {
                 .w
                 .bodies()
                 .filter(|(id, b)| !b.is_pending() && !self.ids.contains(id))
-                .map(|(_, b)| (b.mass.value, b.density.value, b.position.value, b.velocity.value));
+                .map(|(_, b)| (b.mass.value, b.density.value, b.position.value, b.velocity.value, kind(b)));
             FragmentStats::new(frame, others, primary)
         });
         FrameResult {
@@ -267,10 +330,14 @@ impl<'t> Replay<'t> {
             advance,
             step_count,
             bodies: self.ids.iter().map(|&id| self.w.body(id).map(Snapshot::of)).collect(),
-            births: births.0,
-            gas_births: births.1,
+            births: births[0],
+            gas_births: births[1],
+            shed_births: births[2],
+            volatile_births: births[3],
             deaths,
             fragments,
+            momentum: self.w.bodies().filter(|(_, b)| !b.is_pending()).map(|(_, b)| b.velocity.value * b.mass.value).sum(),
+            total_mass: self.w.bodies().filter(|(_, b)| !b.is_pending()).map(|(_, b)| b.mass.value).sum(),
         }
     }
 
@@ -279,11 +346,11 @@ impl<'t> Replay<'t> {
         let last = last.min(self.trace.last_frame());
         while (self.results.len() as i64) <= last {
             let frame = self.results.len() as i64;
-            if self.feed_surface_temperature {
+            if self.surface == SurfaceSource::Recorded {
                 for (k, &id) in self.ids.iter().enumerate() {
-                    let tsurf = self.trace.row(k, frame - 1).and_then(|r| r.tsurf);
-                    if let (Some(t), Some(b)) = (tsurf, self.w.body_mut(id)) {
-                        b.temperature.as_mut().expect("a celestial has a temperature").surface = t;
+                    let tsurf = self.trace.row(k, frame).filter(|r| r.alive).and_then(|r| r.tsurf);
+                    if let Some(b) = self.w.body_mut(id) {
+                        b.surface_readback = tsurf;
                     }
                 }
             }
@@ -296,12 +363,22 @@ impl<'t> Replay<'t> {
                 fps: self.fps,
                 tick_count: 0,
             });
-            let (mut deaths, mut births, mut gas_births) = (Deaths::default(), 0, 0);
+            let (mut deaths, mut births) = (Deaths::default(), [0; 4]);
             for e in &self.w.report().events {
                 match *e {
-                    ReportEvent::BodyAdded { id } if !self.ids.contains(&id) => {
-                        births += 1;
-                        gas_births += self.w.body(id).is_some_and(|b| b.density.is_gas()) as usize;
+                    ReportEvent::BodyAdded { id } if !self.ids.contains(&id) => match self.w.body(id).map(|b| (kind(b), b)) {
+                        Some((FragmentKind::Shed, _)) => births[2] += 1,
+                        Some((FragmentKind::Volatile, _)) => births[3] += 1,
+                        b => {
+                            births[0] += 1;
+                            births[1] += b.is_some_and(|(_, b)| b.density.is_gas()) as usize;
+                        }
+                    },
+                    ReportEvent::BodyRemoved { id, .. } if self.densities.get(&id).is_some_and(|d| d.1 == FragmentKind::Shed) => {
+                        deaths.shed += 1
+                    }
+                    ReportEvent::BodyRemoved { id, .. } if self.densities.get(&id).is_some_and(|d| d.1 == FragmentKind::Volatile) => {
+                        deaths.volatile += 1
                     }
                     ReportEvent::BodyRemoved { id, reason } if !self.ids.contains(&id) => {
                         match reason {
@@ -310,7 +387,7 @@ impl<'t> Replay<'t> {
                             _ => deaths.other += 1,
                         }
                         // A body born and gone in the same frame has no density of the last frame: it counts as solid.
-                        deaths.gas += self.densities.get(&id).is_some_and(|&d| d < 2000.0) as usize;
+                        deaths.gas += self.densities.get(&id).is_some_and(|d| d.0 < 2000.0) as usize;
                     }
                     ReportEvent::ParticleDied { id, cause } if !self.ids.contains(&id) => match cause {
                         ParticleDeath::Decayed => deaths.decayed += 1,
@@ -320,7 +397,7 @@ impl<'t> Replay<'t> {
                     _ => {}
                 }
             }
-            let result = self.result(frame, out.advance_time, out.step_count, deaths, (births, gas_births));
+            let result = self.result(frame, out.advance_time, out.step_count, deaths, births);
             self.results.push(result);
         }
     }

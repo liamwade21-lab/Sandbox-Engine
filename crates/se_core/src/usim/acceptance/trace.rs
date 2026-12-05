@@ -3,10 +3,14 @@
 //!
 //! Files per scene (golden-traces §1 for the recorded columns):
 //! - `bodies.csv`: every row of `frames.csv` whose `initial` is 1 (the starting bodies, every frame), as recorded;
-//! - `summary.csv`: `summary.csv` whole;
-//! - `fragment_events.csv`: per frame with any, the births and deaths of the other bodies (count and summed `mass`);
+//! - `summary.csv`: every row of `summary.csv`, the columns of `SUMMARY_COLUMNS` (the others are never read);
+//! - `fragment_events.csv`: per frame with any, the births and deaths of the other bodies (count and summed `mass`),
+//!   the fragments of later phases (`FragmentKind`) counted apart;
 //! - `starting_deaths.csv`: the `death` rows of `events.csv` for the starting bodies, as recorded;
-//! - `fragments.csv`: every 10th frame, the fragments' statistics of golden-traces §3 (`FragmentStats`);
+//! - `masschange.csv`: the `masschange` rows of `events.csv` (only starting bodies have them): frame, index, version,
+//!   mass and `detail` (the change), as recorded;
+//! - `fragments.csv`: every 10th frame, the fragments' statistics of golden-traces §3 (`FragmentStats`), the fragments
+//!   of later phases apart;
 //! - `scene.csv`: the few `scene.json` values a replay needs, `section.key,value`;
 //! - R5 only, `repeat.csv`: the other three R5 runs against the one kept whole (`R5_burst1`), per quantity and frame
 //!   range of golden-traces §4.
@@ -23,6 +27,7 @@ pub(super) const BODIES: &str = "bodies.csv";
 pub(super) const SUMMARY: &str = "summary.csv";
 pub(super) const FRAGMENT_EVENTS: &str = "fragment_events.csv";
 pub(super) const STARTING_DEATHS: &str = "starting_deaths.csv";
+pub(super) const MASSCHANGE: &str = "masschange.csv";
 pub(super) const FRAGMENTS: &str = "fragments.csv";
 pub(super) const SCENE: &str = "scene.csv";
 pub(super) const REPEAT: &str = "repeat.csv";
@@ -48,10 +53,30 @@ pub(super) fn rel(a: f64, b: f64) -> f64 {
     }
 }
 
-/// Golden-traces §3's fragment statistics at one frame: every body that is not a starting body, alive.
+/// Which creator made a fragment, as far as the comparisons go: the tier-1 creators the port has (impact and total
+/// fragmentation), or a later phase's, whose fragments every other row leaves out so that it compares like with like.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum FragmentKind {
+    /// Impact or total fragmentation (frag §5.3, §5.5).
+    Built,
+    /// Surface shedding (`SurfaceFragmentationSystem`, frag §5.4, P4): in a recording, a birth whose centre is `R − r`
+    /// from a starting body's (`off = dir · (R − r)`, where impact fragments sit at `R − 1.5 r` and volatiles at `R`).
+    Shed,
+    /// Volatilization (`VolatilizationSystem`, frag §5.9, P7): in a recording, a birth with the same `mass` and `density`
+    /// as another of its frame (each of a body's `n` fragments gets `lost / n`, where the other creators draw every
+    /// volume at random).
+    Volatile,
+}
+
+/// One fragment as `FragmentStats` reads it: mass, `density`, position, velocity, kind.
+pub(super) type FragmentSample = (f64, f64, DVec3, DVec3, FragmentKind);
+
+/// Golden-traces §3's fragment statistics at one frame: every body that is not a starting body, alive; the fragments of
+/// later phases (`FragmentKind`) only in their own count and mass.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct FragmentStats {
     pub frame: i64,
+    /// The `FragmentKind::Built` fragments: count, kg, Σ m v, the quantiles.
     pub count: usize,
     /// kg.
     pub mass: f64,
@@ -66,6 +91,12 @@ pub(super) struct FragmentStats {
     pub speed_q: [f64; 3],
     /// m, from the primary's centre.
     pub distance_q: [f64; 3],
+    /// The `FragmentKind::Shed` fragments: count, kg.
+    pub shed_count: usize,
+    pub shed_mass: f64,
+    /// The `FragmentKind::Volatile` fragments: count, kg.
+    pub volatile_count: usize,
+    pub volatile_mass: f64,
 }
 
 fn quantiles(mut values: Vec<f64>) -> [f64; 3] {
@@ -77,15 +108,25 @@ fn quantiles(mut values: Vec<f64>) -> [f64; 3] {
 }
 
 impl FragmentStats {
-    /// From each fragment's (mass, density, position, velocity) and the primary's (position, velocity).
-    pub(super) fn new(
-        frame: i64,
-        fragments: impl Iterator<Item = (f64, f64, DVec3, DVec3)>,
-        primary: Option<(DVec3, DVec3)>,
-    ) -> FragmentStats {
+    /// From each fragment and the primary's (position, velocity).
+    pub(super) fn new(frame: i64, fragments: impl Iterator<Item = FragmentSample>, primary: Option<(DVec3, DVec3)>) -> FragmentStats {
         let (mut count, mut mass, mut momentum, mut gas_count, mut gas_mass) = (0, 0.0, DVec3::ZERO, 0, 0.0);
+        let (mut shed_count, mut shed_mass, mut volatile_count, mut volatile_mass) = (0, 0.0, 0, 0.0);
         let (mut masses, mut speeds, mut distances) = (Vec::new(), Vec::new(), Vec::new());
-        for (m, density, p, v) in fragments {
+        for (m, density, p, v, kind) in fragments {
+            match kind {
+                FragmentKind::Built => {}
+                FragmentKind::Shed => {
+                    shed_count += 1;
+                    shed_mass += m;
+                    continue;
+                }
+                FragmentKind::Volatile => {
+                    volatile_count += 1;
+                    volatile_mass += m;
+                    continue;
+                }
+            }
             count += 1;
             mass += m;
             momentum += v * m;
@@ -109,11 +150,15 @@ impl FragmentStats {
             mass_q: quantiles(masses),
             speed_q: quantiles(speeds),
             distance_q: quantiles(distances),
+            shed_count,
+            shed_mass,
+            volatile_count,
+            volatile_mass,
         }
     }
 
     pub(super) const CSV_HEADER: &'static str = "frame,count,mass,momX,momY,momZ,gas_count,gas_mass,mass_q10,mass_q50,mass_q90,\
-        speed_q10,speed_q50,speed_q90,distance_q10,distance_q50,distance_q90";
+        speed_q10,speed_q50,speed_q90,distance_q10,distance_q50,distance_q90,shed_count,shed_mass,volatile_count,volatile_mass";
 
     pub(super) fn to_csv(&self) -> String {
         let mut cols = vec![self.frame.to_string(), self.count.to_string(), format!("{:e}", self.mass)];
@@ -121,6 +166,10 @@ impl FragmentStats {
         cols.push(self.gas_count.to_string());
         cols.push(format!("{:e}", self.gas_mass));
         cols.extend(self.mass_q.iter().chain(&self.speed_q).chain(&self.distance_q).map(|x| format!("{x:e}")));
+        cols.push(self.shed_count.to_string());
+        cols.push(format!("{:e}", self.shed_mass));
+        cols.push(self.volatile_count.to_string());
+        cols.push(format!("{:e}", self.volatile_mass));
         cols.join(",")
     }
 
@@ -137,6 +186,10 @@ impl FragmentStats {
             mass_q: q(8),
             speed_q: q(11),
             distance_q: q(14),
+            shed_count: int(c[17]) as usize,
+            shed_mass: num(c[18]),
+            volatile_count: int(c[19]) as usize,
+            volatile_mass: num(c[20]),
         }
     }
 }
@@ -227,6 +280,12 @@ impl BodyRow {
     }
 }
 
+/// The columns of `summary.csv` the trimmed copy keeps, in this order (golden-traces §1's names).
+pub(super) const SUMMARY_COLUMNS: [&str; 13] = [
+    "frame", "step", "stepCount", "advance", "simtime", "unityDeltaTime", "targetSpeed", "bodies", "totalMass", "momX",
+    "momY", "momZ", "unbudgeted",
+];
+
 /// One row of `summary.csv` (golden-traces §1).
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct SummaryRow {
@@ -241,13 +300,16 @@ pub(super) struct SummaryRow {
     pub target_speed: f64,
     pub bodies: usize,
     pub total_mass: f64,
+    /// Σ m v over every body, kg m/s.
     pub momentum: DVec3,
     pub unbudgeted: bool,
 }
 
 impl SummaryRow {
+    /// A trimmed row (`SUMMARY_COLUMNS`).
     fn parse(line: &str) -> SummaryRow {
         let c: Vec<&str> = line.split(',').collect();
+        assert_eq!(c.len(), SUMMARY_COLUMNS.len(), "{line}");
         SummaryRow {
             frame: int(c[0]),
             step: int(c[1]),
@@ -255,17 +317,18 @@ impl SummaryRow {
             advance: num(c[3]),
             simtime: num(c[4]),
             unity_delta_time: c[5].parse().expect("unityDeltaTime"),
-            target_speed: num(c[7]),
-            bodies: int(c[8]) as usize,
-            total_mass: num(c[9]),
-            momentum: vec3(&c, 10),
-            unbudgeted: c[19] == "1",
+            target_speed: num(c[6]),
+            bodies: int(c[7]) as usize,
+            total_mass: num(c[8]),
+            momentum: vec3(&c, 9),
+            unbudgeted: c[12] == "1",
         }
     }
 }
 
-/// The births and deaths of the bodies that are not starting bodies, in one frame; `gas_*` count those whose
-/// `density` (constant in US, golden-traces §4) is below 2000 kg/m³ (`Density.IsGas`).
+/// The births and deaths of the bodies that are not starting bodies, in one frame. The fragments of later phases
+/// (`FragmentKind`; their deaths by their ids) are counted only in the `shed_*` and `volatile_*` columns; `gas_*` count
+/// the other ones whose `density` (constant in US, golden-traces §4) is below 2000 kg/m³ (`Density.IsGas`).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct FragmentEvents {
     pub births: usize,
@@ -275,10 +338,78 @@ pub(super) struct FragmentEvents {
     pub death_mass: f64,
     pub gas_births: usize,
     pub gas_deaths: usize,
+    pub shed_births: usize,
+    /// kg, summed in file order.
+    pub shed_birth_mass: f64,
+    pub shed_deaths: usize,
+    pub volatile_births: usize,
+    /// kg, summed in file order.
+    pub volatile_birth_mass: f64,
+    pub volatile_deaths: usize,
 }
 
 impl FragmentEvents {
-    pub(super) const CSV_HEADER: &'static str = "frame,births,birth_mass,deaths,death_mass,gas_births,gas_deaths";
+    pub(super) const CSV_HEADER: &'static str =
+        "frame,births,birth_mass,deaths,death_mass,gas_births,gas_deaths,shed_births,shed_birth_mass,shed_deaths,\
+         volatile_births,volatile_birth_mass,volatile_deaths";
+
+    pub(super) fn to_csv(&self, frame: i64) -> String {
+        format!(
+            "{frame},{},{:e},{},{:e},{},{},{},{:e},{},{},{:e},{}",
+            self.births,
+            self.birth_mass,
+            self.deaths,
+            self.death_mass,
+            self.gas_births,
+            self.gas_deaths,
+            self.shed_births,
+            self.shed_birth_mass,
+            self.shed_deaths,
+            self.volatile_births,
+            self.volatile_birth_mass,
+            self.volatile_deaths
+        )
+    }
+
+    fn from_csv(line: &str) -> (i64, FragmentEvents) {
+        let c: Vec<&str> = line.split(',').collect();
+        let e = FragmentEvents {
+            births: int(c[1]) as usize,
+            birth_mass: num(c[2]),
+            deaths: int(c[3]) as usize,
+            death_mass: num(c[4]),
+            gas_births: int(c[5]) as usize,
+            gas_deaths: int(c[6]) as usize,
+            shed_births: int(c[7]) as usize,
+            shed_birth_mass: num(c[8]),
+            shed_deaths: int(c[9]) as usize,
+            volatile_births: int(c[10]) as usize,
+            volatile_birth_mass: num(c[11]),
+            volatile_deaths: int(c[12]) as usize,
+        };
+        (int(c[0]), e)
+    }
+}
+
+/// One `masschange` row of `events.csv`: a starting body's mass at the end of a frame and that frame's change.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct MassChange {
+    pub frame: i64,
+    pub index: i32,
+    pub version: i32,
+    /// kg.
+    pub mass: f64,
+    /// kg (`detail`).
+    pub change: f64,
+}
+
+impl MassChange {
+    pub(super) const CSV_HEADER: &'static str = "frame,index,version,mass,detail";
+
+    fn from_csv(line: &str) -> MassChange {
+        let c: Vec<&str> = line.split(',').collect();
+        MassChange { frame: int(c[0]), index: int(c[1]) as i32, version: int(c[2]) as i32, mass: num(c[3]), change: num(c[4]) }
+    }
 }
 
 /// One scene's trimmed recording.
@@ -291,6 +422,7 @@ pub(super) struct Trace {
     pub fragment_events: BTreeMap<i64, FragmentEvents>,
     /// (frame, index, version) of each starting body's `death` event.
     pub starting_deaths: Vec<(i64, i32, i32)>,
+    pub masschange: Vec<MassChange>,
     pub fragments: Vec<FragmentStats>,
     pub values: BTreeMap<String, String>,
 }
@@ -307,21 +439,7 @@ fn data_lines(scene: &str, file: &str) -> Vec<String> {
 
 impl Trace {
     pub(super) fn load(scene: &str) -> Trace {
-        let fragment_events = data_lines(scene, FRAGMENT_EVENTS)
-            .iter()
-            .map(|l| {
-                let c: Vec<&str> = l.split(',').collect();
-                let e = FragmentEvents {
-                    births: int(c[1]) as usize,
-                    birth_mass: num(c[2]),
-                    deaths: int(c[3]) as usize,
-                    death_mass: num(c[4]),
-                    gas_births: int(c[5]) as usize,
-                    gas_deaths: int(c[6]) as usize,
-                };
-                (int(c[0]), e)
-            })
-            .collect();
+        let fragment_events = data_lines(scene, FRAGMENT_EVENTS).iter().map(|l| FragmentEvents::from_csv(l)).collect();
         let starting_deaths = data_lines(scene, STARTING_DEATHS)
             .iter()
             .map(|l| {
@@ -344,6 +462,7 @@ impl Trace {
             summary,
             fragment_events,
             starting_deaths,
+            masschange: data_lines(scene, MASSCHANGE).iter().map(|l| MassChange::from_csv(l)).collect(),
             fragments: data_lines(scene, FRAGMENTS).iter().map(|l| FragmentStats::from_csv(l)).collect(),
             values,
         }

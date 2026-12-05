@@ -1,15 +1,17 @@
 //! The maths collisions use from `DOTS/Equations.cs`, `Utilities.cs` and `MathS.cs` (coll §2.2, §6.2), written as US
 //! writes it: `Math.PI` in the sphere formulas, the float π of the lens, two sphere-volume formulas, the Holsapple
-//! constant with its f32 square root. Fragmentation calls the impact and sphere helpers too.
+//! constant with its f32 square root. Fragmentation calls the impact and sphere helpers too; `smoothstep` and
+//! `Sphere.Volume` are `usim::maths`'.
 
 use glam::{DVec3, Quat};
 
 use crate::usim::config::{math_max, math_min};
 use crate::usim::fragment::FragmentVolumeRange;
-use crate::usim::materials::{math_clamp, math_lerp};
+use crate::usim::materials::math_lerp;
+use crate::usim::maths::sphere_volume;
 use crate::usim::spin::math_s_rotate;
 
-/// `Math.PI` (`Sphere.Volume`, `Sphere.Area`).
+/// `Math.PI` (`Sphere.Area`).
 const PI: f64 = std::f64::consts::PI;
 /// The float π the lens formulas and the friction disc write (coll §6.2).
 // quirk kept (port guide §6.1): two π variants.
@@ -25,12 +27,6 @@ pub(crate) fn normalize(v: DVec3) -> DVec3 {
 /// `math.project(a, ontoB)`: `dot(a, b) / dot(b, b) * b`.
 pub(crate) fn project(a: DVec3, onto: DVec3) -> DVec3 {
     onto * (a.dot(onto) / onto.dot(onto))
-}
-
-/// `math.smoothstep(a, b, x)`: `t = saturate((x - a) / (b - a)); t² (3 - 2t)`.
-pub(crate) fn smoothstep(a: f64, b: f64, x: f64) -> f64 {
-    let t = math_clamp((x - a) / (b - a), 0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
 }
 
 /// `MathS.Sqr(x)` = `x * x`.
@@ -78,12 +74,6 @@ pub(crate) fn clamp_magnitude(value: DVec3, magnitude: f64) -> DVec3 {
 }
 
 // ---- Spheres and lenses (`Equations.Sphere`) --------------------------------------------------------------------------
-
-/// `Equations.Sphere.Volume(r)` = `π 4 (r³ 0.3333333333)` (the truncated third).
-// quirk kept (port guide §6.1): `Sphere.Volume` and `Utilities.Volume` differ by 1e-10; each place uses its own.
-pub(crate) fn sphere_volume(r: f64) -> f64 {
-    PI * 4.0 * (r * r * r * 0.3333333333)
-}
 
 /// `Equations.Sphere.Area(r)`.
 pub(crate) fn sphere_area(r: f64) -> f64 {

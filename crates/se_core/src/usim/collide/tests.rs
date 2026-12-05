@@ -4,7 +4,7 @@
 
 use glam::DVec3;
 
-use super::equations::sphere_volume;
+use crate::usim::maths::sphere_volume;
 use super::impact::{add_impact_energy, EnergyGeometry};
 use super::*;
 use crate::usim::body::{Body, BodyKind, Tags};

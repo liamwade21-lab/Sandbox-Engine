@@ -196,6 +196,7 @@ pub(crate) fn temperature_system(w: &mut UsWorld) {
         if b.n_body_member.is_none() {
             continue;
         }
+        let surface_readback = b.surface_readback;
         let Some(t) = b.temperature.as_mut() else { continue };
         // `HeatCapacityJob` needs a `MaterialBucket` buffer. The port has no "empty buffer" apart from "no buffer":
         // a body whose buffer is empty is skipped here, where US would give it the 500 J/(kg K) and slab defaults.
@@ -220,10 +221,14 @@ pub(crate) fn temperature_system(w: &mut UsWorld) {
         };
         let energies = impacts.iter().filter(|(primary, _)| *primary == id).map(|&(_, e)| e);
         heating_job(t, &inputs, energies, &flags, delta, &quirks);
-        // P5 (therm §5.7): skip bodies with an enabled surface grid (US: `SinglePointTempJob` is `WithNone<Surface>`;
-        // `TemperatureFromSurface` copies the GPU readback's mean into `Surface` for them instead).
-        // P7 (therm §5.6): `StellarState { Initialized, Realistic }` and `Luminosity > 0` allow the star snap.
-        single_point_temp_job(t, delta, false, &quirks);
+        match surface_readback {
+            // therm §5.7: `TemperatureFromSurface`: a grid body with a readback takes the GPU's mean (US:
+            // `SinglePointTempJob` is `WithNone<Surface>`). P5: a grid body still waiting for its first readback keeps
+            // its temperature (the port has no `Surface` component yet, so such a body takes the single-point step).
+            Some(grid_mean) => t.surface = grid_mean,
+            // P7 (therm §5.6): `StellarState { Initialized, Realistic }` and `Luminosity > 0` allow the star snap.
+            None => single_point_temp_job(t, delta, false, &quirks),
+        }
         // `UpdateLuminosityJob` (therm §5.8) runs only on bodies with `Luminosity` and no `RadiationSource`: none (P7).
     }
 }

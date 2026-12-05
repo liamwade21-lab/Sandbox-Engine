@@ -73,10 +73,10 @@ pub(crate) enum Command {
     /// `DestroyEntity`, straight away (no `KillReason`).
     DestroyBody(BodyId),
     /// `AddComponent` / `SetComponent` / `RemoveComponent` on a body.
-    EditBody(BodyId, Box<dyn FnOnce(&mut Body) + Send>),
+    EditBody(BodyId, Box<dyn FnOnce(&mut Body) + Send + Sync>),
     CreatePair(Box<PairEntity>),
     DestroyPair(PairId),
-    EditPair(PairId, Box<dyn FnOnce(&mut PairEntity) + Send>),
+    EditPair(PairId, Box<dyn FnOnce(&mut PairEntity) + Send + Sync>),
 }
 
 /// A user edit: the managed `Body` property setters `WriteECSDataSystem` copies into the ECS (arch §5.7).
@@ -229,7 +229,8 @@ fn apply_edit(b: &mut Body, edit: BodyEdit) {
     }
 }
 
-/// One Universe Sandbox simulation. `Send`; no shared state, no clock, no files.
+/// One Universe Sandbox simulation. `Send` and `Sync` (the queued edits are `Send + Sync` closures); no shared state,
+/// no clock, no files.
 pub struct UsWorld {
     /// The one index space bodies and pairs share (Unity's entities).
     entities: EntityIndices,
@@ -586,9 +587,10 @@ mod tests {
     }
 
     #[test]
-    fn world_is_send() {
-        fn assert_send<T: Send>() {}
-        assert_send::<UsWorld>();
+    fn world_is_send_and_sync() {
+        // A compile-time check: this does not build if `UsWorld` loses either (the game may share a world by `&`).
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<UsWorld>();
     }
 
     #[test]

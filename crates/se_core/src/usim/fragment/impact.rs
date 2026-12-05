@@ -10,13 +10,12 @@ use super::{
     DENSITY_GROUP_DIVIDER, SPIN_RATE_FACTOR, TEMPERATURE_RANDOMIZATION,
 };
 use crate::usim::body::BudgetContext;
-use crate::usim::collide::equations::{
-    lerp_clamped, normalize, project, sphere_volume, sqr, utilities_mass, FLOAT_PI,
-};
+use crate::usim::collide::equations::{lerp_clamped, normalize, project, sqr, utilities_mass, FLOAT_PI};
 use crate::usim::collide::{ImpactEvent, ImpactState};
 use crate::usim::config::{math_max, math_min, FragmentationFlags};
 use crate::usim::ids::{BodyId, PairId};
 use crate::usim::materials::{math_clamp, sphere_radius};
+use crate::usim::maths::sphere_volume;
 use crate::usim::quirks::Quirks;
 use crate::usim::rng::{job_rng, maxwell_boltzmann_distribution, random_orthogonal, random_spin_rate, Random};
 use crate::usim::spin::{math_s_rotate, rotate_f32};

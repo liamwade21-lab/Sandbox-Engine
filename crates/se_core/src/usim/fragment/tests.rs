@@ -8,7 +8,7 @@ use super::impact::{impact_fragmentation_job, Source};
 use super::total::{total_fragmentation_job, Parent};
 use super::*;
 use crate::usim::body::{Body, BodyKind, BudgetContext, Tags};
-use crate::usim::collide::equations::sphere_volume;
+use crate::usim::maths::sphere_volume;
 use crate::usim::collide::{CollisionPair, ImpactEvent, ImpactState};
 use crate::usim::config::Settings;
 use crate::usim::ids::{BodyId, KillReason};

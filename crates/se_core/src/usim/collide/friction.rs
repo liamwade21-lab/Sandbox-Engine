@@ -2,9 +2,10 @@
 
 use super::equations::{
     clamp_magnitude, clamp_spin_rate, lens_center_at, lens_radius, lens_volume, lerp_clamped, moment_of_inertia, project,
-    sphere_volume, sqr, surface_point_world_velocity, FLOAT_PI,
+    sqr, surface_point_world_velocity, FLOAT_PI,
 };
 use super::{live_pairs, pair_bodies, CollisionFlags};
+use crate::usim::maths::sphere_volume;
 use crate::usim::spin::{math_s_rotate, quat_inverse};
 use crate::usim::world::UsWorld;
 

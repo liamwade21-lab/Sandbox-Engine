@@ -5,8 +5,8 @@
 use glam::{DVec3, Quat};
 
 use super::equations::{
-    arc_length_from_chord_length, lens_center, lens_has_intersection, lens_radius, smoothstep,
-    surface_point_world_velocity_at, FLOAT_PI,
+    arc_length_from_chord_length, lens_center, lens_has_intersection, lens_radius, surface_point_world_velocity_at,
+    FLOAT_PI,
 };
 use super::{
     has_n_body_member, live_pairs, CollisionPair, ImpactEvent, ImpactState, IMPACT_HEATING_DECAY_RATE,
@@ -16,6 +16,7 @@ use crate::usim::config::{math_max, math_min};
 use crate::usim::fragment::ImpactFragmentationEvent;
 use crate::usim::ids::PairId;
 use crate::usim::materials::{math_clamp, math_lerp};
+use crate::usim::maths::smoothstep;
 use crate::usim::spin::{quat_inverse, rotate_f32};
 use crate::usim::world::{Command, CommandBuffer, UsWorld};
 

@@ -1,12 +1,13 @@
 //! coll §5.4: `TransferMassSystem`, the merge itself (pairs sorted by `m_P + m_S`, one after another), and mat §5.8:
 //! `TransferMaterialSystem`, the bucket move that makes the merge's mass last.
 
-use super::equations::{max_spin_rate, moment_of_inertia, normalize, sphere_volume, utilities_mass};
+use super::equations::{max_spin_rate, moment_of_inertia, normalize, utilities_mass};
 use super::{live_pairs, pair_bodies, queue_destroy_entity, CollisionFlags};
 use crate::usim::body::Tags;
 use crate::usim::config::math_max;
 use crate::usim::ids::{BodyId, KillReason, PairId};
 use crate::usim::materials::{cs_compare, guard_mass, math_clamp, transfer_material};
+use crate::usim::maths::sphere_volume;
 use crate::usim::report::ReportEvent;
 use crate::usim::spin::{math_s_rotate, quat_inverse};
 use crate::usim::world::{CommandBuffer, UsWorld};

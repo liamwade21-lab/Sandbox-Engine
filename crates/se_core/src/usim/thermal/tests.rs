@@ -356,3 +356,19 @@ fn ram_pressure_power() {
     heating_job(&mut t, &inputs, [], &default_flags(), 1.0, &us());
     assert_eq!(t.ram_pressure_power, 0.0);
 }
+
+#[test]
+fn a_grid_body_takes_its_readback_and_skips_the_single_point_step() {
+    // therm §5.7: `TemperatureFromSurface` sets `Temperature.Surface` to the readback's mean; `SinglePointTempJob` is
+    // `WithNone<Surface>`. The same rock cools toward the background without a readback (as above).
+    let (mut w, id) = lone_rock(us());
+    w.state.advance_time = 1e13;
+    w.body_mut(id).unwrap().surface_readback = Some(1583.68);
+    temperature_system(&mut w);
+    let t = w.body(id).unwrap().temperature.unwrap();
+    assert_eq!(t.surface, 1583.68);
+    assert!(t.heating_rate < 0.0, "the heating job still runs: {t:?}");
+    w.body_mut(id).unwrap().surface_readback = None;
+    temperature_system(&mut w);
+    assert!(w.body(id).unwrap().temperature.unwrap().surface < 1583.68);
+}

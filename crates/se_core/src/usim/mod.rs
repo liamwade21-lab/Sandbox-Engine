@@ -20,6 +20,7 @@ pub mod gravity;
 pub mod hermite;
 pub mod ids;
 pub mod materials;
+pub(crate) mod maths;
 pub mod orbit;
 pub mod particles;
 pub mod quirks;
