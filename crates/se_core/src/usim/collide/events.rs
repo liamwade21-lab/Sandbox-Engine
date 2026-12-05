@@ -133,8 +133,9 @@ pub(crate) fn collision_events_system(w: &mut UsWorld) {
             hardness,
             max_crater_radius: max_crater,
         });
-        // `AddComponent<ImpactEvent>`, `AddComponent<ImpactEventStart>`, `AddBuffer<TransferredSurfaceMaterial>` (P5:
-        // the buffer's presence is the `ImpactEvent`'s), and the optional `ImpactFragmentationEvent`.
+        // `AddComponent<ImpactEvent>`, `AddComponent<ImpactEventStart>`, `AddBuffer<TransferredSurfaceMaterial>` (the
+        // buffer is `PairEntity::transferred_surface_material`, there from the start: its presence is the
+        // `ImpactEvent`'s), and the optional `ImpactFragmentationEvent`.
         let add = Box::new(move |pe: &mut PairEntity| {
             pe.impact_event = Some(impact);
             pe.impact_event_start = true;

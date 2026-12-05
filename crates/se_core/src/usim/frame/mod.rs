@@ -93,11 +93,44 @@
 //! | 71 | `FragmentationCommandBufferSystem` | world | 1 | built |
 //! | | **PostFragmentationGroup** | | | |
 //! | 72 | `InstantiateFragmentSystem` | fragment | 1 | built |
-//! | | **SurfaceSystemGroup** (Init, Reactive, Simulation, Readback; members in `order.txt`) | surface | 2 | slot (P5) |
+//! | | **SurfaceSystemGroup** (`order.txt` 104-140; only with `Settings::surface_grid`; S = surface) | | | |
+//! | S1 | `SurfaceInitElevationSystem` | surface | 2 | built |
+//! | S2 | `SurfaceInitTemperatureSystem` | surface | 2 | built |
+//! | S3 | `SurfaceElevationRangeSystem` | surface | 2 | built |
+//! | S4 | `SurfaceInitCustomDataSystem` | surface | 2 | built (the game's seed is `SavedData`) |
+//! | S5 | `SurfaceSharedDataSystem` (OrderLast) | surface | 2 | built (atmosphere and radiative sources: P7) |
+//! | S6 | `SurfaceEjectionHeatSystem` | surface | 2 | built |
+//! | S7 | `SurfaceChangeTemperatureSystem` | surface | 2 | built (no UI sends the signal) |
+//! | S8 | `SurfaceMaterialTransferSystem` | surface | 2 | built |
+//! | S9 | `SurfaceImpactHeatSystem` | surface | 2 | built |
+//! | S10 | `SurfaceSteadyStateTemperatureSystem` | surface | 2 | built (no UI sends the signal) |
+//! | S11 | `SurfacePaintSystem` | surface | 2 | not built: its shader field is null in US (STF §1) |
+//! | S12 | `SurfaceClearFlowSystem` | surface | 2 | built (no UI sends the signal) |
+//! | S13 | `SurfaceLaserSystem` | surface | 2 | not built: no laser tool in this game |
+//! | S14 | `SurfaceRamPressureSystem` | surface | 2 | built |
+//! | S15 | `SurfaceReplaceMaterialSystem` | surface | 2 | built (no UI sends the signal) |
+//! | S16 | `SurfaceInstantPhaseChangeSystem` | surface | 2 | built |
+//! | S17 | `SurfaceRedistGasSystem` | surface | 2 | built (no UI sends the signal) |
+//! | S18 | `SurfaceSimulationConfigurationSystem` (OrderFirst) | surface | 2 | built (the lookup is the table's order) |
+//! | S19 | `SurfaceEligibilitySystem` | surface | 2 | built |
+//! | S20 | `SurfaceAtlasLayoutSystem` | surface | 2 | built |
+//! | S21 | `SurfaceAtlasIndexer` | surface | 2 | built |
+//! | S22 | `SurfaceMaterialTrackingSystem` | surface | 2 | built |
+//! | S23 | `SurfaceInitMaterialSystem` | surface | 2 | built (no texture source exists here: no work) |
+//! | S24 | `SurfaceSimulationPersistenceSystem` | surface | 2 | not built: saving |
+//! | S25 | `SurfaceUpdateMaterialsSystem` | surface | 2 | built |
+//! | S26 | `SurfaceChangeSeaLevelSystem` | surface | 2 | built |
+//! | S27 | `SurfaceAdvanceSimSystem` | surface | 2 | built (render-only kernels marked) |
+//! | S28 | `SurfaceCellInspectorSystem` | surface | 2 | not built: UI |
+//! | S29 | `SurfaceSimulationDispatchSystem` (OrderFirst) | surface | 2 | built |
+//! | S30 | `SurfaceReadbackTemperatureSystem` | surface | 2 | built |
+//! | S31 | `SurfaceReadbackSeaLevelSystem` | surface | 2 | built |
+//! | S32 | `SurfaceReadbackMaterialSumsSystem` | surface | 2 | built |
+//! | S33 | `SurfaceReadbackElevationSystem` | surface | 2 | built |
 //! | | **OrderLast** | | | |
 //! | 73 | `RequestRemovalSystem` | world | 2 | no work: its only physics request, `StabilizeDeformation`, is the tag `Tags::STABILIZE_DEFORMATION`, which the stabilize job removes itself (removing the disabled component changes nothing else) |
 //! | 74 | `FrameEndSystemTimer` (`LateSimulationSystemGroup`) | frame | 1 | built |
-//! | 75 | `SignalRemovalSystem` | world | 1 | built |
+//! | 75 | `SignalRemovalSystem` | world (+ surface's signals) | 1 | built |
 //! | 76 | `EndSimulationEntityCommandBufferSystem` | world | 2 | built (only `DeformationSystem` queues on it: the clamp's `TotalFragmentation`) |
 //!
 //! `AdvanceNBodySystem` (LateUpdate, `Simulation.AdvancePhysics`) is single-step bookkeeping with no physics effect
@@ -105,7 +138,9 @@
 
 use crate::usim::config::MAXIMUM_DELTA_TIME;
 use crate::usim::world::{sanitize_speed, CommandBuffer, UsWorld};
-use crate::usim::{collide, fragment, gravity, hermite, materials, orbit, particles, shedding, spin, thermal, tides, world};
+use crate::usim::{
+    collide, fragment, gravity, hermite, materials, orbit, particles, shedding, spin, surface, thermal, tides, world,
+};
 
 mod clock;
 
@@ -281,13 +316,56 @@ impl UsWorld {
         // PostFragmentationGroup
         fragment::instantiate_fragment_system(self);
 
-        // SurfaceSystemGroup
-        // surface_system_group(self);                    // SI §4, STF §4: Init, Reactive, Simulation, Readback (P5)
+        // SurfaceSystemGroup (SI §4, STF §4): only with the surface grid on (`Settings::surface_grid`).
+        let surface_grid = self.settings.surface_grid;
+        if surface_grid {
+            // SurfaceInitGroup
+            surface::surface_init_elevation_system(self);
+            surface::surface_init_temperature_system(self);
+            surface::surface_elevation_range_system(self);
+            surface::surface_init_custom_data_system(self);
+            surface::surface_shared_data_system(self);
+            // SurfaceReactiveGroup
+            surface::surface_ejection_heat_system(self);
+            surface::surface_change_temperature_system(self);
+            surface::surface_material_transfer_system(self);
+            surface::surface_impact_heat_system(self);
+            surface::surface_steady_state_temperature_system(self);
+            surface::surface_paint_system(self);
+            surface::surface_clear_flow_system(self);
+            surface::surface_laser_system(self);
+            surface::surface_ram_pressure_system(self);
+            surface::surface_replace_material_system(self);
+            surface::surface_instant_phase_change_system(self);
+            surface::surface_redist_gas_system(self);
+            // SurfaceSimulationGroup
+            surface::surface_simulation_configuration_system(self);
+            surface::surface_eligibility_system(self);
+            surface::surface_atlas_layout_system(self);
+            surface::surface_atlas_indexer(self);
+            surface::surface_material_tracking_system(self);
+            surface::surface_init_material_system(self);
+            surface::surface_simulation_persistence_system(self);
+            surface::surface_update_materials_system(self);
+            surface::surface_change_sea_level_system(self);
+            surface::surface_advance_sim_system(self);
+            surface::surface_cell_inspector_system(self);
+            // SurfaceReadbackGroup
+            surface::surface_simulation_dispatch_system(self);
+            surface::surface_readback_temperature_system(self);
+            surface::surface_readback_sea_level_system(self);
+            surface::surface_readback_material_sums_system(self);
+            surface::surface_readback_elevation_system(self);
+        }
 
         // OrderLast, LateSimulationSystemGroup, end of frame
         // `RequestRemovalSystem`: no work (the stabilize job removes `StabilizeDeformation` itself).
         frame_end_system_timer(self, now());
         world::signal_removal_system(self);
+        if surface_grid {
+            // `SignalRemovalSystem`'s surface signals (`InitializeSurface`, the user edits).
+            surface::surface_signal_removal(self);
+        }
         self.play_command_buffer(CommandBuffer::EndSimulation);
 
         FrameOutput { advance_time: self.state.advance_time, step_count: self.state.step_count }

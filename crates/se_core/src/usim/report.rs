@@ -41,6 +41,10 @@ pub enum ReportEvent {
     /// `ParticleLifetimeSystem` ended a particle (expl §5.10, frag §5.7): it is removed with `KillReason::Timeout` in
     /// this frame's `DestroyEntitySystem`. A fragment merged back into a major body is `Absorbed` instead.
     ParticleDied { id: BodyId, cause: ParticleDeath },
+    /// An impact began cratering a body's surface tile (SI §5.5, `SurfaceImpactHeatSystem`, on the impact event's first
+    /// frame; only with `Settings::surface_grid`): where (the tile's (u, v), SI §3.1) and the final crater radius as
+    /// a fraction of the body's radius (radians).
+    CraterStarted { body: BodyId, position: [f32; 2], max_crater_radius: f32 },
     /// A star went supernova.
     Supernova { id: BodyId },
     /// A body turned into a black hole.

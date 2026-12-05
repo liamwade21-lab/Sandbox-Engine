@@ -133,6 +133,40 @@ pub struct Settings {
     /// instantiated: the stream is made from it at its first draw and kept, so a change after that (`settings_mut`)
     /// changes nothing.
     pub random_seed: i32,
+    // ---- The surface grid (SI §6, STF §6; `usim::surface`) -----------------------------------------------------
+    /// Runs the surface grid's systems (this port's switch, B5). Off (the default): no body gets a `Surface`, the GPU
+    /// job list stays empty and every body takes the single-point temperature step, as US does with the surface
+    /// simulation unavailable. The game turns it on for a world whose atlas it could make.
+    pub surface_grid: bool,
+    /// `AutomataResolution`: the atlas height in texels (256, 512, 1024 or 2048; the atlas is twice as wide). The game
+    /// picks it by US's rule (`surface::determine_best_atlas_size`); read when the world is made.
+    pub surface_resolution: i32,
+    /// `Preferences.MaterialSlots` (4; not above 0 means 4); read when the world is made.
+    pub surface_material_slots: i32,
+    /// `EnableHeatFlow` (lateral heat flow, HeatingFlags bit 1).
+    pub enable_heat_flow: bool,
+    /// `HeatFlowCapacity` (s/m², f32).
+    pub heat_flow_capacity: f32,
+    pub enable_diffusion: bool,
+    pub enable_gas_flow: bool,
+    pub enable_liquid_flow: bool,
+    pub enable_geostrophic_wind: bool,
+    pub enable_spin_liquid_flow_effects: bool,
+    pub enable_spin_gas_flow_effects: bool,
+    pub enable_tidal_liquid_flow_effects: bool,
+    pub enable_tidal_gas_flow_effects: bool,
+    pub enable_phases: bool,
+    pub enable_silicate_flow: bool,
+    pub silicate_melt_intensity: f32,
+    /// Render settings that reach `PerObjectData.surfaceNormalStrength`.
+    pub enable_surface_occlusion: bool,
+    pub surface_occlusion_elevation_scale: f32,
+    pub surface_occlusion_normal_intensity: f32,
+    pub surface_occlusion_albedo_normals_flattening_strength: f32,
+    /// `LowDensityImpactRadiusThreshold` (SI §5.7).
+    pub low_density_impact_radius_threshold: f32,
+    /// `Tweakables.craterDepth` (SI §6: serialized 2.0).
+    pub crater_depth: f32,
 }
 
 impl Default for Settings {
@@ -179,6 +213,30 @@ impl Default for Settings {
             cmb_heating: true,
             cmb_temperature: 2.72548,
             random_seed: 12345,
+            surface_grid: false,
+            // `DetermineBestAtlasSize` on a card with more than 6051 MB (SI §3.1).
+            surface_resolution: 2048,
+            surface_material_slots: 4,
+            // `SimulationSettings` defaults (STF §6, SI §6).
+            enable_heat_flow: true,
+            heat_flow_capacity: 2.08E-07,
+            enable_diffusion: true,
+            enable_gas_flow: true,
+            enable_liquid_flow: true,
+            enable_geostrophic_wind: true,
+            enable_spin_liquid_flow_effects: true,
+            enable_spin_gas_flow_effects: true,
+            enable_tidal_liquid_flow_effects: true,
+            enable_tidal_gas_flow_effects: true,
+            enable_phases: true,
+            enable_silicate_flow: false,
+            silicate_melt_intensity: 1.0,
+            enable_surface_occlusion: true,
+            surface_occlusion_elevation_scale: 1.0,
+            surface_occlusion_normal_intensity: 1.0,
+            surface_occlusion_albedo_normals_flattening_strength: 1.0,
+            low_density_impact_radius_threshold: 0.33,
+            crater_depth: 2.0,
         }
     }
 }

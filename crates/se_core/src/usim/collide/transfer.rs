@@ -10,6 +10,7 @@ use crate::usim::materials::{cs_compare, guard_mass, math_clamp, transfer_materi
 use crate::usim::maths::sphere_volume;
 use crate::usim::report::ReportEvent;
 use crate::usim::spin::{math_s_rotate, quat_inverse};
+use crate::usim::surface::TransferredSurfaceMaterial;
 use crate::usim::world::{CommandBuffer, UsWorld};
 
 /// coll §5.4: `CollisionPairComparer` under `SortListJob`: ascending by `m_P + m_S` at sort time (`double.CompareTo`;
@@ -132,8 +133,13 @@ pub(crate) fn transfer_material_system(w: &mut UsWorld) {
         .collect();
     // P7 (stars §5.7): the black-hole half of FR T3.6 joins here (the hole's buckets take the victim's materials).
     for id in sorted_by_mass_sum(w, pairs) {
-        // P5 (SI §5.7): the pair's `TransferredSurfaceMaterial` buffer is cleared here every frame and filled below.
-        let Some(pair) = w.pairs.get(id).map(|p| p.pair) else { continue };
+        // SI §5.7: the pair's `TransferredSurfaceMaterial` buffer is cleared here every frame and filled below.
+        let Some(pair) = w.pairs.get_mut(id).map(|p| {
+            p.transferred_surface_material.clear();
+            p.pair
+        }) else {
+            continue;
+        };
         if pair.transferred_mass <= 0.0 {
             continue;
         }
@@ -146,8 +152,11 @@ pub(crate) fn transfer_material_system(w: &mut UsWorld) {
         let Some(s) = w.body_mut(sid) else { continue };
         let mut secondary = std::mem::take(&mut s.material_buckets);
         let secondary_mass = s.mass.value;
-        // P5 (SI §3.3): `true` for a primary with a `Surface`.
-        let moved = w.body_mut(pid).and_then(|p| transfer_material(&mut secondary, &mut p.material_buckets, pair.transferred_mass, false));
+        // SI §5.7: `surfaces.HasComponent(primary)`: a primary with a `Surface` lists the surface-simulated materials.
+        let moved = w.body_mut(pid).and_then(|p| {
+            let has_surface = p.surface.is_some();
+            transfer_material(&mut secondary, &mut p.material_buckets, pair.transferred_mass, has_surface)
+        });
         if let Some(s) = w.body_mut(sid) {
             s.material_buckets = secondary;
         }
@@ -160,6 +169,11 @@ pub(crate) fn transfer_material_system(w: &mut UsWorld) {
             }
         }
         if let Some(pe) = w.pairs.get_mut(id) {
+            pe.transferred_surface_material = moved
+                .surface_material
+                .iter()
+                .map(|&(material_id, mass)| TransferredSurfaceMaterial { material_id, mass })
+                .collect();
             pe.pair.transferred_mass = 0.0;
         }
     }

@@ -28,6 +28,7 @@ pub mod report;
 pub mod rng;
 pub mod shedding;
 pub mod spin;
+pub mod surface;
 pub mod thermal;
 pub mod tides;
 pub mod world;
@@ -39,4 +40,7 @@ pub use frame::{FrameInput, FrameOutput, SubstepBudget};
 pub use ids::{BodyId, KillReason, PairId};
 pub use quirks::Quirks;
 pub use report::{FrameReport, ReportEvent};
+pub use surface::{
+    AtlasInfo, GpuJob, Kernel, Map, ReadbackId, ReadbackKind, ReadbackRequest, SurfaceFrame, SurfaceSeed,
+};
 pub use world::{BodyEdit, UsWorld, UsimError};

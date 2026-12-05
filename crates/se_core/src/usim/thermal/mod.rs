@@ -4,7 +4,8 @@
 //!
 //! Tier boundaries: star and nova light arrive in `Temperature::stellar_flux` / `nova_flux` (P7, therm §5.2, §5.9);
 //! atmospheres, luminosities, brown dwarfs and realistic stars (P7) and explosion shells (P4b) are the empty slots of
-//! `HeatingInputs` and the marked places below; tidal heating is `tides`'. Grid bodies (P5, therm §5.7) are not split off yet.
+//! `HeatingInputs` and the marked places below; tidal heating is `tides`'. Grid bodies (therm §5.7, `surface`) take
+//! the surface grid's readback instead of the single-point step.
 
 use crate::usim::config::{math_max, math_min, Settings};
 use crate::usim::ids::BodyId;
@@ -197,6 +198,9 @@ pub(crate) fn temperature_system(w: &mut UsWorld) {
             continue;
         }
         let surface_readback = b.surface_readback;
+        // `TemperatureFromSurface` needs `Surface` and `SurfaceCleanup` (no `RadiationSource` before P7); the grid's
+        // mean surface temperature once a readback has arrived.
+        let grid = b.surface.map(|s| (b.surface_cleanup.is_some() && s.readback_received).then_some(s.temperature_surface.z));
         let Some(t) = b.temperature.as_mut() else { continue };
         // `HeatCapacityJob` needs a `MaterialBucket` buffer. The port has no "empty buffer" apart from "no buffer":
         // a body whose buffer is empty is skipped here, where US would give it the 500 J/(kg K) and slab defaults.
@@ -221,13 +225,18 @@ pub(crate) fn temperature_system(w: &mut UsWorld) {
         };
         let energies = impacts.iter().filter(|(primary, _)| *primary == id).map(|&(_, e)| e);
         heating_job(t, &inputs, energies, &flags, delta, &quirks);
-        match surface_readback {
-            // therm §5.7: `TemperatureFromSurface`: a grid body with a readback takes the GPU's mean (US:
-            // `SinglePointTempJob` is `WithNone<Surface>`). P5: a grid body still waiting for its first readback keeps
-            // its temperature (the port has no `Surface` component yet, so such a body takes the single-point step).
-            Some(grid_mean) => t.surface = grid_mean,
+        match (surface_readback, grid) {
+            // The acceptance harness's recorded surface temperature (`Body::surface_readback`).
+            (Some(recorded), _) => t.surface = recorded,
+            // therm §5.7: `TemperatureFromSurface`: a grid body takes the GPU's mean once a readback has arrived, and
+            // until then keeps its temperature (`SinglePointTempJob` is `WithNone<Surface>`).
+            (None, Some(mean)) => {
+                if let Some(mean) = mean {
+                    t.surface = mean;
+                }
+            }
             // P7 (therm §5.6): `StellarState { Initialized, Realistic }` and `Luminosity > 0` allow the star snap.
-            None => single_point_temp_job(t, delta, false, &quirks),
+            (None, None) => single_point_temp_job(t, delta, false, &quirks),
         }
         // `UpdateLuminosityJob` (therm §5.8) runs only on bodies with `Luminosity` and no `RadiationSource`: none (P7).
     }

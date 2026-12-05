@@ -3,10 +3,11 @@
 //!
 //! One struct per body. What every body has is a plain field named after US's component (`mass.value`,
 //! `n_body_member.safe_timestep`); what only some kinds have is an `Option`. Tier-2/3 components are added by their
-//! tasks: `ExplosionForce`, `ExplosionFragmentation` (P4b, expl §3.1), `Surface` (P5, SI §3.3), `Atmosphere`,
-//! `MagneticField`, `Luminosity`, `StellarState` (P7, therm §3.2, stars §3) go after `temperature` below. Built:
-//! `Polytrope` (mat §3.3, §5.9, `materials/polytrope.rs`), `TidalEffects` and `DeformationState` (tidal §3, `tides`),
-//! `SurfaceFragmentation` and `SurfaceFragment` (frag §3, `shedding`).
+//! tasks: `ExplosionForce`, `ExplosionFragmentation` (P4b, expl §3.1), `Atmosphere`, `MagneticField`, `Luminosity`,
+//! `StellarState` (P7, therm §3.2, stars §3) go after `temperature` below. Built: `Polytrope` (mat §3.3, §5.9,
+//! `materials/polytrope.rs`), `TidalEffects` and `DeformationState` (tidal §3, `tides`), `SurfaceFragmentation` and
+//! `SurfaceFragment` (frag §3, `shedding`), `Surface`, `SurfaceMaterial`, `SurfaceCleanup`, `GeostrophicWind` and the
+//! surface signals (SI §3.3, STF §3.2, `surface`).
 
 use glam::{DVec3, Quat};
 
@@ -23,6 +24,7 @@ use crate::usim::orbit::OrbitalInfo;
 use crate::usim::particles::{Expansivity, ParticleComponent};
 use crate::usim::shedding::SurfaceFragmentation;
 use crate::usim::spin::AngularAcceleration;
+use crate::usim::surface::{GeostrophicWind, Surface, SurfaceCleanup, SurfaceMaterial, SurfaceRequests};
 use crate::usim::thermal::{Albedo, Temperature};
 use crate::usim::tides::{DeformationState, TidalEffects};
 
@@ -59,6 +61,9 @@ impl Tags {
     pub const STABILIZE_DEFORMATION: Tags = Tags(1 << 14);
     /// `LockDeformation` (tidal §4): the shape is frozen (its `SC` too) and feels no tidal torque.
     pub const LOCK_DEFORMATION: Tags = Tags(1 << 15);
+    /// `Textures` (`Body.cs:3256`): managed celestials that are not black holes. The surface eligibility grant needs
+    /// it (SI §5.1); fragments never have it.
+    pub const TEXTURES: Tags = Tags(1 << 16);
 
     pub const fn empty() -> Tags {
         Tags(0)
@@ -245,7 +250,7 @@ pub struct ManagedBody {
     pub budget_type: BudgetContext,
     /// `Body.Particle`.
     pub particle: Option<ParticleComponent>,
-    /// `SurfaceGridComponent`'s creation fields (BC §3), read when the surface tile is seeded (P5).
+    /// `SurfaceGridComponent`'s creation fields (BC §3), read when the body gets its `Surface` (SI §5.1).
     pub surface_grid: SurfaceGridSettings,
 }
 
@@ -290,9 +295,21 @@ pub struct Body {
     pub deformation_state: Option<Box<DeformationState>>,
     /// `SurfaceFragmentation` (frag §3, §5.4): present while the body sheds its surface.
     pub surface_fragmentation: Option<SurfaceFragmentation>,
-    /// `SurfaceFragment { Source }` (frag §5.4): on a shed fragment until it leaves its source's radius. Read by P5's
-    /// `SurfaceEjectionHeatSystem`.
+    /// `SurfaceFragment { Source }` (frag §5.4): on a shed fragment until it leaves its source's radius. Read by
+    /// `SurfaceEjectionHeatSystem` (SI §5.6).
     pub surface_fragment: Option<BodyId>,
+    /// `Surface` (SI §3.3): the body's tile in the surface atlas. Only with `Settings::surface_grid` on: given when
+    /// the body joins (`Body.cs:3258`) or by the eligibility grant (SI §5.1).
+    pub surface: Option<Surface>,
+    /// The `SurfaceMaterial` buffer (SI §3.3): the tracked materials and their slots, from the frame after the body
+    /// got its tile.
+    pub surface_materials: Option<Vec<SurfaceMaterial>>,
+    /// `SurfaceCleanup` (SI §5.2): the tile the indexer handed out, from the frame after.
+    pub surface_cleanup: Option<SurfaceCleanup>,
+    /// `GeostrophicWind` (STF §3.4), added with a `Surface` at creation.
+    pub geostrophic_wind: Option<GeostrophicWind>,
+    /// The surface signals and requests (`InitializeSurface`, `PendingSeaLevel`, the user edits).
+    pub surface_requests: SurfaceRequests,
     pub albedo: Albedo,
     pub age: Age,
     pub expansivity: Option<Expansivity>,
@@ -309,9 +326,11 @@ pub struct Body {
     pub managed: Option<Box<ManagedBody>>,
     /// Added but not yet initialised: invisible to every system until `Simulation.Update`'s `TryInitBodies`.
     pub(crate) pending: bool,
-    /// P5's `Surface.TemperatureSurface.z` once a GPU readback has arrived (`ReadbackReceived`, STF §5): such a grid
-    /// body's `Temperature.Surface` comes only from it (therm §5.7 `TemperatureFromSurface`) and the single-point step
-    /// (therm §5.6) leaves it alone. P5 writes it; until then only the acceptance harness does, with a recording's values.
+    /// The acceptance harness's stand-in for a grid body's `Surface.TemperatureSurface.z` (therm §5.7
+    /// `TemperatureFromSurface`): it feeds each starting body its RECORDED surface temperature, which the temperature
+    /// system then takes instead of the single-point step. The real path is `surface` (with `Settings::surface_grid`):
+    /// the temperature readback writes `Surface.temperature_surface` and the same system copies its `z` once
+    /// `readback_received`. Only the harness sets this; when set it wins over the real path.
     pub(crate) surface_readback: Option<f32>,
 }
 
@@ -331,7 +350,10 @@ impl Body {
         match kind {
             // Attracting | Fragmenting | ColliderGroupMajor | TidalEffects; TimeStepScalar <= 1 → 8th order. A new
             // celestial's `Celestial.NeedsStabilization` is true (`Celestial.cs:130`): `StabilizeDeformation`.
-            BodyKind::Celestial => tags.insert(Tags::CAN_FRAGMENT | Tags::HERMITE_8TH_ORDER | Tags::STABILIZE_DEFORMATION),
+            // `Textures` too (`Body.cs:3256`; a black hole made from this has it as well, but is never eligible).
+            BodyKind::Celestial => tags.insert(
+                Tags::CAN_FRAGMENT | Tags::HERMITE_8TH_ORDER | Tags::STABILIZE_DEFORMATION | Tags::TEXTURES,
+            ),
             BodyKind::Particle(ty) => {
                 tags.insert(Tags::HERMITE_4TH_ORDER);
                 match ty {
@@ -398,6 +420,11 @@ impl Body {
             deformation_state: celestial.then(Box::default),
             surface_fragmentation: None,
             surface_fragment: None,
+            surface: None,
+            surface_materials: None,
+            surface_cleanup: None,
+            geostrophic_wind: None,
+            surface_requests: SurfaceRequests::default(),
             albedo: Albedo::default(),
             age: Age::default(),
             expansivity: (!celestial).then(Expansivity::default),

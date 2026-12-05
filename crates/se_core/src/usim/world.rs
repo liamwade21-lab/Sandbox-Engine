@@ -25,6 +25,7 @@ use crate::usim::frame::FrameClock;
 use crate::usim::ids::{Arena, BodyId, EntityIndices, KillReason, PairId};
 use crate::usim::quirks::Quirks;
 use crate::usim::report::{FrameReport, ReportEvent};
+use crate::usim::surface::{self, SurfaceWorld, TransferredSurfaceMaterial};
 
 /// Bad input at the public edge.
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
@@ -45,6 +46,9 @@ pub struct PairEntity {
     pub impact_fragmentation_event: Option<ImpactFragmentationEvent>,
     /// The `ImpactEventStart` signal, removed by `SignalRemovalSystem`.
     pub impact_event_start: bool,
+    /// The `TransferredSurfaceMaterial` buffer (SI §5.7): what this frame's merge moved into a primary with a
+    /// `Surface` (`TransferMaterialSystem` clears it each unpaused frame and refills it).
+    pub transferred_surface_material: Vec<TransferredSurfaceMaterial>,
 }
 
 /// US's entity-command-buffer systems that change the set of entities, in the order they play (`data/t01/order.txt`;
@@ -245,6 +249,8 @@ pub struct UsWorld {
     pub(crate) quirks: Quirks,
     pub(crate) frame: FrameClock,
     pub(crate) report: FrameReport,
+    /// The surface grid's state and the frame's GPU job list (`usim::surface`).
+    pub(crate) surface: SurfaceWorld,
     command_buffers: [Vec<Command>; COMMAND_BUFFERS],
     /// User edits waiting for `WriteECSDataSystem`, in the order they were made.
     pending_edits: Vec<(BodyId, BodyEdit)>,
@@ -258,6 +264,7 @@ impl UsWorld {
     /// `TargetTimeStepPerRealSec` for the first frame (a non-finite or negative one is 0: paused).
     pub fn new(settings: Settings, quirks: Quirks, speed: f64) -> UsWorld {
         let config = SimulationConfig { performance: TimeStepPerformance::default(), ..SimulationConfig::default() };
+        let surface = SurfaceWorld::new(settings.surface_resolution, settings.surface_material_slots);
         UsWorld {
             entities: EntityIndices::default(),
             bodies: Arena::default(),
@@ -271,6 +278,7 @@ impl UsWorld {
             quirks,
             frame: FrameClock::default(),
             report: FrameReport::default(),
+            surface,
             command_buffers: Default::default(),
             pending_edits: Vec::new(),
             pending_bodies: Vec::new(),
@@ -492,12 +500,18 @@ impl UsWorld {
     /// density still 0 becomes `Utilities.Density(Mass, Radius)` through the setter (`Body.cs:3058-3061`); a dropped
     /// value leaves it at 0, as US's setter does.
     pub(crate) fn try_init_bodies(&mut self) {
+        let surface_grid = self.settings.surface_grid;
+        let g = self.settings.gravity();
         for id in std::mem::take(&mut self.pending_bodies) {
             if let Some(b) = self.bodies.get_mut(id) {
                 if b.density.value == 0.0
                     && let Some(d) = density_setter(utilities_density(b.mass.value, b.radius.value))
                 {
                     b.density.value = d;
+                }
+                // `Body.cs:3258`: the ECS entity is made here, with its `Surface` when the grid runs (SI §5.1).
+                if surface_grid {
+                    surface::on_entity_created(b, g);
                 }
                 b.pending = false;
                 self.report.push(ReportEvent::BodyAdded { id });

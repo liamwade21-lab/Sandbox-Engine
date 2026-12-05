@@ -119,7 +119,7 @@ impl CreationRandom {
     }
 }
 
-/// `SurfaceGridComponent`'s creation fields (BC §3), kept on the managed body for the surface tile (P5).
+/// `SurfaceGridComponent`'s creation fields (BC §3), kept on the managed body for the surface tile (`surface`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SurfaceGridSettings {
     /// f32; 0 (the default) makes the elevation range `max(0 × R, 1) = 1 m`.
@@ -422,8 +422,9 @@ fn hand_off(m: Managed, extras: Extras) -> Result<Body, UsimError> {
     }
     b.material_buckets = m.depots.iter().map(|d| d.bucket()).collect();
     b.composition.managed_total_mass = Some(m.total_mass);
-    // P5 (BC §5.9, seeding.md): the `Surface` component (elevation range from `surface_grid` and this radius,
-    // `PendingSeaLevel` from the starting sea level) is attached here.
+    // BC §5.9, seeding.md: the `Surface` component (elevation range from `surface_grid` and the radius, `PendingSeaLevel`
+    // from the starting sea level) is attached when the body's entity is made (`UsWorld::add_body`, then
+    // `surface::on_entity_created` at `TryInitBodies`), as `Body.cs:3258` does, and only with `Settings::surface_grid`.
     if let Some(managed) = b.managed.as_mut() {
         managed.surface_grid = m.surface_grid;
     }
