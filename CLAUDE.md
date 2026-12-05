@@ -85,6 +85,11 @@ folder is read. New notes go in the area's file, not here.
   A big mod's files may be one pack of their own in its folder, read from disk as `assets/gmod`'s are.
 - Skate 3's files (`assets/mods/skate3`, shipped, credited to EA) are written only by `copy_skate3` and `make_sounds.py`, never
   by hand. The full rule: the Skate 3 mod's notes.
+- Universe Sandbox (the Throw feature, `docs/spec-throw.md`): the decompile in `C:\Users\liamw\Desktop\us decomp` may
+  be used without limits (the user, 2026-12-05: "do NOT have any restrictions on what i can do with the decomps code"),
+  and the textures and sounds its look needs are copied by a tool into `crates/se_engine/assets/usim` and shipped (the
+  user, the same day: "Copy the needed ones and ship them"). The game never reads the Universe Sandbox install while it
+  runs.
 - Elite Dangerous (Sidewinder mod): follow D1 in [the Sidewinder spec](docs/spec-mods-sidewinder.md#asset-access-for-claude-d1).
   The full rule (reading the install, measuring in the user's Elite, closing it; nothing tuned by feel) is in the
   Sidewinder mod's notes.

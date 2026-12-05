@@ -1,6 +1,27 @@
 # Progress
 
-## Now (2026-12-04): flying up with the arm out points him the way he goes; the arm only past 31 km/s
+## Now (2026-12-05): the spec for throwing bodies at planets (Universe Sandbox's physics) is written
+
+Your goal: a "throw a body at a planet" tab in free flight, run by Universe Sandbox's physics from the decompile in
+`C:\Users\liamw\Desktop\us decomp`.
+
+- **Nothing is built yet.** The spec is `docs/spec-throw.md`. Your fifteen answers are its "Decisions" table:
+  everything at once; only the target and the thrown body react; time left alone; it lasts until Reset or leaving; a
+  Throw button with a side panel; a click throws; from in front of the camera; Universe Sandbox's own look and sound,
+  its files copied and shipped; the ground really changes; up to four collisions; rocks and stars to throw; a path
+  preview, sound and shake; the obvious bugs fixed.
+- **For you to do:** paste `docs/prompt-us-decompile-look.md` into the decompile session. The look, the sound, the
+  exact bodies to throw and a review of the bug fixes wait on its answer.
+- **Choices I made that you can overrule** (listed under the spec's table): the system's suns only light and heat a
+  collision; a collision rides its target's fixed orbit; a slow collision falls behind instead of slowing the game
+  clock; a click also selects the target; the aim is straight at the spot under the cursor.
+- **Things to know:** fragments still pass through each other (not a simple fix); craters are broad smooth bowls
+  underfoot (Universe Sandbox's surface map is about 20 to 40 km a point on an Earth-sized planet); which bugs are
+  fixed is my pick (26 of about 100), in the spec's "Bugs" section.
+- **Next:** build phase P1 of the spec (the physics core, checked against the recordings of the real game). P1 to P7
+  can start before the decompile session answers.
+
+## Before (2026-12-04): flying up with the arm out points him the way he goes; the arm only past 31 km/s
 
 - **Released as 1.4.1** (yours: "Yes, ship 1.4.1"): the players' zip is `release\Sandbox-Engine-1.4.1-windows.zip`
   (823.7 MiB), a GitHub Release (v1.4.1, the latest), and the Wadeball Mod Collection's entry points at it (version,
@@ -28,7 +49,7 @@ the arm-out pose should only play above "31,000" (read as 31 km/s, 31,000 m/s: a
   the animations' fade clock): it has its own now, tested. Left as is: stopping straight out of the arm-up (Z, X, or
   S twice at speed) leans him back a little for a third of a second as he straightens into the hover.
 
-## Before (2026-12-01, later): a faster run, a polished super run that breaks the sound barrier, the keys in a corner
+## Earlier (2026-12-01, later): a faster run, a polished super run that breaks the sound barrier, the keys in a corner
 
 - **Released as 1.4.0** (yours: "update my wadeball mod collection website with the game update and push to github"):
   it has this and the Garry's Mod walk and run below. The players' zip is `release\Sandbox-Engine-1.4.0-windows.zip`
