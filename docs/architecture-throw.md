@@ -228,6 +228,47 @@ is added to `se_core` without the orchestrator's yes (it has glam, libm, serde, 
     `throw::dev_command(world, arg)` as it does for `hero`; `throw/dev.rs` holds the arms. P2a's arms:
     `throw override NAME scale S`, `throw override NAME offset X Y Z` (km, added to the orbit's place each frame),
     `throw override NAME gone`, `throw override NAME star LUM_SUNS TEMP_K`, `throw override off`.
+- **B5 The surface map (P5): US's surface grid, CPU side in the core, kernels in the game.**
+  - **What it is.** In US every body that is not a star, a black hole or a fragment has a tile in a shared atlas
+    of float textures (an equirectangular map: sea-level temperature, elevation, displacement, a crater mark; four
+    material maps; flows; SI §3). About 35 compute kernels heat it, dig craters, move and melt material; reductions
+    are read back and give the body its surface temperature, sea level and material sums. It runs once a frame at
+    the end of the frame (SI §4, STF §4), the kernels in the order the CPU systems ran.
+  - **Split.** `se_core::usim::surface` is everything US does on the CPU, 1:1: the `Surface` component,
+    eligibility, the atlas layout and index pool, every system of the four surface groups in US's order, the GPU
+    records byte for byte (`GPUImpact` 68 B, `GPUHeat` 32 B, `GPUMaterialTransfer` 144 B, `GPUVolumeChange` 24 B,
+    `PerObjectData` 212 B, `MaterialParams` 88 B, `GPURamPressure` 40 B), and what US does with each readback.
+    It never touches a GPU. `se_engine::throw::surface` owns the textures, the kernels and the readbacks.
+  - **The contract between them.** Each frame, inside `step_frame`, the core's surface systems append to a list of
+    GPU jobs (`SurfaceFrame`: for each job the kernel, its constants, its record bytes, the tiles it covers, and
+    readback requests with an id), in US's playback order. After the step the game takes the list
+    (`UsWorld::take_surface_frame`) and runs it on that collision's atlas; when a readback's data arrives (a frame
+    or more later) the game hands it back (`UsWorld::give_surface_readback(id, data)`) before a later step, and the
+    core resolves it with the factors it noted at request time, as US does (one request of each kind in flight; a
+    stale one dropped by epoch). Until its first readback a body keeps its seeded temperature. A world whose jobs
+    nobody runs (the core's own tests, or a machine that cannot make the atlas) behaves as US does for a gridless
+    body: the single-point temperature path.
+  - **One atlas a collision, not one for all.** Each `UsWorld` is a US scene with its own atlas (its own grid
+    size, index pool and re-layout, exactly as US), so the kernels and the tile maths stay 1:1. The game makes a
+    collision's textures when the collision starts and keeps them in a pool of four sets that are reused, never
+    freed: about a dozen textures a set, a fixed handful of GPU objects. Size: US's own rule by video memory for
+    the first set (2048 x 4096 on a big card: about 1.3 GB), one step smaller for the others; if a set cannot be
+    made, that collision runs without a surface and the panel says so. One set of kernel pipelines serves all.
+  - **The kernels** are WESL files in `assets/shaders/usim/`, ported from the decompile's naga translations
+    (`shaders/compute/<Shader>/<kernel>__v0.wgsl`; `HeatArea` and `Laser` from their `.asm`), with the binding
+    layouts named from each `meta.json` and fxc's `atan` / `acos` polynomials kept. The fixes that live in kernels
+    (T2.2, T2.3, T2.7a, T2.7b, T2.9) are bits of one `quirks` word in the kernels' shared constants, `0` being US.
+    Where D3D saturates a NaN and Vulkan does not, the guard is written out and marked. Read-write float storage
+    is checked on the adapter first; where it is missing the kernel ping-pongs through `tempSurface`.
+  - **Tests.** The core's side: unit tests of every record's bytes and of the CPU systems against SI §8 and STF §8.
+    The kernels: `#[ignore]`d tests in `se_engine` that make a real GPU device (as the Sidewinder's
+    `ui_shipped_movies_load` does), run a kernel on a tiny atlas and compare with the worked values and the
+    decompile's f32 emulations (`tools/v10_impactarea.py`, `tools/v11_*.py`); the same checks behind the dev command
+    `throw selftest`. Each Rust record and its WESL twin get the two-file test.
+  - **Tasks.** P5a: the core's side. P5b: the game's atlas, the executor, the readbacks and the kernels a crater
+    needs (clear, elevation seeding, starting and surface temperature, impact area and influence, ejecta heat, the
+    reductions), with the tile seeded from SE's own terrain and sea level so that starting a collision changes
+    nothing visible. P5c: the rest (material transfer and tracking, flows, phases, sea level, ram pressure).
 - **B3 The bridge (P2b): collisions that run and ride their target.**
   - **Files, one job each** (`crates/se_engine/src/throw/`): `worlds.rs` (the resource `ThrowWorlds`: up to four
     `Collision`s, starting one, adding a thrown body, ending one), `bridge.rs` (the system that steps every world
@@ -281,6 +322,13 @@ is added to `se_core` without the orchestrator's yes (it has glam, libm, serde, 
     - *Gas stand-ins* are dots of at most 4 px until P8 draws real puffs (as opaque spheres at their true size they
       cover the screen).
     - A collision's override wins over a dev override on the same body.
+    - *The arrival guard* (ours, `tune.rs`; decided after P3 found a Moon-sized rock at 30 km/s passing through
+      Earth at 100,000x): US checks for contact once a frame from the substeps' places, so at very high time speeds
+      a fast body can step over its target (US does the same). While a thrown body is closing on the main body and
+      would cover more than a quarter of their combined radii in the coming frame, the bridge asks that world for
+      less time, so the contact is seen; the world lags for those few frames and then catches up.
+    - *Aiming beside a body* (P3's addition, kept): a cursor ray that passes within 2 radii of a body aims at the
+      nearest point beside it, so a miss or a capture can be thrown on purpose.
   - **Starting a collision**: the target is made with `usim::create::from_mass_and_radius` from the catalog's mass,
     radius, name, spin and turn at that instant; a thrown rock with `create::rock(.., keep_radius: true)`. A thrown
     body joins through `add_body` (US's own first frames). A thrown body that is unbound and more than 1,000 target

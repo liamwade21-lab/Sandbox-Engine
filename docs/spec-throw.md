@@ -270,6 +270,8 @@ While the panel is open and the cursor is not over the UI (`hud.rs:546`):
   3. thrown bodies already flying or merged (a ray against their spheres), so more can be thrown at them.
 - Anything with a mass and a radius can be a target: planets, moons, dwarf planets, asteroids, comets, stars.
   Barycentres, ships and stations can't.
+- Aiming beside a body (added while building the panel): a cursor ray that passes within 2 radii of a body aims at
+  the nearest point beside it, so a near miss or a capture into orbit can be thrown on purpose.
 - The hover line shows the target's name, its distance and the arrival time.
 
 ### The path preview (D12)
@@ -323,8 +325,10 @@ A `throw` arm in `run_commands` (`camera.rs:1298`), copied from the `hero` arm (
 
 - **What US gives.** Each simulated body that is not a star or a black hole has a tile in US's atlas: an
   equirectangular map with temperature, elevation, displacement and a 0-to-1 mark, plus the material layers
-  (SI §1, §3). The atlas size follows US's rule by video memory (SI §3.1): 2048×4096 on the user's card, so a tile is
-  2048×1024 while there are up to four bodies and 1024×512 beyond. On an Earth-sized planet that is about 20 to 40 km
+  (SI §1, §3). Each collision has an atlas of its own, as a US scene has (`docs/architecture-throw.md` B5). Its size
+  follows US's rule by video memory (SI §3.1): 2048×4096 on the user's card for the first collision (about 1.3 GB of
+  video memory while it runs), one step smaller for further ones; a tile is 2048×1024 while a collision has up to
+  four bodies with a surface and 1024×512 beyond. On an Earth-sized planet that is about 20 to 40 km
   a texel: **craters are broad smooth bowls, with no fine rim detail underfoot.**
 - **Drawing.** `planet.wesl` binds the atlas for a body that has a tile (bindings `:121-149`, material
   `terrain.rs:511-580`). The vertex stage moves each vertex along its normal by the tile's displacement in metres
@@ -468,7 +472,7 @@ Kept on purpose, though they look like bugs (the ones a player may notice):
 | The target is destroyed | it draws nothing, and its rings, clouds and cities go with it; its moons keep orbiting the empty point (D2) |
 | A star is destroyed | it stops lighting the system; its planets keep their orbits, dark |
 | A throw that misses below escape speed | it orbits the target, as a new moon, for as long as the collision lasts |
-| The time speed is very high | the collision lags and says so; nothing breaks |
+| The time speed is very high | the collision lags and says so; nothing breaks. US looks for contact once a frame, so at extreme time speeds a fast body can step right over a planet (US does the same). Here a collision's clock is held back for the last frames before a contact so it is seen, then catches up |
 | Paused or reversed time | frozen; no heat piles up (fixed) |
 | The frame rate is low | US shrinks its fragment budget by `FPS / 60` (frag §5.11); kept, per collision |
 | A second throw at a target mid-merge | it joins that collision and everything in it interacts |
