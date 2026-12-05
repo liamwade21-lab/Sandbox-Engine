@@ -2,6 +2,12 @@
 
 ## Now (2026-12-04): flying up with the arm out points him the way he goes; the arm only past 31 km/s
 
+- **Released as 1.4.1** (yours: "Yes, ship 1.4.1"): the players' zip is `release\Sandbox-Engine-1.4.1-windows.zip`
+  (823.7 MiB), a GitHub Release (v1.4.1, the latest), and the Wadeball Mod Collection's entry points at it (version,
+  date, changelog). Tested as a player gets it (unzipped outside the project, empty settings folders): it found
+  SpaceEngine through Steam, its files beside the exe and all three mods, and a climb with a boost stack raised his
+  arm at 40 km/s. All commits are pushed.
+
 Your report (with a video): flying up in the arm-out pose he flew lying level instead of pointing where he went; and
 the arm-out pose should only play above "31,000" (read as 31 km/s, 31,000 m/s: a little over the air's limit of
 30 km/s, so in air it takes a boost stack; 31,000 km/s would be a tenth of light speed). Under it his arms stay back.

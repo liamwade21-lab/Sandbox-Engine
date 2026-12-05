@@ -19,7 +19,7 @@ out of it on 2026-11-29, word for word. Read it before working in this area; kee
   `bash .audit/tools/package_release.sh VERSION OUT_FOLDER` makes the zip (Python's zipfile: PowerShell's Compress-Archive
   writes backslashes in the paths); unzip it in a folder outside the project and run it with `LOCALAPPDATA` and `APPDATA`
   set to empty scratch folders (a new PC: it must find SE through Steam and log its files' folder there).
-- Publishing a release (only when the user asks for it; done this way for 1.1.0 to 1.4.0): `cargo build --release`;
+- Publishing a release (only when the user asks for it; done this way for 1.1.0 to 1.4.1): `cargo build --release`;
   `bash .audit/tools/package_release.sh VERSION release` (the version is only the zip's and the tag's name: the code's
   own stays 0.1.0); test the zip as above with one short run; `git push origin main`; `gh release create vVERSION
   release/Sandbox-Engine-VERSION-windows.zip -R liamwade21-lab/Sandbox-Engine --target main --title "Sandbox Engine
