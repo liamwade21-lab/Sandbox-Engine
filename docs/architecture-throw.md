@@ -132,6 +132,34 @@ is added to `se_core` without the orchestrator's yes (it has glam, libm, serde, 
 
 - **B1 The core's shape (P1, tasks T1 to T8):** everything above. Build order inside the core is port guide §4's;
   the tasks and who owns which files are in `PROGRESS.md`.
-- **B2 The game side (P2):** the spec's "Architecture" section is the starting design (`ThrowWorlds`, `BodyOverride`,
-  the anchor, the handedness flip at the boundary, time). It is settled here, against a fresh map of the engine's
-  code, before P2 starts.
+- **B2 The game side's first part: `BodyOverrides` (P2a; needs nothing of the core, so it is built beside it).**
+  - `crates/se_engine/src/throw/` is a core plugin (`ThrowPlugin`, in `main.rs`'s list), not a mod.
+    `throw/body_override.rs` holds the one resource through which anything changes a catalog body for a while:
+    ```rust
+    #[derive(Resource, Default)] pub struct BodyOverrides { /* ObjectRef -> BodyOverride */ }
+    pub struct BodyOverride { pub pos: UPos, pub orient: DQuat, pub radius_m: f64, pub shape: DVec3,
+                              pub mass_kg: f64, pub gone: bool, pub star: Option<StarLight> }
+    pub struct StarLight { pub luminosity_w: f64, pub temperature_k: f64 }
+    // get, set, remove, clear, is_empty
+    ```
+    Whoever runs a simulation writes it each frame before `update_bodies` (later the bridge; in P2a the dev command).
+  - **`SystemBody` is the one carrier.** `update_bodies` applies an override after the orbit solve: `pos`, `orient`,
+    `radius_m`, `shape`, and two new fields: `gone: bool`, and the catalog's own radius and shape (kept so that taking
+    the override away restores the body, and so `scale() = radius_m / the catalog radius`). A body's moons keep
+    following its orbit, not its override (the spec's D2).
+  - **Readers.** Everything that draws or lights a body goes on reading `SystemBody`, plus two things: `gone` (draw
+    nothing, cast no light and no shadow, no marker, no label) and, for what was built once from the catalog radius
+    (the ground, the sea, the clouds, the sky shell, cities and trees), `scale()`: the planet scales as a whole about
+    its centre, mountains included, with true depth against everything else in the scene. A gone star stops lighting
+    its system; a star's `StarLight` replaces its catalog luminosity and temperature in the lighting and in its
+    sprite and sphere. Rings do not scale; they go with a gone planet.
+  - **Gravity** on ships, the hero and the player on foot takes mass and position from the override. If the body the
+    player stands on goes, they are put in free flight where they were (`Sandbox::free_flight`).
+  - **With the resource empty nothing changes:** the same pictures bit for bit (`.optimize/bench/pixel_scenes.sh`),
+    one `is_empty` test a system, no per-body lookups, no material written.
+  - **The test hook, which stays:** the `throw` dev command. `camera.rs` hands the rest of the line to
+    `throw::dev_command(world, arg)` as it does for `hero`; `throw/dev.rs` holds the arms. P2a's arms:
+    `throw override NAME scale S`, `throw override NAME offset X Y Z` (km, added to the orbit's place each frame),
+    `throw override NAME gone`, `throw override NAME star LUM_SUNS TEMP_K`, `throw override off`.
+- **B3 The bridge (P2b; after the core's tier 1):** the spec's "Architecture" section is the starting design
+  (`ThrowWorlds`, the anchor, the handedness flip at the boundary, time). Settled here before it starts.

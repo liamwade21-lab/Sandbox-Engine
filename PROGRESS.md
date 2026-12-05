@@ -23,7 +23,10 @@ until the feature is fully complete."
     - [ ] T6 fragments and break-up
     - [ ] T7 the recordings compared (six collisions, the game's own self-tests)
     - [ ] T8 making bodies (rocks by size, a catalog planet, stars)
-  - [ ] P2 connect it to the game: bodies that move and vanish, stand-in drawing, test commands (**try-point A**)
+  - P2, connect it to the game (**try-point A** at its end):
+    - [ ] P2a catalog bodies can be moved, resized and removed for a while (`BodyOverrides`; needs nothing of the
+      core, so it is built beside it)
+    - [ ] P2b the bridge: collisions run and ride their target, stand-in drawing, the `throw` test commands
   - [ ] P3 the Throw button and panel, aiming, the path line, up to four collisions (**try-point B**)
   - [ ] P4 tides, break-up near a planet, explosions
   - [ ] P5 the surface map on the graphics card: heat, craters, oceans
@@ -32,7 +35,7 @@ until the feature is fully complete."
   - [ ] P8 Universe Sandbox's look; the tool that copies its files
   - [ ] P9 the collision sound and the shake
   - [ ] P10 the fixes on and checked, speed, the manual, a release build
-- **Next:** T1 is being written. Then T2 and T3 side by side, T4 and T5 side by side, T6, T7 and T8.
+- **Next:** T1 and P2a are being written, side by side. Then T2 and T3, T4 and T5, T6, T7 and T8.
 - **To carry on in a new session:** type `/project-coordinator` and keep the session on Fable. The builders are Opus
   "executor" agents, the reviewers "checker" agents; the coordinator writes no code. The core's tests:
   `cargo test -p se_core usim`.
