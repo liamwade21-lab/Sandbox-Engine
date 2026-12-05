@@ -7,7 +7,9 @@ until the feature is fully complete."
 
 - **Where things are.** What it does: `docs/spec-throw.md`. How the code is organised: `docs/architecture-throw.md`.
   The decompile: `C:\Users\liamw\Desktop\us decomp` (its second pass is done; the spec is updated with it).
-- **Nothing is playable yet.** The first thing you can try is try-point A, after P2.
+- **The exe you play (`target\release`) is still version 1.4.1, without Throw.** Try-point A is built and
+  committed, but its release build waits for a moment when no builder is mid-edit. (A first attempt built it from
+  a separate checkout; such an exe cannot find the game's files, so the 1.4.1 exe was put back from its zip.)
 - **What the decompile's answer changed** (the spec lists these as choices you can overrule): Universe Sandbox draws
   no impact flash, fireball or fragment trails and has only one sound (the collision), so neither have we; SE's own
   sky, clouds, bloom and exposure stay; craters you can walk in are our own addition from its crater map; of the
@@ -42,12 +44,13 @@ until the feature is fully complete."
     - [x] P2b the bridge (c7c9e9b): in a test run `throw rock 3475 10 Earth` sends a Moon-sized rock into Earth:
       contact, a gradual merge, about 1,570 fragments (orange dots), Earth ends heavier and larger; `throw reset`
       puts everything back. Up to four at once.
-    - [ ] P2b fixes, being written (a review tried to break the bridge: no crash, but the hit planet's turn
-      slipped out of step with the clock, a rock thrown from far away was deleted as a "miss", a huge rock could
-      start beyond the planet, and gas fragments were drawn as balls that fill the screen)
+    - [x] P2b fixes (f32d162; re-tested by a second agent, all passed): the hit planet's turn stays in step with
+      the clock, it never leaves its orbit, a rock thrown from far away arrives, a throw that would start inside
+      or beyond its target is refused with how far to back away, gas fragments are dots for now.
     - [x] The player on foot through a real impact (b47b956; re-tested by a second agent): standing in New York
       while a Moon-sized rock hits the far side, he stays on the ground at the same spot.
-  - [ ] P3 the Throw button and panel, aiming, the path line, up to four collisions (**try-point B**)
+  - [ ] P3 the Throw button and panel, aiming, the path line, up to four collisions (**try-point B**): being
+    written
   - P4, the core's second tier:
     - [ ] P4a tides, the shape of a body, break-up near a planet, shedding: being written
     - [ ] P4b explosions
@@ -57,8 +60,8 @@ until the feature is fully complete."
   - [ ] P8 Universe Sandbox's look; the tool that copies its files
   - [ ] P9 the collision sound and the shake
   - [ ] P10 the fixes on and checked, speed, the manual, a release build
-- **Next:** P4a and the P2b fixes are being written, side by side. Then a release build for try-point A, P3
-  (the panel) and P4b.
+- **Next:** P4a and P3 are being written, side by side. When both are in: a release build (try-point B), then
+  P4b and P5.
 - **To carry on in a new session:** type `/project-coordinator` and keep the session on Fable. The builders are Opus
   "executor" agents, the reviewers "checker" agents; the coordinator writes no code. The core's tests:
   `cargo test -p se_core usim`.
@@ -68,6 +71,8 @@ until the feature is fully complete."
   - Universe Sandbox makes bodies with .NET's random generator, not Unity's.
   - `serde_json` is one digit off on 17-digit numbers: tools copy numbers as text.
   - A builder that hits something its brief does not cover stops and asks; that has worked every time.
+  - Build the release exe only in this folder, never from a worktree or a copy (the exe remembers the folder it
+    was built in and looks for the game's files there).
 
 ## Before (2026-12-04): flying up with the arm out points him the way he goes; the arm only past 31 km/s
 

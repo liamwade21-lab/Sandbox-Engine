@@ -179,6 +179,10 @@ is added to `se_core` without the orchestrator's yes (it has glam, libm, serde, 
 - If a build fails in a file you do not own, another writer is mid-edit: wait a minute and retry, never fix it. Save
   files in states that compile.
 - The orchestrator commits after review. Writers do not commit, push or change branches.
+- **The release exe is built only in the project folder itself**, at a moment when no writer is mid-edit (between
+  waves, everything committed). Never from a git worktree or a copy: `config::source_assets` bakes the building
+  folder in (`CARGO_MANIFEST_DIR`), so an exe built elsewhere cannot find the game's files (done wrong once,
+  2026-12-05; the 1.4.1 exe was put back from its zip).
 - Reports give every number's source (spec section or oracle file).
 
 ## Technical designs
