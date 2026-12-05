@@ -8,8 +8,15 @@
 //! and the straight fall of a throw aimed at the centre (where the classical elements do not exist) alike. The body
 //! lands where its centre first comes within its own radius of the target's surface (first contact, as US's collision
 //! test has it), the target taken as its ellipsoid grown by that radius.
+//!
+//! The landing ring marks where the body meets the surface in space, which is where the player will see it hit; the
+//! target turns meanwhile, so the latitude and longitude the panel gives are those under that point at ARRIVAL
+//! ([`arrival_lat_lon`]). At a body that is itself flying (a thrown body) the preview, which takes the target as standing
+//! still, would be made up: [`outlook`] then makes no landing claim, only a straight aim line and the closing speed.
 
 use bevy::math::{DQuat, DVec3};
+
+use super::{aim, tune};
 
 /// The target as the preview takes it: its turn, its semi-axes (m) and the gravitational parameter of the pair, G times
 /// both masses (m³/s²).
@@ -35,6 +42,45 @@ pub enum End {
 pub struct Path {
     pub points: Vec<(DVec3, f64)>,
     pub end: End,
+}
+
+/// What the panel can say of a throw at a target.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Outlook {
+    /// At a target standing still in its frame: the path, and the latitude and longitude (degrees) under the landing
+    /// spot when the body arrives, the target having turned with its spin meanwhile (`None` without a known spin, or
+    /// for a miss).
+    Path { path: Path, arrival: Option<(f64, f64)> },
+    /// At a moving body: no landing claim. The straight aim line from the start to the body's centre (from its centre)
+    /// and how fast it closes on the camera (m/s; below 0 it moves away).
+    Moving { line: [DVec3; 2], closing_ms: f64 },
+}
+
+/// The outlook of a throw from `start` at `velocity` (from the target's centre, relative to it) of a body of radius
+/// `radius_m` at `t`. `target_velocity` is the target's own velocity relative to its collision's main body, the frame the
+/// camera (at `camera` from the target's centre) is taken to stand in: faster than [`tune::MOVING_TARGET_MS`] it is a
+/// moving body. `spin` is the target's spin (its body frame, rad/s), `None` when not known. `None` when the path has
+/// none ([`path`]).
+pub fn outlook(start: DVec3, velocity: DVec3, radius_m: f64, t: &Target, target_velocity: DVec3, spin: Option<DVec3>, camera: DVec3) -> Option<Outlook> {
+    if target_velocity.length() > tune::MOVING_TARGET_MS {
+        let d = camera.length();
+        let closing_ms = if d > 0.0 { camera.dot(target_velocity) / d } else { 0.0 };
+        return Some(Outlook::Moving { line: [start, DVec3::ZERO], closing_ms });
+    }
+    let path = path(start, velocity, radius_m, t)?;
+    let arrival = match (path.end, spin) {
+        (End::Lands { surface, time_s, .. }, Some(w)) => Some(arrival_lat_lon(t.orient, w, t.semi, surface, time_s)),
+        _ => None,
+    };
+    Some(Outlook::Path { path, arrival })
+}
+
+/// The latitude and longitude (degrees) under `surface` (a point of the target's surface, from its centre in the
+/// universe's axes) `time_s` from now, the target being turned `orient` now and spinning at `spin` (its body frame,
+/// rad/s, as the physics turns it: `orient · exp(spin t)`), of semi-axes `semi`.
+pub fn arrival_lat_lon(orient: DQuat, spin: DVec3, semi: DVec3, surface: DVec3, time_s: f64) -> (f64, f64) {
+    let turned = orient * DQuat::from_scaled_axis(spin * time_s);
+    aim::lat_lon(turned.inverse() * surface, semi)
 }
 
 /// The longest a path is stepped, in steps.
@@ -308,5 +354,45 @@ mod tests {
         let p = path(DVec3::new(3.0 * R, 0.0, 0.0), DVec3::new(-1.0e4, 0.0, 0.0), 1.0, &flat).unwrap();
         let End::Lands { surface, .. } = p.end else { panic!() };
         assert!((surface.length() - R * 2.0 / 3.0).abs() < 10.0, "{surface}");
+    }
+
+    /// Earth turns east under the landing point: a point in space over 0 N 0 E now is over 0 N 90 W a quarter of a
+    /// sidereal day later. A head-on throw at 10 km/s from 60,000 km lands about 1 h 22 min later, 20.7 degrees of turn,
+    /// so the spot the panel gives is that much west of where it was aimed, at the aimed latitude.
+    #[test]
+    fn the_landing_spot_s_latitude_and_longitude_at_arrival() {
+        let w = DVec3::new(0.0, 7.292_115e-5, 0.0);
+        let quarter = std::f64::consts::FRAC_PI_2 / w.y;
+        let (lat, lon) = arrival_lat_lon(DQuat::IDENTITY, w, DVec3::splat(R), DVec3::new(R, 0.0, 0.0), quarter);
+        assert!(lat.abs() < 1e-9 && (lon + 90.0).abs() < 1e-9, "{lat} {lon}");
+        // Tilted and turned: the spot aimed at, carried by the spin, is the same body spot whatever the turn.
+        let orient = DQuat::from_rotation_x(0.41) * DQuat::from_rotation_y(1.3);
+        let earth = Target { orient, semi: DVec3::new(R, R * 0.9966, R), mu: MU };
+        let aimed = orient * (crate::throw::frames::surface_dir(23.27, -8.0) * earth.semi);
+        let camera = aimed.normalize() * 6.0e7;
+        let start = camera - aimed.normalize() * 1.5e4;
+        let v = -aimed.normalize() * 1.0e4;
+        let Some(Outlook::Path { path, arrival: Some((lat, lon)) }) = outlook(start, v, 5.0e3, &earth, DVec3::ZERO, Some(w), camera) else { panic!() };
+        let End::Lands { time_s, .. } = path.end else { panic!() };
+        let turned = (w.y * time_s).to_degrees();
+        assert!((turned - 20.7).abs() < 0.2, "{turned} degrees in {time_s} s");
+        assert!((lat - 23.27).abs() < 0.01 && (lon - (-8.0 - turned)).abs() < 0.01, "{lat} {lon}");
+        // Without a spin there is no arrival spot to give.
+        assert!(matches!(outlook(start, v, 5.0e3, &earth, DVec3::ZERO, None, camera), Some(Outlook::Path { arrival: None, .. })));
+    }
+
+    /// At a thrown body flying at 100 km/s: no path, no landing; the aim line runs from the start to the body, and its
+    /// closing speed on the camera is its velocity along the line to the camera.
+    #[test]
+    fn a_moving_body_gets_no_landing_claim() {
+        let camera = DVec3::new(0.0, 0.0, 6.0e7);
+        let start = DVec3::new(0.0, 0.0, 6.0e7 - 1.5e4);
+        let rock = Target { orient: DQuat::IDENTITY, semi: DVec3::splat(5.0e4), mu: 1.0e9 };
+        let toward = outlook(start, DVec3::new(0.0, 0.0, -1.0e4), 5.0e3, &rock, DVec3::new(3.0e4, 0.0, 1.0e5), None, camera).unwrap();
+        assert_eq!(toward, Outlook::Moving { line: [start, DVec3::ZERO], closing_ms: 1.0e5 });
+        let Outlook::Moving { closing_ms, .. } = outlook(start, DVec3::ZERO, 5.0e3, &rock, DVec3::new(0.0, 0.0, -1.0e5), None, camera).unwrap() else { panic!() };
+        assert_eq!(closing_ms, -1.0e5, "moving away");
+        // Standing still (a main body after a takeover): the path as before.
+        assert!(matches!(outlook(start, DVec3::new(0.0, 0.0, -1.0e4), 5.0e3, &rock, DVec3::ZERO, None, camera), Some(Outlook::Path { .. })));
     }
 }

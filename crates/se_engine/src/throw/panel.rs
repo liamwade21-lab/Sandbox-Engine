@@ -10,8 +10,8 @@ use se_core::catalog::ObjectRef;
 use se_core::upos::UPos;
 use se_core::usim::{RockMix, launch::DEFAULT_LAUNCH_VELOCITY};
 
-use super::launch::{Launch, Refusal, Spot};
-use super::preview::{End, Path};
+use super::launch::{Launch, Planned, Refusal, Spot};
+use super::preview::{End, Outlook};
 use super::worlds::{ThrowWorlds, mix_name};
 use super::{BodyOverrides, tune};
 use crate::universe::SimTime;
@@ -31,12 +31,15 @@ pub struct Hover {
     pub semi: DVec3,
     /// From the camera to that centre (m).
     pub distance_m: f64,
-    /// A star: hit like any body (it hides what is behind it), but the bridge refuses a throw at it for now.
-    pub star: bool,
-    /// Where the throw would start and its velocity (from the centre, relative to it), or why it is refused.
-    pub plan: Result<(DVec3, DVec3), Refusal>,
-    /// Its path under the target's gravity alone (`preview.rs`); `None` when refused.
-    pub path: Option<Path>,
+    /// That centre from its collision's main body as drawn (m): 0 for a catalog body. A throw at a thrown body goes
+    /// from the main body (`Planned::from_centre`).
+    pub main_offset: DVec3,
+    /// The throw as it would go (from that centre, relative to it), or why it is refused (a star, too close, crowded):
+    /// a click throws exactly this, or nothing.
+    pub plan: Result<Planned, Refusal>,
+    /// What the panel can say of it (`preview::outlook`): its path under the target's gravity alone, or at a moving body
+    /// no landing claim; `None` when refused.
+    pub outlook: Option<Outlook>,
 }
 
 impl Hover {
@@ -148,12 +151,19 @@ pub(super) fn draw_panel(
     let ctx = contexts.ctx_mut()?;
     let screen = ctx.content_rect();
     let right = ctx.memory(|m| m.area_rect(egui::Id::new("toolbar_filters"))).map_or(4.0, |r| screen.right() - r.left() + tune::PANEL_GAP);
+    let id = egui::Id::new("throw_panel");
+    let size = ctx.memory(|m| m.area_rect(id)).map_or(egui::vec2(tune::PANEL_WIDTH, 0.0), |r| r.size());
+    let home = egui::Rect::from_min_size(egui::pos2(screen.right() - right - size.x, screen.top() + tune::PANEL_GAP), size);
+    let Some(top) = yielded_top(ctx, id, home) else {
+        state.buttons.clear();
+        return Ok(());
+    };
     let frame = egui::Frame::window(&ctx.global_style()).inner_margin(8.0);
     let now = real.elapsed_secs_f64();
     let mut buttons = Vec::new();
     let mut reset: Option<Option<ObjectRef>> = None;
     let state = &mut *state;
-    egui::Area::new(egui::Id::new("throw_panel")).anchor(egui::Align2::RIGHT_TOP, [-right, 8.0]).show(ctx, |ui| {
+    egui::Area::new(id).anchor(egui::Align2::RIGHT_TOP, [-right, top - screen.top()]).show(ctx, |ui| {
         frame.show(ui, |ui| {
             ui.set_width(tune::PANEL_WIDTH - 16.0);
             ui.spacing_mut().item_spacing.y = 4.0;
@@ -207,11 +217,14 @@ pub(super) fn draw_panel(
                 let lag = lags(c.clock.lag_s(), sim.rate);
                 let real_speed = c.stats.real_speed;
                 ui.horizontal(|ui| {
-                    ui.label(format!("{name}   {thrown} thrown, {}", phase.words()));
+                    // The button first, from the right; the words take what is left, cut short with an ellipsis.
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if button(ui, egui::Button::new("Reset"), &format!("Reset {name}")) {
                             reset = Some(Some(target));
                         }
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            ui.add(egui::Label::new(format!("{name}   {thrown} thrown, {}", phase.words())).truncate());
+                        });
                     });
                 });
                 if lag {
@@ -244,6 +257,19 @@ pub(super) fn draw_panel(
     Ok(())
 }
 
+/// Where the panel's top goes so that it covers no window of the interface (the Settings window at 1280x720 sat under
+/// it): its own place `home`, else just below the windows it would cover, if it fits there on the screen and covers no
+/// other; `None` (not drawn this frame) when it does not. Windows are the other areas of egui's middle order last frame.
+fn yielded_top(ctx: &egui::Context, panel: egui::Id, home: egui::Rect) -> Option<f32> {
+    let windows: Vec<egui::Rect> = ctx.memory(|m| {
+        let visible = m.areas().visible_layer_ids();
+        visible.into_iter().filter(|l| l.order == egui::Order::Middle && l.id != panel).filter_map(|l| m.area_rect(l.id)).collect()
+    });
+    let Some(bottom) = windows.iter().filter(|w| w.intersects(home)).map(|w| w.bottom()).reduce(f32::max) else { return Some(home.top()) };
+    let moved = home.translate(egui::vec2(0.0, bottom + tune::PANEL_GAP - home.top()));
+    (moved.bottom() <= ctx.content_rect().bottom() && !windows.iter().any(|w| w.intersects(moved))).then_some(moved.top())
+}
+
 /// Whether a collision whose world is `lag_s` game seconds behind lags at the time speed `rate`: by more than
 /// [`tune::LAG_REAL_S`] real seconds' worth (the clock catches a frame or two up by itself).
 fn lags(lag_s: f64, rate: f64) -> bool {
@@ -258,31 +284,61 @@ fn row(ui: &mut egui::Ui, label: &str, content: impl FnOnce(&mut egui::Ui)) {
     });
 }
 
-/// The target line: its name and distance, then when it arrives (in game time and at the time speed now), that it
-/// misses, or why it would be refused.
+/// The target line: its name and distance, then where and when it lands (the spot under the landing point when it
+/// arrives; in game time and at the time speed now), that it misses, that the target is a moving body and how fast it
+/// closes in, or why the throw would be refused.
 fn target_lines(ui: &mut egui::Ui, hover: Option<&Hover>, launch: Launch, sim: &SimTime) {
     let Some(h) = hover else {
-        ui.label(egui::RichText::new("point the cursor at a body").weak());
+        ui.label("point the cursor at a body");
         return;
     };
-    ui.label(format!("{}, {} away", h.name, distance(h.distance_m)));
+    name_and_distance(ui, &h.name, &distance(h.distance_m));
     let warn = egui::Color32::from_rgb(255, 120, 90);
-    match (&h.plan, h.path.as_ref().map(|p| p.end)) {
+    match (&h.plan, &h.outlook) {
         (Err(r), _) => {
             ui.label(egui::RichText::new(r.words(mix_name(launch.mix), &h.name)).color(warn));
         }
-        (Ok(_), Some(End::Lands { time_s, .. })) => {
-            ui.label(format!("arrives in {}", duration(time_s)));
-            ui.label(format!("(at this time speed: {})", at_speed(time_s, sim)));
-        }
-        (Ok(_), Some(End::Misses { closest, .. })) => {
-            ui.label(egui::RichText::new(format!("misses: passes {} from its centre", distance(closest.length()))).color(warn));
+        (Ok(_), Some(Outlook::Path { path, arrival })) => match path.end {
+            End::Lands { time_s, .. } => {
+                ui.label(format!("lands {}in {}", arrival.map_or(String::new(), |(lat, lon)| format!("at {} ", lat_lon_words(lat, lon))), duration(time_s)));
+                ui.label(format!("(at this time speed: {})", at_speed(time_s, sim)));
+            }
+            End::Misses { closest, .. } => {
+                ui.label(egui::RichText::new(format!("misses: passes {} from its centre", distance(closest.length()))).color(warn));
+            }
+        },
+        (Ok(_), Some(Outlook::Moving { closing_ms, .. })) => {
+            ui.label("a moving body: no landing to preview");
+            ui.label(closing_words(*closing_ms));
         }
         (Ok(_), None) => {}
     }
-    if h.star {
-        ui.label(egui::RichText::new("a star: it cannot be a target yet").color(warn));
-    }
+}
+
+/// "NAME, DISTANCE away" on one line, the name cut short with an ellipsis when the line would not fit, never the distance.
+fn name_and_distance(ui: &mut egui::Ui, name: &str, distance: &str) {
+    let rest = format!(", {distance} away");
+    let rest_width = egui::WidgetText::from(rest.as_str()).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Body).size().x;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        let width = (ui.available_width() - rest_width).max(20.0);
+        ui.scope(|ui| {
+            ui.set_max_width(width);
+            ui.add(egui::Label::new(name).truncate());
+        });
+        ui.label(rest);
+    });
+}
+
+/// A latitude and longitude (degrees) as the panel writes them: "12.3 N 45.6 E".
+pub(super) fn lat_lon_words(lat: f64, lon: f64) -> String {
+    format!("{:.1} {} {:.1} {}", lat.abs(), if lat < 0.0 { 'S' } else { 'N' }, lon.abs(), if lon < 0.0 { 'W' } else { 'E' })
+}
+
+/// How fast a moving body closes on the camera, in words.
+fn closing_words(closing_ms: f64) -> String {
+    let kms = closing_ms.abs() / 1000.0;
+    if closing_ms < 0.0 { format!("moving away at {kms:.2} km/s") } else { format!("closing at {kms:.2} km/s") }
 }
 
 /// A game-time span as it passes at the time speed now, in real time.
@@ -357,22 +413,30 @@ pub(super) fn state_line(state: &ThrowUi, open: bool, sim: &SimTime) -> String {
                 s += &format!(" at {lat:.4} {lon:.4}");
             }
             s += &format!(", {:.1} km from its centre", h.distance_m / 1000.0);
-            match (&h.plan, h.path.as_ref().map(|p| p.end)) {
+            if let Ok(p) = &h.plan {
+                s += &format!(", the throw starts {:.3} km from it", p.start.length() / 1000.0);
+            }
+            match (&h.plan, &h.outlook) {
                 (Err(r), _) => s += &format!(", refused: {}", r.words(mix_name(l.mix), &h.name)),
-                (Ok(_), Some(End::Lands { contact, surface, time_s })) => {
-                    s += &format!(
-                        ", lands in {time_s:.1} s ({}; at this time speed {}), first contact {:.1} km from the centre at ({:.1}, {:.1}, {:.1}) km, under it {:.4} {:.4}",
-                        duration(time_s),
-                        at_speed(time_s, sim),
-                        contact.length() / 1000.0,
-                        contact.x / 1000.0,
-                        contact.y / 1000.0,
-                        contact.z / 1000.0,
-                        h.lat_lon_of(surface).0,
-                        h.lat_lon_of(surface).1
-                    )
-                }
-                (Ok(_), Some(End::Misses { closest, time_s })) => s += &format!(", misses: closest {:.1} km from the centre after {time_s:.1} s", closest.length() / 1000.0),
+                (Ok(_), Some(Outlook::Path { path, arrival })) => match path.end {
+                    End::Lands { contact, surface, time_s } => {
+                        let (now_lat, now_lon) = h.lat_lon_of(surface);
+                        s += &format!(
+                            ", lands in {time_s:.1} s ({}; at this time speed {}), first contact {:.1} km from the centre at ({:.1}, {:.1}, {:.1}) km, under it now {now_lat:.4} {now_lon:.4}",
+                            duration(time_s),
+                            at_speed(time_s, sim),
+                            contact.length() / 1000.0,
+                            contact.x / 1000.0,
+                            contact.y / 1000.0,
+                            contact.z / 1000.0,
+                        );
+                        if let Some((lat, lon)) = arrival {
+                            s += &format!(", at arrival {lat:.4} {lon:.4} ({})", lat_lon_words(*lat, *lon));
+                        }
+                    }
+                    End::Misses { closest, time_s } => s += &format!(", misses: closest {:.1} km from the centre after {time_s:.1} s", closest.length() / 1000.0),
+                },
+                (Ok(_), Some(Outlook::Moving { closing_ms, .. })) => s += &format!(", a moving body, no landing claim: {}", closing_words(*closing_ms)),
                 (Ok(_), None) => {}
             }
         }
@@ -401,6 +465,10 @@ mod tests {
         assert_eq!(duration(3.0 * 86_400.0 + 4.0 * 3600.0), "3 d 4 h");
         assert_eq!(duration(f64::INFINITY), "never");
         assert_eq!(capitalised("rock"), "Rock");
+        assert_eq!(lat_lon_words(12.34, 45.6), "12.3 N 45.6 E");
+        assert_eq!(lat_lon_words(-0.05, -28.7), "0.1 S 28.7 W");
+        assert_eq!(closing_words(-1.0e5), "moving away at 100.00 km/s");
+        assert_eq!(closing_words(2500.0), "closing at 2.50 km/s");
     }
 
     /// A world a frame behind is not lagging; one half a real second's worth behind or more is, at any speed.

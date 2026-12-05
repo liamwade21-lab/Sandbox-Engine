@@ -31,9 +31,9 @@
 //!   throw click [MOVED_PX]               a press and release at the aimed point MOVED_PX apart (default 0: a short
 //!                                        click; 4 or more is a drag), through the overlay's click rule
 //! `throw state` also logs the panel: open, the choices, the hover, its buttons' centres (for `uiclick X Y`).
-//! A refused throw (a fifth target; a start touching or inside the target or beyond the aimed point, with how far to back
-//! away; a number not finite or out of its range; not a body of the active system) changes nothing and says why in the
-//! log.
+//! A refused throw (a fifth target; a star; a start touching or inside the target or beyond the aimed point, or touching,
+//! inside or behind another body of its collision, with how far to back away; a number not finite or out of its range;
+//! not a body of the active system) changes nothing and says why in the log.
 
 use std::collections::HashMap;
 
@@ -242,11 +242,12 @@ fn throw_place(world: &mut World, kind: &str, diam: &str, nums: [&&str; 6], rest
         return;
     }
     let Some((body, lighting)) = target_of(world, &rest.join(" ")) else { return };
-    let (anchor, aim) = launch::aim_at(world, &body);
+    // From the main body: the world gets `place` relative to it exactly (`launch::world_frame`).
+    let (anchor, centre) = launch::world_frame(world, &body);
     let t = Throw {
         mix,
         radius_m: radius,
-        place: aim.centre.offset_m(place),
+        place: centre.offset_m(place),
         velocity_ms: velocity,
         surface_temperature_k: tune::equilibrium_temperature(lighting.map_or(0.0, |l| l.heat as f64)),
     };

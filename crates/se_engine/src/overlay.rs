@@ -404,6 +404,22 @@ pub struct Marker {
     pub small: bool,
 }
 
+/// At most this many markers and labels are drawn, the highest priority first (`ScreenMarkers` is sorted so).
+pub const MARKERS_DRAWN: usize = 400;
+
+impl Marker {
+    /// Whether its label is drawn (`selected`: it is the selection).
+    fn label_drawn(&self, s: &OverlaySettings, selected: bool) -> bool {
+        s.labels_mode > 0 && s.label_kinds.has(self.kind) && (s.labels_mode == 2 || !self.small || selected)
+    }
+
+    /// Whether the player sees it: its label or its marker is drawn (the selection's marker gives way to the selection
+    /// pointer, drawn at the same place). Only for the first [`MARKERS_DRAWN`] of the list.
+    pub fn seen(&self, s: &OverlaySettings, selected: bool) -> bool {
+        self.label_drawn(s, selected) || (s.markers && s.marker_kinds.has(self.kind))
+    }
+}
+
 #[derive(Resource, Default)]
 struct ClickState {
     press_pos: Option<Vec2>,
@@ -1315,10 +1331,9 @@ fn draw_labels(
     let painter = ctx.layer_painter(overlay_layer());
     let mut placed: Vec<egui::Rect> = Vec::new();
     let font = egui::FontId::proportional(13.0);
-    for m in markers.items.iter().take(400) {
+    for m in markers.items.iter().take(MARKERS_DRAWN) {
         let selected = cam.selected == Some(m.obj);
-        let label =
-            settings.labels_mode > 0 && settings.label_kinds.has(m.kind) && (settings.labels_mode == 2 || !m.small || selected);
+        let label = m.label_drawn(&settings, selected);
         let marker = settings.markers && settings.marker_kinds.has(m.kind) && !(selected && settings.selection_pointer);
         if !label && !marker {
             continue;

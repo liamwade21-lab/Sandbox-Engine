@@ -22,7 +22,7 @@ use se_core::usim::{
     UsWorld,
 };
 
-use super::clock::WorldClock;
+use super::clock::{self, Approach, WorldClock};
 use super::frames::Shown;
 use super::{BodyOverride, BodyOverrides, RecordId, frames, tune};
 use crate::data::SeData;
@@ -270,6 +270,8 @@ pub struct Collision {
     shape: DVec3,
     /// The target's last turn, kept for its override once it is gone.
     last_turn: DQuat,
+    /// The frame the arrival guard began holding the clock back, while it does (`clock.rs`).
+    guard_since: Option<u64>,
 }
 
 impl Collision {
@@ -311,6 +313,7 @@ impl Collision {
             catalog_radius_m: spec.radius_m,
             shape: spec.shape,
             last_turn: spec.orient,
+            guard_since: None,
         })
     }
 
@@ -416,6 +419,41 @@ impl Collision {
         n
     }
 
+    /// Whether a world body besides the main one counts as a body of the collision (no throw may start in or behind
+    /// it, the arrival guard watches it): what was thrown, and any solid body at least [`tune::BIG_FRAGMENT_RADIUS_M`]
+    /// big. Gas puffs never count (they swell to tens of thousands of km and held the guard for good: measured). Bodies
+    /// still waiting to join count; bodies already being taken out do not.
+    fn counts_as_body(&self, id: BodyId, b: &Body) -> bool {
+        let big_solid = b.radius.value >= tune::BIG_FRAGMENT_RADIUS_M && b.density.value > tune::GAS_DENSITY;
+        id != self.main && b.destroy_entity.is_none() && (big_solid || self.thrown.iter().any(|t| t.0 == id))
+    }
+
+    /// The collision's bodies besides the main one ([`Self::counts_as_body`]): their places relative to the main body (m;
+    /// as drawn, the collision being shown in its frame) and their radii.
+    pub fn others_round(&self) -> Vec<(DVec3, f64)> {
+        let Some(pm) = self.world.body(self.main).map(|m| m.position.value) else { return Vec::new() };
+        self.world.bodies().filter(|(id, b)| self.counts_as_body(*id, b)).map(|(_, b)| (b.position.value - pm, b.radius.value)).collect()
+    }
+
+    /// The arrival guard's limit for the coming frame (`clock::arrival_limit_s`), from every body of the collision
+    /// closing on its main body; `None` when none is.
+    fn arrival_limit(&self) -> Option<f64> {
+        let m = self.world.body(self.main)?;
+        let (pm, vm, mm, g) = (m.position.value, m.velocity.value, m.mass.value, self.world.config().g);
+        let approaches = self.world.bodies().filter(|(id, b)| self.counts_as_body(*id, b)).map(|(_, b)| Approach {
+            rel_m: b.position.value - pm,
+            vel_ms: b.velocity.value - vm,
+            radius_m: b.radius.value,
+            gm: g * (mm + b.mass.value),
+        });
+        clock::arrival_limit_s(m.radius.value, approaches)
+    }
+
+    /// A body's velocity relative to the main body (m/s).
+    pub fn relative_velocity(&self, id: BodyId) -> Option<DVec3> {
+        Some(self.world.body(id)?.velocity.value - self.world.body(self.main)?.velocity.value)
+    }
+
     /// The target's override this frame: where `shown` puts its world body (the centre: it is the main body while it
     /// lives), turned, sized and as heavy as that body; gone once it is, left at its orbit's place (the anchor), so a
     /// camera following it does not jump with the hand-over.
@@ -442,7 +480,9 @@ impl Collision {
     /// frame's output and, when the collision must end now, why: a body turned non-finite (checked before anything is
     /// read from the world), or nothing is left to do.
     pub(super) fn run_frame(&mut self, g: &GameFrame, budget: SubstepBudget<'_>) -> (FrameOutput, Option<End>) {
-        let ask = self.clock.ask(g.jd, g.rate, g.frozen, g.dt);
+        let limit = if g.frozen { None } else { self.arrival_limit() };
+        let ask = self.clock.ask(g.jd, g.rate, g.frozen, g.dt, limit);
+        self.note_guard(ask.guarded);
         let tick_count = g.wall_ms.unwrap_or_else(|| (self.stats.frames as i32).wrapping_mul(tune::FIXED_TICKS_PER_FRAME));
         let input =
             FrameInput { delta_time: ask.delta_time, smooth_delta_time: ask.smooth_delta_time, speed: ask.speed, budget, fps: g.fps, tick_count };
@@ -462,6 +502,28 @@ impl Collision {
         (out, self.finished().then_some(End::Done))
     }
 
+    /// One log line when the arrival guard begins holding the clock back and one when it lets go (with the lag it
+    /// leaves, which the next frames make up).
+    fn note_guard(&mut self, guarded: bool) {
+        let frame = self.stats.frames;
+        match (self.guard_since, guarded) {
+            (None, true) => {
+                self.guard_since = Some(frame);
+                info!("throw: {}'s collision, frame {frame}: the arrival guard holds its clock back (a body closes in)", self.name);
+            }
+            (Some(since), false) => {
+                self.guard_since = None;
+                info!(
+                    "throw: {}'s collision, frame {frame}: the arrival guard lets go after {} frames, its world {:.1} s behind the game",
+                    self.name,
+                    frame - since,
+                    self.clock.lag_s()
+                );
+            }
+            _ => {}
+        }
+    }
+
     /// The bookkeeping after a frame of `real_dt` real seconds: the speed it ran at, births and deaths, contacts with
     /// the target, the target gone, the main body handed on to what swallowed it, bodies gone for good removed.
     fn after_frame(&mut self, real_dt: f32) {
@@ -472,7 +534,7 @@ impl Collision {
         let (main, target, frame) = (self.main, self.target_body, self.stats.frames);
         let is_target = |id: BodyId| target == Some(id);
         let (mut births, mut deaths, mut touched, mut heir) = (0, 0, false, None);
-        let Collision { world, thrown, name, .. } = self;
+        let Collision { world, thrown, name, shape, .. } = self;
         for e in &world.report().events {
             match *e {
                 ReportEvent::BodyAdded { id } if world.body(id).is_some_and(|b| b.kind == BodyKind::Fragment) => births += 1,
@@ -485,7 +547,14 @@ impl Collision {
                 ReportEvent::ContactStarted { primary, secondary } => {
                     touched |= is_target(primary) || is_target(secondary);
                     if thrown.iter().any(|t| t.0 == primary || t.0 == secondary) {
-                        info!("throw: {name}'s collision, frame {frame}: contact of {primary:?} and {secondary:?}");
+                        let on = target.filter(|_| is_target(primary) || is_target(secondary)).and_then(|t| {
+                            let other = if t == primary { secondary } else { primary };
+                            contact_spot(world.body(t)?, world.body(other)?, *shape)
+                        });
+                        let on = on.map_or(String::new(), |(lat, lon, d)| {
+                            format!(" on {name} at {lat:.4} {lon:.4}, its centre {:.1} km from {name}'s (world time {:.1} s)", d / 1000.0, world.state().elapsed_time)
+                        });
+                        info!("throw: {name}'s collision, frame {frame}: contact of {primary:?} and {secondary:?}{on}");
                     }
                 }
                 ReportEvent::Absorbed { primary, secondary, .. } => {
@@ -582,6 +651,18 @@ impl Collision {
     }
 }
 
+/// Where `other` meets `target` (whose ellipsoid's shape is `shape`): the latitude and longitude (degrees) under its
+/// centre on the target as it is turned now, to compare with the panel's landing spot, and how far apart their centres
+/// are (m): US also swallows a body whose predicted closest approach over the next frame lies inside the target (port
+/// guide §6.1), so at a high time speed the contact can start well before the body reaches the surface.
+fn contact_spot(target: &Body, other: &Body, shape: DVec3) -> Option<(f64, f64, f64)> {
+    let local = frames::to_se_turn(target.rotation.value).inverse() * (other.position.value - target.position.value);
+    (local.length() > 0.0).then(|| {
+        let (lat, lon) = super::aim::lat_lon(local, shape * target.radius.value);
+        (lat, lon, local.length())
+    })
+}
+
 /// Whether every number of a world body the game reads is finite.
 fn finite(b: &Body) -> bool {
     b.position.value.is_finite()
@@ -630,7 +711,7 @@ impl ThrowWorlds {
     }
 
     pub fn contains(&self, target: ObjectRef) -> bool {
-        self.collisions.iter().any(|c| c.target == target)
+        self.get(target).is_some()
     }
 
     pub fn iter_mut(&mut self) -> impl Iterator<Item = &mut Collision> {
@@ -641,6 +722,29 @@ impl ThrowWorlds {
     /// target's catalog place); `None` when it is in none.
     pub fn aim(&mut self, target: ObjectRef, anchor: UPos) -> Option<Aim> {
         self.collisions.iter_mut().find(|c| c.target == target)?.aim(anchor)
+    }
+
+    /// The centre a throw's place is given from so that [`Self::throw`] hands its world `place - centre` as the start
+    /// relative to the main body, exactly: the collision's main body as it is shown (`anchor` being the target's catalog
+    /// place), or the anchor itself for a collision about to start (its target at the world's origin). Where the target
+    /// is drawn and where the catalog has it cancel out, so a throw worked out from what the player sees starts there.
+    pub fn frame_centre(&mut self, target: ObjectRef, anchor: UPos) -> UPos {
+        self.collisions.iter_mut().find(|c| c.target == target).map_or(anchor, |c| c.shown(anchor).centre)
+    }
+
+    fn get(&self, target: ObjectRef) -> Option<&Collision> {
+        self.collisions.iter().find(|c| c.target == target)
+    }
+
+    /// The bodies of `target`'s collision besides its main body, relative to the main body, with their radii
+    /// ([`Collision::others_round`]); none when it is in no collision.
+    pub fn others_round(&self, target: ObjectRef) -> Vec<(DVec3, f64)> {
+        self.get(target).map_or_else(Vec::new, Collision::others_round)
+    }
+
+    /// The velocity of the body `id` of `target`'s collision relative to its main body (m/s).
+    pub fn relative_velocity(&self, target: ObjectRef, id: BodyId) -> Option<DVec3> {
+        self.get(target)?.relative_velocity(id)
     }
 
     /// Throws `t` at `target`, whose catalog place this frame is `anchor`: into its collision if it has one, else into a
@@ -658,7 +762,7 @@ impl ThrowWorlds {
                 None => return Err(format!("{name}'s collision has no body left: reset it first")),
             };
             let at = shown.to_world(t.place);
-            ready(t, at - shown.main_m, radius, &name)?;
+            ready(t, at - shown.main_m, radius, &c.others_round(), &name)?;
             let id = c.add(make_rock(t)?, t.mix, at, vel + t.velocity_ms)?;
             c.last_throw = words;
             return Ok(format!("a {what} ({id:?}) joins the collision at {name}"));
@@ -668,7 +772,7 @@ impl ThrowWorlds {
         }
         let spec = spec.ok_or_else(|| "the target is in no collision and was not given".to_string())?;
         let at = Shown { centre: anchor, main_m: DVec3::ZERO }.to_world(t.place);
-        ready(t, at, spec.radius_m, &spec.name)?;
+        ready(t, at, spec.radius_m, &[], &spec.name)?;
         let rock = make_rock(t)?;
         let mut c = Collision::start(spec, self.quirks, speed)?;
         let id = c.add(rock, t.mix, at, t.velocity_ms)?;
@@ -731,12 +835,18 @@ impl ThrowWorlds {
 }
 
 /// A throw's numbers in range ([`check_throw`]) and its start (`rel`, from the main body's centre) clear of the main
-/// body (of `radius` m): else refused, with how far to back away.
-fn ready(t: &Throw, rel: DVec3, radius: f64, name: &str) -> Result<(), String> {
+/// body (of `radius` m) and of the collision's other bodies (`others`, from the main body's centre, with their radii):
+/// else refused, with how far to back away. So nothing is ever started touching or inside anything.
+fn ready(t: &Throw, rel: DVec3, radius: f64, others: &[(DVec3, f64)], name: &str) -> Result<(), String> {
     check_throw(t.radius_m, rel, t.velocity_ms)?;
+    let what = mix_name(t.mix);
     let gap = rel.length() - t.radius_m - radius;
     if !(gap > 0.0) {
-        return Err(format!("the {} would start touching or inside {name}: back away {:.0} km", mix_name(t.mix), -gap / 1000.0 + 1.0));
+        return Err(format!("the {what} would start touching or inside {name}: back away {:.0} km", -gap / 1000.0 + 1.0));
+    }
+    let worst = others.iter().map(|(c, r)| (rel - *c).length() - t.radius_m - r).fold(f64::INFINITY, f64::min);
+    if !(worst > 0.0) {
+        return Err(format!("the {what} would start touching or inside another body of {name}'s collision: back away {:.0} km", -worst / 1000.0 + 1.0));
     }
     Ok(())
 }

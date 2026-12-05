@@ -140,23 +140,34 @@ mod tests {
         assert!((surface_dir(0.0, 90.0) - DVec3::NEG_Z).length() < 1e-12);
     }
 
-    /// The pole proof: a tilted body spinning once an hour, made from the catalog's turn and spin at one instant and run
-    /// for 60 frames at 600 s/s (a full radian), ends on the catalog's turn for the instant its world reached. A wrong
-    /// pole or sense is off by radians; what is left is the core's f32 turn, whose rounding wanders by about 1e-7 rad a
-    /// substep (1.3e-6 after 120 substeps, measured), so the run is kept to 60 to stay inside 1e-6.
+    /// The pole proof: a tilted body spinning once a day (and once in two hours), made from the catalog's turn and spin at
+    /// one instant and run for 60 frames at a speed that turns it a full radian, ends on the catalog's turn for the
+    /// instant its world reached. A wrong pole or sense is off by radians; what is left is the core's f32 turn, whose
+    /// rounding wanders by about 1e-7 rad a substep (1.3e-6 after 120 substeps, measured), so the run is kept to 60
+    /// frames to stay inside 1e-6. (A planet of 5e24 kg and 6,000 km spinning once an hour is faster than it can hold
+    /// together: the physics, as Universe Sandbox, then stretches it and slows its spin, so the periods are a day and two
+    /// hours.)
     #[test]
     fn a_spinning_tilted_body_stays_on_its_catalog_turn() {
+        for period_hours in [24.0, 2.0] {
+            stays_on_its_catalog_turn(period_hours);
+        }
+    }
+
+    fn stays_on_its_catalog_turn(period_hours: f64) {
         let model = RotationModel::Simple(SimpleRotation {
-            period_hours: 1.0,
+            period_hours,
             obliquity: 35.0,
             eq_ascend_node: 40.0,
             offset: 12.0,
             precession_years: 0.0,
         });
+        // 600 s/s for each hour of the period: a sixth of a turn (a radian) in 60 frames of 1/60 s.
+        let speed = 600.0 * period_hours;
         let jd0 = 2_461_000.25;
         let orient = model.orientation(jd0);
         let spin = body_spin(|jd| model.orientation(jd), jd0);
-        assert!((spin.length() - std::f64::consts::TAU / 3600.0).abs() < 1e-12, "{spin}");
+        assert!((spin.length() - std::f64::consts::TAU / (3600.0 * period_hours)).abs() < 1e-12, "{spin}");
         assert!(spin.normalize().dot(DVec3::Y) > 1.0 - 1e-12, "the spin is about the pole, body +Y: {spin}");
         let mut body = usim::from_mass_and_radius(
             "Throw test world",
@@ -171,7 +182,7 @@ mod tests {
         assert!((body.angular_velocity.value - to_world_spin(spin)).length() < 1e-12 * spin.length());
         body.rotation.value = to_world_turn(orient);
         body.angular_velocity.value = to_world_spin(spin);
-        let mut w = UsWorld::new(Settings::default(), Quirks::game(), 600.0);
+        let mut w = UsWorld::new(Settings::default(), Quirks::game(), speed);
         let id = w.add_body(body).unwrap();
         let mut elapsed = 0.0;
         for tick in 0..60 {
@@ -179,17 +190,17 @@ mod tests {
             let out = w.step_frame(FrameInput {
                 delta_time: dt,
                 smooth_delta_time: dt,
-                speed: 600.0,
+                speed,
                 budget: SubstepBudget::Unbudgeted,
                 fps: 60.0,
                 tick_count: tick,
             });
             elapsed += out.advance_time;
         }
-        assert!(elapsed > 500.0, "{elapsed} s");
+        assert!(elapsed > 500.0 * period_hours, "{elapsed} s");
         let got = to_se_turn(w.body(id).unwrap().rotation.value);
         let want = model.orientation(jd0 + elapsed / 86_400.0);
         let err = turn_angle(got, want);
-        assert!(err < 1e-6, "{err} rad after {elapsed} s ({} rad turned)", spin.length() * elapsed);
+        assert!(err < 1e-6, "period {period_hours} h: {err} rad after {elapsed} s ({} rad turned)", spin.length() * elapsed);
     }
 }

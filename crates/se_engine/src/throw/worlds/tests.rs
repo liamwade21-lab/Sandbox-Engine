@@ -243,3 +243,87 @@ fn the_main_body_stays_on_its_orbit_through_a_takeover() {
     }
     panic!("the Moon was never swallowed");
 }
+
+/// One instant and one frame (the reviewer's starts 57 km off at 1,000x and 43,654 km off at 100,000x): the target is
+/// drawn a frame's orbital motion away from its catalog place, and a throw worked out from what is drawn, given from
+/// `frame_centre`, reaches the world as exactly the start relative to the main body: for a first throw and for one
+/// joining, at any time speed.
+#[test]
+fn the_start_relative_to_the_main_body_is_what_the_world_gets() {
+    let earth = spec(3, "Earth", 5.972e24, 6.371e6);
+    for rate in [1.0, 1.0e3, 1.0e5, 1.0e7] {
+        let mut w = ThrowWorlds::default();
+        let anchor = UPos::from_meters(DVec3::new(1.496e11, -2.0e9, 3.0e8));
+        let start = DVec3::new(1.2e7, 2.3e7, 5.5e7);
+        let centre = w.frame_centre(earth.obj, anchor);
+        let first = Throw { place: centre.offset_m(start), ..rock_at(DVec3::ZERO, DVec3::new(0.0, 0.0, -1.0e4)) };
+        w.throw(earth.obj, Some(&earth), &first, rate, anchor).unwrap();
+        let at = |w: &mut ThrowWorlds, i: usize| {
+            let c = &mut w.collisions[0];
+            let main = c.main_body().unwrap().position.value;
+            let id = c.thrown[i].0;
+            c.world().body(id).unwrap().position.value - main
+        };
+        assert!((at(&mut w, 0) - start).length() < 1e-3, "{rate}: {}", (at(&mut w, 0) - start).length());
+        // A frame later the catalog place has moved on by a frame of 30 km/s at this speed; a second throw joins.
+        Game::new().frame(&mut w);
+        let anchor = anchor.offset_m(DVec3::new(3.0e4 * rate / 60.0, 0.0, 0.0));
+        let second = DVec3::new(-3.0e7, 1.0e6, 2.0e7);
+        let centre = w.frame_centre(earth.obj, anchor);
+        let t = Throw { place: centre.offset_m(second), ..rock_at(DVec3::ZERO, DVec3::ZERO) };
+        w.throw(earth.obj, None, &t, rate, anchor).unwrap();
+        assert!((at(&mut w, 1) - second).length() < 1e-3, "{rate}: {}", (at(&mut w, 1) - second).length());
+    }
+}
+
+/// The reviewer's ten quick clicks while paused put ten rocks at one spot: now a start touching or inside any body of
+/// the collision (a thrown one still waiting to join included) is refused and changes nothing; one clear of them joins.
+#[test]
+fn nothing_starts_touching_another_body_of_the_collision() {
+    let earth = spec(3, "Earth", 5.972e24, 6.371e6);
+    let mut w = ThrowWorlds::default();
+    let spot = DVec3::new(0.0, 0.0, 6.0e7);
+    w.throw(earth.obj, Some(&earth), &rock_at(spot, DVec3::new(0.0, 0.0, -1.0e4)), 0.0, UPos::ZERO).unwrap();
+    for _ in 0..9 {
+        let e = w.throw(earth.obj, None, &rock_at(spot, DVec3::new(0.0, 0.0, -1.0e4)), 0.0, UPos::ZERO).unwrap_err();
+        assert!(e.contains("another body of Earth's collision") && e.contains("back away 101 km"), "{e}");
+    }
+    assert_eq!(w.collisions[0].thrown.len(), 1);
+    let clear = spot + DVec3::new(1.0e5 + 1.0, 0.0, 0.0);
+    w.throw(earth.obj, None, &rock_at(clear, DVec3::ZERO), 0.0, UPos::ZERO).unwrap();
+    assert_eq!(w.collisions[0].thrown.len(), 2);
+}
+
+/// The arrival guard in a real world: the reviewer's Moon-sized rock at 30 km/s head on at Earth, which stepped through
+/// it from 100,000x, hits at every speed up to 10,000,000x; the world lags while the guard holds and is level again
+/// within a few frames of the contact.
+#[test]
+fn a_fast_rock_hits_at_every_time_speed() {
+    let earth = spec(3, "Earth", 5.972e24, 6.371e6);
+    for rate in [1.0e3, 1.0e5, 1.0e7] {
+        let mut w = ThrowWorlds::default();
+        let rock = Throw { radius_m: 1.7375e6, ..rock_at(DVec3::new(0.0, 0.0, 6.0e7), DVec3::new(0.0, 0.0, -3.0e4)) };
+        w.throw(earth.obj, Some(&earth), &rock, rate, UPos::ZERO).unwrap();
+        let mut jd = JD0;
+        let (mut touched, mut held, mut frames_after) = (false, false, 0);
+        for _ in 0..2000 {
+            jd += rate / 60.0 / 86_400.0;
+            let g = GameFrame { jd, rate, frozen: false, dt: 1.0 / 60.0, real_dt: 1.0 / 60.0, fps: 60.0, wall_ms: None };
+            let c = &mut w.collisions[0];
+            let (_, end) = c.run_frame(&g, SubstepBudget::Unbudgeted);
+            assert!(end.is_none(), "{rate}: {end:?}");
+            held |= c.guard_since.is_some();
+            touched |= c.touched;
+            if touched {
+                frames_after += 1;
+                if frames_after > 2 && c.clock.lag_s().abs() < 1.0e-3 * rate {
+                    break;
+                }
+            }
+        }
+        assert!(touched, "{rate}: the rock never touched Earth");
+        assert!(held || rate < 1.0e5, "{rate}: the guard never held");
+        let c = &w.collisions[0];
+        assert!(c.clock.lag_s().abs() < 1.0e-3 * rate, "{rate}: still {} s behind {frames_after} frames after the contact", c.clock.lag_s());
+    }
+}

@@ -48,6 +48,28 @@ first part). This file: what is here, who must honour it, and the gotchas.
   `throw state` says how far ("turned 0.000045 deg from the catalog's"; one frame's turn at 100,000x is 7 degrees) and the
   true lag (game time minus world time), which is only not 0 while a world's substep budget cannot keep up. Running time
   backwards and forward again leaves the world ahead of the date by the backward stretch (it cannot run backwards).
+- The arrival guard (`clock.rs` `arrival_limit_s`, ours, B3 "Corrections"): Universe Sandbox looks for contact once a
+  frame, so at a high time speed a fast body could step right over the planet (the reviewer's table: a Moon-sized rock at
+  30 km/s missed from 100,000x up). Each frame the collision (`worlds.rs` `arrival_limit`) looks at every thrown body and
+  every solid fragment of at least `tune::BIG_FRAGMENT_RADIUS_M` (5 km; never gas puffs, which swell to tens of
+  thousands of km and held the clock back for good) that is closing on the main body on a path that comes within 1.5
+  of their combined radii of its centre (`tune::ARRIVAL_REACH`, the two bodies alone: a fly-by or debris in orbit is not
+  watched), or is touching it whichever way it moves (so a graze takes the same steps until it is out again: without
+  that a Moon-sized rock grazing Earth at 30 km/s merged at 1,000x but went through and survived at 10,000x), and the
+  clock lets the frame cover only as much time as brings the nearest of them a quarter of their combined radii
+  (`tune::ARRIVAL_SHARE`) past the gap between their surfaces (past touching, once touching), at the fastest it can be
+  moving by then (its fall included). The frame's time is
+  shortened, as when the game slows down, so the world lags for those few frames (the true lag, in `throw state` and the
+  panel) and the speed it is given next makes it up once nothing closes in. Nothing closing: no limit, the frames are the
+  same bit for bit. The log says when it holds and when it lets go ("the arrival guard lets go after 3 frames, its world
+  663594.7 s behind the game"). Measured (the reviewer's table, 10 and 3,475 km rocks at 10 to 1,000 km/s, head on and
+  grazing, 1,000x to 10,000,000x, fixed-frame and real time): every previewed hit hits, and grazes graze as at 1,000x
+  but for two borderline cases (a 3,475 km rock grazing at 100 km/s merged at 1,000x in one run
+  and grazed in another, and grazes above; at 1,000 km/s it destroyed Earth at 1,000,000x where it grazed at the others). After a Moon-sized merge, dozens of big fragments fall back for a long while,
+  so above about 100,000x the world runs at a third of the game's speed meanwhile (the panel's "lags"). Note US's own quirk (port guide
+  §6.1): a body whose predicted closest approach over the NEXT frame lies inside the target is swallowed at once, so at
+  a high speed a hit lands up to one (guarded) frame early, and its "contact" log line can come with the rock still
+  tens of thousands of km out (the line gives the distance).
 - The rest of a world's frame: US's real-time substep budget on a clock running N times fast for N worlds, or no budget
   in a test run's `timing frame`; the frame rate (smoothed; in `timing frame` the clock's own 60); the tick count US's
   seeds read: wall-clock milliseconds, or in `timing frame` the collision's frame count times 16. With those a test run
@@ -63,7 +85,9 @@ first part). This file: what is here, who must honour it, and the gotchas.
   frames both have the pole on +Y (`Ephemeris::orientation * Y`; US's `orientation_from_axis`), so the fixed turn
   `BODY_TURN` is the identity. A target starts with the catalog's exact turn and its spin taken from the turn over 60 s;
   US's creation path is given the period that spins the same way (US's positive period spins about body -Y). The test
-  `a_spinning_tilted_body_stays_on_its_catalog_turn` proves it.
+  `a_spinning_tilted_body_stays_on_its_catalog_turn` proves it, with a planet spinning once a day and once in two hours
+  (once an hour, as it was, is faster than a planet of 5e24 kg and 6,000 km holds together: since the physics has tides it
+  stretches it and slows its spin, as Universe Sandbox does).
 - A target is made with `usim::create::from_mass_and_radius` (mass as the game's gravity has it, catalog radius, seeded
   from its name), starting at SE's own average temperature (the info panel's) or, without one, the equilibrium under its
   star (`tune.rs`). A rock is `usim::create::rock(.., keep_radius: true, ..)` at that equilibrium. Every number of ours
@@ -111,9 +135,13 @@ first part). This file: what is here, who must honour it, and the gotchas.
   camera, at the target's centre or a surface spot; `launch.rs`, shared with the panel's click), `throw place KIND DIAM_KM X Y Z VX VY VZ [TARGET]` (relative to the
   main body, m and m/s), `throw reset [TARGET]`, `throw state`, `throw trace FILE|off` (the recordings' `frames.csv`
   columns), `throw quirks us|game`, `throw poison [TARGET]` (the safety net's test: the main body gets a velocity no world
-  can hold). Refused, with the reason in the log and nothing changed: a fifth target; a throw from the camera whose start
-  would touch the target, lie inside it or beyond the aimed point, with how far to back away (to where the start is one
-  rock radius clear); a target that is not in the active system; any number that is not finite or out of its range
+  can hold). Refused, with the reason in the log and nothing changed: a fifth target; a star ("Stars can't be thrown at
+  yet."); a throw from the camera whose start would touch the target, lie inside it or beyond the aimed point, or touch,
+  lie inside or behind (between the camera and the start) another body of its collision (a thrown body, one still waiting
+  to join included, or a solid fragment of 5 km or more), with how far to back away (to where the start is one rock radius
+  clear; `launch::plan`, `launch::clear_of`); any throw at all, `throw place` too, whose start touches any of those
+  (`worlds::ready`: nothing is ever started overlapping something; ten rocks at one spot made a body non-finite); a
+  target that is not in the active system; any number that is not finite or out of its range
   (`worlds::check_throw`: a diameter above 0 and at most 1e9 km, a speed at most light's, a start within 1e13 m of the
   target; the `override` arms' numbers must be finite too).
 - The dev command (it stays in the game): `throw override NAME scale S`, `ramp S0 S1 SECS` (the scale going from S0 to S1
@@ -131,14 +159,19 @@ first part). This file: what is here, who must honour it, and the gotchas.
   the speed relative to the target) last for the play session, never saved. The Stars row waits for P7 (a comment marks
   its place).
 - Aiming (`click.rs` `track_aim`, every frame while the panel shows and the cursor is not over the interface; the
-  geometry is `aim.rs`, pure and tested): a ray from the camera through the cursor (`overlay.rs` `View::ray`). Bodies
-  drawn 3 px or more in radius are hit as their ellipsoids as they are now (`SystemBody` place, turn, radius, shape;
-  gone ones skipped), giving the spot's latitude and longitude; smaller ones by their screen markers within 14 px (only
-  what the overlay shows), aimed at the centre; the thrown bodies (`ThrownBodies`, kind Thrown: also a main body after a
-  takeover) as spheres, or as points when tiny. The nearest wins (a nearer body hides a farther one). A ray that meets
-  nothing but passes within 2 radii of a body aims PAST it, at the ray's point nearest its centre (`tune::BESIDE_RADII`;
-  ours, so a throw can be made to miss or bend down onto it). Stars are hit like anything (they hide what is behind) but
-  the bridge refuses them: the click shows its message.
+  geometry is `aim.rs`, pure and tested): a ray from the camera through the cursor (`overlay.rs` `View::ray`), and in
+  this order (since the fix round: a click beside Earth with the markers hidden went to an asteroid 1.35 AU away):
+  1. a body drawn 3 px or more in radius that the ray hits, as its ellipsoid as it is now (`SystemBody` place, turn,
+     radius, shape; gone ones skipped), the nearest first, giving the spot's latitude and longitude; the thrown bodies
+     (`ThrownBodies`, kind Thrown: also a main body after a takeover) likewise as spheres;
+  2. else a drawn body the ray passes within 2 radii of: aimed PAST it, at the ray's point nearest its centre
+     (`tune::BESIDE_RADII`; ours, so a throw can be made to miss or bend down onto it);
+  3. else a marker the player can SEE within 14 px (`overlay.rs` `Marker::seen`: its marker or label is drawn by the
+     filters, among the 400 drawn, `MARKERS_DRAWN`; the same rule the overlay draws by), aimed at the centre; a tiny
+     thrown body likewise (its stand-in is always drawn).
+  A click that aims at nothing picks as it always did. The markers are looked up by body once a frame (a small map,
+  reused), not searched for each body: the reviewer measured the old search at 0.55 ms a frame. Stars are hit like
+  anything (they hide what is behind) and refused: red crosshair and "Stars can't be thrown at yet.".
 - The path preview (`preview.rs`, pure and tested; drawn by `click.rs` on the overlay's layer, no GPU objects): from the
   start (3 rock radii ahead of the camera on the line to the aimed point, `launch::plan`), the rock and the target alone
   as two bodies, worked out exactly (universal-variable Kepler steps, which also cover a fall straight at the centre),
@@ -146,21 +179,39 @@ first part). This file: what is here, who must honour it, and the gotchas.
   `usim::rock`, kept per choice): measured, it lands within 0.3 s of the real first contact (4,327.4 s against 4,327.2;
   10,721.6 against 10,721.3) and 3 km of its place. It ends at first contact (the rock's centre within its radius of the
   target's ellipsoid), with a ring and the arrival time, or, missing, at its closest approach, marked, with "misses".
-  Limits: the target is taken as fixed in its own frame and not spinning; nothing else of the collision pulls; at a
-  flying thrown body its own mass and frame are used while the throw itself goes relative to the collision's main body.
-  The panel's Target line gives the name, the distance to its centre, the arrival in game time and at the time speed now,
-  "misses", or the refusal (red crosshair; how far to back away).
+  Limits: the target is taken as fixed in its own frame; nothing else of the collision pulls. The ring stays where the
+  rock meets the surface in space (where the player will see it hit), but the planet turns meanwhile (20.7 degrees during
+  a 10 km/s head-on throw at Earth from 60,000 km), so the latitude and longitude the panel gives are those under the ring
+  at ARRIVAL (`preview::arrival_lat_lon`, the catalog's spin over the flight time): "lands at 23.3 N 28.7 W in 1 h 22
+  min" (aimed at 23.3 N 8.0 W; the real contact, measured at 1,000x: 23.27 N 28.73 W). At a thrown body that is itself
+  moving (over 1 m/s relative to its collision's main body, `tune::MOVING_TARGET_MS`) the preview would be made up, so it
+  makes no landing claim (`preview::outlook`): the Target line says it is a moving body and gives its distance and
+  closing speed (on the camera, taken to stand in the main body's frame), the path is a plain straight aim line.
+  The panel's Target line gives the name, the distance to its centre, where and when it lands in game time and at the
+  time speed now, "misses", the moving body, or the refusal (red crosshair; how far to back away). Long names are cut
+  with an ellipsis (the Collisions rows too, so they never run into their Reset button).
+- One instant, one frame (`launch.rs`, since the fix round): a throw is worked out as the camera's place RELATIVE TO the
+  body aimed at, both as drawn (`launch::Planned`: camera, start and velocity from that body's centre), and that relative
+  start is what the world gets, from its main body, whenever its next frame runs (`ThrowWorlds::frame_centre`: the
+  target's catalog place only converts and cancels out). It used to be placed from the drawn body and converted with the
+  catalog place for the current date, a frame's orbital motion apart: the first throw started 57 km off at 1,000x and
+  43,654 km off (a miss where a hit was previewed) at 100,000x. Now the hover, the log ("59985.000 km from the centre")
+  and the world's start agree to the metre at every speed; `throw place` goes the same way.
 - The click: the overlay keeps the one click rule (`overlay.rs` `pick_on_click`: under 4 px of movement between press and
   release, not pressed over the interface); while the panel aims at a body it hands the click over (`ThrowUi::clicked`)
-  instead of picking, and `click.rs` `take_click` throws through `launch::throw_from_camera`, the SAME function as
-  `throw rock|iron|ice` (same refusals and messages, one log line each), and selects the target. A refusal (a fifth
-  target, too close, a star) shows in the panel for 5 s. A drag still looks around; a click on empty sky picks as
-  before; a click on the panel never reaches the overlay.
+  instead of picking, and `click.rs` `take_click` throws EXACTLY the plan the panel shows (`launch::throw_planned`, the
+  dev command's own function after its planning, with the same refusals and messages, one log line each), checked once
+  more against the collision as it is then (a rock thrown a frame before, still waiting to join, refuses the next click
+  at the same spot), or, when the panel shows a refusal, nothing: that refusal is logged and shown. A throw selects its
+  target. A refusal (a fifth target, too close, crowded, a star) shows in the panel for 5 s. A drag still looks around;
+  a click on empty sky picks as before; a click on the panel never reaches the overlay.
+- The panel yields to the interface's windows (`panel.rs` `yielded_top`): when it would cover one (the Settings window at
+  1280x720 sat under it), it moves down below it if it fits there, else it is not drawn while the window is open.
 - The Collisions list: each target, how many were ever thrown at it, on its way (nothing touched it yet) / merging
   (something did and bodies besides the main one are left) / settled, the speed it really runs at when it lags (over half
   a real second's worth behind), a Reset button each and Reset all; "physics is frozen" while paused or running backwards.
-  Note: in tests so far no collision ever lagged: the core keeps up even at 100,000,000x, because its fragments leave and
-  are removed within a few frames.
+  Note: without the arrival guard no collision ever lagged in tests (the core keeps up even at 100,000,000x: its
+  fragments leave and are removed within a few frames); the guard makes a world lag for the frames before a contact.
 - Panel test commands (they stay in the game): `throw panel on|off`, `throw ui KIND DIAM_KM SPEED_KMS`, `throw aim X Y|off`
   (the cursor taken to be at that window point: hover, crosshair and preview follow), `throw click [MOVED_PX]` (a press
   and release at the aimed point so far apart, through the overlay's rule: 4 or more is a drag; dropped over the
@@ -193,6 +244,55 @@ first part). This file: what is here, who must honour it, and the gotchas.
   triangles, NOT converted: keep US's conventions in the ported shaders and convert at the boundary (negating an axis
   also flips the tangents' w). Play the sounds through `pitched_audio.rs` (two are at 6,210 Hz), never with a speed
   given to rodio.
+
+## The surface map on the GPU (`surface/`, P5b)
+
+- What it is: in Universe Sandbox every planet, moon and thrown rock (not stars, black holes or fragments) has a tile in
+  a big set of float textures, its surface map: per texel the sea-level temperature, the height, the crater's dent, a
+  rim mark, four material layers, flows. Small GPU programs ("kernels") heat it, dig craters and melt it; sums of it are
+  read back and give the body its surface temperature. The core (`se_core::usim::surface`) does everything US does on
+  the CPU and lists each frame's GPU jobs; `surface/` runs them. With it, a hit Earth reads a few hundred to ~1,800 K
+  (the recordings' range) instead of the single-point path's ~100,000 K, and gas fragments are born at sane sizes.
+- What runs where: the bridge's hook (`surface/mod.rs` `SurfaceHook`, called from `bridge.rs`) gives a new collision a
+  texture set and switches its world's grid on before its first step (a world made at another resolution is made again
+  with the same bodies: the core reads the resolution when a world is made), gives arrived readbacks back before each
+  step, and after each step sends the frame's jobs to the render world with the roles the maps play. The render world
+  runs them in the render graph (`executor.rs`: one compute pass per job, in order), copies readbacks into pooled
+  staging buffers and maps them after the submit (`readback.rs`); answers come back 1-3 frames later. Pipelines: built
+  by Bevy's pipeline cache from `assets/shaders/usim/surface/*.wesl` at start (`kernels.rs`; a file's `import
+  super::X::{..}` lines are replaced by `X.wesl` itself, so the files are plain WGSL once composed). `SurfaceAtlases`
+  (render world) gives each collision's datamap texture, for the drawing task.
+- The pool (`atlas.rs`): at most 4 sets, made the first time a collision needs one, reused after (cleared by the core's
+  own jobs), never freed. The first set is US's size for the video memory (8 GB assumed for a discrete GPU: 4096×2048,
+  1.4 GB with its temporaries), the others one step smaller (2048×1024, ~360 MB each); `SE_THROW_SURFACE_RES=N` sets
+  the first one's height (256-2048, a power of two), `SE_THROW_SURFACE=0` switches the whole surface grid off. A set:
+  9 RGBA32F maps (datamap, tempSurface, the flows, accumulatedPhase, 4 material slots), the R32F influence map, 8
+  reduction temporaries (4 big ones also carry seed uploads), Unity's black and grey 4×4 textures and a 4×4 scratch for
+  writes US drops. If no set can be had (all in use, the kernels not built, the GPU cannot read-write RGBA32F storage)
+  the collision runs without a grid, the single-point path, and `throw state` says why.
+- Seeding (`seed.rs`): the target's tile gets its heights from the game's own loaded terrain nodes (`Terrain::
+  ground_sampler`, sampled off the main thread in 16 bands) and the game's sea level (0 m with an ocean), datum the
+  lowest ground. The core takes a seed only between the target's first frame and its seeding frame, so the world waits
+  (is not stepped; its clock catches up) until the seed is sampled; in a test run's fixed frames it waits on the spot,
+  so runs repeat. Heights are only as fine as the nodes loaded (coarse far from the camera).
+- Ported kernels (from the D3D `.asm`, the code the decompile's f32 oracles emulate, with the binaries' exact
+  constants; quirk bits T2.2 and T2.3 beside US's code): ClearData, Reorder, InitializeElevation, CopyFromArray (seeds
+  copied straight), StartingTemperature, ComputeTemperature, SteadyStateTemperature, ChangeTemperature, ImpactArea,
+  ImpactInfluence, HeatArea, CombineMaterials, and the reductions (ReduceElevation + SecondPass, SelectChannel +
+  ComputeReduction, ReduceSeaLevelCurve + ComputeSumReduction, ReduceMaterialSums). Skipped for now (P5c), counted per
+  kernel in `throw state`, their swaps and clears still applied: material transfer and volume changes, flows,
+  diffusion, phases, sea level change, ram pressure, gas redistribution, the render-only colour and normal kernels.
+- Tests: `cargo test -p se_engine --profile agent throw::surface` (the two-file tests of every constants struct and
+  record against se_core's own source, the bindings against the WESL, the core's real jobs against the binding table,
+  the pool, the readback queue); `... throw::surface -- --ignored --nocapture` runs the kernels on this GPU against the
+  worked values; the dev command `throw selftest` does the same in the game. `throw surface dump FILE [BODY]` writes a
+  collision target's datamap tile as raw f32 (x y z w per texel, rows from the south pole; the log gives the size).
+- Gotchas found: the decompile's `.asm` text can be wrong in a swizzle (ComputeTemperature's quaternion cross product
+  reads `r11.xywx` where the binary has `.xyxw`): check doubtful lines against the `.dxbc` or the naga translation.
+  Its printed constants have 6 digits: take the exact ones from the binary. `target`, `common`, `filter` and other
+  words are reserved in WGSL. Area sums take each row's solid angle as a difference of two nearly equal sines, so the
+  GPU's sine moves them by ~1e-4 relative (as on D3D). A shader error in a kernel stops the renderer if the pipeline is
+  made straight on Bevy's device: the game builds them through the pipeline cache only.
 
 ## Who honours it (keep this list current)
 

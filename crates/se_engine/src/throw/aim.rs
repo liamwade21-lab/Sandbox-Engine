@@ -1,10 +1,12 @@
 //! Which body, and which spot on it, is under the cursor (the spec's "Aiming"): pure geometry, no Bevy. Every place is
-//! relative to the camera (m, SE's universe axes) and the ray is a unit direction from it. Bodies drawn big enough are
-//! hit as their ellipsoids as they are now ([`Solid`]); smaller ones as screen markers within
-//! [`tune::MARKER_PICK_PX`] of the cursor ([`Point`]), aimed at their centre. The nearest hit wins: a nearer body hides a
-//! farther one, a marker included. When the ray meets nothing, a solid it passes within [`tune::BESIDE_RADII`] of its
-//! radii is aimed past ([`Picked::Beside`]): the throw goes at the point of the ray nearest its centre, so a fast throw
-//! there misses and a slow one bends down onto it (the path preview shows which).
+//! relative to the camera (m, SE's universe axes) and the ray is a unit direction from it. In this order:
+//! 1. a body drawn big enough that the ray hits, as its ellipsoid as it is now ([`Solid`]), the nearest first (a nearer
+//!    body hides a farther one);
+//! 2. else a solid the ray passes within [`tune::BESIDE_RADII`] of its radii is aimed past ([`Picked::Beside`]): the
+//!    throw goes at the point of the ray nearest its centre, so a fast throw there misses and a slow one bends down onto
+//!    it (the path preview shows which);
+//! 3. else a smaller body by its screen marker within [`tune::MARKER_PICK_PX`] of the cursor ([`Point`]), aimed at its
+//!    centre. The caller gives only the markers the player can see (a hidden one is never aimed at).
 
 use bevy::math::{DQuat, DVec3};
 
@@ -57,28 +59,19 @@ pub fn ray_ellipsoid(dir: DVec3, s: &Solid) -> Option<f64> {
     (t > 0.0).then_some(t)
 }
 
-/// The body under the cursor: the nearest solid the ray meets, unless a point within [`tune::MARKER_PICK_PX`] lies in
-/// front of it; among such points the one nearest the cursor on screen.
+/// The body under the cursor, in the module's order: the nearest solid the ray meets; else the solid it passes nearest
+/// (in its radii, within [`tune::BESIDE_RADII`]); else the point within [`tune::MARKER_PICK_PX`] of the cursor nearest
+/// it on screen.
 pub fn pick(dir: DVec3, solids: &[Solid], points: &[Point]) -> Option<Picked> {
     let solid = solids
         .iter()
         .enumerate()
         .filter_map(|(i, s)| ray_ellipsoid(dir, s).map(|t| (i, t)))
         .min_by(|a, b| a.1.total_cmp(&b.1));
-    let near = solid.map_or(f64::INFINITY, |s| s.1);
-    let point = points
-        .iter()
-        .enumerate()
-        .filter(|(_, p)| p.px < tune::MARKER_PICK_PX && p.centre.length() < near)
-        .min_by(|a, b| a.1.px.total_cmp(&b.1.px));
-    if let Some((index, p)) = point {
-        return Some(Picked::Point { index, distance_m: p.centre.length() });
-    }
     if let Some((index, t)) = solid {
         let s = &solids[index];
         return Some(Picked::Solid { index, distance_m: t, spot: s.orient.inverse() * (dir * t - s.centre) });
     }
-    // Nothing hit: the solid the ray passes nearest, in its radii, if within reach.
     let beside = solids
         .iter()
         .enumerate()
@@ -86,7 +79,11 @@ pub fn pick(dir: DVec3, solids: &[Solid], points: &[Point]) -> Option<Picked> {
         .map(|(i, s)| (i, s.centre.dot(dir), (s.centre - dir * s.centre.dot(dir)).length() / s.semi.max_element()))
         .filter(|x| x.2 < tune::BESIDE_RADII)
         .min_by(|a, b| a.2.total_cmp(&b.2));
-    beside.map(|(index, t, _)| Picked::Beside { index, distance_m: t, point: dir * t })
+    if let Some((index, t, _)) = beside {
+        return Some(Picked::Beside { index, distance_m: t, point: dir * t });
+    }
+    let point = points.iter().enumerate().filter(|(_, p)| p.px < tune::MARKER_PICK_PX).min_by(|a, b| a.1.px.total_cmp(&b.1.px));
+    point.map(|(index, p)| Picked::Point { index, distance_m: p.centre.length() })
 }
 
 /// A surface spot's latitude and longitude (degrees) on an ellipsoid of semi-axes `semi`: the spot is
@@ -144,11 +141,12 @@ mod tests {
         let near = sphere(DVec3::new(0.0, 0.0, -10.0), 2.0);
         let far = sphere(DVec3::new(0.0, 0.0, -100.0), 30.0);
         assert!(matches!(pick(DVec3::NEG_Z, &[far, near], &[]), Some(Picked::Solid { index: 1, .. })));
-        // A marker behind the near body is hidden; one in front of it wins.
+        // A drawn body the ray hits comes before any marker, in front of it or behind.
         let behind = Point { centre: DVec3::new(0.0, 0.0, -50.0), px: 3.0 };
         let front = Point { centre: DVec3::new(0.0, 0.0, -5.0), px: 10.0 };
-        assert!(matches!(pick(DVec3::NEG_Z, &[near], &[behind]), Some(Picked::Solid { index: 0, .. })));
-        assert_eq!(pick(DVec3::NEG_Z, &[near], &[behind, front]), Some(Picked::Point { index: 1, distance_m: 5.0 }));
+        assert!(matches!(pick(DVec3::NEG_Z, &[near], &[behind, front]), Some(Picked::Solid { index: 0, .. })));
+        // On empty sky, the marker nearest the cursor.
+        assert_eq!(pick(DVec3::X, &[near], &[behind, front]), Some(Picked::Point { index: 0, distance_m: 50.0 }));
         // Too far from the cursor on screen: not picked.
         assert_eq!(pick(DVec3::X, &[], &[Point { centre: DVec3::X, px: 14.5 }]), None);
         // Gone: the far body behind it is hit.
@@ -164,9 +162,11 @@ mod tests {
         let Some(Picked::Beside { index: 0, distance_m, point }) = pick(dir, &[s], &[]) else { panic!() };
         assert!((point - dir * distance_m).length() < 1e-9 && (point - s.centre).dot(dir).abs() < 1e-9);
         assert!(pick(DVec3::new(25.0, 0.0, -100.0).normalize(), &[s], &[]).is_none());
-        // A marker or a hit comes first.
-        let p = Point { centre: DVec3::new(0.0, 0.0, -300.0), px: 2.0 };
-        assert!(matches!(pick(dir, &[s], &[p]), Some(Picked::Point { .. })));
+        // Aiming beside a drawn body comes before a marker (the reviewer's click beside Earth that went to an asteroid
+        // 1.35 AU away); a marker is aimed at only past the beside zone.
+        let p = Point { centre: DVec3::new(0.0, 0.0, -3.0e11), px: 2.0 };
+        assert!(matches!(pick(dir, &[s], &[p]), Some(Picked::Beside { index: 0, .. })));
+        assert!(matches!(pick(DVec3::new(25.0, 0.0, -100.0).normalize(), &[s], &[p]), Some(Picked::Point { index: 0, .. })));
         assert!(pick(DVec3::new(15.0, 0.0, 100.0).normalize(), &[s], &[]).is_none(), "behind the camera");
     }
 

@@ -18,8 +18,18 @@
 //! speed (1,667 s after going from 100,000x to 1x, half an hour of waiting). So this frame's time is then shortened to
 //! cover what is owed and no more; US reads the frame time only for `DesiredDelta`, and the smoothed frame time (which
 //! eases radii by real time) stays the real one.
+//!
+//! The arrival guard (ours, B3 "Corrections"): US looks for contact once a frame, so at a high time speed a fast body
+//! can step right over its target. While a body is closing on the collision's main body, [`arrival_limit_s`] gives the
+//! most time the coming frame may cover: what brings the body at most [`tune::ARRIVAL_SHARE`] of their combined radii
+//! past the gap between their surfaces, at the fastest it can be moving by then. The frame's time is shortened to that
+//! (as when the game slows down), so the world lags for those frames, the true lag that `throw state` and the panel show,
+//! and the speed it is given next makes it up once nothing is closing any more.
 
+use bevy::math::DVec3;
 use se_core::usim::config::MAXIMUM_DELTA_TIME;
+
+use super::tune;
 
 /// One collision's game time and world time.
 #[derive(Clone, Copy, Debug)]
@@ -40,6 +50,8 @@ pub struct Ask {
     pub delta_time: f32,
     pub smooth_delta_time: f32,
     pub speed: f64,
+    /// The arrival guard shortened this frame.
+    pub guarded: bool,
 }
 
 impl WorldClock {
@@ -49,20 +61,29 @@ impl WorldClock {
     }
 
     /// This frame's inputs: the game clock is now at `jd` and runs at `rate` sim seconds per real second; `frozen`
-    /// (paused, or running backwards, which US cannot) gives the world no time at all; the frame lasts `dt` seconds.
-    pub fn ask(&mut self, jd: f64, rate: f64, frozen: bool, dt: f32) -> Ask {
+    /// (paused, or running backwards, which US cannot) gives the world no time at all; the frame lasts `dt` seconds;
+    /// `limit_s`, the arrival guard's ([`arrival_limit_s`]), is the most world time this frame may cover.
+    pub fn ask(&mut self, jd: f64, rate: f64, frozen: bool, dt: f32, limit_s: Option<f64>) -> Ask {
         let step = (jd - self.jd) * 86_400.0;
         if !frozen && step > 0.0 {
             self.game_s += step;
         }
         self.jd = jd;
         let smooth_delta_time = if frozen || !(dt > 0.0) { 0.0 } else { dt };
-        // This frame runs at last frame's speed; never further than the game is ahead of the world.
+        // This frame runs at last frame's speed; never further than the game is ahead of the world, nor than the guard
+        // allows.
         let owed = self.game_s - self.world_s;
-        let delta_time = if self.speed * capped(smooth_delta_time) <= owed {
+        let most = limit_s.map_or(owed, |l| owed.min(l));
+        let delta_time = if self.speed * capped(smooth_delta_time) <= most {
             smooth_delta_time
-        } else if owed > 0.0 {
-            ((owed / self.speed) as f32).min(smooth_delta_time)
+        } else if most > 0.0 {
+            let mut d = ((most / self.speed) as f32).min(smooth_delta_time);
+            // The guard's limit is never passed: rounded down in f32 until it covers no more (what is owed is met to the
+            // nearest f32, so the world neither runs ahead nor drops a rounding behind).
+            while most < owed && d > 0.0 && self.speed * capped(d) > most {
+                d = f32::from_bits(d.to_bits() - 1);
+            }
+            d
         } else {
             0.0
         };
@@ -71,8 +92,9 @@ impl WorldClock {
         let next = capped(dt);
         let next_game = if rate > 0.0 { rate * dt as f64 } else { 0.0 };
         let speed = if next > 0.0 { (missing + next_game) / next } else { rate };
+        let guarded = most < owed && delta_time < smooth_delta_time;
         self.speed = if speed.is_finite() && speed > 0.0 { speed } else { 0.0 };
-        Ask { delta_time, smooth_delta_time, speed: self.speed }
+        Ask { delta_time, smooth_delta_time, speed: self.speed, guarded }
     }
 
     /// What the world's frame really advanced (`FrameOutput::advance_time`).
@@ -99,6 +121,54 @@ impl WorldClock {
 /// A frame time as US's frame takes it: capped at 0.1 s in f32, then widened (`step_frame`, `configuration_system`).
 fn capped(dt: f32) -> f64 {
     if dt > 0.0 { dt.min(MAXIMUM_DELTA_TIME) as f64 } else { 0.0 }
+}
+
+/// A body the arrival guard watches, relative to the collision's main body: its place (m) and velocity (m/s), its
+/// radius (m), and G times both bodies' masses (m³/s²).
+#[derive(Clone, Copy, Debug)]
+pub struct Approach {
+    pub rel_m: DVec3,
+    pub vel_ms: DVec3,
+    pub radius_m: f64,
+    pub gm: f64,
+}
+
+/// The arrival guard: the most time (s) the coming frame may cover so that no body closing on the main body (of radius
+/// `main_radius_m`) travels more than [`tune::ARRIVAL_SHARE`] of their combined radii past the gap between their
+/// surfaces (a body already touching, whichever way it moves: past touching, so a graze takes the same steps until it is
+/// out again). Its speed is taken as the fastest it can have by then, falling from where it is to touching (energy kept),
+/// so its own fall never outruns the limit. A body whose path (the two bodies alone) passes further than
+/// [`tune::ARRIVAL_REACH`] combined radii from the centre cannot touch and is not watched (a fly-by, debris in orbit).
+/// `None` when nothing closes in.
+pub fn arrival_limit_s(main_radius_m: f64, approaches: impl IntoIterator<Item = Approach>) -> Option<f64> {
+    let mut limit: Option<f64> = None;
+    for a in approaches {
+        let d = a.rel_m.length();
+        let combined = main_radius_m + a.radius_m;
+        let closing = a.rel_m.dot(a.vel_ms) < 0.0 && periapsis(a.rel_m, a.vel_ms, a.gm) < tune::ARRIVAL_REACH * combined;
+        if !((closing || d < combined) && d.is_finite()) {
+            continue;
+        }
+        let reach = (d - combined).max(0.0) + tune::ARRIVAL_SHARE * combined;
+        let fall = if d > combined { 2.0 * a.gm.max(0.0) * (1.0 / combined - 1.0 / d) } else { 0.0 };
+        let speed = (a.vel_ms.length_squared() + fall).sqrt();
+        if speed > 0.0 && reach > 0.0 {
+            let t = reach / speed;
+            limit = Some(limit.map_or(t, |l: f64| l.min(t)));
+        }
+    }
+    limit
+}
+
+/// The nearest a body at `r` moving at `v` (relative to the main body; `gm`: G times both masses) comes to the main
+/// body's centre on its two-body path (m): the conic's periapsis, or with no gravity the straight line's closest point.
+fn periapsis(r: DVec3, v: DVec3, gm: f64) -> f64 {
+    let h = r.cross(v);
+    if !(gm > 0.0) {
+        return if v.length() > 0.0 { h.length() / v.length() } else { r.length() };
+    }
+    let e = (v.cross(h) / gm - r.normalize_or_zero()).length();
+    h.length_squared() / gm / (1.0 + e)
 }
 
 #[cfg(test)]
@@ -135,13 +205,38 @@ mod tests {
         /// The game seconds that passed while running forward, summed independently of the clock.
         game: f64,
         world_s: f64,
+        /// A body flying straight (no gravity) at a main body of [`MAIN_R`], for the arrival guard: its place and
+        /// velocity relative to the main body and its radius; it merges (and is gone) once it touches.
+        body: Option<(DVec3, DVec3, f64)>,
+        /// The guard's limit and what the frame covered, each frame the body flew; where it was when first touching.
+        guarded: Vec<(f64, f64)>,
+        touched_at: Option<f64>,
     }
+
+    const MAIN_R: f64 = 6.371e6;
 
     impl Run {
         fn new(rate: f64, paused: bool) -> Run {
             let jd = 2_461_000.5;
             let speed = if paused { 0.0 } else { rate };
-            Run { jd, rate, paused, clock: WorldClock::new(jd, speed), world: Fake { speed, ran_frames: 0, budget: None }, game: 0.0, world_s: 0.0 }
+            Run {
+                jd,
+                rate,
+                paused,
+                clock: WorldClock::new(jd, speed),
+                world: Fake { speed, ran_frames: 0, budget: None },
+                game: 0.0,
+                world_s: 0.0,
+                body: None,
+                guarded: Vec::new(),
+                touched_at: None,
+            }
+        }
+
+        /// The guard's limit for the body as it is now (none once it has merged).
+        fn limit(&self) -> Option<f64> {
+            let (rel_m, vel_ms, radius_m) = self.body?;
+            arrival_limit_s(MAIN_R, [Approach { rel_m, vel_ms, radius_m, gm: 0.0 }])
         }
 
         /// One frame of `dt` seconds; returns the world's lag behind the game after it.
@@ -154,10 +249,21 @@ mod tests {
                     self.game += (self.jd - before) * 86_400.0;
                 }
             }
-            let ask = self.clock.ask(self.jd, self.rate, frozen, dt);
+            let limit = self.limit();
+            let ask = self.clock.ask(self.jd, self.rate, frozen, dt, limit);
             let adv = self.world.step(ask);
             self.clock.ran(adv);
             self.world_s += adv;
+            if let Some((p, v, r)) = self.body {
+                self.guarded.push((limit.unwrap_or(f64::INFINITY), adv));
+                let p = p + v * adv;
+                if p.length() <= MAIN_R + r {
+                    self.touched_at = Some(p.length());
+                    self.body = None;
+                } else {
+                    self.body = Some((p, v, r));
+                }
+            }
             assert_eq!(self.clock.world_s(), self.world_s);
             assert!((self.clock.game_s() - self.game).abs() < 1e-6 * self.game.max(1.0));
             self.game - self.world_s
@@ -269,5 +375,66 @@ mod tests {
         r.rate = 1000.0;
         r.frame(DT);
         assert!(level(r.frame(DT), r.game));
+    }
+
+    /// The reviewer's table at every time speed up to 1e7x: a 10 km and a 3,475 km rock at 30, 100 and 1,000 km/s, head
+    /// on from 60,000 km. A closing body is never asked to step past the limit, the frame that first sees it touching
+    /// finds it at most the guard's share of the combined radii deep (so the contact is seen), and the lag the guard
+    /// leaves is made up within two frames of the merge.
+    #[test]
+    fn the_arrival_guard_holds_a_closing_body_to_its_limit() {
+        for rate in [1.0e3, 1.0e4, 1.0e5, 1.0e6, 1.0e7] {
+            for radius in [5.0e3, 1.7375e6] {
+                for speed in [3.0e4, 1.0e5, 1.0e6] {
+                    let mut r = Run::new(rate, false);
+                    r.frames(10, DT);
+                    r.body = Some((DVec3::new(0.0, 0.0, 6.0e7), DVec3::new(0.0, 0.0, -speed), radius));
+                    let mut n = 0;
+                    while r.body.is_some() {
+                        r.frame(DT);
+                        n += 1;
+                        assert!(n < 100_000, "{rate} {radius} {speed}: never arrives");
+                    }
+                    for &(limit, covered) in &r.guarded {
+                        assert!(covered <= limit * (1.0 + 1e-6), "{rate} {radius} {speed}: covered {covered} s past the limit {limit} s");
+                    }
+                    let deep = MAIN_R + radius - r.touched_at.unwrap();
+                    assert!(deep <= tune::ARRIVAL_SHARE * (MAIN_R + radius) * (1.0 + 1e-6), "{rate} {radius} {speed}: first seen {deep} m deep");
+                    r.frame(DT);
+                    assert!(level(r.frame(DT), r.game), "{rate} {radius} {speed}: the lag stays {}", r.clock.lag_s());
+                }
+            }
+        }
+    }
+
+    /// The guard costs nothing when nothing closes in: a body moving away (or none) gives no limit, and the asks are the
+    /// unguarded ones bit for bit.
+    #[test]
+    fn the_guard_costs_nothing_when_nothing_closes_in() {
+        let away = Approach { rel_m: DVec3::new(0.0, 0.0, 6.0e7), vel_ms: DVec3::new(0.0, 0.0, 3.0e4), radius_m: 5.0e3, gm: 4.0e14 };
+        let past = Approach { vel_ms: DVec3::new(3.0e4, 0.0, 0.0), ..away };
+        assert_eq!(arrival_limit_s(MAIN_R, [away, past]), None);
+        assert_eq!(arrival_limit_s(MAIN_R, []), None);
+        // Closing in on a path that passes three radii out (a fly-by): not watched; one that comes within reach is.
+        let flyby = Approach { vel_ms: DVec3::new(3.0 * MAIN_R, 0.0, -6.0e7).normalize() * 3.0e4, gm: 0.0, ..away };
+        assert_eq!(arrival_limit_s(MAIN_R, [flyby]), None);
+        let graze = Approach { vel_ms: DVec3::new(1.2 * MAIN_R, 0.0, -6.0e7).normalize() * 3.0e4, ..flyby };
+        assert!(arrival_limit_s(MAIN_R, [graze]).is_some());
+        // Touching and on its way out again: still held to the guard's steps until it is clear.
+        let leaving = Approach { rel_m: DVec3::new(MAIN_R, 0.0, 0.0), vel_ms: DVec3::new(3.0e4, 0.0, 0.0), ..away };
+        assert!(arrival_limit_s(MAIN_R, [leaving]).is_some());
+        let (mut a, mut b) = (Run::new(1.0e6, false), Run::new(1.0e6, false));
+        a.body = Some((away.rel_m, away.vel_ms, away.radius_m));
+        for _ in 0..50 {
+            a.frame(DT);
+            b.frame(DT);
+            assert_eq!(a.world_s.to_bits(), b.world_s.to_bits());
+        }
+        // Falling from rest from 60,000 km to touching Earth the speed reached is sqrt(2 GM (1/6,376 km - 1/60,000 km)),
+        // 10,571 m/s: the limit counts it.
+        let fall = Approach { rel_m: DVec3::new(0.0, 0.0, 6.0e7), vel_ms: DVec3::new(0.0, 0.0, -1.0), radius_m: 5.0e3, gm: 3.986e14 };
+        let t = arrival_limit_s(MAIN_R, [fall]).unwrap();
+        let reach = 6.0e7 - MAIN_R - 5.0e3 + tune::ARRIVAL_SHARE * (MAIN_R + 5.0e3);
+        assert!((reach / t - 10_571.0).abs() < 2.0, "{} m/s", reach / t);
     }
 }

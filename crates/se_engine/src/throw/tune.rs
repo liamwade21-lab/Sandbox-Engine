@@ -114,6 +114,26 @@ pub const BESIDE_RADII: f64 = 2.0;
 /// many real seconds' worth of the time speed: under it, a frame or two of the clock's normal catching up.
 pub const LAG_REAL_S: f64 = 0.5;
 
+/// A solid fragment at least this big (radius, m) counts as a body of its collision like a thrown one: no throw may start
+/// touching it, inside it or behind it, and the arrival guard watches it close on the main body (`clock.rs`). Smaller
+/// ones are dust next to anything the panel throws: this is the radius of its smallest preset, the "10 km" rock. Gas
+/// fragments never count (their puffs swell to tens of thousands of km).
+pub const BIG_FRAGMENT_RADIUS_M: f64 = 5000.0;
+
+/// The arrival guard (`clock.rs`; architecture-throw.md B3 "Corrections"): Universe Sandbox looks for contact once a frame,
+/// so a body closing on the main body may cover in one frame at most the gap between their surfaces plus this share of
+/// their combined radii. A quarter keeps the contact seen while the overlap it is first seen at stays shallow.
+pub const ARRIVAL_SHARE: f64 = 0.25;
+
+/// ... and only a body whose path (it and the main body alone) comes within this many combined radii of the main body's
+/// centre: one passing further cannot touch (a fly-by, debris in orbit after a merge, which otherwise held the clock back
+/// for good at high time speeds). The half beyond touching is room for what else pulls on it.
+pub const ARRIVAL_REACH: f64 = 1.5;
+
+/// A thrown body moving faster than this relative to its collision's main body is a moving target: the panel makes no
+/// landing claim at it (its path preview takes the target as standing still), it gives its distance and closing speed.
+pub const MOVING_TARGET_MS: f64 = 1.0;
+
 /// A body's starting surface temperature when SE has none for it (stars' other bodies, minor bodies): a fast-rotating
 /// black body's equilibrium under the star's heating `heat` (L/d², the Sun's luminosity per AU², `BodyLighting::heat`),
 /// `(L / (16 π σ d²))^¼` = 278.6 K at 1 AU from the Sun, and never below the cosmic background. A thrown rock gets
@@ -121,6 +141,16 @@ pub const LAG_REAL_S: f64 = 0.5;
 pub fn equilibrium_temperature(heat: f64) -> f32 {
     (EQUILIBRIUM_AT_1_AU * heat.max(0.0).powf(0.25)).max(BACKGROUND_K) as f32
 }
+
+// ---- The surface grid on the GPU (P5b, `surface/`) ----------------------------------------------------------------
+
+/// The video memory (MB) US's atlas-size rule (SI §3.1 `DetermineBestAtlasSize`) is given for a discrete GPU, an
+/// integrated one and any other: wgpu does not report video memory. 8 GB gives US's largest atlas (2048 × 4096, 1.4 GB
+/// for the first collision's set); an integrated GPU shares the system's memory, so it is given 2 GB (512 × 1024).
+/// `SE_THROW_SURFACE_RES` overrides the first set's resolution.
+pub const SURFACE_VRAM_MB_DISCRETE: u32 = 8192;
+pub const SURFACE_VRAM_MB_INTEGRATED: u32 = 2048;
+pub const SURFACE_VRAM_MB_OTHER: u32 = 1536;
 
 const EQUILIBRIUM_AT_1_AU: f64 = 278.6;
 /// The cosmic microwave background (US's `_cmbTemperature`, `Settings::cmb_temperature`).
