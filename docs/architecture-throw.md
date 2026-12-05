@@ -253,6 +253,30 @@ is added to `se_core` without the orchestrator's yes (it has glam, libm, serde, 
     `gone` when it died); every other body goes into the list `ThrownBodies` (place as `UPos`, radius, turn,
     temperature, kind, the collision it belongs to), rebuilt each frame, which is all the drawing reads. The core's
     `report` of the frame is kept on the collision for the sound and the effects of later phases.
+  - **Corrections after the bridge's review (2026-12-05), which replace what is said above where they differ:**
+    - *A world follows the game clock.* The bridge keeps, per collision, the game time that has passed since it
+      started and the world's own `ElapsedTime`, and each frame asks the world for the difference (through the
+      speed it passes), so frames a world loses (US's two tiny first frames, the frame a new speed arrives late, a
+      throw made while paused, a long frame) are made up at once and never pile up. A world lags only while its
+      substep budget cannot cover what is asked; that lag, the true one, is what `throw state` and the panel show.
+      Without this the target's turn drifts out of step with the catalog (seen: 20° after one throw at 100,000x,
+      42° after three pauses).
+    - *The main body stays on its orbit.* What is drawn is `anchor + (a body's world place − the main body's world
+      place)`: the collision is shown in the frame that moves with its main body (the target; after a takeover,
+      whatever swallowed it, continuing from where it was drawn so nothing jumps). The world itself stays inertial.
+      So a hit planet never wanders from its orbit, its moons and its orbit line (the spec's D2), however long the
+      collision runs.
+    - *What is removed* (ours, in `tune.rs`): a thrown body or a fragment that is unbound from the main body,
+      MOVING AWAY from it, and more than 1,000 of its radii away. A collision with nothing thrown left, no fragments
+      and a target nothing ever touched ends by itself and frees its slot.
+    - *Refusals.* A throw whose start (3 of its radii ahead of the camera) would touch the target, lie inside it or
+      beyond it is refused with how far to back away. `throw place` and every speed are range-checked (finite; a
+      speed at most that of light; a place within 1e13 m).
+    - *A safety net.* If any body of a world turns non-finite, that collision is ended and its target restored,
+      with one line in the log saying so and the command sequence's last throw; the game never draws NaN.
+    - *Gas stand-ins* are dots of at most 4 px until P8 draws real puffs (as opaque spheres at their true size they
+      cover the screen).
+    - A collision's override wins over a dev override on the same body.
   - **Starting a collision**: the target is made with `usim::create::from_mass_and_radius` from the catalog's mass,
     radius, name, spin and turn at that instant; a thrown rock with `create::rock(.., keep_radius: true)`. A thrown
     body joins through `add_body` (US's own first frames). A thrown body that is unbound and more than 1,000 target
