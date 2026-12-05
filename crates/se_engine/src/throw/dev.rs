@@ -23,6 +23,14 @@
 //!   throw quirks us|game                 the fixes collisions started afterwards use
 //!   throw poison [TARGET]                the safety net's test: the collision's main body is given a velocity no world
 //!                                        can hold, and the bridge must end the collision with one line
+//! P3's arms test the panel without a mouse (`panel.rs`, `click.rs`):
+//!   throw panel on|off                   opens or closes the panel (as its toolbar button does)
+//!   throw ui KIND DIAM_KM SPEED_KMS      sets the panel's choices
+//!   throw aim X Y | off                  the cursor taken to be at that window point (logical px): the hover, the
+//!                                        crosshair and the preview follow it
+//!   throw click [MOVED_PX]               a press and release at the aimed point MOVED_PX apart (default 0: a short
+//!                                        click; 4 or more is a drag), through the overlay's click rule
+//! `throw state` also logs the panel: open, the choices, the hover, its buttons' centres (for `uiclick X Y`).
 //! A refused throw (a fifth target; a start touching or inside the target or beyond the aimed point, with how far to back
 //! away; a number not finite or out of its range; not a body of the active system) changes nothing and says why in the
 //! log.
@@ -33,12 +41,13 @@ use bevy::math::DVec3;
 use bevy::prelude::*;
 use se_core::catalog::{Catalog, ObjectRef};
 use se_core::ephemeris::Ephemeris;
-use se_core::upos::UPos;
 use se_core::usim::RockMix;
 
 use super::bridge::{ThrowTrace, state_line};
-use super::worlds::{Aim, QuirkSet, TargetSpec, Throw, ThrowWorlds, check_throw};
-use super::{BodyOverride, BodyOverrides, RecordId, StarLight, frames, tune};
+use super::launch::{self, Launch, Spot};
+use super::panel::{self, ThrowUi};
+use super::worlds::{QuirkSet, Throw, ThrowWorlds, check_throw};
+use super::{BodyOverride, BodyOverrides, RecordId, StarLight, tune};
 use crate::camera::FlyCamera;
 use crate::data::SeData;
 use crate::system::{BodyLighting, SystemBody};
@@ -123,6 +132,30 @@ pub fn dev_command(world: &mut World, arg: &str) {
         ["place", kind, diam, x, y, z, vx, vy, vz, rest @ ..] => throw_place(world, kind, diam, [x, y, z, vx, vy, vz], rest),
         ["reset", rest @ ..] => reset(world, &rest.join(" ")),
         ["state"] => log_state(world),
+        ["panel", on @ ("on" | "off")] => {
+            world.resource_mut::<crate::hud::HudState>().show_throw = *on == "on";
+            info!("throw: panel {on}");
+        }
+        ["ui", kind, diam, speed] => set_choices(world, kind, diam, speed),
+        ["aim", "off"] => {
+            world.resource_mut::<ThrowUi>().aim_at = None;
+            info!("throw: aim off (the cursor aims)");
+        }
+        ["aim", x, y] => match (x.parse::<f32>(), y.parse::<f32>()) {
+            (Ok(x), Ok(y)) if x.is_finite() && y.is_finite() => {
+                world.resource_mut::<ThrowUi>().aim_at = Some(Vec2::new(x, y));
+                info!("throw: aim at ({x}, {y})");
+            }
+            _ => warn!("throw aim: bad arguments '{x} {y}' (X Y in window pixels, or off)"),
+        },
+        ["click", rest @ ..] => match rest.first().map_or(Ok(0.0), |m| m.parse::<f32>()) {
+            Ok(moved) if moved >= 0.0 && rest.len() <= 1 => {
+                let mut ui = world.resource_mut::<ThrowUi>();
+                ui.test_click = Some(moved);
+                info!("throw: click: a press and release {moved} px apart at {:?}", ui.aim_at);
+            }
+            _ => warn!("throw click: bad arguments '{}' ([MOVED_PX >= 0])", rest.join(" ")),
+        },
         ["poison", rest @ ..] => poison(world, &rest.join(" ")),
         ["trace", "off"] => {
             let stopped = world.resource_mut::<ThrowTrace>().stop();
@@ -142,7 +175,7 @@ pub fn dev_command(world: &mut World, arg: &str) {
         }
         _ => warn!(
             "throw: unknown command '{arg}' (rock|iron|ice DIAM_KM SPEED_KMS [TARGET [LAT LON]] | place KIND DIAM_KM X Y Z VX VY VZ [TARGET] | \
-             reset [TARGET] | state | trace FILE|off | quirks us|game | poison [TARGET] | override NAME scale S | ramp S0 S1 SECS | offset X Y Z | gone | \
+             reset [TARGET] | state | panel on|off | ui KIND DIAM_KM SPEED_KMS | aim X Y|off | click [MOVED_PX] | trace FILE|off | quirks us|game | poison [TARGET] | override NAME scale S | ramp S0 S1 SECS | offset X Y Z | gone | \
              star LUM TEMP | override off | camera)"
         ),
     }
@@ -168,17 +201,12 @@ fn target_of(world: &mut World, name: &str) -> Option<(SystemBody, Option<BodyLi
         warn!("throw: refused: no target ('{name}' not found, or nothing selected)");
         return None;
     };
-    let mut q = world.query::<(&SystemBody, Option<&BodyLighting>)>();
-    let found = q.iter(world).find(|(b, _)| b.obj == obj).map(|(b, l)| (b.clone(), l.copied()));
-    if found.is_none() {
-        warn!("throw: refused: '{}' is not a body or star of the active star system", world.resource::<SeData>().catalog.display_name(obj));
-    }
-    found
+    launch::target_body(world, obj).map_err(|e| warn!("throw: refused: {e}")).ok()
 }
 
 /// `throw KIND DIAM_KM SPEED_KMS [TARGET [LAT LON]]`: from 3 of its radii ahead of the camera, straight at the centre
 /// of the target's main body (the target, or what swallowed it) or at the spot at LAT LON on its surface, at SPEED_KMS
-/// relative to it.
+/// relative to it (`launch::throw_from_camera`, which the panel's click uses too).
 fn throw_from_camera(world: &mut World, kind: &str, diam: &str, speed: &str, rest: &[&str]) {
     let bad = || warn!("throw {kind}: bad arguments '{diam} {speed} {}' (DIAM_KM > 0, SPEED_KMS >= 0 [TARGET [LAT LON]])", rest.join(" "));
     let (Some(mix), Ok(diam_km), Ok(speed_kms)) = (mix_of(kind), diam.parse::<f64>(), speed.parse::<f64>()) else { return bad() };
@@ -195,60 +223,8 @@ fn throw_from_camera(world: &mut World, kind: &str, diam: &str, speed: &str, res
     }
     let name = rest[..rest.len() - if spot.is_some() { 2 } else { 0 }].join(" ");
     let Some((body, lighting)) = target_of(world, &name) else { return };
-    let (anchor, aim) = aim_at(world, &body);
-    let radius = diam_km * 500.0;
-    let aimed = spot.map_or(DVec3::ZERO, |(lat, lon)| aim.orient * (frames::surface_dir(lat, lon) * aim.shape * aim.radius_m));
-    let camera = world.resource::<FlyCamera>().pos.delta_m(aim.centre);
-    let velocity = (aimed - camera).normalize_or_zero() * speed_kms * 1000.0;
-    // The ranges first (the camera's distance standing for the start's), then where it would start.
-    if let Err(e) = check_throw(radius, camera, velocity) {
-        warn!("throw: refused: {e}");
-        return;
-    }
-    let start = match spawn_point(camera, aimed, radius, aim.radius_m * aim.shape.max_element()) {
-        Ok(s) => s,
-        Err(why) => {
-            let what = world.resource::<SeData>().catalog.display_name(body.obj);
-            warn!("throw: refused: the {kind} would start {why}", why = why.replace("{target}", &what));
-            return;
-        }
-    };
-    let t = Throw {
-        mix,
-        radius_m: radius,
-        place: aim.centre.offset_m(start),
-        velocity_ms: velocity,
-        surface_temperature_k: tune::equilibrium_temperature(lighting.map_or(0.0, |l| l.heat as f64)),
-    };
-    if throw_at(world, &body, lighting.as_ref(), &t, anchor) {
-        info!(
-            "throw: it starts {:.0} km ahead of the camera, {:.0} km from the centre of what it is aimed at (radius {:.0} km)",
-            (start - camera).length() / 1000.0,
-            start.length() / 1000.0,
-            aim.radius_m / 1000.0
-        );
-    }
-}
-
-/// Where a throw from `camera` at `aimed` (both from the centre of the body aimed at, of radius `body_radius_m`) starts:
-/// [`tune::SPAWN_RADII`] of its radius `radius_m` ahead of the camera, on the line to the aimed point. Refused when the
-/// start would touch the body, lie inside it or beyond the aimed point, with how far to back away along the line: to
-/// where the start is [`tune::SPAWN_CLEAR_RADII`] of its radii clear of the body (the message's `{target}` is the body).
-fn spawn_point(camera: DVec3, aimed: DVec3, radius_m: f64, body_radius_m: f64) -> Result<DVec3, String> {
-    let Some(dir) = (aimed - camera).try_normalize() else { return Err("at the aimed point: the camera is there".to_string()) };
-    let ahead = tune::SPAWN_RADII * radius_m;
-    let start = camera + dir * ahead;
-    let beyond = (aimed - camera).length() < ahead;
-    if start.length() > body_radius_m + radius_m && !beyond {
-        return Ok(start);
-    }
-    // Backing away by `s` moves the start to `start - s dir`; it is clear where that is `clear` from the centre, on the
-    // near side (the larger root of |start - s dir| = clear).
-    let clear = body_radius_m + radius_m * (1.0 + tune::SPAWN_CLEAR_RADII);
-    let along = start.dot(dir);
-    let back = along + (along * along - start.length_squared() + clear * clear).max(0.0).sqrt();
-    let where_ = if beyond { "beyond the aimed point" } else { "touching or inside {target}" };
-    Err(format!("{where_}: back away {:.0} km", (back / 1000.0).ceil()))
+    let spot = spot.map_or(Spot::Centre, |(lat, lon)| Spot::LatLon(lat, lon));
+    let _ = launch::throw_from_camera(world, &Launch { mix, diam_km, speed_kms }, &body, lighting.as_ref(), spot);
 }
 
 /// `throw place KIND DIAM_KM X Y Z VX VY VZ [TARGET]`: at an exact place and velocity relative to the target's main body
@@ -266,7 +242,7 @@ fn throw_place(world: &mut World, kind: &str, diam: &str, nums: [&&str; 6], rest
         return;
     }
     let Some((body, lighting)) = target_of(world, &rest.join(" ")) else { return };
-    let (anchor, aim) = aim_at(world, &body);
+    let (anchor, aim) = launch::aim_at(world, &body);
     let t = Throw {
         mix,
         radius_m: radius,
@@ -274,42 +250,9 @@ fn throw_place(world: &mut World, kind: &str, diam: &str, nums: [&&str; 6], rest
         velocity_ms: velocity,
         surface_temperature_k: tune::equilibrium_temperature(lighting.map_or(0.0, |l| l.heat as f64)),
     };
-    throw_at(world, &body, lighting.as_ref(), &t, anchor);
-}
-
-/// The target's catalog place this frame (its collision's anchor) and what a throw at it aims at: its collision's main
-/// body as drawn, or the body itself when it is in none.
-fn aim_at(world: &mut World, body: &SystemBody) -> (UPos, Aim) {
-    let anchor = Ephemeris::new(&world.resource::<SeData>().catalog).position(body.obj, world.resource::<SimTime>().jd);
-    let aim = world.resource_mut::<ThrowWorlds>().aim(body.obj, anchor).unwrap_or_else(|| Aim::of(body));
-    (anchor, aim)
-}
-
-/// Throws `t` at `body` (its catalog place `anchor`): into its collision, or a new one made from the catalog. Says
-/// whether it was thrown.
-fn throw_at(world: &mut World, body: &SystemBody, lighting: Option<&BodyLighting>, t: &Throw, anchor: UPos) -> bool {
-    let sim = world.resource::<SimTime>().clone();
-    let spec = if world.resource::<ThrowWorlds>().contains(body.obj) {
-        None
-    } else {
-        match TargetSpec::from_catalog(world.resource::<SeData>(), sim.jd, body, lighting) {
-            Ok(s) => Some(s),
-            Err(e) => {
-                warn!("throw: refused: {e}");
-                return false;
-            }
-        }
-    };
-    let speed = if sim.paused || !(sim.rate > 0.0) { 0.0 } else { sim.rate };
-    match world.resource_mut::<ThrowWorlds>().throw(body.obj, spec.as_ref(), t, speed, anchor) {
-        Ok(msg) => {
-            info!("throw: {msg}");
-            true
-        }
-        Err(e) => {
-            warn!("throw: refused: {e}");
-            false
-        }
+    match launch::throw_at(world, &body, lighting.as_ref(), &t, anchor) {
+        Ok(msg) => info!("throw: {msg}"),
+        Err(e) => warn!("throw: refused: {e}"),
     }
 }
 
@@ -342,9 +285,24 @@ fn reset(world: &mut World, name: &str) {
     info!("throw: reset: {} collisions ended{}{}", names.len(), if names.is_empty() { "" } else { ": " }, names.join(", "));
 }
 
-/// `throw state`: every collision, one line each, with how far its target's turn is from the catalog's for the date.
+/// `throw ui KIND DIAM_KM SPEED_KMS`: the panel's choices, in the panel's ranges.
+fn set_choices(world: &mut World, kind: &str, diam: &str, speed: &str) {
+    let (lo, hi) = tune::SIZE_KM;
+    match (mix_of(kind), diam.parse::<f64>(), speed.parse::<f64>()) {
+        (Some(mix), Ok(diam_km), Ok(speed_kms)) if (lo..=hi).contains(&diam_km) && (0.0..=tune::SPEED_TYPED_MAX_KMS).contains(&speed_kms) => {
+            world.resource_mut::<ThrowUi>().launch = Launch { mix, diam_km, speed_kms };
+            info!("throw: ui: {kind} {diam_km} km at {speed_kms} km/s");
+        }
+        _ => warn!("throw ui: bad arguments '{kind} {diam} {speed}' (rock|iron|ice, DIAM_KM {lo} to {hi}, SPEED_KMS 0 to {})", tune::SPEED_TYPED_MAX_KMS),
+    }
+}
+
+/// `throw state`: the panel, then every collision, one line each, with how far its target's turn is from the catalog's
+/// for the date.
 fn log_state(world: &mut World) {
     let jd = world.resource::<SimTime>().jd;
+    let open = world.resource::<crate::hud::HudState>().show_throw;
+    info!("throw: state: {}", panel::state_line(world.resource::<ThrowUi>(), open, world.resource::<SimTime>()));
     world.resource_scope(|world, mut worlds: Mut<ThrowWorlds>| {
         if worlds.is_empty() {
             info!("throw: state: no collision");
@@ -463,35 +421,5 @@ pub(super) fn apply_dev_overrides(dev: Res<DevOverrides>, data: Res<SeData>, sim
                 star: e.star,
             },
         );
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    const EARTH_M: f64 = 6.371e6;
-
-    /// The reviewer's throw: a 40,000 km rock from 15,000 km from Earth's centre would start 45,000 km beyond it. It is
-    /// refused with the distance at which its start is one rock radius clear of Earth.
-    #[test]
-    fn a_start_beyond_or_inside_the_target_is_refused() {
-        let camera = DVec3::new(0.0, 0.0, 1.5e7);
-        let e = spawn_point(camera, DVec3::ZERO, 2.0e7, EARTH_M).unwrap_err();
-        // The start, 3 radii ahead, one radius clear of Earth: the camera at R + 5r = 106,371 km, 91,371 km further.
-        assert!(e.starts_with("beyond the aimed point") && e.ends_with("back away 91371 km"), "{e}");
-        let back = DVec3::new(0.0, 0.0, 1.5e7 + 9.1371e7);
-        let start = spawn_point(back, DVec3::ZERO, 2.0e7, EARTH_M).unwrap();
-        assert!((start.length() - (EARTH_M + 4.0e7)).abs() < 1.0e3, "{start}");
-        // Touching from a camera outside: a 2,000 km rock from 10,000 km starts 4,000 km from the centre, inside.
-        let camera = DVec3::new(1.0e7, 0.0, 0.0);
-        let e = spawn_point(camera, DVec3::ZERO, 1.0e6, EARTH_M).unwrap_err();
-        assert!(e.starts_with("touching or inside {target}") && e.ends_with("back away 1371 km"), "{e}");
-        // Clear: 3 radii ahead of the camera, on the line to the aimed point, here a spot on the surface.
-        let aimed = DVec3::new(0.0, EARTH_M, 0.0);
-        let camera = DVec3::new(0.0, 6.0e7, 1.0e7);
-        let start = spawn_point(camera, aimed, 1.0e5, EARTH_M).unwrap();
-        assert!((start - camera).length() - 3.0e5 < 1e-6 && (start - camera).normalize().dot((aimed - camera).normalize()) > 1.0 - 1e-12);
-        assert!(spawn_point(aimed, aimed, 1.0e5, EARTH_M).unwrap_err().contains("camera is there"));
     }
 }

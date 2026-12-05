@@ -29,6 +29,9 @@ pub struct HudState {
     pub show_mods: bool,
     /// SE's Find object dialog (F3).
     pub show_find: bool,
+    /// The Throw panel (`throw/panel.rs`; its button shows in free flight only, and the panel only there, with the
+    /// interface shown and not in photo mode: `throw/click.rs` `Gate`).
+    pub show_throw: bool,
     /// The date being typed on the navigation bar (SE: click the date, Enter applies).
     pub date_edit: Option<String>,
 }
@@ -55,6 +58,7 @@ fn open_from_env(mut hud: ResMut<HudState>, mut gfx: ResMut<crate::graphics::Gra
             "wiki" => hud.show_wiki = true,
             "help" => hud.show_help = true,
             "mods" => hud.show_mods = true,
+            "throw" => hud.show_throw = true,
             "graphics" => gfx.open = true,
             _ => {}
         }
@@ -579,7 +583,12 @@ fn draw_hud(
         Local<Option<SystemStars>>,
         Local<Option<(ObjectRef, [Vec<ObjectRef>; 4])>>,
     ),
-    (mut browser, mut msg, control): (ResMut<crate::browser::BrowserState>, ResMut<crate::messages::Messages>, Res<crate::mods::ModControl>),
+    (mut browser, mut msg, control, sandbox): (
+        ResMut<crate::browser::BrowserState>,
+        ResMut<crate::messages::Messages>,
+        Res<crate::mods::ModControl>,
+        Res<crate::sandbox::Sandbox>,
+    ),
     (bodies, clusters, overrides): (
         Query<(&crate::system::SystemBody, Option<&crate::terrain::Terrain>)>,
         Option<Res<crate::clusters::ClusterField>>,
@@ -646,6 +655,9 @@ fn draw_hud(
                     }
                     if crate::mods::mods_enabled() && tool(ui, "Mods", "Mods", hud.show_mods) {
                         hud.show_mods = !hud.show_mods;
+                    }
+                    if sandbox.mode == crate::sandbox::Mode::Fly && tool(ui, "Throw", "Throw a rock at a body", hud.show_throw) {
+                        hud.show_throw = !hud.show_throw;
                     }
                 });
             });

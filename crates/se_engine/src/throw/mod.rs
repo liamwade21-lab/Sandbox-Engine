@@ -2,23 +2,32 @@
 //! not a mod. [`BodyOverrides`], through which a simulation moves, resizes, reshapes and destroys catalog bodies for a
 //! while; up to four collisions, each a `se_core::usim` world run round its target (`worlds.rs`), stepped every frame by
 //! the bridge (`bridge.rs`, its clock `clock.rs`, the conversions in `frames.rs`) and drawn with stand-ins (`draw.rs`); the
-//! `throw` dev command (`dev.rs`). Our own numbers: `tune.rs`. Notes: `throw/CLAUDE.md`.
+//! Throw panel (`panel.rs`), aiming and the click (`aim.rs`, `click.rs`), the path preview (`preview.rs`) and the one way a
+//! throw from the camera is made (`launch.rs`); the `throw` dev command (`dev.rs`). Our own numbers: `tune.rs`. Notes:
+//! `throw/CLAUDE.md`.
 
+mod aim;
 pub mod body_override;
 mod bridge;
+mod click;
 mod clock;
 mod dev;
 mod draw;
 mod frames;
+mod launch;
+mod panel;
+mod preview;
 mod tune;
 mod worlds;
 
 use bevy::prelude::*;
+use bevy_egui::EguiPrimaryContextPass;
 use se_core::catalog::{Catalog, ObjectRef};
 
 pub use body_override::{BodyOverride, BodyOverrides, RecordId, StarLight, TEMPERATURE_STEP, star_redraw};
 pub use bridge::ThrownBodies;
 pub use dev::dev_command;
+pub use panel::ThrowUi;
 pub use worlds::ThrowWorlds;
 
 use crate::camera::FlyCamera;
@@ -38,6 +47,7 @@ impl Plugin for ThrowPlugin {
             .init_resource::<ThrownBodies>()
             .init_resource::<bridge::ThrowTrace>()
             .init_resource::<draw::StandIns>()
+            .init_resource::<ThrowUi>()
             .add_systems(
                 PostUpdate,
                 (end_overrides, dev::apply_dev_overrides, bridge::step_worlds, carry_camera_with_scale)
@@ -47,7 +57,10 @@ impl Plugin for ThrowPlugin {
                     .before(SystemSteps::Bodies)
                     .in_set(UniverseSet::Simulate),
             )
-            .add_systems(PostUpdate, draw::draw_stand_ins.in_set(UniverseSet::FloatingOrigin));
+            .add_systems(PostUpdate, draw::draw_stand_ins.in_set(UniverseSet::FloatingOrigin))
+            // After the overlay's click hand-over (`overlay.rs` `pick_on_click`, in `Update`).
+            .add_systems(PostUpdate, click::take_click)
+            .add_systems(EguiPrimaryContextPass, (click::track_aim, panel::draw_panel).chain().in_set(crate::skin::UiSet::Draw));
     }
 }
 

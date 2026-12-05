@@ -75,7 +75,7 @@ first part). This file: what is here, who must honour it, and the gotchas.
   their true size, opaque, gas clouds of 16,000-31,000 km covered the screen). A full pool is warned about once per
   collision.
 - Collision dev commands: `throw rock|iron|ice DIAM_KM SPEED_KMS [TARGET [LAT LON]]` (from 3 of its radii ahead of the
-  camera, at the target's centre or a surface spot), `throw place KIND DIAM_KM X Y Z VX VY VZ [TARGET]` (relative to the
+  camera, at the target's centre or a surface spot; `launch.rs`, shared with the panel's click), `throw place KIND DIAM_KM X Y Z VX VY VZ [TARGET]` (relative to the
   main body, m and m/s), `throw reset [TARGET]`, `throw state`, `throw trace FILE|off` (the recordings' `frames.csv`
   columns), `throw quirks us|game`, `throw poison [TARGET]` (the safety net's test: the main body gets a velocity no world
   can hold). Refused, with the reason in the log and nothing changed: a fifth target; a throw from the camera whose start
@@ -89,6 +89,51 @@ first part). This file: what is here, who must honour it, and the gotchas.
   with bad arguments is refused before anything is set. Dev overrides are written before the bridge, so on a body in a
   collision the collision's override wins (the command says so). The log says `throw: override ...`. `throw camera` logs where the
   camera is on the nearest body to the centimetre (for round trips of size).
+
+- The Throw panel (P3, the spec's "try-point B"). In free flight a Throw button in the main toolbar (after Mods; `hud.rs`,
+  `HudState::show_throw`) opens a panel docked top right, left of the filters toolbar (`panel.rs`, 260 px; at 3440x1440 it
+  stays that size in the top right). It shows only when the button is on, in free flight (`sandbox::Mode::Fly`), with the
+  interface shown (not `hud.hidden`, not `ModControl::panels_hidden()`) and not in photo mode (B: `PhotoMode` Manual or
+  Auto) (`click.rs` `Gate`); collisions run in every mode. Its choices (`ThrowUi::launch`: rock, iron or ice, the size,
+  the speed relative to the target) last for the play session, never saved. The Stars row waits for P7 (a comment marks
+  its place).
+- Aiming (`click.rs` `track_aim`, every frame while the panel shows and the cursor is not over the interface; the
+  geometry is `aim.rs`, pure and tested): a ray from the camera through the cursor (`overlay.rs` `View::ray`). Bodies
+  drawn 3 px or more in radius are hit as their ellipsoids as they are now (`SystemBody` place, turn, radius, shape;
+  gone ones skipped), giving the spot's latitude and longitude; smaller ones by their screen markers within 14 px (only
+  what the overlay shows), aimed at the centre; the thrown bodies (`ThrownBodies`, kind Thrown: also a main body after a
+  takeover) as spheres, or as points when tiny. The nearest wins (a nearer body hides a farther one). A ray that meets
+  nothing but passes within 2 radii of a body aims PAST it, at the ray's point nearest its centre (`tune::BESIDE_RADII`;
+  ours, so a throw can be made to miss or bend down onto it). Stars are hit like anything (they hide what is behind) but
+  the bridge refuses them: the click shows its message.
+- The path preview (`preview.rs`, pure and tested; drawn by `click.rs` on the overlay's layer, no GPU objects): from the
+  start (3 rock radii ahead of the camera on the line to the aimed point, `launch::plan`), the rock and the target alone
+  as two bodies, worked out exactly (universal-variable Kepler steps, which also cover a fall straight at the centre),
+  with G times BOTH masses (the target's as the game has it now, `ship::body_mass_now`, plus the rock's from
+  `usim::rock`, kept per choice): measured, it lands within 0.3 s of the real first contact (4,327.4 s against 4,327.2;
+  10,721.6 against 10,721.3) and 3 km of its place. It ends at first contact (the rock's centre within its radius of the
+  target's ellipsoid), with a ring and the arrival time, or, missing, at its closest approach, marked, with "misses".
+  Limits: the target is taken as fixed in its own frame and not spinning; nothing else of the collision pulls; at a
+  flying thrown body its own mass and frame are used while the throw itself goes relative to the collision's main body.
+  The panel's Target line gives the name, the distance to its centre, the arrival in game time and at the time speed now,
+  "misses", or the refusal (red crosshair; how far to back away).
+- The click: the overlay keeps the one click rule (`overlay.rs` `pick_on_click`: under 4 px of movement between press and
+  release, not pressed over the interface); while the panel aims at a body it hands the click over (`ThrowUi::clicked`)
+  instead of picking, and `click.rs` `take_click` throws through `launch::throw_from_camera`, the SAME function as
+  `throw rock|iron|ice` (same refusals and messages, one log line each), and selects the target. A refusal (a fifth
+  target, too close, a star) shows in the panel for 5 s. A drag still looks around; a click on empty sky picks as
+  before; a click on the panel never reaches the overlay.
+- The Collisions list: each target, how many were ever thrown at it, on its way (nothing touched it yet) / merging
+  (something did and bodies besides the main one are left) / settled, the speed it really runs at when it lags (over half
+  a real second's worth behind), a Reset button each and Reset all; "physics is frozen" while paused or running backwards.
+  Note: in tests so far no collision ever lagged: the core keeps up even at 100,000,000x, because its fragments leave and
+  are removed within a few frames.
+- Panel test commands (they stay in the game): `throw panel on|off`, `throw ui KIND DIAM_KM SPEED_KMS`, `throw aim X Y|off`
+  (the cursor taken to be at that window point: hover, crosshair and preview follow), `throw click [MOVED_PX]` (a press
+  and release at the aimed point so far apart, through the overlay's rule: 4 or more is a drag; dropped over the
+  interface, as a real press there is), `uiclick X Y` for its buttons. `throw state` logs the panel first: open, the
+  choices, the hover (body, lat / lon, distance, arrival or misses or the refusal, the previewed first contact and its
+  place) and every button's centre for `uiclick`. `SE_UI_OPEN=throw` opens it at start.
 
 ## Who honours it (keep this list current)
 
@@ -158,8 +203,7 @@ first part). This file: what is here, who must honour it, and the gotchas.
 ## Gotchas
 
 - Collisions (P2b, found while building the bridge):
-  - A `UsWorld` is `Send` but not `Sync` (its command buffers hold `Send` closures), and a resource must be both: each
-    `Collision` keeps its world in a `Mutex` reached only through `&mut` (`Collision::world`), never locked.
+  - A `UsWorld` is `Send + Sync` (since 2026-12-05): each `Collision` holds its world directly (the old `Mutex` is gone).
   - US keeps a body's turn in f32: it wanders by about 1e-7 rad a substep (1.3e-6 rad after 120 substeps), so a turn
     compared with the catalog's over many frames drifts by that much; it is not a frame error.
   - Before P7 no sun is in a world: a target slowly cools (Earth 286.6 to 286.1 K over four days at high speed).

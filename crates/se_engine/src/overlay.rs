@@ -652,6 +652,13 @@ impl View {
         let y = (self.centre.1 - self.focal * v.y / d).clamp(-1e7, 1e7);
         egui::pos2(x as f32, y as f32)
     }
+
+    /// The unit direction (universe frame) from the camera through a screen point: [`Self::screen`]'s inverse (the
+    /// throw panel's cursor ray).
+    pub fn ray(&self, p: egui::Pos2) -> DVec3 {
+        let v = DVec3::new((p.x as f64 - self.centre.0) / self.focal, -(p.y as f64 - self.centre.1) / self.focal, -1.0);
+        (self.inv.inverse() * v).normalize()
+    }
 }
 
 /// SE's orbit trail (main-def.cfg `OrbitTrailsLength`) and line widths (`OrbitMajorThickness`,
@@ -1542,6 +1549,9 @@ enum Hit<'a> {
     Gal(&'a ProcGalaxy),
 }
 
+/// A press and release are a click when the mouse moved less than this between them (logical px); more is a drag.
+const CLICK_SLOP_PX: f32 = 4.0;
+
 #[allow(clippy::too_many_arguments)]
 fn pick_on_click(
     buttons: Res<ButtonInput<MouseButton>>,
@@ -1562,8 +1572,10 @@ fn pick_on_click(
         Res<crate::procgalaxies::ProcSettings>,
     ),
     mut script: ResMut<CommandQueue>,
+    mut throw_ui: ResMut<crate::throw::ThrowUi>,
 ) {
-    let over_ui = egui.ctx_mut().map(|c| crate::hud::pointer_over_ui(c)).unwrap_or(false);
+    let ctx = egui.ctx_mut().ok();
+    let over_ui = ctx.as_deref().is_some_and(crate::hud::pointer_over_ui);
     let Ok(window) = windows.single() else { return };
     if buttons.just_pressed(MouseButton::Left) && !over_ui {
         click.press_pos = window.cursor_position();
@@ -1572,16 +1584,24 @@ fn pick_on_click(
     if buttons.pressed(MouseButton::Left) {
         click.moved += motion.delta.length();
     }
-    // A short click, or a scripted `click X Y`.
+    // A short click, or a scripted `click X Y`, or the throw panel's test press and release (`throw click [MOVED_PX]`).
     let mut at = script.click.take();
+    if let Some((pos, moved)) = ctx.and_then(|c| throw_ui.take_test_press(c, window.cursor_position())) {
+        at = at.or(Some(pos).filter(|_| moved < CLICK_SLOP_PX));
+    }
     if buttons.just_released(MouseButton::Left) {
         if let Some(pos) = click.press_pos.take() {
-            if click.moved < 4.0 {
+            if click.moved < CLICK_SLOP_PX {
                 at = Some(pos);
             }
         }
     }
     let Some(pos) = at else { return };
+    // With the throw panel aiming at a body the click throws (`throw/click.rs`) instead of picking.
+    if throw_ui.takes_click() {
+        throw_ui.clicked = Some(pos);
+        return;
+    }
     let best = markers
         .items
         .iter()

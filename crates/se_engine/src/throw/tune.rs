@@ -69,6 +69,40 @@ pub const SPEED_SMOOTHING: f64 = 0.05;
 /// two minutes (faster spinners are stars, which the core does not make yet).
 pub const SPIN_STEP_S: f64 = 60.0;
 
+/// The panel (the spec's "The button and the panel"): its width (logical px, "about 260"), docked to the right edge left
+/// of the filters toolbar with this gap.
+pub const PANEL_WIDTH: f32 = 260.0;
+pub const PANEL_GAP: f32 = 8.0;
+
+/// The panel's rock presets: name and diameter (km). The sizes are the bodies' mean diameters (the Moon's 3,474.8 km is
+/// the spec's mock-up's "3,474 km"); "Dwarf planet" is Pluto, the best known.
+pub const ROCK_PRESETS: [(&str, f64); 6] =
+    [("10 km", 10.0), ("100 km", 100.0), ("Dwarf planet", 2376.6), ("Moon", 3474.8), ("Mars", 6779.0), ("Earth", 12742.0)];
+
+/// The Size and Speed sliders' ranges (the spec: diameter 1 to 40,000 km; speed 0.1 to 1,000 km/s on the slider, a typed
+/// value up to light's 299,792 km/s).
+pub const SIZE_KM: (f64, f64) = (1.0, 40_000.0);
+pub const SPEED_SLIDER_KMS: (f64, f64) = (0.1, 1000.0);
+pub const SPEED_TYPED_MAX_KMS: f64 = 299_792.0;
+
+/// A refusal of the click (a fifth target, a star) stays in the panel this many real seconds (the spec: "for a few
+/// seconds").
+pub const MESSAGE_SECS: f64 = 5.0;
+
+/// A body drawn smaller than this radius (logical px) is aimed at by its marker, not its disc (the spec's "Aiming": "3 px
+/// or more" are hit as ellipsoids)...
+pub const SOLID_MIN_PX: f64 = 3.0;
+/// ... within this distance of the cursor (logical px: `overlay.rs` `pick_on_click`'s 14).
+pub const MARKER_PICK_PX: f32 = 14.0;
+
+/// A ray that meets no body but passes within this many radii of one's centre aims past it, at the ray's point nearest
+/// the centre (`aim.rs`): out to one radius off the limb, so a throw can be made to miss or to bend down onto it.
+pub const BESIDE_RADII: f64 = 2.0;
+
+/// A collision lags (the panel shows the speed it really runs at) when its world is behind the game by more than this
+/// many real seconds' worth of the time speed: under it, a frame or two of the clock's normal catching up.
+pub const LAG_REAL_S: f64 = 0.5;
+
 /// A body's starting surface temperature when SE has none for it (stars' other bodies, minor bodies): a fast-rotating
 /// black body's equilibrium under the star's heating `heat` (L/d², the Sun's luminosity per AU², `BodyLighting::heat`),
 /// `(L / (16 π σ d²))^¼` = 278.6 K at 1 AU from the Sun, and never below the cosmic background. A thrown rock gets

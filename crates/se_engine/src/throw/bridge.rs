@@ -27,6 +27,8 @@ use crate::universe::{SimTime, TimingMode};
 pub struct ThrownBody {
     pub pos: UPos,
     pub radius_m: f64,
+    /// Its mass (kg): the panel's path preview at a thrown body pulls with it.
+    pub mass_kg: f64,
     pub orient: DQuat,
     /// Its surface temperature (K; 0 for a body without one).
     #[expect(dead_code, reason = "the design's field for the real look (P8): the stand-ins do not glow")]
@@ -195,6 +197,7 @@ pub(super) fn step_worlds(
         thrown.0.extend(c.others().map(|(_, b, kind)| ThrownBody {
             pos: shown.to_se(b.position.value),
             radius_m: b.radius.value,
+            mass_kg: b.mass.value,
             orient: frames::to_se_turn(b.rotation.value),
             temperature_k: b.temperature.map_or(0.0, |t| t.surface),
             kind,
