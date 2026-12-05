@@ -7,9 +7,16 @@ until the feature is fully complete."
 
 - **Where things are.** What it does: `docs/spec-throw.md`. How the code is organised: `docs/architecture-throw.md`.
   The decompile: `C:\Users\liamw\Desktop\us decomp` (its second pass is done; the spec is updated with it).
-- **The exe you play (`target\release`) is still version 1.4.1, without Throw.** Try-point A is built and
-  committed, but its release build waits for a moment when no builder is mid-edit. (A first attempt built it from
-  a separate checkout; such an exe cannot find the game's files, so the 1.4.1 exe was put back from its zip.)
+- **You can try it now** (try-point B; the exe in `target\release` was built 2026-12-05 15:38): go into free
+  flight (V), press the new **Throw** button in the toolbar, pick a size and a speed, point at a planet (a line
+  shows the path and a ring where it lands) and click. Speed time up (L) to watch it arrive. Reset is in the panel.
+  - What you will see is not the final look: thrown rocks are grey balls, fragments orange dots, the planet
+    keeps its normal surface (no craters or glow yet), and there is no sound.
+  - Known faults in that exe, being fixed: a click still throws while the panel says "back away" (ten quick
+    clicks can break a collision); a throw made at a very high time speed starts in the wrong place and can miss
+    where the line promised a hit; hidden asteroid markers can be picked as targets; the landing ring does not
+    allow for the planet turning during the flight; a fast rock at an extreme time speed can pass through a planet.
+  - The 1.4.1 exe is kept at `.optimize\scratch\restore_141\spaceengine-rs-1.4.1.exe`.
 - **What the decompile's answer changed** (the spec lists these as choices you can overrule): Universe Sandbox draws
   no impact flash, fireball or fragment trails and has only one sound (the collision), so neither have we; SE's own
   sky, clouds, bloom and exposure stay; craters you can walk in are our own addition from its crater map; of the
@@ -49,19 +56,27 @@ until the feature is fully complete."
       or beyond its target is refused with how far to back away, gas fragments are dots for now.
     - [x] The player on foot through a real impact (b47b956; re-tested by a second agent): standing in New York
       while a Moon-sized rock hits the far side, he stays on the ground at the same spot.
-  - [ ] P3 the Throw button and panel, aiming, the path line, up to four collisions (**try-point B**): being
-    written
+  - [x] P3 the Throw button and panel, aiming, the path line, up to four collisions (**try-point B**; 9be7b30).
+    Its review failed it on the faults listed above; the fix task is queued for the next free builder.
   - P4, the core's second tier:
-    - [ ] P4a tides, the shape of a body, break-up near a planet, shedding: being written
+    - [x] P4a tides, the shape of a body, break-up near a planet, shedding (ffbb087): a Moon put 15,000 km from
+      Earth breaks into about 1,175 fragments (the real game: 1,179), outside the limit it stays whole. Being
+      reviewed.
     - [ ] P4b explosions
-  - [ ] P5 the surface map on the graphics card: heat, craters, oceans
+  - P5, the surface map (heat, craters, oceans), design B5 in `docs/architecture-throw.md`:
+    - [ ] P5a the core's side: being written
+    - [ ] P5b the game's side: the textures, the first kernels (craters, heat), seeded from our own terrain
+    - [ ] P5c the rest of the kernels (materials, flows, phases, sea level)
   - [ ] P6 the ground really changes: craters seen and walked in (**try-point C**)
   - [ ] P7 stars, black holes, atmospheres; the suns' heat
-  - [ ] P8 Universe Sandbox's look; the tool that copies its files
+  - P8, Universe Sandbox's look:
+    - [x] P8a its files copied into `crates/se_engine/assets/usim` by a tool (8b69ea2): 43 textures, 14 meshes,
+      the three collision sounds, its tables; 122 MB. To remake them Universe Sandbox must be installed.
+    - [ ] P8b fragments as it draws them (rock meshes that glow by temperature, gas puffs): being written
+    - [ ] P8c thrown rocks; P8d the ring, glow marks and supernova blobs; P8e the black-hole lens
   - [ ] P9 the collision sound and the shake
   - [ ] P10 the fixes on and checked, speed, the manual, a release build
-- **Next:** P4a and P3 are being written, side by side. When both are in: a release build (try-point B), then
-  P4b and P5.
+- **Next:** P5a and P8b are being written, side by side. Then the panel's fixes, P5b, P4b.
 - **To carry on in a new session:** type `/project-coordinator` and keep the session on Fable. The builders are Opus
   "executor" agents, the reviewers "checker" agents; the coordinator writes no code. The core's tests:
   `cargo test -p se_core usim`.
