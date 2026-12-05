@@ -2215,6 +2215,7 @@ fn update_ship_visuals(
     engine_fx: Res<EngineEffectSettings>,
     cam: Res<FlyCamera>,
     mut vis_q: Query<&mut Visibility>,
+    overrides: Res<crate::throw::BodyOverrides>,
 ) {
     let cat = &data.catalog;
     for (entity, ship, pos, rot, vis) in &ships {
@@ -2226,13 +2227,15 @@ fn update_ship_visuals(
         // FUN_1401f2b10): its up to MAX_LIGHTS stars of the most flux, faded and normalised to the
         // brightest, each dimmed by the bodies eclipsing it (ship.glsl ECL).
         let mut stars: Vec<(f64, &SystemBody, Vec3)> = Vec::new();
-        for (b, _) in bodies.iter().filter(|b| b.0.star) {
+        // (A gone star lights nothing; one given another light lights with it: `throw::BodyOverrides`.)
+        for (b, _) in bodies.iter().filter(|b| b.0.star && !b.0.gone) {
             let ObjectRef::Star(i) = b.obj else { continue };
             let s = &cat.stars[i as usize];
+            let (lum, teff) = crate::system::star_light(cat, i, &overrides);
             let d = b.pos.delta_m(pos.0).length().max(1.0);
-            let flux = se_core::star::lum_from_abs_mag(s.abs_mag) / (d / METERS_PER_AU).powi(2);
-            let c = Vec3::from_array(crate::stars::star_render_color(s.class.kind, s.teff));
-            stars.push((flux, b, crate::system::illum_color(c, s.teff as f32, &star_settings)));
+            let flux = lum / (d / METERS_PER_AU).powi(2);
+            let c = Vec3::from_array(crate::stars::star_render_color(s.class.kind, teff));
+            stars.push((flux, b, crate::system::illum_color(c, teff as f32, &star_settings)));
         }
         stars.sort_by(|a, b| b.0.total_cmp(&a.0));
         stars.truncate(4);

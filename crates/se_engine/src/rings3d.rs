@@ -304,7 +304,8 @@ fn attach_volumes(
             }
         };
         let p = &ring.params;
-        let mass_earth = crate::ship::body_mass(&data, body.obj, body.radius_m) / EARTH_MASS_KG;
+        // (The rings are the catalog's, made once: from its radius, whatever an override draws.)
+        let mass_earth = crate::ship::body_mass(&data, body.obj, body.catalog_radius_m) / EARTH_MASS_KG;
         let vol = p.volume(mass_earth, ring.thickness_draw);
         let count = subring_count(p.inner_radius_km, p.outer_radius_km, vol.rocks_max_size_km * settings.rock_scale as f64, ring.alpha.len() as u32);
         let eph = Ephemeris::new(&data.catalog);
@@ -452,7 +453,9 @@ fn update_volumes(
         u.to_ring2 = rows.z_axis.extend(0.0);
         let half = v.vol.thickness_km * inv;
         u.rings_size = Vec4::new((v.inner_km * inv) as f32, (v.outer_km * inv) as f32, half as f32, (1.0 / half) as f32);
-        u.planet = Vec4::new((r_km * inv) as f32, (r_km * inv) as f32, (scale_km / r_km) as f32, v.vol.rocks_spacing as f32);
+        // The planet itself (its shadow, its disc, what it hides) is as drawn; the rings' units stay its catalog radius.
+        let drawn_km = body.radius_m / 1000.0;
+        u.planet = Vec4::new((drawn_km * inv) as f32, (drawn_km * inv) as f32, (scale_km / r_km) as f32, v.vol.rocks_spacing as f32);
         let shape = body.shape.max(DVec3::splat(1e-3));
         u.obl = Vec4::new((1.0 / shape.x) as f32, (1.0 / shape.y) as f32, (1.0 / shape.z) as f32, 0.0);
         u.hapke = rm.hapke;

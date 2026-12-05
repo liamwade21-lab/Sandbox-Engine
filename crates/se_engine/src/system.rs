@@ -175,8 +175,8 @@ impl Default for BodyLighting {
 pub struct BodySprite {
     pub owner: Entity,
     pub material: Handle<SunSpriteMaterial>,
-    /// The colour and absolute magnitude its mesh shows in place of the catalog's (a `throw::BodyOverrides` light).
-    pub shown: Option<([f32; 3], f32)>,
+    /// The light its mesh shows in place of the catalog's (a `throw::BodyOverrides` light).
+    pub shown: Option<crate::throw::StarLight>,
 }
 
 /// A planet, moon or minor body drawn as a point in the shared sprite batch.
@@ -1747,21 +1747,19 @@ fn update_sprites(
             *vis = Visibility::Hidden;
             continue;
         }
-        // A star given another light: its point rebuilt once for it, and once more when the light ends.
-        let light = match body.obj {
-            ObjectRef::Star(i) if !overrides.is_empty() || sprite.shown.is_some() => {
-                overrides.get(body.obj).and_then(|o| o.star).map(|l| (data.catalog.stars[i as usize].class.kind, l.temperature_k, se_core::star::abs_mag_from_lum(l.luminosity_suns())))
-            }
-            _ => None,
-        };
-        let want = light.map(|(kind, t, mag)| (star_render_color(kind, t), mag as f32));
-        if want != sprite.shown {
-            if let (ObjectRef::Star(i), Some(mut m)) = (body.obj, meshes.get_mut(&mesh.0)) {
+        // A star given another light: its point rebuilt for it when the light differs visibly from what it shows (a light
+        // that changes every frame rebuilds it rarely), and once more when the light ends.
+        if let ObjectRef::Star(i) = body.obj {
+            let want = if overrides.is_empty() { None } else { overrides.get(body.obj).and_then(|o| o.star) };
+            if let Some(show) = crate::throw::star_redraw(sprite.shown, want) {
                 let s = &data.catalog.stars[i as usize];
-                let (rgb, mag) = want.unwrap_or((star_render_color(s.class.kind, s.teff), s.abs_mag as f32));
-                *m = star_sprite_mesh(rgb, mag);
+                let (t, mag) = show.map_or((s.teff, s.abs_mag as f32), |l| (l.temperature_k, se_core::star::abs_mag_from_lum(l.luminosity_suns()) as f32));
+                if let Some(mut m) = meshes.get_mut(&mesh.0) {
+                    *m = star_sprite_mesh(star_render_color(s.class.kind, t), mag);
+                }
+                sprite.shown = show;
+                info!("throw: the sprite of {} redrawn for {}", data.catalog.display_name(body.obj), show.map_or("its catalog light".to_string(), |l| format!("{:.4} suns at {:.0} K", l.luminosity_suns(), l.temperature_k)));
             }
-            sprite.shown = want;
         }
         let rel_pc = (cam.pos.delta_m(body.pos) / METERS_PER_PC).as_vec3();
         let tint = sun_sprite_tint(body, cam.pos, &occluders);
@@ -1898,12 +1896,17 @@ fn update_star_spheres(
 ) {
     for (b, mut sphere, mat, mut vis) in &mut q {
         *vis = if b.px_radius > 0.4 { Visibility::Visible } else { Visibility::Hidden };
-        // A star given another light: its surface's temperature written once for it, and once more when it ends.
+        // A star given another light: its surface's temperature written for it when it differs visibly from what it shows
+        // (a light that changes every frame writes it rarely), and once more when it ends.
         if overrides.is_empty() && sphere.shown_teff.is_none() {
             continue;
         }
         let want = overrides.get(b.obj).and_then(|o| o.star).map(|l| l.temperature_k.max(500.0) as f32);
-        if want != sphere.shown_teff {
+        let redraw = match (sphere.shown_teff, want) {
+            (Some(s), Some(w)) => (w - s).abs() as f64 > crate::throw::TEMPERATURE_STEP * s as f64,
+            (s, w) => s != w,
+        };
+        if redraw {
             if let (ObjectRef::Star(i), Some(mut m)) = (b.obj, mats.get_mut(&mat.0)) {
                 m.u = m.u.with_teff(want.unwrap_or(data.catalog.stars[i as usize].teff.max(500.0) as f32));
             }

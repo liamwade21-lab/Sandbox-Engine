@@ -26,7 +26,7 @@ pub mod weapons;
 pub mod world;
 
 use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll};
-use bevy::math::{DQuat, DVec3};
+use bevy::math::{DMat3, DQuat, DVec3};
 use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
 use bevy_egui::{EguiContexts, PrimaryEguiContext};
@@ -133,11 +133,29 @@ struct Pending {
     /// Where the camera waits meanwhile, and its turn: in the body's frame, so it stays over the spot.
     cam_point: DVec3,
     cam_rot: DQuat,
+    /// The body's drawn ellipsoid (`SystemBody::drawn_shape`) the points are on: a body drawn at another size by the time he
+    /// is set down (`throw::BodyOverrides`) has them carried with it. `None`: they are taken as the body is then.
+    drawn: Option<DVec3>,
+}
+
+impl Pending {
+    /// Its points on the body as it is drawn now.
+    fn on(mut self, b: &SystemBody) -> Pending {
+        if let Some(was) = self.drawn {
+            let ratio = b.drawn_shape() / was;
+            if ratio != DVec3::ONE {
+                (self.point, self.cam_point) = (self.point * ratio, self.cam_point * ratio);
+            }
+        }
+        self
+    }
 }
 
 /// A new ground field being sampled, a few rows a frame.
 struct Build {
     frame: LocalFrame,
+    /// Metres between its samples (`GRID_CELL`, or carried with a planet that changed size meanwhile: `resize_world`).
+    cell: f32,
     heights: Vec<f32>,
     row: usize,
     /// The time its sampling has taken so far.
@@ -200,6 +218,9 @@ pub struct Sandbox {
     pub(crate) before_hero: Mode,
     pending: Option<Pending>,
     pub world: Option<SandboxWorld>,
+    /// The body's drawn ellipsoid (`SystemBody::drawn_shape`) the world's frame and ground field stand on: when the body is
+    /// drawn at another size (`throw::BodyOverrides`) the world is carried with it (`resize_world`).
+    world_drawn: DVec3,
     pub player: Player,
     /// On the ground field: he moves. Until then he's held where he was put.
     pub placed: bool,
@@ -233,6 +254,8 @@ pub struct Sandbox {
     /// A dev command's view angles for the next frame (degrees).
     dev_look: Option<(f32, f32)>,
     log_state: bool,
+    /// `sbx where`: log his place on the body to the last digit, for the next walking frame.
+    log_where: bool,
     /// A test holds the Q menu open.
     dev_menu: bool,
     cursor: CursorState,
@@ -274,6 +297,7 @@ impl Default for Sandbox {
             before_hero: Mode::Fly,
             pending: None,
             world: None,
+            world_drawn: DVec3::ONE,
             player: Player::at(Vec3::ZERO),
             placed: false,
             yaw: 0.0,
@@ -295,6 +319,7 @@ impl Default for Sandbox {
             gravity: 9.81,
             dev_look: None,
             log_state: false,
+            log_where: false,
             dev_menu: false,
             cursor: CursorState::default(),
             requests: Vec::new(),
@@ -481,7 +506,8 @@ fn place_on(sb: &mut Sandbox, cam: &mut FlyCamera, eph: &Ephemeris, jd: f64, obj
     cam.velocity = DVec3::ZERO;
     cam.travel = None;
     cam.follow = Some(Follow::new(obj, true, eph, jd));
-    sb.pending = Some(Pending { obj, point, eyes: false, heading: Some(heading), cam_point, cam_rot });
+    // (Its points are on the catalog's ellipsoid, from the ephemeris.)
+    sb.pending = Some(Pending { obj, point, eyes: false, heading: Some(heading), cam_point, cam_rot, drawn: Some(shape) });
     enter_walk(sb);
 }
 
@@ -490,7 +516,7 @@ impl Sandbox {
     /// the ground there is known), facing `heading` degrees from north, or the camera's way if `None`. The camera waits at
     /// `cam_point`/`cam_rot` (the body's frame) meanwhile. (The Sidewinder sets him down beside it so.)
     pub(crate) fn set_down(&mut self, obj: ObjectRef, point: DVec3, heading: Option<f32>, cam_point: DVec3, cam_rot: DQuat) {
-        self.pending = Some(Pending { obj, point, eyes: false, heading, cam_point, cam_rot });
+        self.pending = Some(Pending { obj, point, eyes: false, heading, cam_point, cam_rot, drawn: None });
         enter_walk(self);
     }
 
@@ -856,12 +882,12 @@ pub(crate) fn sandbox_step(
             cam.follow.is_some()
         );
     }
-    let near = Near {
-        list: probe.body.filter(|_| probe.arrived).and_then(|e| bodies.get(e).ok()).map(|(b, _)| (&probe.list[..], probe.list_seq, b.obj)),
-        lib: &lib,
-        broken: broken.as_deref(),
+    let lost = {
+        // (The list carried to the body's size now: `throw::BodyOverrides`.)
+        let listed = probe.body.filter(|_| probe.arrived).and_then(|e| bodies.get(e).ok()).map(|(b, _)| (probe.list_on(b), b.obj));
+        let near = Near { list: listed.as_ref().map(|(l, obj)| (&l[..], probe.list_seq, *obj)), lib: &lib, broken: broken.as_deref() };
+        world_frame(sb, &mut cam, (&data, &overrides), &input, time.delta_secs().min(0.25), &bodies, &near)
     };
-    let lost = world_frame(sb, &mut cam, (&data, &overrides), &input, time.delta_secs().min(0.25), &bodies, &near);
     // The buildings and trees round him, for the frames to come (the list comes back 3-5 frames after it is asked for).
     if sb.mode == Mode::Walk && sb.placed && sb.pending.is_none() && sb.world.is_some() && leave.is_none() && !lost {
         ask.capsule = Some(ProbeCapsule { from: cam.pos, to: cam.pos, margin_m: solids::BUILDING_REACH_M, both: false, trees_m: solids::TREE_REACH_M });
@@ -912,7 +938,7 @@ fn world_frame(
     let gm = G * body_mass_now(data, overrides, b);
 
     // Set down where he was asked to be, once there is ground there. Until then the camera waits at the spot, on the body.
-    if let Some(p) = sb.pending {
+    if let Some(p) = sb.pending.map(|p| p.on(b)) {
         if sb.mode == Mode::Walk {
             cam.pos = b.pos.offset_m(b.orient * p.cam_point);
             cam.rot = (b.orient * p.cam_rot).normalize();
@@ -928,6 +954,7 @@ fn world_frame(
                 }
                 None => sb.world = Some(SandboxWorld::new(frame, TICK)),
             }
+            sb.world_drawn = b.drawn_shape();
             sb.build = None;
             let feet = if p.eyes { (eyes_up as f32 / UNIT_M - movement::VIEW_Z).max(0.0) } else { 0.0 };
             sb.player = Player::at(Vec3::new(0.0, 0.0, feet + 1.0));
@@ -966,6 +993,58 @@ fn world_frame(
     false
 }
 
+/// The body under the world is drawn at another size or shape since the last frame (`throw::BodyOverrides`; a simulation
+/// may change it a little every frame): everything is carried with its ground. The frame's anchor goes to its own place on
+/// the body as drawn now (`ratio`: the new drawn ellipsoid over the old, per axis) and every point of the world by the same
+/// map about it, keeping its height over the ground in metres; the ground field, and one being sampled, is the old one
+/// carried the same way. So nothing jumps and nothing is sampled anew. On a body that keeps its shape the map is a plain
+/// scale about the anchor, which leaves each point's direction from the body's centre, so his latitude and longitude, as
+/// they were, and his place in the frame (metres from the anchor) nearly so: the anchor stays by him. A change of shape
+/// turns the frame a little too; its field is checked against the ground at once and sampled again.
+fn resize_world(sb: &mut Sandbox, world: &mut SandboxWorld, b: &SystemBody, ratio: DVec3) {
+    let from = world.frame;
+    let anchor = from.anchor * ratio;
+    let c = ratio.x;
+    let uniform = (ratio - DVec3::splat(c)).abs().max_element() <= 1e-12 * c;
+    let (to, map, turn) = if uniform {
+        (LocalFrame { anchor, ..from }, Mat3::from_diagonal(Vec3::splat(c as f32)), Mat3::IDENTITY)
+    } else {
+        let to = LocalFrame::at(from.obj, b.shape, anchor);
+        (to, (to.axes.transpose() * DMat3::from_diagonal(ratio) * from.axes).as_mat3(), (to.axes.transpose() * from.axes).as_mat3())
+    };
+    let old = world.terrain().cloned();
+    // A point with the ground under it, keeping its height over it.
+    let carry = |p: Vec3| {
+        let over = old.as_ref().and_then(|g| g.height(p.x, p.y)).map_or(0.0, |h| p.z - h);
+        map * (p - Vec3::Z * over) + Vec3::Z * over
+    };
+    let o = sb.player.origin * UNIT_M;
+    // The Skate 3 mod's simulation keeps its own ground: it is told how far the ground under him moved (`ground_moved`).
+    if let Some(sk) = sb.skate.as_mut() {
+        let ground = from.to_body(DVec3::new(o.x as f64, o.y as f64, old.as_ref().and_then(|g| g.height(o.x, o.y)).unwrap_or(o.z) as f64));
+        sk.ground_moved((ground * ratio - ground).dot(from.axes.z_axis));
+    }
+    sb.player.origin = carry(o) / UNIT_M;
+    sb.prev_origin = carry(sb.prev_origin * UNIT_M) / UNIT_M;
+    sb.player.velocity = turn * sb.player.velocity;
+    let grid = old.as_ref().map(|g| if uniform { g.scaled(c as f32, c as f32) } else { g.scaled((map.x_axis.x * map.y_axis.y).sqrt(), map.z_axis.z) });
+    match sb.build.as_mut().filter(|_| uniform) {
+        Some(build) => {
+            build.frame.anchor *= ratio;
+            build.cell *= c as f32;
+            build.heights.iter_mut().for_each(|h| *h *= c as f32);
+        }
+        None => sb.build = None,
+    }
+    if !uniform {
+        sb.check_in = 1;
+    }
+    // The buildings and trees: `Solids::sync` places again what moved by more than its few centimetres; past that at the
+    // edge of their reach they all go at once (placed again from the probe's next list, carried to this size).
+    let clear = !uniform || (c - 1.0).abs() * solids::BUILDING_REACH_M as f64 > 0.05;
+    world.resize(to, &carry, turn, grid, clear);
+}
+
 /// The ground field under him: made when there is none, when he has walked off from the anchor, or when the terrain under
 /// it changed (finer nodes arrive over the first half minute). `at`: where he stands in the frame (m) as the frame began.
 fn keep_ground_field(sb: &mut Sandbox, world: &mut SandboxWorld, b: &SystemBody, terrain: &Terrain, walking: bool, at: DVec3) {
@@ -988,12 +1067,12 @@ fn keep_ground_field(sb: &mut Sandbox, world: &mut SandboxWorld, b: &SystemBody,
                 Some(world.frame)
             };
             if let Some(frame) = frame {
-                sb.build = Some(Build { frame, heights: Vec::with_capacity(GRID_N * GRID_N), row: 0, spent: std::time::Duration::ZERO });
+                sb.build = Some(Build { frame, cell: GRID_CELL, heights: Vec::with_capacity(GRID_N * GRID_N), row: 0, spent: std::time::Duration::ZERO });
             }
         }
     }
     if let Some(build) = sb.build.as_mut() {
-        let half = (GRID_N - 1) as f64 * GRID_CELL as f64 * 0.5;
+        let half = (GRID_N - 1) as f64 * build.cell as f64 * 0.5;
         let mut failed = false;
         // (The first field of a place is made at once: he's waiting for it.)
         let rows = if world.has_ground() { GRID_ROWS_A_FRAME } else { GRID_N };
@@ -1002,9 +1081,9 @@ fn keep_ground_field(sb: &mut Sandbox, world: &mut SandboxWorld, b: &SystemBody,
             if build.row >= GRID_N {
                 break;
             }
-            let y = build.row as f64 * GRID_CELL as f64 - half;
+            let y = build.row as f64 * build.cell as f64 - half;
             for ix in 0..GRID_N {
-                let x = ix as f64 * GRID_CELL as f64 - half;
+                let x = ix as f64 * build.cell as f64 - half;
                 match ground_z(&build.frame, b, terrain, x, y) {
                     Some(z) => build.heights.push(z),
                     None => {
@@ -1039,7 +1118,7 @@ fn keep_ground_field(sb: &mut Sandbox, world: &mut SandboxWorld, b: &SystemBody,
                 sb.player.velocity = turn * sb.player.velocity;
                 // (The Skate 3 mod's simulation keeps its own ground: nothing of it moves.)
             }
-            world.replace_ground(build.frame, TerrainGrid { n: GRID_N, cell: GRID_CELL, heights: build.heights });
+            world.replace_ground(build.frame, TerrainGrid { n: GRID_N, cell: build.cell, heights: build.heights });
             world.lift_onto_ground();
             let o = sb.player.origin * UNIT_M;
             if let (Some(agl), Some(h)) = (over, world.terrain().and_then(|t| t.height(o.x, o.y))) {
@@ -1065,6 +1144,11 @@ fn keep_ground_field(sb: &mut Sandbox, world: &mut SandboxWorld, b: &SystemBody,
 #[allow(clippy::too_many_arguments)]
 fn step_world(sb: &mut Sandbox, world: &mut SandboxWorld, b: &SystemBody, terrain: &Terrain, gm: f64, input: &WalkInput, dt: f32, cam: &mut FlyCamera, data: &SeData, near: &Near) {
     let walking = sb.mode == Mode::Walk;
+    let drawn = b.drawn_shape();
+    if drawn != sb.world_drawn && world.frame.obj == b.obj {
+        resize_world(sb, world, b, drawn / sb.world_drawn);
+        sb.world_drawn = drawn;
+    }
     let at = sb.player.origin.as_dvec3() * UNIT_M as f64;
     keep_ground_field(sb, world, b, terrain, walking, at);
 
@@ -1189,6 +1273,10 @@ fn step_world(sb: &mut Sandbox, world: &mut SandboxWorld, b: &SystemBody, terrai
         sb.log_state = false;
         log_state(sb, world, data, b);
     }
+    if sb.log_where {
+        sb.log_where = false;
+        log_where(sb, world, data, b);
+    }
 }
 
 /// Through the ground's surface (new ground that rose under a corner of his box on a slope, a landing at a fall's full speed):
@@ -1217,7 +1305,7 @@ fn walk_from_camera(sb: &mut Sandbox, cam: &mut FlyCamera, bodies: &Query<(&Syst
         return false;
     };
     let point = b.orient.inverse() * cam.pos.delta_m(b.pos);
-    sb.pending = Some(Pending { obj: b.obj, point, eyes: true, heading: None, cam_point: point, cam_rot: b.orient.inverse() * cam.rot });
+    sb.pending = Some(Pending { obj: b.obj, point, eyes: true, heading: None, cam_point: point, cam_rot: b.orient.inverse() * cam.rot, drawn: Some(b.drawn_shape()) });
     enter_walk(sb);
     true
 }
@@ -1321,7 +1409,27 @@ fn log_state(sb: &Sandbox, world: &SandboxWorld, data: &SeData, b: &SystemBody) 
     );
 }
 
-/// `sbx walk [LAT LON [HEADING]]` | `fly` | `look YAW PITCH` | `state`: test runs have no keyboard or mouse. `walk` alone is V
+/// `sbx where`: his place on the body to the last digit (the direction from its centre in the terrain's frame, so the same
+/// on the body at any size), how high he is over the field's ground, how far the frame's anchor is (it follows him), and the
+/// size the body is drawn at (`throw::BodyOverrides`).
+fn log_where(sb: &Sandbox, world: &SandboxWorld, data: &SeData, b: &SystemBody) {
+    let o = sb.player.origin * UNIT_M;
+    let (lat, lon) = lat_lon(b.from_drawn(world.frame.to_body(o.as_dvec3())).normalize());
+    let over = world.terrain().and_then(|t| t.height(o.x, o.y)).map_or(f32::NAN, |g| o.z - g);
+    info!(
+        "sandbox: where: on {} at {lat:.9} {lon:.9}, {over:.4} m over the field's ground, {:.3} m from the frame's anchor (origin {:.4} {:.4} {:.4} m); drawn {:.6} times its catalog size; gravity {:.4} m/s2; tick {}",
+        data.catalog.display_name(b.obj),
+        o.length(),
+        o.x,
+        o.y,
+        o.z,
+        b.scale(),
+        sb.gravity,
+        sb.ticks
+    );
+}
+
+/// `sbx walk [LAT LON [HEADING]]` | `fly` | `look YAW PITCH` | `state` | `where`: test runs have no keyboard or mouse. `walk` alone is V
 /// from free flight (first person at the camera); with a place, he's put down there on the selected body. `look` sets the
 /// view (degrees: yaw from east turning left, pitch up). `state` logs where he is and how he moves. Keys are pressed with
 /// `hero keys KEYS SECS` (`w+shift`, `space`, `ctrl`, `v`, `q`, `1`..`6`, `lmb`, `rmb`).
@@ -1359,6 +1467,7 @@ pub fn dev_command(world: &mut World, arg: &str) {
         }
         "look" if nums.len() >= 2 => world.resource_mut::<Sandbox>().dev_look = Some((nums[0] as f32, nums[1] as f32)),
         "state" => world.resource_mut::<Sandbox>().log_state = true,
+        "where" => world.resource_mut::<Sandbox>().log_where = true,
         // spawn NAME: a prop where he looks, by its model's path or the end of it (`oildrum001`).
         "spawn" => {
             let want = rest.first().map(|s| s.to_ascii_lowercase()).unwrap_or_default();
@@ -1465,5 +1574,57 @@ mod tests {
         assert!((sb.view_forward(0.0, 0.0) - Vec3::Y).length() < 1e-6);
         sb.pitch = 0.5;
         assert!(sb.view_forward(0.0, 0.0).z > 0.4);
+    }
+
+    /// `throw::BodyOverrides` resizing the planet under him, at once and a little every frame (a ramp up and back): he keeps
+    /// his place on the body (the direction from its centre) and his height over the ground, so do the props, and the
+    /// frame's anchor stays by him.
+    #[test]
+    fn a_planet_drawn_at_another_size_carries_his_world_with_its_ground() {
+        use crate::sandbox::world::{PropShape, Surface};
+        const R: f64 = 6.371e6;
+        let shape = DVec3::new(1.0, 0.9966, 1.0);
+        let ground = |x: f32, y: f32| 0.1 * x - 0.05 * y;
+        let grid = TerrainGrid { n: 65, cell: 1.0, heights: (0..65 * 65).map(|i| ground((i % 65) as f32 - 32.0, (i / 65) as f32 - 32.0)).collect() };
+        let at = sphere_dir(-34.1, 18.4) * shape * R;
+        let mut sb = Sandbox::default();
+        let mut w = SandboxWorld::new(LocalFrame::at(ObjectRef::Body(3), shape, at), TICK);
+        w.set_terrain(grid);
+        sb.world_drawn = shape;
+        sb.player.origin = Vec3::new(7.0, -4.0, ground(7.0, -4.0) + 0.02) / UNIT_M;
+        sb.prev_origin = sb.player.origin;
+        let crate_at = Vec3::new(-3.0, 5.0, ground(-3.0, 5.0) + 0.25);
+        let prop = w.spawn(&PropShape::Box { centre: Vec3::ZERO, half: Vec3::splat(0.25) }, crate_at, Quat::IDENTITY, 20.0, Surface::WoodCrate).unwrap();
+        // His direction from the centre (on the terrain's sphere), his and the crate's height over the field's ground.
+        let place = |sb: &Sandbox, w: &SandboxWorld| (w.frame.to_body((sb.player.origin * UNIT_M).as_dvec3()) / shape).normalize();
+        let over = |w: &SandboxWorld, p: Vec3| p.z - w.terrain().unwrap().height(p.x, p.y).unwrap();
+        let (place0, over0, crate0) = (place(&sb, &w), over(&w, sb.player.origin * UNIT_M), over(&w, w.prop(prop).unwrap().now.pos));
+        let mut body = SystemBody::new(ObjectRef::Body(3), R, false, se_core::upos::UPos::ZERO, DQuat::IDENTITY, shape);
+        let mut resize_to = |sb: &mut Sandbox, w: &mut SandboxWorld, scale: f64| {
+            body.radius_m = R * scale;
+            let drawn = body.drawn_shape();
+            resize_world(sb, w, &body, drawn / sb.world_drawn);
+            sb.world_drawn = drawn;
+        };
+        let check = |sb: &Sandbox, w: &SandboxWorld, when: &str| {
+            let o = sb.player.origin * UNIT_M;
+            // (The chord, not `angle_between`: its acos is good to only 1.5e-8 rad, 10 cm on Earth.)
+            let moved = (place(sb, w) - place0).length();
+            assert!(moved < 1e-9, "{when}: he moved on the body by {moved} rad");
+            assert!((over(w, o) - over0).abs() < 1e-3, "{when}: {} m over the ground, not {over0}", over(w, o));
+            assert!((over(w, w.prop(prop).unwrap().now.pos) - crate0).abs() < 1e-3, "{when}: the crate");
+            assert!(o.truncate().length() < 9.0, "{when}: the anchor is {} m away", o.truncate().length());
+        };
+        resize_to(&mut sb, &mut w, 0.9);
+        check(&sb, &w, "at 0.9");
+        assert!((w.frame.anchor - at * 0.9).length() < 1e-5);
+        // 20 s at 60 frames a second from 0.9 to 1.1, then back to the catalog's size.
+        for f in 1..=1200 {
+            resize_to(&mut sb, &mut w, 0.9 + 0.2 * f as f64 / 1200.0);
+        }
+        check(&sb, &w, "after the ramp");
+        resize_to(&mut sb, &mut w, 1.0);
+        check(&sb, &w, "back");
+        assert!((w.frame.anchor - at).length() < 1e-5);
     }
 }

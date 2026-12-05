@@ -210,6 +210,16 @@ is added to `se_core` without the orchestrator's yes (it has glam, libm, serde, 
     player stands on goes, they are put in free flight where they were (`Sandbox::free_flight`).
   - **With the resource empty nothing changes:** the same pictures bit for bit (`.optimize/bench/pixel_scenes.sh`),
     one `is_empty` test a system, no per-body lookups, no material written.
+  - **When overrides end by themselves:** when the active star system changes to another one, and when the
+    catalog's `edits()` count changes (a record changed in place). NOT on `revision()`: that changes at start-up and
+    whenever stars stream in as the camera moves, and a record's index never moves, so an override still names the
+    same body (found by the fix task, 2026-12-05). Collisions (B3) end by the same rule.
+  - **The player on foot** is carried when the body under him changes size or place: each frame the sandbox compares
+    the planet's drawn size and shape with the one its world stands on and, when they differ, moves the frame's
+    anchor to its own place on the resized planet and scales the player, the props and the ground field about it,
+    each keeping its height over the ground (`sandbox/world.rs`).
+  - **Not following an override yet** (listed in `throw/CLAUDE.md`; picked up in P6): the hero walking on a planet
+    that changes size, the Skate 3 mod during a change, the Sidewinder (gone stars, catalog masses), waypoints.
   - **The test hook, which stays:** the `throw` dev command. `camera.rs` hands the rest of the line to
     `throw::dev_command(world, arg)` as it does for `hero`; `throw/dev.rs` holds the arms. P2a's arms:
     `throw override NAME scale S`, `throw override NAME offset X Y Z` (km, added to the orbit's place each frame),
@@ -246,7 +256,8 @@ is added to `se_core` without the orchestrator's yes (it has glam, libm, serde, 
   - **Starting a collision**: the target is made with `usim::create::from_mass_and_radius` from the catalog's mass,
     radius, name, spin and turn at that instant; a thrown rock with `create::rock(.., keep_radius: true)`. A thrown
     body joins through `add_body` (US's own first frames). A thrown body that is unbound and more than 1,000 target
-    radii away is removed. Everything ends when the active system or the catalog's revision changes.
+    radii away is removed. Everything ends when the active system changes to another one or the catalog's `edits()`
+    count changes (the rule of B2).
   - **Stand-in drawing** (replaced in P8): one sphere mesh and two materials for everything (lit grey for thrown
     bodies, unlit orange for fragments), drawn from a fixed pool of entities made once; nothing is made per body.
   - **Dev commands** (the spec's table): `throw rock|iron|ice DIAM_KM SPEED_KMS [TARGET [LAT LON]]`, `throw place

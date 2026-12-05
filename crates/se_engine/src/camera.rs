@@ -295,8 +295,35 @@ pub struct Follow {
 
 impl Follow {
     pub fn new(target: ObjectRef, sync: bool, eph: &Ephemeris, jd: f64) -> Self {
-        let last_rot = if sync { eph.orientation(target, jd) } else { DQuat::IDENTITY };
-        Self { target, last_pos: eph.position(target, jd), last_rot, locked: sync, sync }
+        Self::at(target, sync, eph.position(target, jd), eph.orientation(target, jd))
+    }
+
+    /// Bound to `target`, which is at `pos`, turned by `orient`, now.
+    pub fn at(target: ObjectRef, sync: bool, pos: UPos, orient: DQuat) -> Self {
+        Self { target, last_pos: pos, last_rot: if sync { orient } else { DQuat::IDENTITY }, locked: sync, sync }
+    }
+}
+
+/// A camera target this frame as it is drawn. While `throw::BodyOverrides` changes any body, a body of the active system
+/// is taken from its `SystemBody` (its place, turn and size now, and whether it is gone); otherwise, and anything else
+/// always, from the ephemeris (the orbit's place, the catalog's radius), exactly as without overrides.
+#[derive(Clone, Copy)]
+struct TargetNow {
+    pos: UPos,
+    orient: DQuat,
+    radius: f64,
+    /// How many times its catalog size it is drawn (`SystemBody::scale`).
+    scale: f64,
+    gone: bool,
+}
+
+type BodyQuery<'w, 's> = Query<'w, 's, (&'static crate::system::SystemBody, Option<&'static crate::terrain::Terrain>)>;
+
+fn target_now(eph: &Ephemeris, jd: f64, overridden: bool, bodies: &BodyQuery, obj: ObjectRef) -> TargetNow {
+    let body = if overridden { bodies.iter().find(|(b, _)| b.obj == obj).map(|(b, _)| b) } else { None };
+    match body {
+        Some(b) => TargetNow { pos: b.pos, orient: b.orient, radius: b.radius_m, scale: b.scale(), gone: b.gone },
+        None => TargetNow { pos: eph.position(obj, jd), orient: eph.orientation(obj, jd), radius: eph.radius_m(obj), scale: 1.0, gone: false },
     }
 }
 
@@ -554,8 +581,8 @@ pub(crate) fn input_controls(
     mut cursor: Single<&mut CursorOptions, With<PrimaryWindow>>,
     mut egui: EguiContexts,
     mut preset_notches: Local<f32>,
-    bodies: Query<(&crate::system::SystemBody, Option<&crate::terrain::Terrain>)>,
-    (mut msg, i18n, mut last_sel): (ResMut<crate::messages::Messages>, Res<crate::i18n::I18n>, Local<Option<ObjectRef>>),
+    bodies: BodyQuery,
+    (mut msg, i18n, mut last_sel, overrides): (ResMut<crate::messages::Messages>, Res<crate::i18n::I18n>, Local<Option<ObjectRef>>, Res<crate::throw::BodyOverrides>),
     // The camera's rotation when the Aircraft velocity was last turned, and that frame's number.
     (mut last_rot, frames): (Local<Option<(DQuat, u32)>>, Res<bevy::diagnostic::FrameCount>),
     control: Res<crate::mods::ModControl>,
@@ -617,7 +644,8 @@ pub(crate) fn input_controls(
             } else if let (false, Some(p)) = (locks.movement, pivot) {
                 // Orbiting and zooming move the camera: not while movement is locked.
                 let eph = Ephemeris::new(&data.catalog);
-                let center = eph.position(p, sim.jd);
+                let pivot_now = target_now(&eph, sim.jd, !overrides.is_empty(), &bodies, p);
+                let center = pivot_now.pos;
                 let off = cam.pos.delta_m(center);
                 if right && !left {
                     // Orbit: turn the camera and its offset from the object together.
@@ -627,7 +655,7 @@ pub(crate) fn input_controls(
                     cam.rot = (q * cam.rot).normalize();
                 } else {
                     // Zoom: scale the distance to the object (drag up to approach).
-                    let r = eph.radius_m(p).max(1.0);
+                    let r = pivot_now.radius.max(1.0);
                     let f = (motion.delta.y as f64 * 0.01).exp();
                     let solid = matches!(p, ObjectRef::Body(_) | ObjectRef::Star(_));
                     let dist = zoom_distance(off.length(), f, r, solid);
@@ -824,6 +852,11 @@ pub(crate) fn input_controls(
         for (k, sync, text) in [(KeyCode::KeyF, false, "Follow object"), (KeyCode::KeyR, true, "Rotate with object")] {
             if let (false, true, Some(t), false) = (hero, keys.just_pressed(k), cam.selected, locks.travel()) {
                 cam.bind(Some(t), sync, &eph, sim.jd);
+                // (Bound to where a body changed for a while is now, not to its orbit's place: `throw::BodyOverrides`.)
+                if !overrides.is_empty() {
+                    let now = target_now(&eph, sim.jd, true, &bodies, t);
+                    cam.follow = Some(Follow::at(t, sync, now.pos, now.orient));
+                }
                 msg.show(format!("{}: {}", i18n.tr(text), data.catalog.display_name(t)));
             }
         }
@@ -1071,7 +1104,8 @@ fn update_nearest(
     let mut best_name = String::new();
     let mut best_center = f64::INFINITY;
     let mut best_radius = 0.0;
-    for b in &bodies {
+    // (A gone body, `throw::BodyOverrides`, has no surface.)
+    for b in bodies.iter().filter(|b| !b.gone) {
         let c = b.pos.delta_m(cam.pos).length();
         let surf = (c - b.radius_m).max(0.0);
         if surf < best {
@@ -1110,9 +1144,10 @@ pub fn travel_and_move(
     sim: Res<SimTime>,
     mut cam: ResMut<FlyCamera>,
     hold: Res<FlightHold>,
-    bodies: Query<(&crate::system::SystemBody, Option<&crate::terrain::Terrain>)>,
+    bodies: BodyQuery,
     control: Res<crate::mods::ModControl>,
     hero: Res<crate::viltrumite::Hero>,
+    (overrides, mut msg): (Res<crate::throw::BodyOverrides>, ResMut<crate::messages::Messages>),
 ) {
     // A ship's camera, or the Viltrumite mod's, unless a Go To or the like is running: that carries him. (Until he's placed
     // it goes on as it's bound, so he appears at its spot against this frame's bodies, not one frame of their motion off.)
@@ -1123,6 +1158,16 @@ pub fn travel_and_move(
     }
     let dt = time.delta_secs_f64();
     let eph = Ephemeris::new(&data.catalog);
+    // (A body changed for a while is followed and gone to where and as large as it is now: `throw::BodyOverrides`.)
+    let overridden = !overrides.is_empty();
+    let now = |obj: ObjectRef| target_now(&eph, sim.jd, overridden, &bodies, obj);
+    // Nothing goes to a gone body.
+    if let Some(target) = cam.travel.as_ref().map(|tr| tr.target).filter(|&t| overridden && now(t).gone) {
+        let text = format!("{} is gone: nothing to go to", data.catalog.display_name(target));
+        info!("camera: {text}");
+        msg.show(text);
+        cam.travel = None;
+    }
     // A Go To starting while he's on: what carries him has moved since he last wrote the camera. With it first, or the
     // flight starts from one frame of its motion off.
     if his && cam.travel.as_ref().is_some_and(|t| t.start_off.is_none() && matches!(t.kind, TravelKind::Goto | TravelKind::Land)) {
@@ -1132,14 +1177,13 @@ pub fn travel_and_move(
     // flight runs: planets move at tens of km/s, which would otherwise sweep their
     // surface into a camera near them.
     if let Some(mut f) = cam.follow {
-        let target_pos = eph.position(f.target, sim.jd);
-        let radius = eph.radius_m(f.target);
+        let TargetNow { pos: target_pos, orient, radius, .. } = now(f.target);
         // Express the camera in last frame's target frame...
         let local_off = f.last_rot.inverse() * cam.pos.delta_m(f.last_pos);
         let local_rot = f.last_rot.inverse() * cam.rot;
         // ...turning with the body in SE's SyncRot binding, otherwise only moving with it.
         let locked = f.sync && radius > 0.0;
-        let rot = if locked { eph.orientation(f.target, sim.jd) } else { DQuat::IDENTITY };
+        let rot = if locked { orient } else { DQuat::IDENTITY };
         let (local_off, local_rot) = if locked != f.locked {
             // Switching modes: re-derive the local frame from world values.
             (rot.inverse() * (f.last_rot * local_off), rot.inverse() * (f.last_rot * local_rot))
@@ -1155,10 +1199,10 @@ pub fn travel_and_move(
     }
     if let Some(mut tr) = cam.travel.take() {
         tr.elapsed += dt;
-        let target_pos = eph.position(tr.target, sim.jd);
-        let radius = eph.radius_m(tr.target).max(100.0);
+        let target = now(tr.target);
+        let (target_pos, radius) = (target.pos, target.radius.max(100.0));
         if tr.kind == TravelKind::Land {
-            land_step(&mut cam, &mut tr, &eph, sim.jd, &bodies);
+            land_step(&mut cam, &mut tr, &target, &bodies);
         } else if tr.kind == TravelKind::Horizon {
             let t = (tr.elapsed / tr.duration).clamp(0.0, 1.0);
             let up = cam.pos.delta_m(target_pos).normalize_or(DVec3::Y);
@@ -1209,7 +1253,7 @@ pub fn travel_and_move(
             let sync = matches!(tr.target, ObjectRef::Body(_));
             match cam.follow.as_mut() {
                 Some(f) if f.target == tr.target => f.sync = sync,
-                _ => cam.follow = Some(Follow::new(tr.target, sync, &eph, sim.jd)),
+                _ => cam.follow = Some(Follow::at(tr.target, sync, target.pos, target.orient)),
             }
         }
         if t < 1.0 {
@@ -1224,7 +1268,7 @@ pub fn travel_and_move(
         if cam.track {
             match cam.selected {
                 Some(sel) => {
-                    let to = eph.position(sel, sim.jd).delta_m(cam.pos);
+                    let to = now(sel).pos.delta_m(cam.pos);
                     if to.length_squared() > 0.0 {
                         cam.rot = look_rotation(to, cam.rot * DVec3::Y);
                     }
@@ -1238,10 +1282,8 @@ pub fn travel_and_move(
 /// One frame of Land on object: the camera drops (logarithmically in altitude) to `end_distance`
 /// over the ground (or sea) under where it started, rotating with the body from the start, and
 /// turns to the level view along its heading (its up when it looked straight down).
-fn land_step(cam: &mut FlyCamera, tr: &mut Travel, eph: &Ephemeris, jd: f64, bodies: &Query<(&crate::system::SystemBody, Option<&crate::terrain::Terrain>)>) {
-    let pos = eph.position(tr.target, jd);
-    let q = eph.orientation(tr.target, jd);
-    let radius = eph.radius_m(tr.target).max(1.0);
+fn land_step(cam: &mut FlyCamera, tr: &mut Travel, target: &TargetNow, bodies: &BodyQuery) {
+    let (pos, q, radius) = (target.pos, target.orient, target.radius.max(1.0));
     let body = bodies.iter().find(|(b, _)| b.obj == tr.target);
     let shape = body.map_or(DVec3::ONE, |(b, _)| b.shape);
     let start = *tr.start_off.get_or_insert_with(|| {
@@ -1250,7 +1292,8 @@ fn land_step(cam: &mut FlyCamera, tr: &mut Travel, eph: &Ephemeris, jd: f64, bod
     });
     let dir = (start / shape).normalize_or(DVec3::Y);
     let k = (dir * shape).length();
-    let ground = body.and_then(|(_, t)| t).map_or(0.0, |t| t.surface_height(dir));
+    // (The terrain's heights are at the catalog's size: a body drawn scaled has them scaled with it.)
+    let ground = body.and_then(|(_, t)| t).map_or(0.0, |t| t.surface_height(dir)) * target.scale;
     let alt0 = (start.length() - radius * k).max(tr.end_distance * 1.0001);
     if tr.duration < 0.0 {
         tr.duration = goto_time(alt0, tr.end_distance);
@@ -1268,7 +1311,7 @@ fn land_step(cam: &mut FlyCamera, tr: &mut Travel, eph: &Ephemeris, jd: f64, bod
     let end_rot = level_rotation(tr.start_rot, up);
     cam.pos = pos.offset_m(q * (start.normalize() * (radius * k + alt)));
     cam.rot = (q * tr.start_rot.slerp(end_rot, s)).normalize();
-    cam.follow = Some(Follow { target: tr.target, last_pos: pos, last_rot: q, locked: true, sync: true });
+    cam.follow = Some(Follow::at(tr.target, true, pos, q));
 }
 
 /// Near clipping plane for a camera `surface_m` above the nearest surface: far out for
@@ -1308,10 +1351,12 @@ fn run_commands(
     mut commands: Commands,
     mut search: ResMut<crate::star_search::SearchState>,
     (mut stars, mut spin, mut orbit): (ResMut<crate::stars::StarSettings>, Local<f64>, Local<f64>),
-    bodies: Query<(&crate::system::SystemBody, Option<&crate::terrain::Terrain>)>,
+    bodies: BodyQuery,
     (wps, mut wait_wp): (Option<Res<crate::waypoints::Waypoints>>, Local<usize>),
-    (mut timing, mut switches): (ResMut<crate::universe::TimingMode>, ResMut<crate::switches::RenderSwitches>),
+    (mut timing, mut switches, overrides): (ResMut<crate::universe::TimingMode>, ResMut<crate::switches::RenderSwitches>, Res<crate::throw::BodyOverrides>),
 ) {
+    // A body changed for a while (`throw::BodyOverrides`) is looked at, orbited and put on where and as large as it is now.
+    let now = |obj: ObjectRef, jd: f64| target_now(&Ephemeris::new(&data.catalog), jd, !overrides.is_empty(), &bodies, obj);
     let active_root = active.root;
     // `waitwp N`: hold the queue until a script has defined N waypoints.
     if *wait_wp > 0 {
@@ -1329,7 +1374,7 @@ fn run_commands(
     // `orbit DEG`: dev orbit about the selection (as the right mouse button drags it), DEG degrees per
     // second about the view's up axis at a nominal 200 frames/s.
     if let (true, Some(p)) = (*orbit != 0.0, cam.selected) {
-        let center = Ephemeris::new(&data.catalog).position(p, sim.jd);
+        let center = now(p, sim.jd).pos;
         let q = DQuat::from_axis_angle(cam.rot * DVec3::Y, (*orbit / 200.0).to_radians());
         let off = cam.pos.delta_m(center);
         cam.pos = center.offset_m(q * off);
@@ -1376,8 +1421,7 @@ fn run_commands(
                             }
                         }
                         "look" => {
-                            let eph = Ephemeris::new(cat);
-                            let d = eph.position(r, sim.jd).delta_m(cam.pos);
+                            let d = now(r, sim.jd).pos.delta_m(cam.pos);
                             cam.rot = look_rotation(d, DVec3::Y);
                         }
                         _ => {}
@@ -1394,11 +1438,11 @@ fn run_commands(
             let name = words[..words.len() - nums.len()].join(" ");
             match (find(&name), nums.len()) {
                 (Some(r), 3 | 6) => {
-                    let eph = Ephemeris::new(cat);
-                    let q = eph.orientation(r, sim.jd);
+                    let t = now(r, sim.jd);
+                    let q = t.orient;
                     let p = DVec3::new(nums[0], nums[1], nums[2]) * 1000.0;
                     let look = if nums.len() == 6 { DVec3::new(nums[3], nums[4], nums[5]) } else { -p };
-                    cam.pos = eph.position(r, sim.jd).offset_m(q * p);
+                    cam.pos = t.pos.offset_m(q * p);
                     cam.rot = look_rotation(q * look, q * DVec3::Y);
                     cam.selected = Some(r);
                 }
@@ -1500,6 +1544,10 @@ fn run_commands(
             let m: u8 = arg.trim().parse().unwrap_or(0);
             let t = cam.selected.filter(|_| m > 0);
             cam.bind(t, m == 2, &Ephemeris::new(&data.catalog), sim.jd);
+            if let (Some(t), false, Some(f)) = (t, overrides.is_empty(), cam.follow.as_mut()) {
+                let n = now(t, sim.jd);
+                *f = Follow::at(t, f.sync, n.pos, n.orient);
+            }
         }
         "turn" | "roll" => {
             // turn YAW PITCH / roll DEG (degrees): a mouse-look turn (through the auto horizon when it
@@ -1533,13 +1581,11 @@ fn run_commands(
             // surface LAT LON ALT_KM [PITCH_DEG] [HEADING_DEG] on the selected body.
             let v: Vec<f64> = arg.split_whitespace().filter_map(|s| s.parse().ok()).collect();
             if let (Some(target), true) = (cam.selected, v.len() >= 3) {
-                let eph = Ephemeris::new(cat);
                 let (lat, lon) = (v[0].to_radians(), v[1].to_radians());
                 let pitch = v.get(3).copied().unwrap_or(-15.0).to_radians();
                 let heading = v.get(4).copied().unwrap_or(0.0).to_radians();
-                let radius = eph.radius_m(target);
-                let q = eph.orientation(target, sim.jd);
-                let tp = eph.position(target, sim.jd);
+                let t = now(target, sim.jd);
+                let (radius, q, tp) = (t.radius, t.orient, t.pos);
                 // SE body frame: +X lon 0, +Y north, +Z lon 90 W.
                 let up = DVec3::new(lat.cos() * lon.cos(), lat.sin(), -lat.cos() * lon.sin());
                 let north = (DVec3::Y - up * up.y).normalize_or(DVec3::X);
@@ -1554,13 +1600,7 @@ fn run_commands(
                 cam.pos = tp.offset_m(q * (up * radius * shape + up * (v[2] * 1000.0)));
                 cam.rot = look_rotation(q * fwd, q * up);
                 cam.velocity = DVec3::ZERO;
-                cam.follow = Some(Follow {
-                    target,
-                    last_pos: tp,
-                    last_rot: q,
-                    locked: true,
-                    sync: true,
-                });
+                cam.follow = Some(Follow::at(target, true, tp, q));
             }
         }
         "town" => {
@@ -1900,6 +1940,8 @@ Planet "P" { ParentBody "Sun" Radius 6000 Mass 1 Orbit { SemiMajorAxis 1 Period 
         world.insert_resource(FlightHold::default());
         world.insert_resource(crate::mods::ModControl::default());
         world.insert_resource(crate::viltrumite::Hero::default());
+        world.insert_resource(crate::throw::BodyOverrides::default());
+        world.insert_resource(crate::messages::Messages::default());
         world.insert_resource(SeData { vfs: Arc::new(se_core::vfs::Vfs::new()), catalog: Arc::new(cat) });
         (world, planet)
     }

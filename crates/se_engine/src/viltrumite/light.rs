@@ -182,6 +182,7 @@ pub(crate) struct LightParams<'w, 's> {
     occluders: Query<'w, 's, (&'static SystemBody, Option<&'static Terrain>)>,
     clouds: Res<'w, crate::volumetric_clouds::VolumetricClouds>,
     sprites: Query<'w, 's, &'static BatchedSprite>,
+    overrides: Res<'w, crate::throw::BodyOverrides>,
 }
 
 /// The light record from a near body with drawn ground, as the scatter's objects take it; `false` if there is
@@ -191,7 +192,8 @@ fn body_light(f: &mut HeroFrameGpu, b: &SystemBody, t: &Terrain, cam: UPos) -> b
     if !t.body_light_fresh {
         return false;
     }
-    let m = crate::scatter::DMat3Ext::from_quat_scale(b.orient, b.shape);
+    // (The record works in the terrain's units, `centre.w` its radius: drawn at the body's size, `throw::BodyOverrides`.)
+    let m = crate::scatter::DMat3Ext::from_quat_scale(b.orient, b.drawn_shape());
     f.body = LightBodyGpu {
         m0: m.x_axis.extend(0.0),
         m1: m.y_axis.extend(0.0),
@@ -223,12 +225,13 @@ fn free_light(f: &mut HeroFrameGpu, p: &LightParams, pos: UPos, rel: Vec3, fill:
     let mut lights: Vec<FreeLight> = Vec::with_capacity(8);
     let mut stars: Vec<(f64, UPos, Vec3)> = Vec::with_capacity(4);
     if let Some(cat) = p.data.as_deref().map(|d| &d.catalog) {
-        for (b, _) in p.occluders.iter().filter(|b| b.0.star) {
+        // (A gone star lights nothing; one given another light lights with it: `throw::BodyOverrides`.)
+        for (b, _) in p.occluders.iter().filter(|b| b.0.star && !b.0.gone) {
             let ObjectRef::Star(i) = b.obj else { continue };
             let s = &cat.stars[i as usize];
-            let lum = se_core::star::lum_from_abs_mag(s.abs_mag);
+            let (lum, teff) = crate::system::star_light(cat, i, &p.overrides);
             let d = b.pos.delta_m(pos).length().max(1.0);
-            let c = illum_color(Vec3::from_array(crate::stars::star_render_color(s.class.kind, s.teff)), s.teff as f32, &p.settings);
+            let c = illum_color(Vec3::from_array(crate::stars::star_render_color(s.class.kind, teff)), teff as f32, &p.settings);
             let tint = star_tint(b, pos, &p.occluders, true);
             lights.push(FreeLight { flux: lum / (d / METERS_PER_AU).powi(2), dir: b.pos.delta_m(pos).normalize_or(DVec3::Y).as_vec3(), color: c * tint, star: true });
             stars.push((lum, b.pos, c));
@@ -239,7 +242,7 @@ fn free_light(f: &mut HeroFrameGpu, p: &LightParams, pos: UPos, rel: Vec3, fill:
             let mut lit: Vec<(f64, UPos, Vec3)> = Vec::with_capacity(4);
             for (e, b, t) in &p.bodies {
                 let ObjectRef::Body(i) = b.obj else { continue };
-                if b.star {
+                if b.star || b.gone {
                     continue;
                 }
                 let albedo = Some(cat.bodies[i as usize].albedo).filter(|&a| a > 0.0).unwrap_or(0.36);
@@ -314,7 +317,7 @@ fn town_job(p: &LightParams, b: &SystemBody, t: &Terrain, pos: UPos) -> Option<(
     if t.domes {
         return None;
     }
-    let local = b.from_shape(b.orient.inverse() * pos.delta_m(b.pos));
+    let local = b.from_drawn(b.orient.inverse() * pos.delta_m(b.pos));
     let dir = local.try_normalize()?;
     let ground = t.surface_sample(dir)?.0;
     let height = local.length() - t.radius - ground;
@@ -365,7 +368,7 @@ pub(super) fn light_record<'a>(f: &mut HeroFrameGpu, p: &'a LightParams, pos: UP
     let nearest = p
         .bodies
         .iter()
-        .filter(|(_, b, _)| !b.star && b.radius_m > 0.0)
+        .filter(|(_, b, _)| !b.star && !b.gone && b.radius_m > 0.0)
         // (Above the radius in the sphere frame, the atmosphere's and the clouds' heights: on a flattened body the
         // radial distance reads up to flattening x radius too low.)
         .map(|(_, b, t)| (b, t, b.from_shape(b.orient.inverse() * pos.delta_m(b.pos)).length() - b.radius_m))

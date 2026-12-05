@@ -212,6 +212,8 @@ struct RingEntry {
     cam: UPos,
     body_pos: UPos,
     orient: DQuat,
+    /// The body's drawn ellipsoid then (`SystemBody::drawn_shape`).
+    drawn: DVec3,
     /// The capsule's start from the camera and its length (m), for the trace.
     reach: f64,
     length: f64,
@@ -233,6 +235,8 @@ pub struct BuildingProbe {
     /// The newest list (body frame), its body, sequence number, and how many frames and real seconds it took from the
     /// ask to here (its age now: `age_frames`); the count as the GPU counted it (over `PROBE_CAP`: some were dropped).
     pub list: Vec<ProbeBuilding>,
+    /// The body's drawn ellipsoid the list was asked under (`SystemBody::drawn_shape`): `list_on` carries it to the body's size now.
+    pub list_drawn: DVec3,
     pub body: Option<Entity>,
     pub list_seq: u32,
     pub lag_frames: u32,
@@ -269,6 +273,18 @@ impl BuildingProbe {
         self.body = None;
         self.arrived = false;
         self.count = 0;
+    }
+
+    /// The newest list on its body (`b`) as the body is drawn now. A body drawn at another size or shape since the list was
+    /// asked for (`throw::BodyOverrides`: in its 3-5 frames a growing planet's ground can move kilometres) has the feet
+    /// carried with its ground; the buildings and trees keep their own sizes, as they are drawn. As it is, borrowed, when
+    /// nothing changed.
+    pub fn list_on(&self, b: &SystemBody) -> std::borrow::Cow<'_, [ProbeBuilding]> {
+        let ratio = b.drawn_shape() / self.list_drawn;
+        if ratio == DVec3::ONE || self.list.is_empty() {
+            return std::borrow::Cow::Borrowed(&self.list);
+        }
+        std::borrow::Cow::Owned(self.list.iter().map(|r| ProbeBuilding { foot: r.foot * ratio, ..*r }).collect())
     }
 
     /// How old the newest list is now, in frames: from its ask to this frame (its lag when it came, plus the frames
@@ -340,6 +356,7 @@ pub fn ask_probe(
         cam: cam.pos,
         body_pos: b.pos,
         orient: b.orient,
+        drawn: b.drawn_shape(),
         reach: a.length(),
         length: (e - a).length(),
     });
@@ -449,6 +466,7 @@ pub fn receive_probe(mail: Res<ProbeMail>, mut probe: ResMut<BuildingProbe>, tim
         }
         if l.seq == newest {
             probe.list = list;
+            probe.list_drawn = r.drawn;
             probe.body = Some(r.body);
             probe.list_seq = l.seq;
             probe.list_frame = r.frame;

@@ -312,7 +312,8 @@ pub fn spawn_rings(
             sun_dir: Vec4::new(0.0, 1.0, 0.0, 1.0),
             sun_color: Vec4::ONE,
             geom: Vec4::new(inner, outer, planet_shadow(block, p.density, seed).clamp(0.0, 1.0) as f32, p.brightness.max(0.0) as f32),
-            params: Vec4::new(p.front_bright.max(0.0) as f32, p.back_bright.max(0.0) as f32, if has_tex { 1.0 } else { 0.0 }, 0.0),
+            // (w: the planet's drawn radius over the catalog's, for its shadow; `update_rings`.)
+            params: Vec4::new(p.front_bright.max(0.0) as f32, p.back_bright.max(0.0) as f32, if has_tex { 1.0 } else { 0.0 }, 1.0),
             density: Vec4::new(p.density as f32, p.density as f32, p.opacity as f32, p.self_shadow as f32).max(Vec4::ZERO),
             hapke: Vec4::new(spot(p.spot_bright, p.spot_width), inv(p.spot_width), p.hapke.clamp(0.0, 1.0) as f32, spot(p.spot_bright_cb, p.spot_width_cb)),
             // main-def.cfg `RingDetailNoiseScale` 0.0005: noise features that fraction of the ring's
@@ -387,6 +388,8 @@ pub(crate) fn update_rings(
                 (m.u.light_dir, m.u.light_color) = light.extra_uniforms(true);
                 m.u.eclipse = casters.map_or_else(Default::default, |c| c.lights);
                 m.u.hapke2.z = 1.0 / body.shape.y.max(1e-3) as f32;
+                // The rings keep their size; the planet's shadow on them is the planet's as drawn (`throw::BodyOverrides`).
+                m.u.params.w = body.scale() as f32;
                 m.u.hapke2.w = switches.eclipse_intensity();
                 m.u.host = Vec4::ZERO;
                 if fade.planet_shine && light.rings_intensity > 0.0 {

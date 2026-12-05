@@ -16,7 +16,7 @@ use crate::data::SeData;
 use crate::mods::{HeroAssets, ModInput};
 use crate::scatter::probe::BuildingProbe;
 use crate::ship::air::AirCache;
-use crate::ship::{BodyInfo, body_mass, gravity_at, velocity_at};
+use crate::ship::{BodyInfo, body_mass_now, gravity_at, velocity_at};
 use crate::system::SystemBody;
 use crate::terrain::Terrain;
 use crate::universe::SimTime;
@@ -1627,24 +1627,29 @@ pub(crate) fn hero_move(
     assets: Res<HeroAssets>,
     q: Query<(&SystemBody, Option<&Terrain>)>,
     (probe, mut solids, broken): (Res<BuildingProbe>, ResMut<Solids>, Res<super::breakable::BrokenSet>),
+    overrides: Res<crate::throw::BodyOverrides>,
 ) {
     let hero = &mut *hero;
     let dt = time.delta_secs_f64().min(0.1);
     hero.clock += dt;
     // The buildings round him (step 9's second part): the probe's newest list, in its body's frame. (Too old a list isn't
     // trusted: nothing is solid that may no longer be drawn.)
-    let list_obj = probe.body.and_then(|e| q.get(e).ok()).map(|(b, _)| b.obj);
     let fresh = probe.arrived && probe.age_frames().is_some_and(|a| a <= tune::SOLID_AGE_MAX);
+    // (Carried to the body's size now: `throw::BodyOverrides`.)
+    let listed = probe.body.and_then(|e| q.get(e).ok()).filter(|_| fresh).map(|(b, _)| (probe.list_on(b), b.obj));
     let him = match hero.frame {
         Frame::Attached { obj, local_pos, .. } => Some((obj, local_pos)),
         Frame::Free { .. } => None,
     };
-    hero.solid.ignored += solids.refresh(list_obj.filter(|_| fresh).map(|o| (probe.list.as_slice(), probe.list_seq, o)), him, &broken.keys) as u64;
+    hero.solid.ignored += solids.refresh(listed.as_ref().map(|(l, o)| (&l[..], probe.list_seq, *o)), him, &broken.keys) as u64;
     let solids: &Solids = &solids;
     let eph = Ephemeris::new(&data.catalog);
+    // (A body changed for a while, `throw::BodyOverrides`: its place and size are on `SystemBody`, its mass the override's; a
+    // gone one is not there to pull, stand on or fly into, as for the ships.)
     let bodies: Vec<BodyInfo> = q
         .iter()
-        .map(|(b, terrain)| BodyInfo { obj: b.obj, pos: b.pos, orient: b.orient, radius: b.radius_m, shape: b.shape, gm: G * body_mass(&data, b.obj, b.radius_m), terrain })
+        .filter(|(b, _)| !b.gone)
+        .map(|(b, terrain)| BodyInfo { obj: b.obj, pos: b.pos, orient: b.orient, radius: b.radius_m, shape: b.shape, gm: G * body_mass_now(&data, &overrides, b), terrain })
         .collect();
     let decks = clouds.active.and_then(|e| q.get(e).ok()).map(|(b, _)| b.obj);
     let camera_m = hero.dist + hero.zoom;

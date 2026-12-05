@@ -466,8 +466,8 @@ fn update_orbital(
     let Some(home) = orb.home else { return };
     let Ok((_, home_b, _)) = bodies.get(home) else { return };
     let cam_pos = cam.pos;
-    // (The Cities setting Off hides the stations and the traffic.)
-    let near = gfx.quality.cities > 0 && cam_pos.delta_m(home_b.pos).length() < TRAFFIC_DRAW_M;
+    // (The Cities setting Off hides the stations and the traffic; so does the home world gone, `throw::BodyOverrides`.)
+    let near = gfx.quality.cities > 0 && !home_b.gone && cam_pos.delta_m(home_b.pos).length() < TRAFFIC_DRAW_M;
     let t_s = (sim.jd - 2_451_545.0) * 86_400.0;
     let clock = (time.elapsed_secs_f64() % 86_400.0) as f32;
     let rel = |p: UPos| -> Vec3 { p.delta_m(cam_pos).as_vec3() };
@@ -479,6 +479,8 @@ fn update_orbital(
     let mut orb_records = std::mem::take(&mut orb.records);
     for st in orb.stations.iter_mut() {
         let Ok((_, pb, plight)) = bodies.get(st.parent) else { continue };
+        // (They go with the body's place, an override's too, and keep their own size; while it is gone they are not there.)
+        let near = near && !pb.gone;
         let s = st.spec;
         let r = s.radius * st.parent_radius;
         let theta = s.phase + (st.gm / (r * r * r)).sqrt() * t_s;
@@ -577,21 +579,20 @@ fn update_orbital(
     let ends: Vec<(UPos, Entity)> = orb.stations.iter().map(|s| (s.pos, s.parent)).collect();
     let end_pos = |e: End| -> Option<(UPos, f64, UPos)> {
         match e {
-            End::Body(b, r) => bodies.get(b).ok().map(|(_, sb, _)| (sb.pos, r, sb.pos)),
-            End::Station(i) => ends.get(i).and_then(|(p, parent)| bodies.get(*parent).ok().map(|(_, sb, _)| (*p, 0.0, sb.pos))),
+            End::Body(b, r) => bodies.get(b).ok().filter(|(_, sb, _)| !sb.gone).map(|(_, sb, _)| (sb.pos, r, sb.pos)),
+            End::Station(i) => ends.get(i).and_then(|(p, parent)| bodies.get(*parent).ok().filter(|(_, sb, _)| !sb.gone).map(|(_, sb, _)| (*p, 0.0, sb.pos))),
         }
     };
     for s in &orb.streams {
+        // (None to or from a gone body.)
+        let ends = if near { end_pos(s.from).zip(end_pos(s.to)) } else { None };
         if let Ok(mut v) = lights.get_mut(s.entity) {
-            let want = if near && orbital_mode() != b'h' { Visibility::Visible } else { Visibility::Hidden };
+            let want = if ends.is_some() && orbital_mode() != b'h' { Visibility::Visible } else { Visibility::Hidden };
             if *v != want {
                 *v = want;
             }
         }
-        if !near {
-            continue;
-        }
-        let (Some((pa, ra, ca)), Some((pb, rb, cb))) = (end_pos(s.from), end_pos(s.to)) else { continue };
+        let Some(((pa, ra, ca), (pb, rb, cb))) = ends else { continue };
         let ab = pb.delta_m(pa);
         let len = ab.length().max(1.0);
         let dir = ab / len;

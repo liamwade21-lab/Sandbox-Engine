@@ -7,12 +7,14 @@ mod dev;
 
 use bevy::prelude::*;
 
-pub use body_override::{BodyOverride, BodyOverrides, StarLight};
+pub use body_override::{BodyOverride, BodyOverrides, StarLight, TEMPERATURE_STEP, star_redraw};
 pub use dev::dev_command;
 
 use crate::camera::FlyCamera;
 use crate::data::SeData;
+use crate::ship::ground_on;
 use crate::system::{ActiveSystem, SystemBody, SystemSteps};
+use crate::terrain::Terrain;
 use crate::universe::UniverseSet;
 
 pub struct ThrowPlugin;
@@ -33,7 +35,11 @@ impl Plugin for ThrowPlugin {
     }
 }
 
-/// Every override ends when the active star system changes or the catalog does (its bodies may be other ones then).
+/// Every override ends when the active star system changes to another (or to none), or when a record of the catalog is
+/// changed in place (`Catalog::edits`: a body may be another one then). Records only added (the procedural stars round
+/// the camera, added every few seconds while it moves, and at start-up) change `revision()` but no body: a record's
+/// index never moves (`Catalog::unload_generated`, `retire`), so they end nothing. The first system of a run is no change
+/// either: overrides a script sets in its first commands stay.
 fn end_overrides(
     active: Res<ActiveSystem>,
     data: Res<SeData>,
@@ -41,10 +47,14 @@ fn end_overrides(
     mut dev: ResMut<dev::DevOverrides>,
     mut seen: Local<Option<(Option<u32>, u64)>>,
 ) {
-    let now = (active.root, data.catalog.revision());
-    if seen.is_some_and(|s| s != now) {
+    let now = (active.root, data.catalog.edits());
+    // (Before the first system there is nothing to end, whatever the catalog does while it loads.)
+    if seen.is_none() && active.root.is_none() {
+        return;
+    }
+    if let Some(was) = seen.filter(|s| *s != now) {
         if !overrides.is_empty() {
-            info!("throw: the system or the catalog changed: every body override ends");
+            info!("throw: the system changed or a record was edited ({was:?} to {now:?}, as root and edits): every body override ends");
             overrides.clear();
         }
         if !dev.is_empty() {
@@ -54,28 +64,37 @@ fn end_overrides(
     *seen = Some(now);
 }
 
-/// A free camera near a body whose size changes stays where it was on it (on the ground, or as high over it in
-/// proportion), carried about the body's centre by the change of scale. Runs before `update_bodies` puts this frame's
-/// overrides on the bodies, so it sees both sizes. The walking player and a held height (`agl`) are set on the ground by
-/// their own code.
-fn carry_camera_with_scale(overrides: Res<BodyOverrides>, bodies: Query<&SystemBody>, mut cam: ResMut<FlyCamera>, mut was: Local<bool>) {
+/// A free camera near a body whose size or shape changes stays where it was on it: over the same place of its ground
+/// (the same direction in the terrain's frame) and as many metres over the ground as before, so a round trip of sizes
+/// brings it back where it began (in proportion it was floored at SE's 1.5 m on the small planet and came back higher).
+/// Runs before `update_bodies` puts this frame's overrides on the bodies, so it sees both sizes. The walking player and a
+/// held height (`agl`) are set on the ground by their own code.
+fn carry_camera_with_scale(
+    overrides: Res<BodyOverrides>,
+    bodies: Query<(&SystemBody, Option<&Terrain>)>,
+    mut cam: ResMut<FlyCamera>,
+    mut was: Local<bool>,
+) {
     if overrides.is_empty() && !*was {
         return;
     }
     *was = !overrides.is_empty();
     let near = bodies
         .iter()
-        .filter(|b| !b.star && !b.gone && b.radius_m > 0.0)
-        .map(|b| (b, cam.pos.delta_m(b.pos).length() / b.radius_m))
-        .filter(|x| x.1 < CARRY_RADII)
-        .min_by(|a, b| a.1.total_cmp(&b.1))
-        .map(|x| x.0);
-    let Some(b) = near else { return };
-    let (before, now) = (b.radius_m, overrides.get(b.obj).map_or(b.catalog_radius_m, |o| o.radius_m));
-    if now != before && now > 0.0 {
-        let rel = cam.pos.delta_m(b.pos);
-        cam.pos = b.pos.offset_m(rel * (now / before));
+        .filter(|(b, _)| !b.star && !b.gone && b.radius_m > 0.0)
+        .map(|(b, t)| (b, t, cam.pos.delta_m(b.pos).length() / b.radius_m))
+        .filter(|x| x.2 < CARRY_RADII)
+        .min_by(|a, b| a.2.total_cmp(&b.2));
+    let Some((b, terrain, _)) = near else { return };
+    let (radius, shape) = overrides.get(b.obj).map_or((b.catalog_radius_m, b.catalog_shape), |o| (o.radius_m, o.shape));
+    if (radius, shape) == (b.radius_m, b.shape) || radius <= 0.0 {
+        return;
     }
+    let rel = b.orient.inverse() * cam.pos.delta_m(b.pos);
+    let Some(dir) = (rel / b.shape).try_normalize() else { return };
+    let over = rel.length() - ground_on(b.radius_m, b.shape, terrain, rel).0;
+    let way = (dir * shape).normalize();
+    cam.pos = b.pos.offset_m(b.orient * (way * (ground_on(radius, shape, terrain, way).0 + over)));
 }
 
 /// How near a body (in its radii from the centre) the free camera is carried with its size.

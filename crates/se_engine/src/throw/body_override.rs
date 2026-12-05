@@ -23,6 +23,28 @@ impl StarLight {
     pub fn luminosity_suns(&self) -> f64 {
         self.luminosity_w / se_core::units::SOLAR_LUMINOSITY_W
     }
+
+    /// Whether a star showing `shown` (its sprite's mesh, its sphere's material) must be redrawn for this light: only past
+    /// [`LUMINOSITY_STEP`] or [`TEMPERATURE_STEP`] of what is shown, so a light that changes every frame rewrites rarely.
+    pub fn differs_visibly(&self, shown: &StarLight) -> bool {
+        (self.luminosity_w - shown.luminosity_w).abs() > LUMINOSITY_STEP * shown.luminosity_w
+            || (self.temperature_k - shown.temperature_k).abs() > TEMPERATURE_STEP * shown.temperature_k
+    }
+}
+
+/// How far (a share of what is shown) a star's override luminosity and temperature may drift before its sprite and sphere
+/// are redrawn (the eye hardly sees 2 % of brightness or 1 % of colour temperature).
+pub const LUMINOSITY_STEP: f64 = 0.02;
+pub const TEMPERATURE_STEP: f64 = 0.01;
+
+/// What a star shows now against the light it should show (`want`): `Some(new)` when it must be redrawn (with the light to
+/// show, `None` for the catalog's own), `None` when what it shows may stay.
+pub fn star_redraw(shown: Option<StarLight>, want: Option<StarLight>) -> Option<Option<StarLight>> {
+    match (shown, want) {
+        (Some(s), Some(w)) if !w.differs_visibly(&s) => None,
+        (None, None) => None,
+        _ => Some(want),
+    }
 }
 
 /// What a body is this frame instead of what its catalog record and orbit say.
@@ -86,5 +108,29 @@ mod tests {
         o.set(ObjectRef::Star(1), v);
         o.clear();
         assert!(o.is_empty());
+    }
+
+    #[test]
+    fn a_star_is_redrawn_only_for_a_visible_change() {
+        let l = |lum: f64, t: f64| StarLight { luminosity_w: lum, temperature_k: t };
+        let shown = Some(l(100.0, 5000.0));
+        assert_eq!(star_redraw(None, None), None);
+        assert_eq!(star_redraw(None, shown), Some(shown));
+        assert_eq!(star_redraw(shown, None), Some(None));
+        // Half a per cent each way: what is shown stays.
+        assert_eq!(star_redraw(shown, Some(l(100.5, 5025.0))), None);
+        assert_eq!(star_redraw(shown, Some(l(99.5, 4975.0))), None);
+        // Past 2 % of luminosity or 1 % of temperature: redrawn.
+        assert_eq!(star_redraw(shown, Some(l(105.0, 5000.0))), Some(Some(l(105.0, 5000.0))));
+        assert_eq!(star_redraw(shown, Some(l(100.0, 5060.0))), Some(Some(l(100.0, 5060.0))));
+        // A slow drift redraws once per step, not every frame: 0.1 % a frame for 100 frames is a handful of redraws.
+        let (mut s, mut redraws) = (shown, 0);
+        for f in 1..=100 {
+            if let Some(n) = star_redraw(s, Some(l(100.0 * 1.001f64.powi(f), 5000.0))) {
+                s = n;
+                redraws += 1;
+            }
+        }
+        assert!((4..=5).contains(&redraws), "{redraws}");
     }
 }

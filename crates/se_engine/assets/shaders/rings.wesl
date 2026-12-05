@@ -18,7 +18,8 @@ struct Ring {
     /// x inner radius / planet radius, y outer / planet radius, z the shadow density on the planet
     /// (PlanetShadow), w Brightness.
     geom: vec4<f32>,
-    /// x FrontBright, y BackBright, z has texture, w unused.
+    /// x FrontBright, y BackBright, z has texture, w the planet's drawn radius over the rings' unit (its catalog
+    /// radius): 1 but while a `throw::BodyOverrides` entry resizes it (the rings keep their size, its shadow doesn't).
     params: vec4<f32>,
     /// SE's DensityParams: Density (front, back), Opacity, SelfShadow.
     density: vec4<f32>,
@@ -179,7 +180,7 @@ fn ring_shadow(in: VertexOut, k: i32, l: vec3<f32>) -> f32 {
     let ly = dot(l, n);
     let obl = ring.hapke2.z;
     let cos_a = dot(l, pixel_dir) / sqrt(max(1.0 + (obl * obl - 1.0) * ly * ly, 1e-12));
-    let caster = asin(clamp(in.planet_radius * inv, 0.0, 1.0));
+    let caster = asin(clamp(in.planet_radius * ring.params.w * inv, 0.0, 1.0));
     let planet = clamp(1.0 - eclipse_value(max(e.info.x, 1e-7), caster, acos(clamp(cos_a, 0.0, 1.0))), 0.0, 1.0);
     var shadow = planet;
     if e.info.y > 0.5 {

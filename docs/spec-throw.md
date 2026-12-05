@@ -297,8 +297,9 @@ While the panel is open and the cursor is not over the UI (`hud.rs:546`):
 
 - Reset on a row removes that collision: its world, its thrown bodies and fragments, its tile, its overrides. The
   target is back on its orbit as the catalog has it. Reset all does every row.
-- All collisions end when the active star system changes (`select_active_system`, `system.rs:561`), when the catalog
-  changes (`Catalog::revision()`), and with the game.
+- All collisions end when the active star system changes to another one (`select_active_system`), when a catalog
+  record is changed in place (`Catalog::edits()`; not `revision()`, which also changes as stars stream in), and with
+  the game.
 - A collision never ends by itself: the changed target is the collision. A thrown body that has missed, is unbound and
   is more than 1,000 target radii away is removed from it.
 

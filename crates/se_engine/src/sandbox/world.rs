@@ -8,7 +8,7 @@
 
 use std::collections::HashMap;
 
-use bevy::math::{DMat3, DQuat, DVec3, Quat, Vec3};
+use bevy::math::{DMat3, DQuat, DVec3, Mat3, Quat, Vec3};
 use rapier3d::parry::query::ShapeCastOptions;
 use rapier3d::parry::utils::Array2;
 use rapier3d::prelude::*;
@@ -89,6 +89,12 @@ impl TerrainGrid {
         let a = at(ix, iy) + (at(ix + 1, iy) - at(ix, iy)) * tx;
         let b = at(ix, iy + 1) + (at(ix + 1, iy + 1) - at(ix, iy + 1)) * tx;
         Some(a + (b - a) * ty)
+    }
+
+    /// The same ground stretched about the anchor: its samples `across` times as far apart, its heights `up` times as high
+    /// (a planet drawn at another size: `SandboxWorld::resize`).
+    pub fn scaled(&self, across: f32, up: f32) -> TerrainGrid {
+        TerrainGrid { n: self.n, cell: self.cell * across, heights: self.heights.iter().map(|h| h * up).collect() }
     }
 }
 
@@ -564,6 +570,39 @@ impl SandboxWorld {
         }
         self.frame = to;
         self.refresh();
+    }
+
+    /// The body under the world is drawn at another size or shape (`throw::BodyOverrides`, maybe a little every frame): the
+    /// frame becomes `to` (its anchor where the body has it now), every prop goes by `carry` (the old frame's metres to the
+    /// new's: with the ground under it, keeping its height over it) and turns by `turn`, and `grid` (the old field carried
+    /// the same way) is the ground. Nothing is sampled anew. The buildings and trees are left to `Solids::sync`, which places
+    /// again from the probe's newest list what moved by more than its few centimetres; `clear_solids` takes them all out at
+    /// once instead (a change too big to leave them one frame where they were).
+    pub fn resize(&mut self, to: LocalFrame, carry: &dyn Fn(Vec3) -> Vec3, turn: Mat3, grid: Option<TerrainGrid>, clear_solids: bool) {
+        if clear_solids {
+            self.clear_solids();
+        }
+        let q = Quat::from_mat3(&turn);
+        for prop in self.props.values_mut() {
+            if let Some(b) = self.world.bodies.get_mut(prop.handle) {
+                let pos = carry(b.translation());
+                let rot = (q * *b.rotation()).normalize();
+                b.set_position(Pose3::from_parts(pos, rot), false);
+                b.set_linvel(turn * b.linvel(), false);
+                b.set_angvel(turn * b.angvel(), false);
+            }
+            for pose in [&mut prop.prev, &mut prop.now] {
+                pose.pos = carry(pose.pos);
+                pose.rot = (q * pose.rot).normalize();
+            }
+            prop.last_vel = turn * prop.last_vel;
+        }
+        self.frame = to;
+        match grid {
+            // (It brings the queries up to date and wakes the props.)
+            Some(grid) => self.set_terrain(grid),
+            None => self.refresh(),
+        }
     }
 
     /// Add a prop; `None` if its shape can't be made solid.

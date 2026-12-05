@@ -308,6 +308,7 @@ fn update_flares(
     bodies: Query<&SystemBody>,
     mut camera: Query<(Entity, &Camera, Option<&mut FlareDraw>, Option<&mut SeBloom>), With<MainCamera>>,
     mut lens: ResMut<LensTextures>,
+    overrides: Res<crate::throw::BodyOverrides>,
 ) {
     let Some(presets) = presets else { return };
     let Ok((cam_entity, main, draw, bloom)) = camera.single_mut() else { return };
@@ -318,15 +319,16 @@ fn update_flares(
     let cat = &data.catalog;
 
     let mut sources: Vec<(f64, Vec2, f32, Vec4)> = Vec::new();
-    for b in bodies.iter().filter(|b| b.star) {
+    // (A gone star has no flare; one given another light flares by it: `throw::BodyOverrides`.)
+    for b in bodies.iter().filter(|b| b.star && !b.gone) {
         let ObjectRef::Star(i) = b.obj else { continue };
-        let st = &cat.stars[i as usize];
+        let abs_mag = overrides.get(b.obj).and_then(|o| o.star).map_or(cat.stars[i as usize].abs_mag, |l| se_core::star::abs_mag_from_lum(l.luminosity_suns()));
         let rel = b.pos.delta_m(cam.pos);
         let dist = rel.length();
         if dist <= b.radius_m {
             continue;
         }
-        let mag = se_core::star::app_mag_from_abs(st.abs_mag, dist / se_core::units::METERS_PER_PC);
+        let mag = se_core::star::app_mag_from_abs(abs_mag, dist / se_core::units::METERS_PER_PC);
         let fade = magnitude_fade(mag, settings.fade_begin_mag, settings.fade_end_mag);
         if fade <= 0.0 {
             continue;

@@ -232,12 +232,13 @@ fn spawn_coronas(
 fn update_coronas(
     sim: Res<SimTime>,
     bodies: Query<&SystemBody>,
-    mut coronas: Query<(&CoronaOf, &mut UPosition, &mut UOrientation, &mut ScaleAnchor, &mut Visibility)>,
+    mut coronas: Query<(&CoronaOf, &mut UPosition, &mut UOrientation, &mut ScaleAnchor, &mut MeterScale, &mut Visibility)>,
     mut mats: ResMut<Assets<CoronaMaterial>>,
 ) {
-    for (corona, mut pos, mut orient, mut anchor, mut vis) in &mut coronas {
+    for (corona, mut pos, mut orient, mut anchor, mut scale, mut vis) in &mut coronas {
         let Ok(b) = bodies.get(corona.star) else { continue };
-        let show = b.px_radius >= MIN_PX_RADIUS;
+        // (A gone star has none: `throw::BodyOverrides`.)
+        let show = !b.gone && b.px_radius >= MIN_PX_RADIUS;
         let v = if show { Visibility::Visible } else { Visibility::Hidden };
         if *vis != v {
             *vis = v;
@@ -248,6 +249,11 @@ fn update_coronas(
         pos.0 = b.pos;
         anchor.0 = b.pos;
         orient.0 = b.orient;
+        // It hugs the star at the star's drawn size (`throw::BodyOverrides`; written only when that changes).
+        let want = DVec3::splat(corona.keys.radius_km * 1000.0) * b.drawn_shape();
+        if scale.0 != want {
+            scale.0 = want;
+        }
         let p = corona.keys.phases(sim.jd - PHASE_EPOCH_JD);
         let phase = Vec4::new(p[0], p[1], p[2], 0.0);
         if mats.get(&corona.material).is_some_and(|m| m.u.phase != phase)

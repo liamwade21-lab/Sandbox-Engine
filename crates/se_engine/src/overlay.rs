@@ -716,6 +716,8 @@ pub(crate) fn draw_orbits(
         *members = (active.root, data.catalog.system_members(&active.name));
     }
     let mut mesh = egui::Mesh::default();
+    // A gone body (`throw::BodyOverrides`) has no path.
+    let gone: Vec<ObjectRef> = if overrides.is_empty() { Vec::new() } else { bodies.iter().filter(|b| b.gone).map(|b| b.obj).collect() };
     for &obj in &members.1 {
         // A barycentre of bodies counts as its first body (the Earth-Moon one's path is a planet's,
         // a binary asteroid's an asteroid's); one of stars as a barycentre.
@@ -724,8 +726,7 @@ pub(crate) fn draw_orbits(
             k => k,
         };
         let selected = cam.selected == Some(obj);
-        // A gone body (`throw::BodyOverrides`) has no path.
-        if (!selected && !settings.orbit_kinds.has(kind)) || overrides.get(obj).is_some_and(|o| o.gone) {
+        if (!selected && !settings.orbit_kinds.has(kind)) || gone.contains(&obj) {
             continue;
         }
         let Some((parent, pts)) = eph.orbit_path(obj, sim.jd, ORBIT_POINTS) else { continue };
@@ -1352,6 +1353,7 @@ fn draw_selection_pointer(
     time: Res<Time>,
     cams: Query<&Camera, With<MainCamera>>,
     control: Res<crate::mods::ModControl>,
+    (overrides, bodies): (Res<crate::throw::BodyOverrides>, Query<&SystemBody>),
 ) -> Result {
     // (Not while the sandbox's player walks: it would point at the centre of the planet he stands on. Nor over the main menu,
     // nor seated in the Sidewinder: the ship's own destination marker is the pointer there.)
@@ -1360,12 +1362,17 @@ fn draw_selection_pointer(
     let Some(vp) = camera.logical_viewport_size() else { return Ok(()) };
     let ctx = contexts.ctx_mut()?;
     let eph = Ephemeris::new(&data.catalog);
-    let delta = eph.position(sel, sim.jd).delta_m(cam.pos);
+    // A body changed for a while (`throw::BodyOverrides`) is pointed at where and as large as it is drawn; a gone one not at all.
+    let now = if overrides.is_empty() { None } else { bodies.iter().find(|b| b.obj == sel) };
+    if now.is_some_and(|b| b.gone) {
+        return Ok(());
+    }
+    let (pos, radius) = now.map_or_else(|| (eph.position(sel, sim.jd), eph.radius_m(sel)), |b| (b.pos, b.radius_m));
+    let delta = pos.delta_m(cam.pos);
     let dist = delta.length();
     if dist <= 0.0 {
         return Ok(());
     }
-    let radius = eph.radius_m(sel);
     let focal = vp.y * 0.5 / (view_fov_deg(&cam, Some(camera)).to_radians() * 0.5).tan();
     let ang = if radius >= dist { std::f32::consts::FRAC_PI_2 } else { (radius / dist).asin() as f32 };
     let r_px = focal * ang.tan().min(1.0e4);
