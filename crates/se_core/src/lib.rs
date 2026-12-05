@@ -55,6 +55,7 @@ pub mod tiff;
 pub mod time;
 pub mod units;
 pub mod upos;
+pub mod usim;
 pub mod vfs;
 pub mod weather;
 

@@ -1,0 +1,3 @@
+# Written by the tool test trim_usim_traces; do not edit.
+frame,step,kind,index,version,bodyId,name,mass,radius,density,detail
+60,64,death,159,7,11004,Asteroid 10km,0,11100,170.01360218563514,

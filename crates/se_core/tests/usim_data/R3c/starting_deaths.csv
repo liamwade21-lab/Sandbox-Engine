@@ -1,0 +1,3 @@
+# Written by the tool test trim_usim_traces; do not edit.
+frame,step,kind,index,version,bodyId,name,mass,radius,density,detail
+122,125,death,159,7,11004,Mars,0,2021534.3276049732,3933.976648781756,

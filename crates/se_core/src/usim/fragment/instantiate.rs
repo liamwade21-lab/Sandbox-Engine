@@ -1,0 +1,103 @@
+//! frag §5.6: `InstantiateFragmentSystem` (`PostFragmentationGroup`): each new fragment entity gets its managed
+//! (particle) body and takes its mass from its source's buckets; the source loses it (the parent's `Mass` follows at
+//! the next `CompositionSystem`). A fragment whose source is gone or whose mass is not above 0 is destroyed at once.
+
+use super::{InstantiateFragment, Lifetime};
+use crate::usim::body::{BudgetContext, ManagedBody};
+use crate::usim::collide::equations::sqr;
+use crate::usim::ids::BodyId;
+use crate::usim::materials::{materials, transfer_material_to_fragment};
+use crate::usim::particles::{ParticleComponent, ParticleDecayMode};
+use crate::usim::world::{Command, CommandBuffer, UsWorld};
+
+/// `ParticleCreator.Create`'s `TimeStepScalar` (`ParticleCreator.cs:11`): the managed value only; the entity keeps
+/// `SetNbody`'s `double.MaxValue` (arch §3.6).
+const PARTICLE_TIME_STEP_SCALAR: f64 = 100.0;
+
+/// frag §5.6: `ParticleComponent.Materials[material] = take`, indexed by the material's place in the table (an id the
+/// table does not know is skipped, as `GetMaterialByHash` returning null is).
+fn particle_materials(taken: &[(i32, f64)]) -> Vec<f64> {
+    let mut out = Vec::new();
+    for &(id, mass) in taken {
+        let Some(index) = materials().iter().position(|m| m.id == id) else { continue };
+        if out.len() <= index {
+            out.resize(index + 1, 0.0);
+        }
+        out[index] = mass;
+    }
+    out
+}
+
+/// frag §5.6: the managed half for one fragment whose source is a managed body: `ParticleCreator.Create`'s
+/// `StartEnergy = 3600 · Range(0.5, 2)²` (the main thread's `ThreadSafeRandom`; its other draws are display only),
+/// `TransferMaterialToFragment`, `BudgetType`, and `Lifetime`. Returns false when the source cannot give it one.
+fn instantiate(w: &mut UsWorld, id: BodyId, request: InstantiateFragment) -> bool {
+    let Some(source) = request.source.filter(|&s| w.live_body(s).is_some_and(|b| b.managed.is_some())) else {
+        return false;
+    };
+    if request.mass <= 0.0 {
+        return false;
+    }
+    // `body.Heat` (its seeding, and 0 K when heating is off) is managed-only state with no ECS effect here.
+    let start_energy = 3600.0 * sqr(w.budget.thread_safe_random.range_f64(0.5, 2.0));
+    // `TransferMaterialToFragment`: the source's buckets drain in processing order; volatile fragments copy only.
+    let subtract = request.budget != BudgetContext::VolatileFragmentation;
+    let mut buckets = Vec::new();
+    let taken = match w.body_mut(source) {
+        Some(src) => transfer_material_to_fragment(&mut src.material_buckets, &mut buckets, request.mass, subtract),
+        None => Vec::new(),
+    };
+    let Some(b) = w.body_mut(id) else { return false };
+    b.material_buckets = buckets;
+    let particle = ParticleComponent {
+        energy: start_energy,
+        start_energy,
+        inverse_start_energy: 1.0 / start_energy,
+        decay_mode: ParticleDecayMode::Budget,
+        materials: particle_materials(&taken),
+        allow_transition: false,
+        ..Default::default()
+    };
+    b.managed = Some(Box::new(ManagedBody {
+        time_step_scalar: PARTICLE_TIME_STEP_SCALAR,
+        budget_type: request.budget,
+        particle: Some(particle),
+        surface_grid: Default::default(),
+    }));
+    b.lifetime = Some(Lifetime { energy: start_energy, start_energy, budget: request.budget });
+    true
+}
+
+/// frag §5.6: `InstantiateFragmentSystem.OnUpdate` (`:363-458`): skipped while `AdvanceTime <= 0` (the fragments wait).
+/// Fragments in rising index order (the chunk order, observed as ascending Index at run time); the managed body joins
+/// the simulation's list at the next `Simulation.Update` (`AddBody`), where the budget counts it. Then every fragment
+/// loses `InstantiateFragment`, and the ones never instantiated are destroyed straight away
+/// (`EntityManager.DestroyEntity`, no kill reason).
+pub(crate) fn instantiate_fragment_system(w: &mut UsWorld) {
+    if w.state.advance_time <= 0.0 {
+        return;
+    }
+    let ids: Vec<(BodyId, InstantiateFragment)> = w
+        .live_ids()
+        .into_iter()
+        .filter_map(|id| w.live_body(id).and_then(|b| b.instantiate_fragment).map(|f| (id, f)))
+        .collect();
+    for &(id, request) in &ids {
+        if instantiate(w, id, request)
+            && let Some(f) = w.body_mut(id).and_then(|b| b.instantiate_fragment.as_mut())
+        {
+            // `memberId = body.entityId`: any non-zero id.
+            f.member_id = 1;
+        }
+    }
+    for &(id, _) in &ids {
+        let Some(b) = w.body_mut(id) else { continue };
+        let instantiated = b.instantiate_fragment.is_some_and(|f| f.member_id != 0);
+        b.instantiate_fragment = None;
+        if !instantiated {
+            w.queue(CommandBuffer::Fragmentation, Command::DestroyBody(id));
+        }
+    }
+    // An immediate destroy: the `Fragmentation` buffer has played already this frame and holds nothing else.
+    w.play_command_buffer(CommandBuffer::Fragmentation);
+}

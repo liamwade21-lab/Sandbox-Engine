@@ -1,0 +1,4 @@
+# Written by the tool test trim_usim_traces; do not edit.
+frame,step,kind,index,version,bodyId,name,mass,radius,density,detail
+147,21108,death,159,13,14328,Earth,0,2747837.8613326782,5513.4341436728728,
+278,21239,death,160,11,14329,Earth,0,164.85294845165248,5513.4341436728728,
