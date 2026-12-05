@@ -52,6 +52,19 @@ one pack in the assets folder since 2026-11-12 (see the rules below).
     finer ones arrive over the first half minute. `replace_ground` (and the player's share in `step_world`) keeps everything's
     height over the ground through a change, or it is all dropped or buried (he fell through the planet). `unstick` lifts him out
     of the surface. Props off the field are frozen until it covers them again.
+  - A planet that changes size under him (`throw::BodyOverrides`, a collision: `throw/CLAUDE.md` has the detail): the world
+    keeps its frame and field as made, for the body's size then (`world::Size`), and draws them at the size now by one
+    multiplication (`carry_frame`, `Stretch`); he and the props are kept as where they are on the made field in f64
+    (`world::Carried`), the buildings and trees are carried with the ground at their own size (`Solids::carry`: one carried
+    into him pushes him out). On a planet shrunk far (0.05) the trees and shrubs stand 20 times closer together on the
+    ground (as the scatter draws them): he can be boxed in by trunks; that is the drawing's rule, not a fault of the carry. Never carry anything by a
+    chain of per-frame steps in f32: changes under 6e-8 a frame round to nothing and the frame walks away from him. A field
+    is always sampled for one size (`Build::size`) and carried when done. With no change of size none of this runs (one
+    comparison a frame). Limits: the field is a height field, so a change of the body's SHAPE can only be followed
+    approximately (it is remade when 3 cm off); the Skate 3 mod's own ground and the Viltrumite hero don't follow a resize.
+  - While he waits to be set down (`Pending`) the camera waits at the spot (`world_frame`); `step_world` must not write it at
+    his old eyes, or the ground there never loads (`sbx walk LAT LON` to a far place did nothing). `sbx state` / `sbx where`
+    asked meanwhile answer once he is down.
   - rapier: rays and sweeps go by a tree that only a step updates: after adding, removing or moving anything by hand call
     `SandboxWorld::refresh` (`detect_collisions`), or the next query misses it. In `cast_shape`'s answer `normal1` and `witness1`
     are the collider's, in world space. The player's sweeps go by collision groups: a collider he must meet has `G_PLAYER` in

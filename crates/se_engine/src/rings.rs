@@ -33,7 +33,9 @@ pub struct RingUniform {
     /// the planet and its sky ([`planet_shadow`], SE's RingsParams.z; terrain.rs reads it from here),
     /// w `Brightness`.
     pub geom: Vec4,
-    /// x `FrontBright`, y `BackBright`, z has texture, w unused.
+    /// x `FrontBright`, y `BackBright`, z has texture, w the planet's drawn radius over the rings' unit (its catalog
+    /// radius): 1 but while a `throw::BodyOverrides` entry resizes it (the rings keep their size, its shadow and its own
+    /// light on them don't).
     pub params: Vec4,
     /// SE's DensityParams: `Density` (lit and back rows), `Opacity`, `SelfShadow`.
     pub density: Vec4,
@@ -398,7 +400,9 @@ pub(crate) fn update_rings(
                         _ => DEFAULT_ALBEDO,
                     };
                     let rgb = sprites.iter().find(|s| s.owner == ring.body).map_or(Vec3::ONE, |s| Vec3::from_array(s.rgb));
-                    let host = host_light(albedo, m.u.geom.y, rgb, light.sun_color * light.rings_intensity, fade.planet_shine_bright);
+                    // (The outer edge in the planet's radii as drawn: a planet drawn bigger shines more on its rings.)
+                    let outer = m.u.geom.y / m.u.params.w;
+                    let host = host_light(albedo, outer, rgb, light.sun_color * light.rings_intensity, fade.planet_shine_bright);
                     m.u.host = host.extend(if host.max_element() > 0.0 { 1.0 } else { 0.0 });
                 }
             }
@@ -419,6 +423,16 @@ mod tests {
         let c = host_light(0.5, 2.0, Vec3::new(1.0, 0.5, 0.0), Vec3::ONE, 1.0);
         assert!(c.z == 0.0 && (c.y / c.x - 0.5).abs() < 1e-6);
         assert_eq!(host_light(0.5, 0.9, Vec3::ONE, Vec3::ONE, 1.0), Vec3::ZERO);
+    }
+
+    /// The rings' record and its shader twin change together (`params.w` gained a meaning with `throw::BodyOverrides`).
+    #[test]
+    fn the_ring_record_is_the_shaders() {
+        use crate::shader_text::{assert_same_record, shader, source};
+        let structs = [("EclipseLight", "EclipseLight")];
+        assert_same_record(&source("rings.rs"), "RingUniform", &shader("rings.wesl"), "Ring", &[("MAX_LIGHTS", MAX_LIGHTS)], &structs);
+        let max = [("MAX_ECLIPSES", crate::atmosphere::MAX_ECLIPSES)];
+        assert_same_record(&source("atmosphere.rs"), "EclipseLight", &shader("eclipse.wesl"), "EclipseLight", &max, &[]);
     }
 
     #[test]

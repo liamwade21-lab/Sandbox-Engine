@@ -193,8 +193,9 @@ fn ring_shadow(in: VertexOut, k: i32, l: vec3<f32>) -> f32 {
 // SE's host light (HostLightIndex, rings.glsl): the planet lighting its rings, falling off as the
 // inverse square from the outer edge (HapkeParams2.z = outer / inner radius), by the planet's phase
 // seen from the ring point (a Lambert sphere's, Chi the angle at the planet between the main star and
-// the point) and its disc's size; Mie with g = -0.7, no self-shadow. Without self-shadow the march
-// sums to `1 - transparency` per row (`transp`, the main march's).
+// the point) and its disc's size (as drawn: `params.w`); Mie with g = -0.7, no self-shadow. The outer
+// edge is the rings' own (they keep their size); the planet's light there is `host` (rings.rs).
+// Without self-shadow the march sums to `1 - transparency` per row (`transp`, the main march's).
 fn host_scatter(in: VertexOut, l0: vec3<f32>, front: vec4<f32>, back: vec4<f32>, transp: vec3<f32>) -> vec3<f32> {
     let oc = in.centre - in.world_pos;
     let dist = max(length(oc), 1e-30);
@@ -202,7 +203,7 @@ fn host_scatter(in: VertexOut, l0: vec3<f32>, front: vec4<f32>, back: vec4<f32>,
     let dist_corr = ring.geom.y * in.planet_radius / dist;
     let cos_chi = clamp(-dot(pixel_dir, l0), -0.999999, 0.999999);
     let chi = acos(cos_chi);
-    let ang = asin(clamp(in.planet_radius / dist, 0.0, 0.999999));
+    let ang = asin(clamp(in.planet_radius * ring.params.w / dist, 0.0, 0.999999));
     let shine = dist_corr * dist_corr * ((1.0 - chi / PI) * cos_chi + sqrt(1.0 - cos_chi * cos_chi) / PI) * clamp(PI - ang - chi, 0.0, 1.0);
     let mu = clamp(dot(pixel_dir, normalize(-in.world_pos)), -0.999999, 0.999999);
     let lit = front.rgb * (ring.params.x * hapke(mu) * lambert(mu)) * (1.0 - transp.x);

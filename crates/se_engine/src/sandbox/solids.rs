@@ -11,6 +11,8 @@
 //!   into him) is let alone until he is out of it, as the hero's F2: no trace answers sensibly from inside a solid.
 //! - The pieces live in the world's local frame: when the frame moves (`SandboxWorld::rebase`) the world drops them all
 //!   and they are placed again from the newest list (`solids_cleared`).
+//! - When the body under them changes size the frame is carried, not moved (`SandboxWorld::resize`): they go with the
+//!   ground under their feet (`Solids::carry`), so they stay solid through a collision.
 //! - Off foot (free flight, a mod) nothing is asked and the pieces stay where they are, so props lean on what they leant on.
 //! - Not solid: the domes (a shell: the hero's own), the flying lanes, street furniture and cars.
 
@@ -22,12 +24,14 @@ use crate::scatter::library::ScatterLibrary;
 use crate::scatter::probe::ProbeBuilding;
 use crate::viltrumite::solid::{Key as BuildingKey, M_DOME, Solid};
 
-use super::world::{LocalFrame, SandboxWorld, SolidHandle, SolidShape, Surface};
+use super::world::{LocalFrame, SandboxWorld, SolidHandle, SolidShape, Stretch, Surface};
 
 /// Buildings whose bounding sphere comes within this of him are solid (m): the ground field's props are at most 60 m off.
 pub const BUILDING_REACH_M: f32 = 45.0;
 /// Trees within this of him are solid (m).
 pub const TREE_REACH_M: f32 = 35.0;
+/// Carried into him by a change of the planet's size, a building or tree pushes him out by up to this (m; `Solids::carry`).
+const PUSH_MAX_M: f32 = 0.5;
 /// A trunk goes this far under its foot (slopes), and is solid up to this share of the model's height (the leaves aren't).
 const TRUNK_ROOT_M: f32 = 1.0;
 const TRUNK_SHARE: f32 = 0.7;
@@ -143,6 +147,50 @@ impl Solids {
             world.refresh();
             world.wake_props();
         }
+        self.count();
+    }
+
+    /// The world was carried to another size of the body (`SandboxWorld::resize`, the frame drawn by `from` before): each
+    /// building and tree goes with the ground under its foot at its own size (as the scatter draws them), turned with the
+    /// frame if it turned. They keep their size while the ground between them is stretched, so a wall he leans on comes into
+    /// him as the planet shrinks: he is pushed out of what was carried into him (`player`: his box, frame, m), and the push
+    /// is given back (m) for the caller to move him by. One he is further inside than `PUSH_MAX_M` (a jump of size) is taken
+    /// out until he is out of it, as one he was set down in.
+    pub fn carry(&mut self, world: &mut SandboxWorld, from: Stretch, turn: Option<Mat3>, player: Option<(Vec3, Vec3)>) -> Vec3 {
+        let mut push = Vec3::ZERO;
+        if self.placed.is_empty() {
+            return push;
+        }
+        let q = turn.map(|t| Quat::from_mat3(&t));
+        for p in self.placed.values_mut() {
+            let foot = world.carry_point(p.foot, from);
+            for h in &p.handles {
+                let Some((pos, rot)) = world.solid_pose(*h) else { continue };
+                let (off, rot) = match (turn, q) {
+                    (Some(t), Some(q)) => (t * (pos - p.foot), (q * rot).normalize()),
+                    _ => (pos - p.foot, rot),
+                };
+                world.move_solid(*h, foot + off, rot);
+            }
+            p.foot = foot;
+            let Some((centre, half)) = player else { continue };
+            let out = p.handles.iter().fold(push, |out, h| out + world.out_of_solid(*h, centre + out, half).unwrap_or(Vec3::ZERO));
+            if (out - push).length() <= PUSH_MAX_M {
+                push = out;
+            } else {
+                for h in p.handles.drain(..) {
+                    world.remove_solid(h);
+                }
+                p.waiting = true;
+            }
+        }
+        world.refresh();
+        self.count();
+        push
+    }
+
+    /// How many of each are solid (for the log).
+    fn count(&mut self) {
         self.buildings = self.placed.iter().filter(|(k, p)| matches!(k, Key::Building { .. }) && !p.waiting).count();
         self.trees = self.placed.iter().filter(|(k, p)| matches!(k, Key::Tree { .. }) && !p.waiting).count();
     }
@@ -388,5 +436,36 @@ mod tests {
         // Out of it: solid.
         s.sync(&mut w, Some((&list, 1)), &lib, &|_| false, Some((Vec3::new(6.0, 0.0, 0.7), HALF)));
         assert_eq!((w.solid_count(), s.buildings, s.waiting()), (1, 1, 0));
+    }
+
+    /// The planet changes size under a building he leans on: it stays solid, goes with the ground, and pushes him out of
+    /// itself when the shrinking ground brings it into him; a jump of size too big to push him out of takes it out.
+    #[test]
+    fn buildings_are_carried_with_a_resizing_planet_and_push_him_out() {
+        use crate::sandbox::world::Size;
+        let mut w = world();
+        let size = Size { radius_m: R, shape: DVec3::ONE };
+        w.made_for(size);
+        let f = w.frame;
+        let mut s = Solids::default();
+        let half = Vec3::new(0.3, 0.3, 0.9);
+        // A building 10 m wide whose west wall is at 10 m east; he stands against it.
+        let mut centre = Vec3::new(9.69, 0.0, 0.9);
+        s.sync(&mut w, Some((&[building(&f, 15.0, 0.0, 10.0, 10.0, 8.0, 1)], 1)), &library(), &|_| false, Some((centre, half)));
+        assert_eq!((s.buildings, w.solid_count()), (1, 1));
+        let foot = s.nearest(Vec3::ZERO, 1)[0].1;
+        // 0.5 % smaller: the wall's foot comes 7.5 cm nearer the anchor, he 4.8 cm: 1.7 cm into it.
+        let r = w.resize(Size { radius_m: R * 0.995, ..size }).unwrap();
+        centre *= 0.995;
+        let push = s.carry(&mut w, r.from, r.turn, Some((centre, half)));
+        assert!((s.nearest(Vec3::ZERO, 1)[0].1 - foot * 0.995).length() < 1e-4, "the foot goes with the ground");
+        assert_eq!((s.buildings, w.solid_count(), s.waiting()), (1, 1, 0), "still solid");
+        assert!(push.x < -0.02 && push.x > -0.04 && push.y.abs() < 1e-4, "pushed west out of the wall: {push}");
+        centre += push;
+        assert!(w.box_blocked(centre, half - Vec3::splat(0.003)) == false, "out of it");
+        // Half the size at once: far inside it, so it waits until he is out.
+        let r = w.resize(Size { radius_m: R * 0.5, ..size }).unwrap();
+        let push = s.carry(&mut w, r.from, r.turn, Some((centre * (0.5 / 0.995), half)));
+        assert_eq!((push, s.waiting(), w.solid_count()), (Vec3::ZERO, 1, 0));
     }
 }

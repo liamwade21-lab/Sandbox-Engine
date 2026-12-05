@@ -8,7 +8,7 @@
 
 use std::collections::HashMap;
 
-use bevy::math::{DMat3, DQuat, DVec3, Mat3, Quat, Vec3};
+use bevy::math::{DMat3, DQuat, DVec2, DVec3, Mat3, Quat, Vec3};
 use rapier3d::parry::query::ShapeCastOptions;
 use rapier3d::parry::utils::Array2;
 use rapier3d::prelude::*;
@@ -91,11 +91,154 @@ impl TerrainGrid {
         Some(a + (b - a) * ty)
     }
 
-    /// The same ground stretched about the anchor: its samples `across` times as far apart, its heights `up` times as high
-    /// (a planet drawn at another size: `SandboxWorld::resize`).
-    pub fn scaled(&self, across: f32, up: f32) -> TerrainGrid {
-        TerrainGrid { n: self.n, cell: self.cell * across, heights: self.heights.iter().map(|h| h * up).collect() }
+    /// `height` in f64, from the same samples (what a carried point stands on: `Carried`).
+    pub fn height_f64(&self, x: f64, y: f64) -> Option<f64> {
+        let cell = self.cell as f64;
+        let h = (self.n - 1) as f64 * cell * 0.5;
+        let (fx, fy) = ((x + h) / cell, (y + h) / cell);
+        let max = (self.n - 1) as f64;
+        if !(0.0..=max).contains(&fx) || !(0.0..=max).contains(&fy) {
+            return None;
+        }
+        let (ix, iy) = ((fx as usize).min(self.n - 2), (fy as usize).min(self.n - 2));
+        let (tx, ty) = (fx - ix as f64, fy - iy as f64);
+        let at = |x: usize, y: usize| self.heights[y * self.n + x] as f64;
+        let a = at(ix, iy) + (at(ix + 1, iy) - at(ix, iy)) * tx;
+        let b = at(ix, iy + 1) + (at(ix + 1, iy + 1) - at(ix, iy + 1)) * tx;
+        Some(a + (b - a) * ty)
     }
+
+    /// The same ground stretched about the anchor: its samples `across` times as far apart, its heights `up` times as high
+    /// (a planet drawn at another size: `SandboxWorld::resize`). Each from this grid's own numbers, in one multiplication.
+    pub fn scaled(&self, s: Stretch) -> TerrainGrid {
+        TerrainGrid { n: self.n, cell: (self.cell as f64 * s.across) as f32, heights: self.heights.iter().map(|h| (*h as f64 * s.up) as f32).collect() }
+    }
+
+    /// Half the size of the box the field fills: across, and up (its highest or lowest sample from the frame's level).
+    fn extent(&self) -> DVec3 {
+        let half = (self.n - 1) as f64 * self.cell as f64 * 0.5;
+        DVec3::new(half, half, self.heights.iter().fold(0.0f32, |m, h| m.max(h.abs())) as f64)
+    }
+}
+
+/// A body's size as it is drawn (`SystemBody::radius_m` and `shape`): what a frame and a ground field are made for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Size {
+    pub radius_m: f64,
+    pub shape: DVec3,
+}
+
+/// How a frame and its ground field as made for one size of the body are drawn at another: a point of the made frame
+/// (metres) is at `(across x, across y, up z)` in the frame now (`carry_frame`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Stretch {
+    pub across: f64,
+    pub up: f64,
+}
+
+impl Stretch {
+    pub const NONE: Stretch = Stretch { across: 1.0, up: 1.0 };
+}
+
+/// The frame `made`, made for the body at size `from`, on the body at size `now`: its anchor at its own place on the body
+/// as drawn now (each axis of the body's frame stretched as the ellipsoid's), its axes the ellipsoid's there. With the
+/// stretch from the made frame's metres to its, and how far (m) that stretch is from the true map anywhere in a box of
+/// half-sizes `extent` round the anchor: 0 when the shape is kept (a plain scale about the body's centre is one about the
+/// anchor too, exactly); a change of shape stretches the ground unevenly, which a field can't follow.
+pub fn carry_frame(made: &LocalFrame, from: Size, now: Size, extent: DVec3) -> (LocalFrame, Stretch, f64) {
+    if now.shape == from.shape {
+        let k = now.radius_m / from.radius_m;
+        return (LocalFrame { anchor: made.anchor * k, ..*made }, Stretch { across: k, up: k }, 0.0);
+    }
+    let r = (now.shape * now.radius_m) / (from.shape * from.radius_m);
+    let to = LocalFrame::at(made.obj, now.shape, made.anchor * r);
+    // (The made frame's level plane goes onto the new one: a stretch keeps the ellipsoid's tangent planes. So the true map
+    // has no z from x or y, and the rest is the error.)
+    let m = to.axes.transpose() * DMat3::from_diagonal(r) * made.axes;
+    let across = (m.x_axis.x * m.y_axis.y - m.y_axis.x * m.x_axis.y).abs().sqrt();
+    let s = Stretch { across, up: m.z_axis.z };
+    let off = m - DMat3::from_diagonal(DVec3::new(across, across, s.up));
+    let error = (0..8).map(|i| (off * (extent * DVec3::new(if i & 1 == 0 { 1.0 } else { -1.0 }, if i & 2 == 0 { 1.0 } else { -1.0 }, if i & 4 == 0 { 1.0 } else { -1.0 }))).length()).fold(0.0, f64::max);
+    (to, s, error)
+}
+
+/// A point carried with the ground through changes of the body's size (`SandboxWorld::resize`): kept, in f64, as where it
+/// is on the field as made (`at`, the made frame's metres across it), the made ground's height there (or, off the field,
+/// its own height in the made frame) and how far over the ground it is in metres. Placed from those by the stretch of the
+/// moment, in one multiplication, so a point that doesn't move comes back to the same place bit for bit through any number
+/// of changes, however small (a chain of f32 steps lost every change under 6e-8 and drifted). What the physics moves it by
+/// between two placings is taken in as a difference, which keeps what lies under the f32's last digit.
+#[derive(Clone, Copy, Debug)]
+pub struct Carried {
+    /// The made field it is kept on (`SandboxWorld::made_rev`): on another, it starts again from where it is.
+    rev: u32,
+    at: DVec2,
+    z: f64,
+    over: f64,
+    /// Metres in one of the caller's units, and the caller's value as last placed (in its units).
+    unit: f64,
+    placed: Vec3,
+}
+
+impl Carried {
+    /// A point at `now` (the caller's units) of a frame drawn by `s` from the made one, over the made `ground`.
+    pub fn new(rev: u32, now: Vec3, unit: f64, s: Stretch, ground: &dyn Fn(f64, f64) -> Option<f64>) -> Carried {
+        let p = now.as_dvec3() * unit;
+        let mut c = Carried { rev, at: DVec2::new(p.x, p.y) / s.across, z: 0.0, over: 0.0, unit, placed: now };
+        c.settle(p.z, s, ground);
+        c
+    }
+
+    /// Its height kept from its own height now (`z`, metres in the frame drawn by `s`).
+    fn settle(&mut self, z: f64, s: Stretch, ground: &dyn Fn(f64, f64) -> Option<f64>) {
+        (self.z, self.over) = match ground(self.at.x, self.at.y) {
+            Some(h) => (h, z - h * s.up),
+            None => (z / s.up, 0.0),
+        };
+    }
+
+    /// Take in what moved it since it was last placed: it is at `now` (the caller's units), the frame drawn by `s`.
+    pub fn follow(&mut self, now: Vec3, s: Stretch, ground: &dyn Fn(f64, f64) -> Option<f64>) {
+        if now == self.placed {
+            return;
+        }
+        let d = (now.as_dvec3() - self.placed.as_dvec3()) * self.unit;
+        self.at += DVec2::new(d.x, d.y) / s.across;
+        self.settle(now.z as f64 * self.unit, s, ground);
+        self.placed = now;
+    }
+
+    /// Where it is in the frame drawn by `s` (the caller's units); remembered as placed.
+    pub fn place(&mut self, s: Stretch) -> Vec3 {
+        let p = DVec3::new(self.at.x * s.across, self.at.y * s.across, self.z * s.up + self.over);
+        self.placed = (p / self.unit).as_vec3();
+        self.placed
+    }
+
+    /// Where it is in the frame drawn by `s`, metres, in f64.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn exact(&self, s: Stretch) -> DVec3 {
+        DVec3::new(self.at.x * s.across, self.at.y * s.across, self.z * s.up + self.over)
+    }
+}
+
+/// What `SandboxWorld::resize` did: the stretch the frame had before, how it turned (only when the body's shape changed),
+/// and how far (m) the carried ground field may be from the true ground.
+#[derive(Clone, Copy, Debug)]
+pub struct Resized {
+    pub from: Stretch,
+    pub turn: Option<Mat3>,
+    pub error_m: f64,
+}
+
+/// Two frames this close are one: a field made again where the last one was, carried to the size now, keeps the frame.
+const SAME_FRAME_M: f64 = 1e-6;
+
+/// Each made frame and field gets a new count, unique among every world (a point kept on one is known not to be on another).
+static MADE_REVS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+
+fn next_made_rev() -> u32 {
+    MADE_REVS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 /// What a prop is made of, for its sounds and how it slides and bounces (Source's `surfaceprop`, the handful the basic props use).
@@ -255,6 +398,8 @@ pub struct Prop {
     quiet: f32,
     /// Its radius round its centre of mass, metres.
     pub radius: f32,
+    /// Where it is kept on the field as made while the body changes size (`SandboxWorld::resize`).
+    carried: Option<Carried>,
 }
 
 impl Prop {
@@ -323,6 +468,18 @@ pub struct SandboxWorld {
     next_id: u32,
     /// Gravity down the frame's z, m/s^2.
     pub gravity: f32,
+    /// The frame and the ground field as they were made, for the body at `made_size` (the field sampled at that size), and
+    /// the stretch that draws them at `size`, the body's size now: `frame` and the field in use are these carried to it
+    /// (`resize`), by one multiplication from what was made, so no error builds up however many small changes come.
+    /// `None` sizes: not known yet (a world made by a test): the first one given is taken as it is.
+    made_frame: LocalFrame,
+    made_size: Option<Size>,
+    made_grid: Option<TerrainGrid>,
+    made_extent: DVec3,
+    size: Option<Size>,
+    stretch: Stretch,
+    /// Counts the made frames and fields (`Carried`).
+    made_rev: u32,
 }
 
 /// Where each new world's `solids_cleared` starts (a million counts apart).
@@ -355,7 +512,62 @@ impl SandboxWorld {
             statics_rev: 0,
             next_id: 1,
             gravity: 9.81,
+            made_frame: frame,
+            made_size: None,
+            made_grid: None,
+            made_extent: DVec3::ZERO,
+            size: None,
+            stretch: Stretch::NONE,
+            made_rev: next_made_rev(),
         }
+    }
+
+    /// The body's size the world is drawn for now.
+    pub fn size(&self) -> Option<Size> {
+        self.size
+    }
+
+    /// The frame and the field in use are made for the body as it is now (`size`): nothing is stretched.
+    fn made_now(&mut self, size: Option<Size>) {
+        self.made_frame = self.frame;
+        self.made_size = size;
+        self.size = size;
+        if self.stretch != Stretch::NONE {
+            self.made_grid = self.terrain().cloned();
+            self.made_extent = self.made_grid.as_ref().map_or(DVec3::ZERO, TerrainGrid::extent);
+            self.stretch = Stretch::NONE;
+        }
+        self.made_rev = next_made_rev();
+    }
+
+    /// The body's size the frame and the ground field in use are made for: the body as drawn now (a set-down).
+    pub fn made_for(&mut self, size: Size) {
+        self.made_now(Some(size));
+    }
+
+    /// Bring a point carried with the ground up to where its owner has it now (`now`, in units of `unit` metres, the
+    /// frame in use): the first time, or on a field made since, it starts from there.
+    pub fn follow(&self, c: Option<Carried>, now: Vec3, unit: f64) -> Carried {
+        let ground = |x: f64, y: f64| self.made_grid.as_ref().and_then(|g| g.height_f64(x, y));
+        match c.filter(|c| c.rev == self.made_rev) {
+            Some(mut c) => {
+                c.follow(now, self.stretch, &ground);
+                c
+            }
+            None => Carried::new(self.made_rev, now, unit, self.stretch, &ground),
+        }
+    }
+
+    /// Where a carried point is in the frame in use (its owner's units).
+    pub fn place(&self, c: &mut Carried) -> Vec3 {
+        c.place(self.stretch)
+    }
+
+    /// A point of the frame as it was drawn by `from` (m) where the ground under it has gone since (`resize`), keeping its
+    /// height over it.
+    pub fn carry_point(&self, p: Vec3, from: Stretch) -> Vec3 {
+        let ground = |x: f64, y: f64| self.made_grid.as_ref().and_then(|g| g.height_f64(x, y));
+        Carried::new(self.made_rev, p, 1.0, from, &ground).place(self.stretch)
     }
 
     pub fn has_ground(&self) -> bool {
@@ -378,8 +590,19 @@ impl SandboxWorld {
         self.props.len()
     }
 
-    /// Replace the ground. Props and the player's feet left under the new ground are the caller's to lift (`lift_onto_ground`).
+    /// Replace the ground with a field made for the body as it is now. Props and the player's feet left under the new
+    /// ground are the caller's to lift (`lift_onto_ground`). (The tests' way; the game's is `replace_ground`.)
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn set_terrain(&mut self, grid: TerrainGrid) {
+        self.made_extent = grid.extent();
+        self.made_grid = Some(grid.clone());
+        self.stretch = Stretch::NONE;
+        self.made_now(self.size);
+        self.install(grid);
+    }
+
+    /// The ground field in use (the made one as drawn now).
+    fn install(&mut self, grid: TerrainGrid) {
         if let Some((h, _)) = self.terrain.take() {
             self.world.remove_collider(h);
         }
@@ -506,10 +729,16 @@ impl SandboxWorld {
         rapier3d::parry::query::intersection_test(&Pose3::from_parts(pos, rot), &*s, &Pose3::from_translation(centre), &Cuboid::new(half)).is_ok_and(|i| i.intersecting)
     }
 
-    /// A new ground field, in a new frame if the anchor moved. Finer terrain arriving changes the ground's heights (by over
-    /// a hundred metres as a place first loads: a coarse node is far off the real ground): what stood or flew over the old
-    /// field keeps its height over the new one, or everything would be dropped, or buried.
-    pub fn replace_ground(&mut self, frame: LocalFrame, grid: TerrainGrid) {
+    /// A new ground field (`grid`, sampled in `frame` for the body at `size`), drawn at the body's size now, in a new frame
+    /// if that moved. Finer terrain arriving changes the ground's heights (by over a hundred metres as a place first loads:
+    /// a coarse node is far off the real ground): what stood or flew over the old field keeps its height over the new one,
+    /// or everything would be dropped, or buried. The frame it left if it moved (a field made again where the last one
+    /// was keeps the frame, and the buildings and trees in it).
+    pub fn replace_ground(&mut self, frame: LocalFrame, size: Size, grid: TerrainGrid) -> Option<LocalFrame> {
+        let now = self.size.unwrap_or(size);
+        let extent = grid.extent();
+        let (live, stretch, _) = carry_frame(&frame, size, now, extent);
+        let drawn = if stretch == Stretch::NONE { grid.clone() } else { grid.scaled(stretch) };
         let over: Vec<(u32, f32)> = match self.terrain.as_ref() {
             Some((_, old)) => self
                 .props
@@ -521,14 +750,18 @@ impl SandboxWorld {
                 .collect(),
             None => Vec::new(),
         };
-        if frame.anchor != self.frame.anchor {
-            self.rebase(frame);
+        let from = self.frame;
+        let moved = (live.anchor - from.anchor).length() > SAME_FRAME_M || !live.axes.abs_diff_eq(from.axes, 1e-12);
+        if moved {
+            self.rebase(live);
+        } else {
+            self.frame = live;
         }
         for (id, agl) in over {
             let Some(p) = self.props.get_mut(&id) else { continue };
             let Some(b) = self.world.bodies.get_mut(p.handle) else { continue };
             let at = b.translation();
-            let Some(h) = grid.height(at.x, at.y) else { continue };
+            let Some(h) = drawn.height(at.x, at.y) else { continue };
             let dz = h + agl - at.z;
             if dz.abs() > 0.002 {
                 b.set_translation(at + Vec3::Z * dz, false);
@@ -536,7 +769,12 @@ impl SandboxWorld {
                 p.prev.pos.z += dz;
             }
         }
-        self.set_terrain(grid);
+        (self.made_frame, self.made_size, self.size, self.stretch) = (frame, Some(size), Some(now), stretch);
+        self.made_extent = extent;
+        self.made_grid = Some(grid);
+        self.made_rev = next_made_rev();
+        self.install(drawn);
+        moved.then_some(from)
     }
 
     pub fn clear_terrain(&mut self) {
@@ -544,10 +782,13 @@ impl SandboxWorld {
             self.world.remove_collider(h);
             self.refresh();
         }
+        self.made_grid = None;
+        self.made_extent = DVec3::ZERO;
+        self.made_rev = next_made_rev();
     }
 
     /// Move the frame to `to` (the same body): everything keeps its place on the planet. (The buildings and trees are taken
-    /// out: `solids.rs` places them again in the new frame.)
+    /// out: `solids.rs` places them again in the new frame.) The frame is then the made one, for the body as it is now.
     pub fn rebase(&mut self, to: LocalFrame) {
         self.clear_solids();
         let from = self.frame;
@@ -569,40 +810,77 @@ impl SandboxWorld {
             prop.last_vel = turn * prop.last_vel;
         }
         self.frame = to;
+        self.made_now(self.size);
         self.refresh();
     }
 
     /// The body under the world is drawn at another size or shape (`throw::BodyOverrides`, maybe a little every frame): the
-    /// frame becomes `to` (its anchor where the body has it now), every prop goes by `carry` (the old frame's metres to the
-    /// new's: with the ground under it, keeping its height over it) and turns by `turn`, and `grid` (the old field carried
-    /// the same way) is the ground. Nothing is sampled anew. The buildings and trees are left to `Solids::sync`, which places
-    /// again from the probe's newest list what moved by more than its few centimetres; `clear_solids` takes them all out at
-    /// once instead (a change too big to leave them one frame where they were).
-    pub fn resize(&mut self, to: LocalFrame, carry: &dyn Fn(Vec3) -> Vec3, turn: Mat3, grid: Option<TerrainGrid>, clear_solids: bool) {
-        if clear_solids {
-            self.clear_solids();
+    /// frame and the ground field in use become the made ones carried to `now` (`carry_frame`), and every prop goes with
+    /// the ground under it (`Carried`), keeping its height over it, and turns with the frame. Nothing is sampled anew, and
+    /// the buildings and trees are the caller's to carry (`Solids::carry`). `None` if nothing changed.
+    pub fn resize(&mut self, now: Size) -> Option<Resized> {
+        let Some(made) = self.made_size else {
+            (self.made_size, self.size) = (Some(now), Some(now));
+            return None;
+        };
+        if self.size == Some(now) {
+            return None;
         }
-        let q = Quat::from_mat3(&turn);
-        for prop in self.props.values_mut() {
-            if let Some(b) = self.world.bodies.get_mut(prop.handle) {
-                let pos = carry(b.translation());
-                let rot = (q * *b.rotation()).normalize();
-                b.set_position(Pose3::from_parts(pos, rot), false);
+        let (to, stretch, error_m) = carry_frame(&self.made_frame, made, now, self.made_extent);
+        let turn = (to.axes != self.frame.axes).then(|| (to.axes.transpose() * self.frame.axes).as_mat3());
+        let followed: Vec<(u32, Carried)> =
+            self.props.values().filter_map(|p| Some((p.id, self.follow(p.carried, self.world.bodies.get(p.handle)?.translation(), 1.0)))).collect();
+        let from = self.stretch;
+        (self.frame, self.size, self.stretch) = (to, Some(now), stretch);
+        let q = turn.map(|t| Quat::from_mat3(&t));
+        for (id, mut c) in followed {
+            let Some(prop) = self.props.get_mut(&id) else { continue };
+            let Some(b) = self.world.bodies.get_mut(prop.handle) else { continue };
+            let was = b.translation();
+            let pos = c.place(stretch);
+            prop.carried = Some(c);
+            b.set_translation(pos, false);
+            for pose in [&mut prop.prev, &mut prop.now] {
+                // (Where it rests, exactly where it is carried to: a sum of f32 steps would drift.)
+                pose.pos = if pose.pos == was { pos } else { pose.pos + (pos - was) };
+            }
+            if let (Some(turn), Some(q)) = (turn, q) {
+                b.set_rotation((q * *b.rotation()).normalize(), false);
                 b.set_linvel(turn * b.linvel(), false);
                 b.set_angvel(turn * b.angvel(), false);
+                for pose in [&mut prop.prev, &mut prop.now] {
+                    pose.rot = (q * pose.rot).normalize();
+                }
+                prop.last_vel = turn * prop.last_vel;
             }
-            for pose in [&mut prop.prev, &mut prop.now] {
-                pose.pos = carry(pose.pos);
-                pose.rot = (q * pose.rot).normalize();
-            }
-            prop.last_vel = turn * prop.last_vel;
         }
-        self.frame = to;
-        match grid {
+        match self.made_grid.as_ref().map(|g| g.scaled(stretch)) {
             // (It brings the queries up to date and wakes the props.)
-            Some(grid) => self.set_terrain(grid),
+            Some(grid) => self.install(grid),
             None => self.refresh(),
         }
+        Some(Resized { from, turn, error_m })
+    }
+
+    /// A building's or a tree's piece: where it is.
+    pub fn solid_pose(&self, h: SolidHandle) -> Option<(Vec3, Quat)> {
+        self.world.colliders.get(h).map(|c| (c.position().translation, c.position().rotation))
+    }
+
+    /// A building's or a tree's piece moved (the ground under it moved: `Solids::carry`). The caller refreshes.
+    pub fn move_solid(&mut self, h: SolidHandle, pos: Vec3, rot: Quat) {
+        if let Some(c) = self.world.colliders.get_mut(h) {
+            c.set_position(Pose3::from_parts(pos, rot));
+            self.statics_rev = self.statics_rev.wrapping_add(1);
+        }
+    }
+
+    /// How far, and which way, a box (the player's: its centre and half sizes) must move to be out of a building's or a
+    /// tree's piece, with a centimetre to spare; `None` if it isn't in it.
+    pub fn out_of_solid(&self, h: SolidHandle, centre: Vec3, half: Vec3) -> Option<Vec3> {
+        let c = self.world.colliders.get(h)?;
+        let hit = rapier3d::parry::query::contact(c.position(), c.shape(), &Pose3::from_translation(centre), &Cuboid::new(half), 0.0).ok()??;
+        (hit.dist < 0.0).then(|| hit.normal1 * (0.01 - hit.dist))
     }
 
     /// Add a prop; `None` if its shape can't be made solid.
@@ -626,7 +904,7 @@ impl SandboxWorld {
         let id = self.next_id;
         self.next_id += 1;
         let pose = Pose { pos, rot };
-        self.props.insert(id, Prop { id, handle, mass: mass.max(0.1), surface, material: None, prev: pose, now: pose, frozen: false, out_of_range: false, held: false, last_vel: Vec3::ZERO, quiet: 0.3, radius });
+        self.props.insert(id, Prop { id, handle, mass: mass.max(0.1), surface, material: None, prev: pose, now: pose, frozen: false, out_of_range: false, held: false, last_vel: Vec3::ZERO, quiet: 0.3, radius, carried: None });
         self.by_collider.insert(ch, id);
         self.refresh();
         Some(id)
@@ -884,7 +1162,7 @@ impl SandboxWorld {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sandbox::movement::TICK;
+    use crate::sandbox::movement::{TICK, UNIT_M};
 
     fn frame() -> LocalFrame {
         LocalFrame::at(ObjectRef::Body(0), DVec3::ONE, DVec3::new(0.0, 0.0, 6.371e6))
@@ -1042,5 +1320,93 @@ mod tests {
         assert!((after - before).length() < 1e-3, "{}", (after - before).length());
         let p = w.prop(id).unwrap().now.pos;
         assert!((p.x + 30.0).abs() < 0.01 && (p.y - 50.0).abs() < 0.01);
+    }
+
+    /// The carry's maths (`carry_frame`, `Carried`), as `SandboxWorld::resize` uses them each frame: a point that doesn't
+    /// move, on a sloped field, through a round trip of sizes in many small steps, comes back exactly; the anchor too.
+    #[test]
+    fn a_carried_point_comes_back_exactly_from_a_round_trip_of_sizes() {
+        const R: f64 = 6.371e6;
+        let made = Size { radius_m: R, shape: DVec3::new(1.0, 0.9966, 1.0) };
+        let frame = LocalFrame::at(ObjectRef::Body(3), made.shape, DVec3::new(0.3, 0.6, -0.5).normalize() * R);
+        let grid = TerrainGrid { n: 65, cell: 1.0, heights: (0..65 * 65).map(|i| 0.1 * ((i % 65) as f32 - 32.0) - 0.05 * ((i / 65) as f32 - 32.0)).collect() };
+        let ground = |x: f64, y: f64| grid.height_f64(x, y);
+        // On the field, and off it (more than 32 m out): his offset of 517 m is the reviewer's.
+        for start in [Vec3::new(7.0, -4.0, 0.9), Vec3::new(-517.7328, 12.5, 3.0)] {
+            let mut c = Carried::new(1, start, 1.0, Stretch::NONE, &ground);
+            let mut s = Stretch::NONE;
+            let sizes = (0..=600).map(|f| 1.0 + 1e-4 * f as f64 / 600.0).chain((0..=600).rev().map(|f| 1.0 + 1e-4 * f as f64 / 600.0));
+            for k in sizes {
+                let now = Size { radius_m: R * k, ..made };
+                c.follow(c.placed, s, &ground);
+                let (to, stretch, error) = carry_frame(&frame, made, now, grid.extent());
+                assert_eq!(error, 0.0, "a kept shape stretches evenly");
+                assert_eq!(to.anchor, frame.anchor * k);
+                s = stretch;
+                c.place(s);
+            }
+            assert_eq!(s, Stretch::NONE);
+            assert!((c.exact(s) - start.as_dvec3()).length() < 1e-9, "{start}: {}", c.exact(s));
+            assert_eq!(c.place(s), start);
+        }
+    }
+
+    /// A million changes of a billionth of the size each are one change of a thousandth: nothing is lost under an f32's
+    /// last digit (a chain of f32 steps lost all of it), and the place is the one a single step gives.
+    #[test]
+    fn a_million_tiny_steps_are_one_big_step() {
+        let grid = TerrainGrid { n: 9, cell: 10.0, heights: (0..81).map(|i| (i % 9) as f32 * 0.5).collect() };
+        let ground = |x: f64, y: f64| grid.height_f64(x, y);
+        let start = Vec3::new(-23.4567, 31.25, 3.0);
+        let mut chain = Carried::new(1, start, UNIT_M as f64, Stretch::NONE, &ground);
+        let mut s = Stretch::NONE;
+        for f in 1..=1_000_000u32 {
+            chain.follow(chain.placed, s, &ground);
+            let k = 1.0 + 1e-9 * f as f64;
+            s = Stretch { across: k, up: k };
+            chain.place(s);
+        }
+        let mut one = Carried::new(1, start, UNIT_M as f64, Stretch::NONE, &ground);
+        let big = Stretch { across: 1.0 + 1e-3, up: 1.0 + 1e-3 };
+        assert!((s.across - big.across).abs() < 1e-15);
+        assert!((chain.exact(s) - one.exact(big)).length() < 1e-9, "{} against {}", chain.exact(s), one.exact(big));
+        assert_eq!(chain.place(s), one.place(big));
+        // And the change really happened: a thousandth of his 74 cm from the anchor.
+        let moved = (one.exact(big) - Carried::new(1, start, UNIT_M as f64, Stretch::NONE, &ground).exact(Stretch::NONE)).truncate().length();
+        assert!((moved - 1e-3 * start.truncate().length() as f64 * UNIT_M as f64).abs() < 1e-8, "{moved}");
+    }
+
+    /// A change of the body's shape stretches the ground unevenly: `carry_frame` says how far off a field carried so is.
+    #[test]
+    fn a_change_of_shape_is_measured_as_the_carry_error() {
+        let made = Size { radius_m: 1.0e6, shape: DVec3::ONE };
+        let frame = LocalFrame::at(ObjectRef::Body(0), made.shape, DVec3::new(0.5, 0.5, 0.5).normalize() * 1.0e6);
+        let extent = DVec3::new(60.0, 60.0, 5.0);
+        let (_, s, error) = carry_frame(&frame, made, Size { radius_m: 1.0e6, shape: DVec3::new(1.0, 0.99, 1.0) }, extent);
+        // A hundredth flatter: the 60 m field is stretched unevenly by tens of centimetres.
+        assert!(error > 0.03 && error < 2.0, "{error}");
+        assert!((s.across - 1.0).abs() < 0.01 && (s.up - 1.0).abs() < 0.01);
+        let (_, _, tiny) = carry_frame(&frame, made, Size { radius_m: 1.0e6, shape: DVec3::new(1.0, 1.0 - 1e-7, 1.0) }, extent);
+        assert!(tiny < 1e-4, "{tiny}");
+    }
+
+    /// The world itself: a crate on the field and the field come back to where they were made after a round trip of sizes.
+    #[test]
+    fn a_world_resized_and_back_is_as_it_was() {
+        let mut w = SandboxWorld::new(frame(), TICK);
+        let size = Size { radius_m: 6.371e6, shape: DVec3::ONE };
+        w.set_terrain(TerrainGrid { n: 65, cell: 1.0, heights: (0..65 * 65).map(|i| 0.05 * (i % 65) as f32).collect() });
+        w.made_for(size);
+        let id = w.spawn(&PropShape::Box { centre: Vec3::ZERO, half: Vec3::splat(0.25) }, Vec3::new(5.0, -3.0, 2.0), Quat::IDENTITY, 10.0, Surface::WoodCrate).unwrap();
+        let (anchor, cell, heights) = (w.frame.anchor, w.terrain().unwrap().cell, w.terrain().unwrap().heights.clone());
+        for k in [1.3, 0.2, 0.2000001, 7.5, 1.0] {
+            assert!(w.resize(Size { radius_m: size.radius_m * k, ..size }).is_some());
+            let p = w.prop(id).unwrap().now.pos;
+            assert!((p.truncate() - Vec3::new(5.0, -3.0, 0.0).truncate() * k as f32).length() < 1e-4 * k as f32, "{k}: {p}");
+        }
+        assert!(w.resize(size).is_none(), "nothing changed");
+        assert_eq!((w.frame.anchor, w.terrain().unwrap().cell), (anchor, cell));
+        assert_eq!(w.terrain().unwrap().heights, heights);
+        assert_eq!(w.prop(id).unwrap().now.pos, Vec3::new(5.0, -3.0, 2.0));
     }
 }

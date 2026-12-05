@@ -398,6 +398,15 @@ fn object_mass(cat: &se_core::catalog::Catalog, r: ObjectRef) -> f64 {
 /// SE's Hill and influence sphere radii of a body (FUN_14050f090): from its orbit and its parent's
 /// mass; the members of a binary (a barycentre parent) take their barycentre's (SE copies the
 /// parent's for its binary companion; that every member does here is assumed).
+/// SE's temperature model of the planet or moon `i` at `jd`, as its info panel shows it: the climate model under the
+/// system's stars `lit` (`climate::system_stars_in`), with SE's completion of its atmosphere. The panel sets it up once a
+/// selection; a collision's target starts at its average (`throw/worlds.rs`).
+pub(crate) fn climate_model(eph: &Ephemeris, cat: &se_core::catalog::Catalog, i: usize, jd: f64, lit: &[u32]) -> se_core::climate::display::Model {
+    let light = se_core::climate::star_light_from(eph, cat, ObjectRef::Body(i as u32), jd, lit);
+    let completion = cat.climate.as_ref().and_then(|t| se_core::climate::complete(t, &se_core::climate::catalog_body_in(cat, i, &light)?));
+    se_core::climate::display::catalog_model(cat, i, &light, completion.as_ref())
+}
+
 fn sphere_radii(cat: &se_core::catalog::Catalog, b: &se_core::catalog::BodyRecord) -> Option<(f64, f64)> {
     let o = b.orbit.as_ref()?;
     let parent = cat.find(&b.parent)?;
@@ -571,8 +580,8 @@ fn draw_hud(
         Local<Option<(ObjectRef, [Vec<ObjectRef>; 4])>>,
     ),
     (mut browser, mut msg, control): (ResMut<crate::browser::BrowserState>, ResMut<crate::messages::Messages>, Res<crate::mods::ModControl>),
-    (terrains, clusters, overrides): (
-        Query<(&crate::system::SystemBody, &crate::terrain::Terrain)>,
+    (bodies, clusters, overrides): (
+        Query<(&crate::system::SystemBody, Option<&crate::terrain::Terrain>)>,
         Option<Res<crate::clusters::ClusterField>>,
         Res<crate::throw::BodyOverrides>,
     ),
@@ -838,15 +847,19 @@ fn draw_hud(
                 ui.label(egui::RichText::new(format!("{}: {value}", i18n.tr(key))).size(13.0));
             };
             ui.label(egui::RichText::new(cat.display_name(sel)).family(crate::i18n::bold_family()).size(20.0).color(title));
-            let classes = terrains.iter().find(|(b, _)| b.obj == sel).map(|(_, t)| (t.surf_gen.classes, t.proc.has_life));
+            let found = bodies.iter().find(|(b, _)| b.obj == sel);
+            let classes = found.and_then(|(_, t)| t.map(|t| (t.surf_gen.classes, t.proc.has_life)));
             ui.label(egui::RichText::new(object_kind(&data, sel, &i18n, classes)).size(13.0));
-            let pos = eph.position(sel, sim.jd);
+            // While anything is changed for a while (`throw::BodyOverrides`) a body is where, as turned, as big and as shaped as
+            // its `SystemBody` has it now (an override's place is not its orbit's); its mass is the override's. With none,
+            // the ephemeris and the catalog as always.
+            let drawn = found.map(|(b, _)| b).filter(|_| !overrides.is_empty());
+            let pos = drawn.map_or_else(|| eph.position(sel, sim.jd), |b| b.pos);
             let d = pos.delta_m(cam.pos);
             let dist = d.length();
             line(ui, "Distance", format_distance(dist));
-            // A body changed for a while (`throw::BodyOverrides`) shows its size and mass now.
             let now = overrides.get(sel);
-            let r = now.map_or_else(|| eph.radius_m(sel), |o| o.radius_m);
+            let r = drawn.map_or_else(|| eph.radius_m(sel), |b| b.radius_m);
             if r > 0.0 {
                 line(ui, "Diameter", format_distance(2.0 * r));
             }
@@ -898,12 +911,7 @@ fn draw_hud(
                     // SE's panel temperature for the stars' current distances; the model is set up
                     // once per selection.
                     if thermal.as_ref().is_none_or(|(r, _)| *r != sel) {
-                        let light = se_core::climate::star_light_from(&eph, cat, sel, sim.jd, system.map_or(&[][..], |s| &s.lit));
-                        let completion = cat
-                            .climate
-                            .as_ref()
-                            .and_then(|t| se_core::climate::complete(t, &se_core::climate::catalog_body_in(cat, i as usize, &light)?));
-                        *thermal = Some((sel, se_core::climate::display::catalog_model(cat, i as usize, &light, completion.as_ref())));
+                        *thermal = Some((sel, climate_model(&eph, cat, i as usize, sim.jd, system.map_or(&[][..], |s| &s.lit))));
                     }
                     if let Some((_, m)) = thermal.as_ref() {
                         let p = m.panel(&view);
@@ -940,12 +948,12 @@ fn draw_hud(
                         line(ui, "Rotation period", format!("{:.3} h", p / 3600.0));
                     }
                     // Camera context: the ground under the camera, and SE's day lines there.
-                    let up = eph.orientation(sel, sim.jd).inverse() * (-d);
+                    let up = drawn.map_or_else(|| eph.orientation(sel, sim.jd), |b| b.orient).inverse() * (-d);
                     let n = up / up.length().max(1e-9);
                     let lat = n.y.clamp(-1.0, 1.0).asin();
                     if r > 0.0 && dist < r * 20.0 {
                         // Above the body's ellipsoid (Earth's is 21 km flatter at the poles).
-                        let s = b.shape();
+                        let s = drawn.map_or_else(|| b.shape(), |b| b.shape.to_array());
                         let surface = r / ((n.x / s[0]).powi(2) + (n.y / s[1]).powi(2) + (n.z / s[2]).powi(2)).sqrt();
                         line(ui, "Height above surface", format_distance(dist - surface));
                         line(ui, "Lat/Lon", format!("{:+.4}° {:+.4}°", lat.to_degrees(), (-n.z).atan2(n.x).to_degrees()));

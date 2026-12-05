@@ -92,21 +92,36 @@ first part). This file: what is here, who must honour it, and the gotchas.
   flare's brightness, the star's own sprite and its sphere: those two are redrawn only when the light differs from what
   they SHOW by over 2 % of luminosity or 1 % of temperature (`StarLight::differs_visibly`, `star_redraw`; the log says
   `throw: the sprite of ... redrawn`), so a light that changes every frame rewrites them rarely.
-- Rings do not scale (`rings3d.rs` keeps the catalog radius as its unit) but the planet's shadow on them is the planet
-  as drawn: `rings.wesl` takes `params.w` (the drawn radius over the catalog's, 1 without an override), `rings3d.rs`
-  `u.planet.x/y` the drawn radius.
+- Rings do not scale (`rings3d.rs` keeps the catalog radius as its unit) but the planet's shadow on them and its own
+  light on them are the planet's as drawn: `rings.wesl` takes `params.w` (the drawn radius over the catalog's, 1 without
+  an override) for the shadow and the planet's size seen from the ring, `rings.rs` gives the host light the outer edge in
+  drawn radii (a bigger planet shines more on its rings), `rings3d.rs` `u.planet.x/y` the drawn radius. `RingUniform` and
+  `rings.wesl`'s `Ring` have a test that reads both files (`the_ring_record_is_the_shaders`).
+- The info panel (`hud.rs`): while any override is set, the selection's distance, size, height over the ground and
+  latitude / longitude come from its `SystemBody` (place, turn, radius, shape now), its mass from the override; with none,
+  the ephemeris and the catalog exactly as before. A collision's target starts at the panel's average temperature through
+  the one function both use, `hud::climate_model`.
 - Mass: `ship::body_mass_now` (ship gravity, the hero's, the sandbox, the ship trajectories); the info panel shows the
   override's radius and mass.
 - A free camera near a body whose size changes is carried with it (`carry_camera_with_scale`, which runs before
   `update_bodies` so it sees the old size and the new): over the same place of the ground, as many METRES over it as
   before, so a round trip of sizes brings it back (in proportion it was floored at 1.5 m on a small planet and came back
   higher). `agl` and the walker are put on the ground by their own code.
-- The sandbox's walker (`sandbox/mod.rs` `resize_world`, `world.rs` `SandboxWorld::resize`): when the body's drawn
-  ellipsoid differs from the one his world stands on (`Sandbox::world_drawn`), the frame's anchor goes to its own place on
-  the body as drawn now, and he, the props and the ground field (and a field being sampled: `Build::cell`) are carried by
-  the same map about it, each keeping its height over the ground in metres. On a body that keeps its shape that map is a
-  plain scale about the anchor, so his direction from the centre (latitude and longitude) is kept exactly and the anchor
-  stays by him. A waiting set-down (`Pending::drawn`) is carried the same way. `sbx where` logs his place to 9 decimals.
+- The sandbox's walker (`sandbox/mod.rs` `resize_world`, `world.rs` `SandboxWorld::resize`, since the second round of
+  fixes): the world keeps its frame and ground field AS MADE, with the body's size they were made for (`world::Size`: the
+  `SystemBody`'s radius and shape). Each frame the size now is compared with the world's (one test); when it differs the
+  frame and field in use are the made ones carried to it by ONE multiplication (`carry_frame`: a plain scale about the
+  body's centre when the shape is kept, so of the frame about its anchor), never a chain of per-frame steps. He and the
+  props are kept in f64 as where they are on the made field and how high over it (`world::Carried`); what the physics
+  moves them by is taken in as a difference. So a round trip of sizes brings everything back bit for bit, and a change of
+  1e-9 a frame is not lost (an f32 step rounds it to nothing). The buildings and trees are carried with the ground under
+  their feet, not cleared (`Solids::carry`); they keep their own size while the ground between them stretches, so one he
+  leans on comes into him as the planet shrinks: it pushes him out (up to 0.5 m), and only past that waits until he is out. A field being sampled is sampled
+  for the size it began at and carried when done. A field carried below half its size is made again at the size now, the
+  distances that decide a new field shrink with it, near its edge a new one is sampled at once, and off it he is held
+  (not placed) until one covers him; under the field's surface he is put back on it (`keep_over_ground`). A change of
+  shape stretches the ground unevenly: when that error passes 3 cm a new field is made (`CARRY_ERROR_M`). A waiting
+  set-down (`Pending::drawn`) is carried from its own size. `sbx where` logs his place to 9 decimals.
 
 ## Gotchas
 
@@ -136,6 +151,12 @@ first part). This file: what is here, who must honour it, and the gotchas.
 - The camera's `Follow` stores where its target was last frame. `Follow::new` takes the ephemeris (the orbit's place);
   `Follow::at` takes a place you give it. Binding to a body moved by an override must use `Follow::at` with its
   `SystemBody` place, or the first frame jumps by the override's offset (`camera.rs` does; see "Not honoured yet").
+- The sandbox's carry (found in the second round): a field carried by a factor is exact for a scale (the terrain scales
+  with the planet), so "is it still the right ground" is the existing check against the terrain (`terrain_changed`, 3
+  cm, every 40 ticks); the field only gets coarser or smaller. Its cell follows the factor, so at 0.05 a fresh 120 m field
+  is remade every few metres of walking: fine, each is sampled for the size of its start. While he waits to be set down
+  elsewhere (`sbx walk LAT LON` far away) the camera must stay at the waiting spot: the walker's frame used to write it
+  back at his old eyes every frame, so the ground there never loaded and he was never set down.
 - Not honoured yet (files outside this work): the Viltrumite hero walking or attached on a planet whose size changes
   (`Frame::Attached` keeps body-frame metres: he ends over or under the ground; his light and gravity follow), the Skate 3
   mod's own ground on a resizing planet (it is told `ground_moved`, but its collision is remade off-thread, too slow for

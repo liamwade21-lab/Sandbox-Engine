@@ -115,10 +115,8 @@ fn catalog_temperature(eph: &Ephemeris, cat: &Catalog, obj: ObjectRef, jd: f64) 
     let ObjectRef::Body(i) = obj else { return None };
     let i = i as usize;
     let walk = climate::system_walk(cat, cat.system_root(obj)?);
-    let light = climate::star_light_from(eph, cat, obj, jd, &climate::system_stars_in(cat, &walk));
-    let view = display::catalog_view_from(eph, cat, i, jd, &display::view_stars(cat, walk));
-    let completion = cat.climate.as_ref().and_then(|t| climate::complete(t, &climate::catalog_body_in(cat, i, &light)?));
-    let t = display::catalog_model(cat, i, &light, completion.as_ref()).panel(&view).average;
+    let model = crate::hud::climate_model(eph, cat, i, jd, &climate::system_stars_in(cat, &walk));
+    let t = model.panel(&display::catalog_view_from(eph, cat, i, jd, &display::view_stars(cat, walk))).average;
     (t.is_finite() && t > 0.0).then_some(t)
 }
 

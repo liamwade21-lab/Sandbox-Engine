@@ -26,7 +26,7 @@ pub mod weapons;
 pub mod world;
 
 use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll};
-use bevy::math::{DMat3, DQuat, DVec3};
+use bevy::math::{DQuat, DVec3};
 use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
 use bevy_egui::{EguiContexts, PrimaryEguiContext};
@@ -46,7 +46,7 @@ use crate::terrain::Terrain;
 use crate::universe::{SimTime, UniverseSet};
 
 use movement::{Cmd, Player, Punch, Vars, HULL_HALF, HULL_HEIGHT, HULL_HEIGHT_DUCK, TICK, UNIT_M};
-use world::{Impact, LocalFrame, Met, SandboxWorld, TerrainGrid};
+use world::{Impact, LocalFrame, Met, SandboxWorld, Size, TerrainGrid};
 
 /// Garry's Mod's `fov_desired` is 75 degrees across a 4:3 screen; Source keeps the height of the view whatever the screen's
 /// shape, so that is 59.84 degrees up and down, which is what the port's field of view is.
@@ -56,6 +56,16 @@ const MOUSE_DEG: f32 = 3.0 * 0.022;
 /// The ground field: samples a side and their spacing. 60 m each way round the anchor.
 const GRID_N: usize = 161;
 const GRID_CELL: f32 = 0.75;
+/// Half its width as made, m.
+const FIELD_HALF_M: f64 = (GRID_N - 1) as f64 * GRID_CELL as f64 * 0.5;
+/// A field carried down to under this share of its size (a planet shrinking under it) is made again at the size now.
+const FIELD_SHARE_MIN: f64 = 0.5;
+/// Within this of its edge (m) he could run off it before a new one is sampled a few rows a frame: it is sampled at once.
+const FIELD_EDGE_M: f64 = 2.0;
+/// A carried field further off the true ground than this (m: a change of the body's shape) is made again.
+const CARRY_ERROR_M: f64 = 0.03;
+/// Further under the ground field's surface than this (m) he is put back on it (`keep_over_ground`).
+const UNDER_M: f32 = 0.25;
 /// Rows of it sampled a frame while a new one is made (about 2,600 heights: half a millisecond).
 const GRID_ROWS_A_FRAME: usize = 16;
 /// The frame is moved to the player when he is this far from its anchor (and never further than a small share of the body's
@@ -154,8 +164,8 @@ impl Pending {
 /// A new ground field being sampled, a few rows a frame.
 struct Build {
     frame: LocalFrame,
-    /// Metres between its samples (`GRID_CELL`, or carried with a planet that changed size meanwhile: `resize_world`).
-    cell: f32,
+    /// The body's size it is sampled for (a body changing size meanwhile has it carried when done: `resize_world`).
+    size: Size,
     heights: Vec<f32>,
     row: usize,
     /// The time its sampling has taken so far.
@@ -218,9 +228,10 @@ pub struct Sandbox {
     pub(crate) before_hero: Mode,
     pending: Option<Pending>,
     pub world: Option<SandboxWorld>,
-    /// The body's drawn ellipsoid (`SystemBody::drawn_shape`) the world's frame and ground field stand on: when the body is
-    /// drawn at another size (`throw::BodyOverrides`) the world is carried with it (`resize_world`).
-    world_drawn: DVec3,
+    /// Where he is kept on the ground field as made while the body under him changes size (`resize_world`).
+    carried: Option<world::Carried>,
+    /// The ground field as carried may be off the true ground by more than `CARRY_ERROR_M`: a new one is to be made.
+    remake: bool,
     pub player: Player,
     /// On the ground field: he moves. Until then he's held where he was put.
     pub placed: bool,
@@ -297,7 +308,8 @@ impl Default for Sandbox {
             before_hero: Mode::Fly,
             pending: None,
             world: None,
-            world_drawn: DVec3::ONE,
+            carried: None,
+            remake: false,
             player: Player::at(Vec3::ZERO),
             placed: false,
             yaw: 0.0,
@@ -774,12 +786,18 @@ fn walkable_near<'a>(bodies: &'a Query<(&SystemBody, Option<&Terrain>)>, pos: se
         .min_by(|a, b| a.2.total_cmp(&b.2))
 }
 
-/// The ground's height in a frame at a point of it (metres over the frame's anchor's level); `None` where no ground is loaded.
-fn ground_z(frame: &LocalFrame, b: &SystemBody, t: &Terrain, x: f64, y: f64) -> Option<f32> {
+/// The ground's height in a frame at a point of it (metres over the frame's anchor's level), the body drawn at `size`;
+/// `None` where no ground is loaded.
+fn ground_z(frame: &LocalFrame, size: Size, t: &Terrain, x: f64, y: f64) -> Option<f32> {
     let q = frame.to_body(DVec3::new(x, y, 0.0));
-    let (r, level) = ground_on(b.radius_m, b.shape, Some(t), q);
+    let (r, level) = ground_on(size.radius_m, size.shape, Some(t), q);
     level?;
     Some(frame.from_body(q.normalize() * r).z as f32)
+}
+
+/// The body's size as drawn now.
+fn size_of(b: &SystemBody) -> Size {
+    Size { radius_m: b.radius_m, shape: b.shape }
 }
 
 /// The point of the ground under (or over) a body-frame point; `None` where no ground is loaded.
@@ -954,7 +972,9 @@ fn world_frame(
                 }
                 None => sb.world = Some(SandboxWorld::new(frame, TICK)),
             }
-            sb.world_drawn = b.drawn_shape();
+            if let Some(w) = sb.world.as_mut() {
+                w.made_for(size_of(b));
+            }
             sb.build = None;
             let feet = if p.eyes { (eyes_up as f32 / UNIT_M - movement::VIEW_Z).max(0.0) } else { 0.0 };
             sb.player = Player::at(Vec3::new(0.0, 0.0, feet + 1.0));
@@ -993,64 +1013,71 @@ fn world_frame(
     false
 }
 
-/// The body under the world is drawn at another size or shape since the last frame (`throw::BodyOverrides`; a simulation
-/// may change it a little every frame): everything is carried with its ground. The frame's anchor goes to its own place on
-/// the body as drawn now (`ratio`: the new drawn ellipsoid over the old, per axis) and every point of the world by the same
-/// map about it, keeping its height over the ground in metres; the ground field, and one being sampled, is the old one
-/// carried the same way. So nothing jumps and nothing is sampled anew. On a body that keeps its shape the map is a plain
-/// scale about the anchor, which leaves each point's direction from the body's centre, so his latitude and longitude, as
-/// they were, and his place in the frame (metres from the anchor) nearly so: the anchor stays by him. A change of shape
-/// turns the frame a little too; its field is checked against the ground at once and sampled again.
-fn resize_world(sb: &mut Sandbox, world: &mut SandboxWorld, b: &SystemBody, ratio: DVec3) {
+/// The body under the world is drawn at another size or shape since the last frame (`throw::BodyOverrides`; a collision
+/// changes it a little every frame): everything is carried with its ground (`SandboxWorld::resize`). The frame and the
+/// ground field are the ones as made carried to the size now, and he, the props and the buildings and trees go with the
+/// ground under them, each keeping its height over it in metres. He and the props are kept in f64 as where they are on the
+/// field as made (`world::Carried`), so nothing drifts however small or many the changes; on a body that keeps its shape
+/// the map is a plain scale about the body's centre, which keeps his latitude and longitude. A field being sampled is
+/// sampled for the size it began at and carried when done (`keep_ground_field`). When the carried field may be off the
+/// true ground by more than `CARRY_ERROR_M` (a change of shape stretches it unevenly) a new one is asked for.
+fn resize_world(sb: &mut Sandbox, world: &mut SandboxWorld, b: &SystemBody) {
+    let now = size_of(b);
+    let Some(was) = world.size().filter(|s| *s != now) else {
+        // (The one test a frame while nothing changes. A world whose size isn't known yet takes this one.)
+        if world.size().is_none() {
+            world.resize(now);
+        }
+        return;
+    };
     let from = world.frame;
-    let anchor = from.anchor * ratio;
-    let c = ratio.x;
-    let uniform = (ratio - DVec3::splat(c)).abs().max_element() <= 1e-12 * c;
-    let (to, map, turn) = if uniform {
-        (LocalFrame { anchor, ..from }, Mat3::from_diagonal(Vec3::splat(c as f32)), Mat3::IDENTITY)
-    } else {
-        let to = LocalFrame::at(from.obj, b.shape, anchor);
-        (to, (to.axes.transpose() * DMat3::from_diagonal(ratio) * from.axes).as_mat3(), (to.axes.transpose() * from.axes).as_mat3())
-    };
-    let old = world.terrain().cloned();
-    // A point with the ground under it, keeping its height over it.
-    let carry = |p: Vec3| {
-        let over = old.as_ref().and_then(|g| g.height(p.x, p.y)).map_or(0.0, |h| p.z - h);
-        map * (p - Vec3::Z * over) + Vec3::Z * over
-    };
-    let o = sb.player.origin * UNIT_M;
+    let him = world.follow(sb.carried, sb.player.origin, UNIT_M as f64);
     // The Skate 3 mod's simulation keeps its own ground: it is told how far the ground under him moved (`ground_moved`).
-    if let Some(sk) = sb.skate.as_mut() {
-        let ground = from.to_body(DVec3::new(o.x as f64, o.y as f64, old.as_ref().and_then(|g| g.height(o.x, o.y)).unwrap_or(o.z) as f64));
+    let skate_ground = sb.skate.is_some().then(|| {
+        let o = sb.player.origin * UNIT_M;
+        from.to_body(DVec3::new(o.x as f64, o.y as f64, world.terrain().and_then(|g| g.height(o.x, o.y)).unwrap_or(o.z) as f64))
+    });
+    let Some(r) = world.resize(now) else { return };
+    let mut him = him;
+    let o = world.place(&mut him);
+    sb.prev_origin = if sb.prev_origin == sb.player.origin { o } else { sb.prev_origin + (o - sb.player.origin) };
+    sb.player.origin = o;
+    sb.carried = Some(him);
+    if let Some(turn) = r.turn {
+        sb.player.velocity = turn * sb.player.velocity;
+    }
+    if let (Some(sk), Some(ground)) = (sb.skate.as_mut(), skate_ground) {
+        let ratio = (now.shape * now.radius_m) / (was.shape * was.radius_m);
         sk.ground_moved((ground * ratio - ground).dot(from.axes.z_axis));
     }
-    sb.player.origin = carry(o) / UNIT_M;
-    sb.prev_origin = carry(sb.prev_origin * UNIT_M) / UNIT_M;
-    sb.player.velocity = turn * sb.player.velocity;
-    let grid = old.as_ref().map(|g| if uniform { g.scaled(c as f32, c as f32) } else { g.scaled((map.x_axis.x * map.y_axis.y).sqrt(), map.z_axis.z) });
-    match sb.build.as_mut().filter(|_| uniform) {
-        Some(build) => {
-            build.frame.anchor *= ratio;
-            build.cell *= c as f32;
-            build.heights.iter_mut().for_each(|h| *h *= c as f32);
-        }
-        None => sb.build = None,
+    let half = Tracer::hull(sb.player.ducked);
+    let box_now = (sb.mode == Mode::Walk && sb.placed).then(|| (sb.player.origin * UNIT_M + Vec3::Z * half.z, half));
+    let push = sb.solids.carry(world, r.from, r.turn, box_now) / UNIT_M;
+    sb.player.origin += push;
+    sb.prev_origin += push;
+    if r.error_m > CARRY_ERROR_M {
+        sb.remake = true;
     }
-    if !uniform {
-        sb.check_in = 1;
-    }
-    // The buildings and trees: `Solids::sync` places again what moved by more than its few centimetres; past that at the
-    // edge of their reach they all go at once (placed again from the probe's next list, carried to this size).
-    let clear = !uniform || (c - 1.0).abs() * solids::BUILDING_REACH_M as f64 > 0.05;
-    world.resize(to, &carry, turn, grid, clear);
 }
 
-/// The ground field under him: made when there is none, when he has walked off from the anchor, or when the terrain under
-/// it changed (finer nodes arrive over the first half minute). `at`: where he stands in the frame (m) as the frame began.
+/// The ground field under him: made when there is none, when he has walked off from the anchor, when the terrain under
+/// it changed (finer nodes arrive over the first half minute), and when a body changing size has carried it down to under
+/// `FIELD_SHARE_MIN` of its size or too far off the true ground (`resize_world`). `at`: where he stands in the frame (m) as
+/// the frame began. The distances that decide it are the field's as carried: off it he would stand on nothing, so near
+/// its edge a new one is sampled at once, and off it he is held where he is (not placed) until one covers him.
 fn keep_ground_field(sb: &mut Sandbox, world: &mut SandboxWorld, b: &SystemBody, terrain: &Terrain, walking: bool, at: DVec3) {
-    let reach = REBASE_M.min(b.radius_m * REBASE_RADII);
+    let field_half = world.terrain().map(|g| g.half() as f64);
+    let share = field_half.map_or(1.0, |h| (h / FIELD_HALF_M).min(1.0));
+    let reach = REBASE_M.min(b.radius_m * REBASE_RADII) * share;
+    // How far inside the field's edge he is (m; under 0 off it).
+    let inside = field_half.map(|h| h - at.x.abs().max(at.y.abs()));
+    let edge = walking && inside.is_some_and(|i| i < FIELD_EDGE_M);
+    if walking && sb.placed && inside.is_some_and(|i| i < 0.0) {
+        sb.placed = false;
+        info!("sandbox: off the ground field ({:.2} m past its edge): held there until a new one covers him", -inside.unwrap_or(0.0));
+    }
     if sb.build.is_none() && sb.pending.is_none() {
-        let far = walking && sb.placed && at.truncate().length() > reach;
+        let far = walking && at.truncate().length() > reach;
         let stale = world.terrain().is_some() && {
             sb.check_in = sb.check_in.saturating_sub(1);
             sb.check_in == 0 && {
@@ -1058,7 +1085,8 @@ fn keep_ground_field(sb: &mut Sandbox, world: &mut SandboxWorld, b: &SystemBody,
                 terrain_changed(world, b, terrain)
             }
         };
-        if !world.has_ground() || far || stale {
+        let small = share < FIELD_SHARE_MIN;
+        if !world.has_ground() || far || stale || small || sb.remake {
             let frame = if far {
                 // At the ground under him (his feet may be in the air).
                 let here = world.frame.to_body(at);
@@ -1067,24 +1095,25 @@ fn keep_ground_field(sb: &mut Sandbox, world: &mut SandboxWorld, b: &SystemBody,
                 Some(world.frame)
             };
             if let Some(frame) = frame {
-                sb.build = Some(Build { frame, cell: GRID_CELL, heights: Vec::with_capacity(GRID_N * GRID_N), row: 0, spent: std::time::Duration::ZERO });
+                sb.remake = false;
+                sb.build = Some(Build { frame, size: size_of(b), heights: Vec::with_capacity(GRID_N * GRID_N), row: 0, spent: std::time::Duration::ZERO });
             }
         }
     }
     if let Some(build) = sb.build.as_mut() {
-        let half = (GRID_N - 1) as f64 * build.cell as f64 * 0.5;
+        let half = (GRID_N - 1) as f64 * GRID_CELL as f64 * 0.5;
         let mut failed = false;
-        // (The first field of a place is made at once: he's waiting for it.)
-        let rows = if world.has_ground() { GRID_ROWS_A_FRAME } else { GRID_N };
+        // (The first field of a place is made at once: he's waiting for it. So is one he would run off the last before.)
+        let rows = if world.has_ground() && !edge { GRID_ROWS_A_FRAME } else { GRID_N };
         let started = std::time::Instant::now();
         'rows: for _ in 0..rows {
             if build.row >= GRID_N {
                 break;
             }
-            let y = build.row as f64 * build.cell as f64 - half;
+            let y = build.row as f64 * GRID_CELL as f64 - half;
             for ix in 0..GRID_N {
-                let x = ix as f64 * build.cell as f64 - half;
-                match ground_z(&build.frame, b, terrain, x, y) {
+                let x = ix as f64 * GRID_CELL as f64 - half;
+                match ground_z(&build.frame, build.size, terrain, x, y) {
                     Some(z) => build.heights.push(z),
                     None => {
                         failed = true;
@@ -1108,17 +1137,16 @@ fn keep_ground_field(sb: &mut Sandbox, world: &mut SandboxWorld, b: &SystemBody,
                 let o = sb.player.origin * UNIT_M;
                 Some(o.z - old.height(o.x, o.y)?)
             });
-            if build.frame.anchor != world.frame.anchor {
+            if let Some(from) = world.replace_ground(build.frame, build.size, TerrainGrid { n: GRID_N, cell: GRID_CELL, heights: build.heights }) {
                 // The player goes with the frame.
-                let from = world.frame;
-                let turn = (build.frame.axes.transpose() * from.axes).as_mat3();
-                let shift = |p: Vec3| (build.frame.from_body(from.to_body(p.as_dvec3() * UNIT_M as f64)) / UNIT_M as f64).as_vec3();
+                let to = world.frame;
+                let turn = (to.axes.transpose() * from.axes).as_mat3();
+                let shift = |p: Vec3| (to.from_body(from.to_body(p.as_dvec3() * UNIT_M as f64)) / UNIT_M as f64).as_vec3();
                 sb.player.origin = shift(sb.player.origin);
                 sb.prev_origin = shift(sb.prev_origin);
                 sb.player.velocity = turn * sb.player.velocity;
                 // (The Skate 3 mod's simulation keeps its own ground: nothing of it moves.)
             }
-            world.replace_ground(build.frame, TerrainGrid { n: GRID_N, cell: build.cell, heights: build.heights });
             world.lift_onto_ground();
             let o = sb.player.origin * UNIT_M;
             if let (Some(agl), Some(h)) = (over, world.terrain().and_then(|t| t.height(o.x, o.y))) {
@@ -1144,10 +1172,8 @@ fn keep_ground_field(sb: &mut Sandbox, world: &mut SandboxWorld, b: &SystemBody,
 #[allow(clippy::too_many_arguments)]
 fn step_world(sb: &mut Sandbox, world: &mut SandboxWorld, b: &SystemBody, terrain: &Terrain, gm: f64, input: &WalkInput, dt: f32, cam: &mut FlyCamera, data: &SeData, near: &Near) {
     let walking = sb.mode == Mode::Walk;
-    let drawn = b.drawn_shape();
-    if drawn != sb.world_drawn && world.frame.obj == b.obj {
-        resize_world(sb, world, b, drawn / sb.world_drawn);
-        sb.world_drawn = drawn;
+    if world.frame.obj == b.obj {
+        resize_world(sb, world, b);
     }
     let at = sb.player.origin.as_dvec3() * UNIT_M as f64;
     keep_ground_field(sb, world, b, terrain, walking, at);
@@ -1212,6 +1238,7 @@ fn step_world(sb: &mut Sandbox, world: &mut SandboxWorld, b: &SystemBody, terrai
         sb.ticks += 1;
         if walking && sb.placed && sb.skate.is_none() {
             let cmd = Cmd { forward: input.forward, side: input.side, yaw: sb.yaw, jump: input.jump, duck: input.duck, sprint: input.sprint, walk: input.walk };
+            keep_over_ground(&mut sb.player, world);
             unstick(&mut sb.player, world);
             sb.prev_origin = sb.player.origin;
             sb.prev_view_z = sb.player.view_z() - sb.player.step_smooth;
@@ -1240,7 +1267,8 @@ fn step_world(sb: &mut Sandbox, world: &mut SandboxWorld, b: &SystemBody, terrai
     }
     sb.events.extend(impacts.into_iter().map(Event::PropImpact));
 
-    if !walking {
+    // (While he waits to be set down elsewhere the camera waits there: `world_frame`.)
+    if !walking || sb.pending.is_some() {
         return;
     }
     // The Skate 3 mod: Skate 3's own camera (its camera graph, in the simulation).
@@ -1276,6 +1304,25 @@ fn step_world(sb: &mut Sandbox, world: &mut SandboxWorld, b: &SystemBody, terrai
     if sb.log_where {
         sb.log_where = false;
         log_where(sb, world, data, b);
+    }
+}
+
+/// Never under the ground field: found more than `UNDER_M` under its surface (a field made or carried under him while he
+/// moved; the planet changing size by tens of percent a frame), he is put back on it, falling no further. A place that is
+/// not a number (it never should be) puts him on the ground at the anchor.
+fn keep_over_ground(p: &mut Player, world: &SandboxWorld) {
+    let Some(grid) = world.terrain() else { return };
+    if !p.origin.is_finite() || !p.velocity.is_finite() {
+        warn!("sandbox: his place was not a number: put on the ground at the frame's anchor");
+        p.origin = Vec3::new(0.0, 0.0, grid.height(0.0, 0.0).unwrap_or(0.0) / UNIT_M);
+        p.velocity = Vec3::ZERO;
+        return;
+    }
+    let o = p.origin * UNIT_M;
+    if let Some(h) = grid.height(o.x, o.y).filter(|h| o.z < h - UNDER_M) {
+        warn!("sandbox: {:.2} m under the ground field: put back on it", h - o.z);
+        p.origin.z = h / UNIT_M;
+        p.velocity.z = p.velocity.z.max(0.0);
     }
 }
 
@@ -1317,7 +1364,7 @@ fn terrain_changed(world: &SandboxWorld, b: &SystemBody, t: &Terrain) -> bool {
     for iy in -1..=1 {
         for ix in -1..=1 {
             let (x, y) = (ix as f32 * half, iy as f32 * half);
-            let (Some(was), Some(now)) = (grid.height(x, y), ground_z(&world.frame, b, t, x as f64, y as f64)) else { continue };
+            let (Some(was), Some(now)) = (grid.height(x, y), ground_z(&world.frame, size_of(b), t, x as f64, y as f64)) else { continue };
             if (was - now).abs() > 0.03 {
                 return true;
             }
@@ -1590,7 +1637,7 @@ mod tests {
         let mut sb = Sandbox::default();
         let mut w = SandboxWorld::new(LocalFrame::at(ObjectRef::Body(3), shape, at), TICK);
         w.set_terrain(grid);
-        sb.world_drawn = shape;
+        w.made_for(Size { radius_m: R, shape });
         sb.player.origin = Vec3::new(7.0, -4.0, ground(7.0, -4.0) + 0.02) / UNIT_M;
         sb.prev_origin = sb.player.origin;
         let crate_at = Vec3::new(-3.0, 5.0, ground(-3.0, 5.0) + 0.25);
@@ -1602,9 +1649,7 @@ mod tests {
         let mut body = SystemBody::new(ObjectRef::Body(3), R, false, se_core::upos::UPos::ZERO, DQuat::IDENTITY, shape);
         let mut resize_to = |sb: &mut Sandbox, w: &mut SandboxWorld, scale: f64| {
             body.radius_m = R * scale;
-            let drawn = body.drawn_shape();
-            resize_world(sb, w, &body, drawn / sb.world_drawn);
-            sb.world_drawn = drawn;
+            resize_world(sb, w, &body);
         };
         let check = |sb: &Sandbox, w: &SandboxWorld, when: &str| {
             let o = sb.player.origin * UNIT_M;
@@ -1625,6 +1670,43 @@ mod tests {
         check(&sb, &w, "after the ramp");
         resize_to(&mut sb, &mut w, 1.0);
         check(&sb, &w, "back");
-        assert!((w.frame.anchor - at).length() < 1e-5);
+        // Back at the size it was made for, exactly where it all was: the frame, he and the crate (`world::Carried`).
+        assert_eq!(w.frame.anchor, at);
+        assert_eq!(sb.player.origin, Vec3::new(7.0, -4.0, ground(7.0, -4.0) + 0.02) / UNIT_M);
+        assert_eq!(w.prop(prop).unwrap().now.pos, crate_at);
+        // Changes too small for an f32 (1e-9 of the size a frame, 4 m of Earth's radius over 600 frames) are kept too.
+        for f in 1..=600 {
+            resize_to(&mut sb, &mut w, 1.0 + 1e-9 * f as f64);
+        }
+        let o = (sb.player.origin * UNIT_M).as_dvec3();
+        let want = DVec3::new(7.0, -4.0, 0.0) * (1.0 + 6e-7);
+        assert!((o.truncate() - want.truncate()).length() < 2e-6, "{o} against {want}");
+        resize_to(&mut sb, &mut w, 1.0);
+        assert_eq!(sb.player.origin, Vec3::new(7.0, -4.0, ground(7.0, -4.0) + 0.02) / UNIT_M);
+    }
+
+    /// He walks while the planet changes size: what he walked is kept, and a round trip of sizes brings him back to where he
+    /// walked to, not where he started.
+    #[test]
+    fn a_walk_during_a_change_of_size_is_kept() {
+        const R: f64 = 6.371e6;
+        let shape = DVec3::ONE;
+        let at = sphere_dir(40.75, -73.98) * R;
+        let mut sb = Sandbox::default();
+        let mut w = SandboxWorld::new(LocalFrame::at(ObjectRef::Body(3), shape, at), TICK);
+        w.set_terrain(TerrainGrid { n: 33, cell: 2.0, heights: vec![1.5; 33 * 33] });
+        w.made_for(Size { radius_m: R, shape });
+        sb.player.origin = Vec3::new(0.0, 0.0, 1.5) / UNIT_M;
+        let mut body = SystemBody::new(ObjectRef::Body(3), R, false, se_core::upos::UPos::ZERO, DQuat::IDENTITY, shape);
+        for f in 1..=100 {
+            body.radius_m = R * (1.0 + 1e-4 * f as f64 / 100.0);
+            resize_world(&mut sb, &mut w, &body);
+            // A step east each frame (as a tick would move him).
+            sb.player.origin.x += 0.05 / UNIT_M;
+        }
+        body.radius_m = R;
+        resize_world(&mut sb, &mut w, &body);
+        let o = sb.player.origin * UNIT_M;
+        assert!((o.x - 5.0).abs() < 1e-3 && o.y == 0.0 && (o.z - 1.5).abs() < 1e-5, "{o}");
     }
 }
