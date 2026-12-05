@@ -15,7 +15,8 @@ until the feature is fully complete."
   Universe Sandbox a thrown neutron star is swallowed by Earth, because the bigger ball always wins).
 - **Tasks** (`[x]` = built, checked and committed):
   - P1, the physics core (`crates/se_core/src/usim`), checked against recordings of the real game:
-    - [ ] T1 the foundation: bodies, the clock, the order of a frame
+    - [ ] T1 the foundation: bodies, the clock, the order of a frame (built and reviewed; its six small fixes are
+      with T2 and T3; committed together with them)
     - [ ] T2 gravity and motion
     - [ ] T3 materials and sizes; Universe Sandbox's random numbers
     - [ ] T4 collisions and merging
@@ -24,8 +25,11 @@ until the feature is fully complete."
     - [ ] T7 the recordings compared (six collisions, the game's own self-tests)
     - [ ] T8 making bodies (rocks by size, a catalog planet, stars)
   - P2, connect it to the game (**try-point A** at its end):
-    - [ ] P2a catalog bodies can be moved, resized and removed for a while (`BodyOverrides`; needs nothing of the
-      core, so it is built beside it)
+    - [ ] P2a catalog bodies can be moved, resized and removed for a while (`BodyOverrides`): built, reviewed and
+      committed (aa13de2). Try it in a test run: `throw override Earth scale 0.5`, `... gone`, `throw override off`.
+      Still to fix (the review's list): the player on foot is not carried properly when the planet under him
+      changes size; Go To and Land, the selection pointer, stations, the lens flare and the hero's weapon light do
+      not follow an override yet
     - [ ] P2b the bridge: collisions run and ride their target, stand-in drawing, the `throw` test commands
   - [ ] P3 the Throw button and panel, aiming, the path line, up to four collisions (**try-point B**)
   - [ ] P4 tides, break-up near a planet, explosions
@@ -35,7 +39,7 @@ until the feature is fully complete."
   - [ ] P8 Universe Sandbox's look; the tool that copies its files
   - [ ] P9 the collision sound and the shake
   - [ ] P10 the fixes on and checked, speed, the manual, a release build
-- **Next:** T1 and P2a are being written, side by side. Then T2 and T3, T4 and T5, T6, T7 and T8.
+- **Next:** T2 and T3 are being written, side by side. Then T4 and T5, the P2a fixes, T6, T7 and T8.
 - **To carry on in a new session:** type `/project-coordinator` and keep the session on Fable. The builders are Opus
   "executor" agents, the reviewers "checker" agents; the coordinator writes no code. The core's tests:
   `cargo test -p se_core usim`.
