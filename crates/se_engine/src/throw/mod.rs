@@ -1,7 +1,8 @@
 //! Throw (Universe Sandbox's physics in free flight, `docs/spec-throw.md`, `docs/architecture-throw.md`). A core plugin,
 //! not a mod. [`BodyOverrides`], through which a simulation moves, resizes, reshapes and destroys catalog bodies for a
 //! while; up to four collisions, each a `se_core::usim` world run round its target (`worlds.rs`), stepped every frame by
-//! the bridge (`bridge.rs`, its clock `clock.rs`, the conversions in `frames.rs`) and drawn with stand-ins (`draw.rs`); the
+//! the bridge (`bridge.rs`, its clock `clock.rs`, the conversions in `frames.rs`), its fragments drawn as Universe Sandbox
+//! draws them (`fragments.rs`, `fragments/gpu.rs`) and its thrown bodies with stand-ins (`draw.rs`); the
 //! Throw panel (`panel.rs`), aiming and the click (`aim.rs`, `click.rs`), the path preview (`preview.rs`) and the one way a
 //! throw from the camera is made (`launch.rs`); the `throw` dev command (`dev.rs`); Universe Sandbox's own files for the
 //! look and sound (`assets.rs`, made by the copy tool `copy.rs`). Our own numbers: `tune.rs`. Notes: `throw/CLAUDE.md`.
@@ -16,6 +17,7 @@ mod clock;
 mod copy;
 mod dev;
 mod draw;
+mod fragments;
 mod frames;
 mod launch;
 mod panel;
@@ -29,7 +31,6 @@ use se_core::catalog::{Catalog, ObjectRef};
 
 pub use body_override::{BodyOverride, BodyOverrides, RecordId, StarLight, TEMPERATURE_STEP, star_redraw};
 pub use bridge::ThrownBodies;
-pub use dev::dev_command;
 pub use panel::ThrowUi;
 pub use worlds::ThrowWorlds;
 
@@ -50,6 +51,9 @@ impl Plugin for ThrowPlugin {
             .init_resource::<ThrownBodies>()
             .init_resource::<bridge::ThrowTrace>()
             .init_resource::<draw::StandIns>()
+            .init_resource::<fragments::FragmentFrame>()
+            .init_resource::<fragments::FragTemperature>()
+            .add_systems(Startup, fragments::load_assets)
             .init_resource::<ThrowUi>()
             .add_systems(
                 PostUpdate,
@@ -60,10 +64,31 @@ impl Plugin for ThrowPlugin {
                     .before(SystemSteps::Bodies)
                     .in_set(UniverseSet::Simulate),
             )
-            .add_systems(PostUpdate, draw::draw_stand_ins.in_set(UniverseSet::FloatingOrigin))
+            .add_systems(PostUpdate, (draw::draw_stand_ins, fragments::build_frame).in_set(UniverseSet::FloatingOrigin))
             // After the overlay's click hand-over (`overlay.rs` `pick_on_click`, in `Update`).
             .add_systems(PostUpdate, click::take_click)
             .add_systems(EguiPrimaryContextPass, (click::track_aim, panel::draw_panel).chain().in_set(crate::skin::UiSet::Draw));
+        fragments::build_render(app);
+    }
+}
+
+/// The `throw` dev command (`camera.rs` hands it the rest of the line): `throw fragtemp K|off` here (every fragment's drawn
+/// temperature forced, for comparing the glow with US's pictures: `fragments::FragTemperature`), every other arm in
+/// `dev.rs`.
+pub fn dev_command(world: &mut World, arg: &str) {
+    match arg.split_whitespace().collect::<Vec<_>>().as_slice() {
+        ["fragtemp", "off"] => {
+            world.resource_mut::<fragments::FragTemperature>().0 = None;
+            info!("throw: fragtemp off (fragments drawn at their own temperature)");
+        }
+        ["fragtemp", k] => match k.parse::<f32>() {
+            Ok(k) if k.is_finite() && k >= 0.0 => {
+                world.resource_mut::<fragments::FragTemperature>().0 = Some(k);
+                info!("throw: fragtemp {k} (every fragment drawn at {k} K)");
+            }
+            _ => warn!("throw: fragtemp wants a temperature in K (0 or more) or off, not {k:?}"),
+        },
+        _ => dev::dev_command(world, arg),
     }
 }
 

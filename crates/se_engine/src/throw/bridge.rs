@@ -31,11 +31,23 @@ pub struct ThrownBody {
     pub mass_kg: f64,
     pub orient: DQuat,
     /// Its surface temperature (K; 0 for a body without one).
-    #[expect(dead_code, reason = "the design's field for the real look (P8): the stand-ins do not glow")]
     pub temperature_k: f32,
     pub kind: Kind,
     /// The target of the collision it belongs to.
     pub collision: ObjectRef,
+    /// Its id in its world: stable for its life, so a fragment's look drawn from it at birth stays (`fragments.rs`).
+    pub id: BodyId,
+    /// Where its collision is shown (`frames::Shown::centre`, its main body's place): the drawing scales the whole
+    /// collision into the far space by this one point, as a planet's parts share its centre's factor.
+    pub centre: UPos,
+    pub density_kg_m3: f64,
+    /// The power it radiates (W; US's `RadiatedPower`, 0 without a temperature): its glow's brightness.
+    pub radiated_power_w: f64,
+    /// Its particle's lifetime energy, start energy and inverse start energy (US's `ParticleComponent`; all 0 for a body
+    /// without one): gas fades by them.
+    pub energy: f64,
+    pub start_energy: f64,
+    pub inverse_start_energy: f64,
 }
 
 /// This frame's thrown bodies and fragments of every collision.
@@ -194,14 +206,24 @@ pub(super) fn step_worlds(
         let shown = c.shown(eph.position(c.target, sim.jd));
         overrides.set(c.target, c.target_override(&shown));
         let target = c.target;
-        thrown.0.extend(c.others().map(|(_, b, kind)| ThrownBody {
-            pos: shown.to_se(b.position.value),
-            radius_m: b.radius.value,
-            mass_kg: b.mass.value,
-            orient: frames::to_se_turn(b.rotation.value),
-            temperature_k: b.temperature.map_or(0.0, |t| t.surface),
-            kind,
-            collision: target,
+        thrown.0.extend(c.others().map(|(id, b, kind)| {
+            let particle = b.managed.as_ref().and_then(|m| m.particle.as_ref());
+            ThrownBody {
+                pos: shown.to_se(b.position.value),
+                radius_m: b.radius.value,
+                mass_kg: b.mass.value,
+                orient: frames::to_se_turn(b.rotation.value),
+                temperature_k: b.temperature.map_or(0.0, |t| t.surface),
+                kind,
+                collision: target,
+                id,
+                centre: shown.centre,
+                density_kg_m3: b.density.value,
+                radiated_power_w: b.temperature.map_or(0.0, |t| t.radiated_power),
+                energy: particle.map_or(0.0, |p| p.energy),
+                start_energy: particle.map_or(0.0, |p| p.start_energy),
+                inverse_start_energy: particle.map_or(0.0, |p| p.inverse_start_energy),
+            }
         }));
     }
     for (target, end) in ended {

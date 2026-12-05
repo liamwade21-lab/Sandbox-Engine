@@ -68,12 +68,45 @@ first part). This file: what is here, who must honour it, and the gotchas.
   from its name), starting at SE's own average temperature (the info panel's) or, without one, the equilibrium under its
   star (`tune.rs`). A rock is `usim::create::rock(.., keep_radius: true, ..)` at that equilibrium. Every number of ours
   is in `tune.rs` with its reason.
-- Stand-ins (`draw.rs`, until P8): one ico sphere and two unlit `StandardMaterial`s (grey thrown bodies, orange
-  fragments; the port has no Bevy lights, a lit one would be black), on two fixed pools (256 + 8,448 slots) made on the
-  first throw. Placed like `apply_floating_origin` (camera-relative, the scaled space's far compression) but written by
-  the drawing itself and only for the slots in use, at least 2 px wide. A gas fragment is a dot of at most 4 px (at
-  their true size, opaque, gas clouds of 16,000-31,000 km covered the screen). A full pool is warned about once per
-  collision.
+- Thrown bodies' stand-ins (`draw.rs`, until their own look): one ico sphere and one unlit grey `StandardMaterial` (the
+  port has no Bevy lights, a lit one would be black) on a fixed pool of 256 slots made on the first throw. Placed
+  camera-relative with the far space's compression of their collision's centre (as the fragments are, so they sit among
+  them with true depth), written by the drawing itself and only for the slots in use, at least 2 px wide. A full pool is
+  warned about once per collision.
+- Fragments (P8b, `fragments.rs` main world, `fragments/gpu.rs` render world, shaders `assets/shaders/usim/`): drawn as
+  Universe Sandbox draws them (the decompile's `docs/systems/rendering-fragments.md`, "RF"; port guide §9.2 rows 1, 2).
+  - What is US's, ported exactly: the 112-byte instance record (`InstanceData`, as `FillBuffer` fills it, RF §3.1; its
+    WESL twin `usim/particle.wesl` under the two-file test), the four stone meshes (`Seed` 0..3 picks `Stone_5`..`Stone_2`)
+    and `cross.obj`, the textures, the size rule (at least 4 px across for solids, 5.6 px for gas: SpaceGoggles'
+    Exaggerated x4), the shaders' maths formula by formula (`usim/fragments.wesl` = `SRP/Particles`, `usim/gas.wesl` =
+    `SRP/Transparent Particles`, `usim/blackbody.wesl` the ramp at `v = T/31000`, `σT⁴/1000` through the Enhanced curve,
+    with fxc's atan polynomial; every function names the asm lines it comes from), gas fading by `E/E₀` with the 0.2
+    opacity floor and the soft edge, solids never fading (they go when they die), the gas visibility test.
+  - What is ours (`tune.rs` or said in `fragments.rs`): the light is the collision target's `BodyLighting` (the sun as
+    the planet is lit; US's main light, its `ExaggeratedLighting` point-light falloff not ported: no US lights exist in a
+    world yet), the ambient is SE's `AmbientLighting` (US's SH ambient; the glossy environment is black space),
+    `GLOW_SCALE` on the emission (one scale between US's emission and this engine's bloom, exposure and tone mapping,
+    which stay), `SORT_GAS` (the gas drawn back to front: US computes the sort and throws it away, RF §4), the pool
+    (`FRAGMENT_POOL`, 8,448: over it the biggest on screen are drawn, one warning), each fragment's birth look (mesh,
+    dull brown/grey colour, gas noise offset) drawn from its `BodyId` with SplitMix64 (`birth_look`: a fragment keeps it
+    for life and runs repeat; US draws it from `UnityEngine.Random`).
+  - How it is drawn: one instance buffer, its light indices, five indirect argument records and a uniform, all made once
+    at start (the meshes' two buffers and the bind group on the first frame with a fragment); written in place each frame
+    with fragments; nothing per fragment or per frame, no entity, no Bevy asset written. The solids are one non-mesh item
+    in Bevy's alpha-mask phase (US's queue AlphaTest; as the scatter's) issuing four indirect draws, opaque and depth
+    written in the main pass with the planet. The gas is a pass of its own (`gas_pass`) after the main pass and the clouds,
+    before the solids' upscale, into the solids' corner, one indirect draw blended over; it has no depth attachment and
+    reads the scene's depth for US's soft edge, which also hides a puff behind anything. Both land in the HDR scene before
+    `se_bloom` and the exposure. Pipelines are queued at start (solids for 1 and 4 samples, gas for both depth kinds).
+  - Frames: US's meshes are left-handed; they are converted once, when loaded (`convert_mesh`: z negated with the normals'
+    and tangents' z, the tangents' w negated, each triangle reversed), so they are counter-clockwise outside and the
+    ported shaders run unchanged (`the_stones_face_outward_once_converted`). Places: camera-relative in f64, reduced to f32,
+    scaled by the far-space factor of the collision's centre (`ThrownBody::centre`), as a planet's parts share their
+    centre's: depth agrees with the planet, the scatter and the stand-ins.
+  - With no fragment nothing is written (`no_fragment_writes_nothing`), so nothing is extracted or drawn.
+  - `throw fragtemp K|off` (in `mod.rs`, not `dev.rs`) forces every fragment's drawn temperature (its glow computed as
+    US would for it: `σT⁴/1000`), to compare the look with US's pictures while the physics heats fragments far more than
+    US does (until P5).
 - Collision dev commands: `throw rock|iron|ice DIAM_KM SPEED_KMS [TARGET [LAT LON]]` (from 3 of its radii ahead of the
   camera, at the target's centre or a surface spot; `launch.rs`, shared with the panel's click), `throw place KIND DIAM_KM X Y Z VX VY VZ [TARGET]` (relative to the
   main body, m and m/s), `throw reset [TARGET]`, `throw state`, `throw trace FILE|off` (the recordings' `frames.csv`

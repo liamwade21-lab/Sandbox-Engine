@@ -28,10 +28,6 @@ pub const MAX_DIAMETER_KM: f64 = 1.0e9;
 pub const MAX_SPEED_MS: f64 = 299_792_458.0;
 pub const MAX_PLACE_M: f64 = 1.0e13;
 
-/// A gas fragment's stand-in is a dot at most this many pixels in radius (4 px wide) until the real look draws puffs
-/// (P8): at their true size, opaque, a few dozen clouds of 16,000-31,000 km covered the screen.
-pub const GAS_MAX_PX_RADIUS: f64 = 2.0;
-
 /// The tick count a world's seeds read, in a test run's fixed-frame timing: the collision's frame count times this
 /// (about a 60 fps frame's milliseconds), so runs repeat; the wall clock's milliseconds otherwise.
 pub const FIXED_TICKS_PER_FRAME: i32 = 16;
@@ -39,19 +35,34 @@ pub const FIXED_TICKS_PER_FRAME: i32 = 16;
 /// A fragment at or below this density (kg/m³) is drawn as gas (the brief's split; US's own `IsGas` is below 2,000).
 pub const GAS_DENSITY: f64 = 2000.0;
 
-/// The stand-ins' fixed pools (`draw.rs`): made once on the first throw, never grown. Enough for four full collisions:
-/// US's fragment budget is 2,048 non-attracting bodies each (`Settings::max_non_attracting`), with room for the
-/// attracting ones a collision may carry besides (its thrown bodies and big fragments, `max_attracting` is 64).
+/// The thrown bodies' stand-ins' fixed pool (`draw.rs`): made once on the first throw, never grown (a collision's
+/// thrown bodies and big fragments, `max_attracting`, are 64).
 pub const THROWN_POOL: usize = MAX_COLLISIONS * 64;
+
+/// The fragments' instance buffer (`fragments.rs`), made once at start, never grown: four full collisions, US's
+/// fragment budget being 2,048 non-attracting bodies each (`Settings::max_non_attracting`), with room for the
+/// attracting fragments a collision may carry besides (`max_attracting` is 64). More than this in a frame: the largest
+/// on screen are drawn, the rest not (one warning).
 pub const FRAGMENT_POOL: usize = MAX_COLLISIONS * (2048 + 64);
 
-/// A stand-in smaller than this many pixels of radius is drawn this large, so a fragment stays visible (2 px wide).
+/// A stand-in smaller than this many pixels of radius is drawn this large, so a thrown body stays visible (2 px wide).
 pub const MIN_PX_RADIUS: f64 = 1.0;
 
-/// The stand-ins' colours (linear, unlit: the port draws no Bevy lights, so a lit material would be black). Grey for
-/// what was thrown; a warm orange for fragments, bright enough to show against a sunlit planet.
+/// The thrown bodies' stand-in colour (linear, unlit: the port draws no Bevy lights, so a lit material would be black).
 pub const THROWN_RGB: [f32; 3] = [0.08, 0.08, 0.08];
-pub const FRAGMENT_RGB: [f32; 3] = [2.0, 0.6, 0.12];
+
+/// Gas puffs are drawn back to front (the fix of port guide §9.4's first row: US sorts them and throws the sort away,
+/// RF §4, so they blend in insertion order). `false` is US's own order.
+pub const SORT_GAS: bool = true;
+
+/// Our one scale on US's fragment glow (its emission, `σT⁴/1000` through the SpaceGoggles brightness curve times the
+/// blackbody ramp, ported exactly), for this engine's own bloom, exposure and tone mapping, which stay (one frame has one
+/// such chain). US blooms what passes a threshold of 0.6 (linear) with intensity 2.5 (port guide §9.4); this engine's
+/// bloom (`bloom.rs`) has no threshold and adds 0.5 of the blurred frame. A hot fragment's emission is about 3.5 (ln 33
+/// times the ramp), so US's halo is 2.5 (3.5 - 0.6) against our 0.5 x 3.5: about 4 times ours. Set to that, and checked
+/// against US's pictures of the R3b scene at 3,000 K (the throw's CLAUDE.md): at 1 the hot rocks read as dull beige
+/// specks with no halo where US's glow white-yellow; at 16 the whole cloud burns out.
+pub const GLOW_SCALE: f32 = 4.0;
 
 /// The frame rate passed to the worlds until the game has measured one (US's own `FPSCounter` starts at 60; a 0 or NaN
 /// breaks the fragment budget's `FPS / 60`, frag §5.11).
