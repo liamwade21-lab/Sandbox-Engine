@@ -265,7 +265,8 @@ first part). This file: what is here, who must honour it, and the gotchas.
 - The pool (`atlas.rs`): at most 4 sets, made the first time a collision needs one, reused after (cleared by the core's
   own jobs), never freed. The first set is US's size for the video memory (8 GB assumed for a discrete GPU: 4096×2048,
   1.4 GB with its temporaries), the others one step smaller (2048×1024, ~360 MB each); `SE_THROW_SURFACE_RES=N` sets
-  the first one's height (256-2048, a power of two), `SE_THROW_SURFACE=0` switches the whole surface grid off. A set:
+  the first one's height (256-2048, a power of two). **The surface grid is OFF by default** (2026-12-05, until P5c ports
+  the rest of the kernels): `SE_THROW_SURFACE=1` switches it on. A set:
   9 RGBA32F maps (datamap, tempSurface, the flows, accumulatedPhase, 4 material slots), the R32F influence map, 8
   reduction temporaries (4 big ones also carry seed uploads), Unity's black and grey 4×4 textures and a 4×4 scratch for
   writes US drops. If no set can be had (all in use, the kernels not built, the GPU cannot read-write RGBA32F storage)
@@ -280,8 +281,14 @@ first part). This file: what is here, who must honour it, and the gotchas.
   copied straight), StartingTemperature, ComputeTemperature, SteadyStateTemperature, ChangeTemperature, ImpactArea,
   ImpactInfluence, HeatArea, CombineMaterials, and the reductions (ReduceElevation + SecondPass, SelectChannel +
   ComputeReduction, ReduceSeaLevelCurve + ComputeSumReduction, ReduceMaterialSums). Skipped for now (P5c), counted per
-  kernel in `throw state`, their swaps and clears still applied: material transfer and volume changes, flows,
+  kernel in `throw state`, their clears still applied but NOT their swaps (a skipped ping-pong kernel is the identity;
+  swapping without it handed a material map tempSurface's stale datamap: Earth's mass tripled and its radius grew to
+  10,900 km before contact): material transfer and volume changes, flows,
   diffusion, phases, sea level change, ram pressure, gas redistribution, the render-only colour and normal kernels.
+- The material-sums readback is NOT answered until P5c (`executor.rs` `answered`): the core sets the tracked bucket
+  masses to the measured sums, and the maps are still empty (ChangeSeaLevel, ChangeMaterialVolume skipped), so an
+  answer would change the planet's mass. Unanswered, the core keeps the request in flight and the body as it is.
+  With that, Earth's mass and radius stay put to 1e-6 over 10,000 s with nothing hitting it.
 - Tests: `cargo test -p se_engine --profile agent throw::surface` (the two-file tests of every constants struct and
   record against se_core's own source, the bindings against the WESL, the core's real jobs against the binding table,
   the pool, the readback queue); `... throw::surface -- --ignored --nocapture` runs the kernels on this GPU against the

@@ -17,6 +17,7 @@ use se_core::ephemeris::Ephemeris;
 use se_core::upos::UPos;
 use se_core::usim::{Body, BodyId, FrameOutput, SubstepBudget};
 
+use super::surface::SurfaceHook;
 use super::worlds::{Collision, End, GameFrame, Kind, ThrowWorlds};
 use super::{BodyOverrides, frames, tune};
 use crate::data::SeData;
@@ -171,7 +172,9 @@ pub(super) fn step_worlds(
     real: Res<Time<Real>>,
     mode: Res<TimingMode>,
     mut rate: Local<FrameRate>,
+    mut surface: SurfaceHook,
 ) {
+    surface.begin(&worlds);
     if worlds.is_empty() {
         if !thrown.0.is_empty() {
             thrown.0.clear();
@@ -197,11 +200,16 @@ pub(super) fn step_worlds(
         // Each world takes its share of the frame's real time: its clock runs N times fast for N worlds.
         let mut clock = || origin.elapsed().as_secs_f64() * n;
         let budget = if mode.real_time { SubstepBudget::RealTime(&mut clock) } else { SubstepBudget::Unbudgeted };
-        let (out, end) = c.run_frame(&g, budget);
-        trace.rows(c, &out);
-        if let Some(end) = end {
-            ended.push((c.target, end));
-            continue;
+        // The surface grid's hook: readbacks given back before the step, the frame's GPU jobs sent after it; a world
+        // waiting for its target's seed is not stepped (its clock makes the time up afterwards).
+        if surface.before_step(c, !mode.real_time) {
+            let (out, end) = c.run_frame(&g, budget);
+            trace.rows(c, &out);
+            if let Some(end) = end {
+                ended.push((c.target, end));
+                continue;
+            }
+            surface.after_step(c, !mode.real_time);
         }
         let shown = c.shown(eph.position(c.target, sim.jd));
         overrides.set(c.target, c.target_override(&shown));

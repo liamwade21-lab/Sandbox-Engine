@@ -2,7 +2,8 @@
 //! not a mod. [`BodyOverrides`], through which a simulation moves, resizes, reshapes and destroys catalog bodies for a
 //! while; up to four collisions, each a `se_core::usim` world run round its target (`worlds.rs`), stepped every frame by
 //! the bridge (`bridge.rs`, its clock `clock.rs`, the conversions in `frames.rs`), its fragments drawn as Universe Sandbox
-//! draws them (`fragments.rs`, `fragments/gpu.rs`) and its thrown bodies with stand-ins (`draw.rs`); the
+//! draws them (`fragments.rs`, `fragments/gpu.rs`) and its thrown bodies with stand-ins (`draw.rs`), its surface grid's
+//! kernels run on the GPU (`surface/`); the
 //! Throw panel (`panel.rs`), aiming and the click (`aim.rs`, `click.rs`), the path preview (`preview.rs`) and the one way a
 //! throw from the camera is made (`launch.rs`); the `throw` dev command (`dev.rs`); Universe Sandbox's own files for the
 //! look and sound (`assets.rs`, made by the copy tool `copy.rs`). Our own numbers: `tune.rs`. Notes: `throw/CLAUDE.md`.
@@ -22,6 +23,7 @@ mod frames;
 mod launch;
 mod panel;
 mod preview;
+mod surface;
 mod tune;
 mod worlds;
 
@@ -32,6 +34,9 @@ use se_core::catalog::{Catalog, ObjectRef};
 pub use body_override::{BodyOverride, BodyOverrides, RecordId, StarLight, TEMPERATURE_STEP, star_redraw};
 pub use bridge::ThrownBodies;
 pub use panel::ThrowUi;
+// (Read by the surface's drawing, a later task.)
+#[allow(unused_imports)]
+pub use surface::SurfaceAtlases;
 pub use worlds::ThrowWorlds;
 
 use crate::camera::FlyCamera;
@@ -69,12 +74,14 @@ impl Plugin for ThrowPlugin {
             .add_systems(PostUpdate, click::take_click)
             .add_systems(EguiPrimaryContextPass, (click::track_aim, panel::draw_panel).chain().in_set(crate::skin::UiSet::Draw));
         fragments::build_render(app);
+        surface::build(app);
     }
 }
 
 /// The `throw` dev command (`camera.rs` hands it the rest of the line): `throw fragtemp K|off` here (every fragment's drawn
-/// temperature forced, for comparing the glow with US's pictures: `fragments::FragTemperature`), every other arm in
-/// `dev.rs`.
+/// temperature forced, for comparing the glow with US's pictures: `fragments::FragTemperature`), the surface grid's
+/// `throw selftest` and `throw surface dump FILE [BODY]` (`surface/`), and `throw state`'s surface lines after
+/// `dev.rs`'s; every other arm in `dev.rs`.
 pub fn dev_command(world: &mut World, arg: &str) {
     match arg.split_whitespace().collect::<Vec<_>>().as_slice() {
         ["fragtemp", "off"] => {
@@ -88,6 +95,13 @@ pub fn dev_command(world: &mut World, arg: &str) {
             }
             _ => warn!("throw: fragtemp wants a temperature in K (0 or more) or off, not {k:?}"),
         },
+        ["selftest"] => surface::selftest_command(world),
+        ["surface", "dump", file] => surface::dump_command(world, file, None),
+        ["surface", "dump", file, body @ ..] => surface::dump_command(world, file, Some(&body.join(" "))),
+        ["state"] => {
+            dev::dev_command(world, arg);
+            surface::log_state(world);
+        }
         _ => dev::dev_command(world, arg),
     }
 }

@@ -1360,41 +1360,68 @@ impl Terrain {
 
     /// [`Self::ground_height`] and the level of the node it comes from.
     fn ground_sample(&self, dir: DVec3) -> Option<(f64, u8)> {
-        let (face, u, v) = CubeFace::from_dir(dir);
-        let mut drawn: Option<(TileKey, &Arc<Vec<f32>>)> = None;
-        let mut deepest: Option<(TileKey, &Arc<Vec<f32>>)> = None;
-        for level in 0..=MAX_GEOM_LEVEL {
-            let n = (1u64 << level) as f64;
-            let key = TileKey {
-                face,
-                level,
-                row: ((v * n).floor() as u32).min(n as u32 - 1),
-                col: ((u * n).floor() as u32).min(n as u32 - 1),
-            };
-            if let Some(h) = self.node_heights.get(&key) {
-                deepest = Some((key, h));
-                if self.visible.binary_search(&key).is_ok() {
-                    drawn = Some((key, h));
-                }
+        sample_grids(&self.node_heights, &self.visible, dir)
+    }
+
+    /// A copy of the loaded nodes' height grids (shared) and the drawn list, to sample the ground off the main thread
+    /// as [`Self::ground_height`] does (throw's surface seed, `throw/surface/seed.rs`).
+    pub(crate) fn ground_sampler(&self) -> GroundSampler {
+        GroundSampler { heights: self.node_heights.clone(), visible: self.visible.clone(), has_ocean: self.has_ocean }
+    }
+}
+
+/// The loaded ground of a body, sampled as `Terrain::ground_height` samples it, away from the terrain itself.
+#[derive(Clone)]
+pub(crate) struct GroundSampler {
+    heights: NodeMap<TileKey, Arc<Vec<f32>>>,
+    visible: Vec<TileKey>,
+    pub has_ocean: bool,
+}
+
+impl GroundSampler {
+    /// `Terrain::ground_height` of the copied grids.
+    pub(crate) fn ground_height(&self, dir: DVec3) -> Option<f64> {
+        sample_grids(&self.heights, &self.visible, dir).map(|s| s.0)
+    }
+}
+
+/// The ground's height in body-frame direction `dir` and its node's level: from the node drawn there, else the deepest
+/// loaded one (`Terrain::ground_sample`).
+fn sample_grids(heights: &NodeMap<TileKey, Arc<Vec<f32>>>, visible: &[TileKey], dir: DVec3) -> Option<(f64, u8)> {
+    let (face, u, v) = CubeFace::from_dir(dir);
+    let mut drawn: Option<(TileKey, &Arc<Vec<f32>>)> = None;
+    let mut deepest: Option<(TileKey, &Arc<Vec<f32>>)> = None;
+    for level in 0..=MAX_GEOM_LEVEL {
+        let n = (1u64 << level) as f64;
+        let key = TileKey {
+            face,
+            level,
+            row: ((v * n).floor() as u32).min(n as u32 - 1),
+            col: ((u * n).floor() as u32).min(n as u32 - 1),
+        };
+        if let Some(h) = heights.get(&key) {
+            deepest = Some((key, h));
+            if visible.binary_search(&key).is_ok() {
+                drawn = Some((key, h));
             }
         }
-        let (key, h) = drawn.or(deepest)?;
-        let (u0, v0, size) = key.uv_rect();
-        let fx = ((u - u0) / size * (GRID - 1) as f64).clamp(0.0, (GRID - 1) as f64);
-        let fy = ((v - v0) / size * (GRID - 1) as f64).clamp(0.0, (GRID - 1) as f64);
-        let (x0, y0) = ((fx.floor() as usize).min(GRID - 2), (fy.floor() as usize).min(GRID - 2));
-        let (tx, ty) = (fx - x0 as f64, fy - y0 as f64);
-        let at = |x: usize, y: usize| h[y * GRID + x] as f64;
-        // The mesh splits each cell along the (x+1, y)-(x, y+1) diagonal; follow its
-        // triangles rather than a bilinear patch, which can bulge above them.
-        let (a, b, c, d) = (at(x0, y0), at(x0 + 1, y0), at(x0, y0 + 1), at(x0 + 1, y0 + 1));
-        let h = if tx + ty <= 1.0 {
-            a + (b - a) * tx + (c - a) * ty
-        } else {
-            d + (c - d) * (1.0 - tx) + (b - d) * (1.0 - ty)
-        };
-        Some((h, key.level))
     }
+    let (key, h) = drawn.or(deepest)?;
+    let (u0, v0, size) = key.uv_rect();
+    let fx = ((u - u0) / size * (GRID - 1) as f64).clamp(0.0, (GRID - 1) as f64);
+    let fy = ((v - v0) / size * (GRID - 1) as f64).clamp(0.0, (GRID - 1) as f64);
+    let (x0, y0) = ((fx.floor() as usize).min(GRID - 2), (fy.floor() as usize).min(GRID - 2));
+    let (tx, ty) = (fx - x0 as f64, fy - y0 as f64);
+    let at = |x: usize, y: usize| h[y * GRID + x] as f64;
+    // The mesh splits each cell along the (x+1, y)-(x, y+1) diagonal; follow its
+    // triangles rather than a bilinear patch, which can bulge above them.
+    let (a, b, c, d) = (at(x0, y0), at(x0 + 1, y0), at(x0, y0 + 1), at(x0 + 1, y0 + 1));
+    let h = if tx + ty <= 1.0 {
+        a + (b - a) * tx + (c - a) * ty
+    } else {
+        d + (c - d) * (1.0 - tx) + (b - d) * (1.0 - ty)
+    };
+    Some((h, key.level))
 }
 
 /// Fractal detail from `start_scale` (m) down to `finest_scale` (m). The octaves
