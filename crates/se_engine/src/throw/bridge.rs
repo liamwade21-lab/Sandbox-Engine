@@ -1,6 +1,8 @@
-//! The bridge: each frame every collision's world is stepped, then what the rest of the game reads is written. A body
-//! that stands for a catalog body writes its `BodyOverride` (place = anchor + world metres, turn, radius, mass; gone
-//! when it died); every other body goes into [`ThrownBodies`], rebuilt each frame, which is all the drawing reads. Runs
+//! The bridge: each frame every collision's world is stepped (its clock keeps it on the game's: `clock.rs`), then what
+//! the rest of the game reads is written, in the frame of the collision's main body (`frames::Shown`). A body that
+//! stands for a catalog body writes its `BodyOverride` (its place, the anchor while it is the main body; turn, radius,
+//! mass; gone when it died); every other body goes into [`ThrownBodies`], rebuilt each frame, which is all the drawing
+//! reads. Nothing non-finite is ever written: a collision whose world turns non-finite is ended first. Runs
 //! in `PostUpdate` after `SystemSteps::Select` and before `SystemSteps::Bodies`, so it asks the ephemeris for the
 //! anchors itself. With no collision it returns at once.
 
@@ -13,9 +15,9 @@ use bevy::prelude::*;
 use se_core::catalog::ObjectRef;
 use se_core::ephemeris::Ephemeris;
 use se_core::upos::UPos;
-use se_core::usim::{Body, BodyId, FrameInput, FrameOutput, SubstepBudget};
+use se_core::usim::{Body, BodyId, FrameOutput, SubstepBudget};
 
-use super::worlds::{Collision, Kind, ThrowWorlds};
+use super::worlds::{Collision, End, GameFrame, Kind, ThrowWorlds};
 use super::{BodyOverrides, frames, tune};
 use crate::data::SeData;
 use crate::universe::{SimTime, TimingMode};
@@ -31,7 +33,6 @@ pub struct ThrownBody {
     pub temperature_k: f32,
     pub kind: Kind,
     /// The target of the collision it belongs to.
-    #[expect(dead_code, reason = "the design's field for the panel and the look (P8)")]
     pub collision: ObjectRef,
 }
 
@@ -142,7 +143,8 @@ impl FrameRate {
     }
 }
 
-/// Steps every collision one frame and writes the overrides and [`ThrownBodies`].
+/// Steps every collision one frame and writes the overrides and [`ThrownBodies`]. A collision that must end (a body
+/// turned non-finite, or nothing left to do) ends here, its target restored, before anything of it is written.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn step_worlds(
     mut worlds: ResMut<ThrowWorlds>,
@@ -162,66 +164,86 @@ pub(super) fn step_worlds(
         }
         return;
     }
-    let fps = rate.update(real.delta_secs(), &mode);
-    // Paused or running backwards: the worlds freeze (US's physics cannot run backwards). The frame time is 0 too: US
-    // eases radii by real time even at speed 0, and a speed reaches the world a frame late, which would let it run on.
-    let frozen = sim.paused || !(sim.rate > 0.0);
-    let (speed, dt) = if frozen { (0.0, 0.0) } else { (sim.rate, time.delta_secs()) };
     let (origin, n) = (worlds.origin(), worlds.len() as f64);
-    let tick_count = origin.elapsed().as_millis() as i32;
+    let g = GameFrame {
+        jd: sim.jd,
+        rate: sim.rate,
+        // Paused or running backwards: the worlds freeze (`clock.rs` gives them no time at all: US eases radii by real
+        // time even at speed 0).
+        frozen: sim.paused || !(sim.rate > 0.0),
+        dt: time.delta_secs(),
+        real_dt: real.delta_secs(),
+        fps: rate.update(real.delta_secs(), &mode),
+        wall_ms: mode.real_time.then(|| origin.elapsed().as_millis() as i32),
+    };
     let eph = Ephemeris::new(&data.catalog);
+    let mut ended = Vec::new();
     thrown.0.clear();
     for c in worlds.iter_mut() {
         // Each world takes its share of the frame's real time: its clock runs N times fast for N worlds.
         let mut clock = || origin.elapsed().as_secs_f64() * n;
         let budget = if mode.real_time { SubstepBudget::RealTime(&mut clock) } else { SubstepBudget::Unbudgeted };
-        let out = c.world().step_frame(FrameInput { delta_time: dt, smooth_delta_time: dt, speed, budget, fps, tick_count });
-        c.after_frame(out, real.delta_secs());
+        let (out, end) = c.run_frame(&g, budget);
         trace.rows(c, &out);
-        let anchor = eph.position(c.target, sim.jd);
-        overrides.set(c.target, c.target_override(anchor));
+        if let Some(end) = end {
+            ended.push((c.target, end));
+            continue;
+        }
+        let shown = c.shown(eph.position(c.target, sim.jd));
+        overrides.set(c.target, c.target_override(&shown));
         let target = c.target;
-        let name = c.name.clone();
-        for (id, b, kind) in c.others() {
-            if !(b.position.value.is_finite() && b.radius.value.is_finite()) {
-                error!("throw: {name}'s collision: body {id:?} has a non-finite place or radius ({:?}, {})", b.position.value, b.radius.value);
-                continue;
-            }
-            thrown.0.push(ThrownBody {
-                pos: frames::to_se_place(anchor, b.position.value),
-                radius_m: b.radius.value,
-                orient: frames::to_se_turn(b.rotation.value),
-                temperature_k: b.temperature.map_or(0.0, |t| t.surface),
-                kind,
-                collision: target,
-            });
+        thrown.0.extend(c.others().map(|(_, b, kind)| ThrownBody {
+            pos: shown.to_se(b.position.value),
+            radius_m: b.radius.value,
+            orient: frames::to_se_turn(b.rotation.value),
+            temperature_k: b.temperature.map_or(0.0, |t| t.surface),
+            kind,
+            collision: target,
+        }));
+    }
+    for (target, end) in ended {
+        let names = worlds.reset(Some(target), &mut overrides);
+        match end {
+            End::Broken(line) => error!("{line}"),
+            End::Done => info!(
+                "throw: {}'s collision ends by itself: nothing thrown is left and nothing touched it (its slot is free)",
+                names.join(", ")
+            ),
         }
     }
     trace.flush();
 }
 
-/// A one-line summary of a collision for `throw state`.
-pub(super) fn state_line(c: &mut Collision) -> String {
+/// A one-line summary of a collision for `throw state`; `catalog_turn` is its target's turn in the catalog for the date
+/// the world has reached (how far the drawn turn is from it shows the clock's work).
+pub(super) fn state_line(c: &mut Collision, catalog_turn: DQuat) -> String {
     let [thrown, solid, gas] = c.counts();
+    let off = c.offset_m().length();
     let main = c.main_body().map(|b| (b.mass.value, b.radius.value, b.temperature.map_or(f32::NAN, |t| t.surface), b.position.value.length()));
+    let off_turn = c.target_alive().then(|| c.main_body().map(|b| frames::turn_angle(frames::to_se_turn(b.rotation.value), catalog_turn))).flatten();
+    let off_turn = off_turn.map_or(String::new(), |a| format!(", turned {:.6} deg from the catalog's", a.to_degrees()));
     let what = if c.target_alive() { c.name.clone() } else { format!("{} gone; main body", c.name) };
     let main = match main {
-        Some((m, r, t, off)) => {
-            format!("{what}: {m:.6e} kg, radius {:.3} km, surface {t:.2} K, {:.3} km from the orbit's place", r / 1000.0, off / 1000.0)
-        }
+        Some((m, r, t, drift)) => format!(
+            "{what}: {m:.6e} kg, radius {:.3} km, surface {t:.2} K, {:.3} km from the orbit's place (its world has carried it {:.3} km){off_turn}",
+            r / 1000.0,
+            off / 1000.0,
+            drift / 1000.0
+        ),
         None => format!("{what}: none left"),
     };
-    let s = c.stats;
+    let (s, k) = (c.stats, c.clock);
     format!(
-        "{main}; bodies: thrown {thrown}, solid fragments {solid}, gas fragments {gas}; births {}, deaths {}, misses removed {}; \
-         frame {}, ran {:.1} s of {:.1} s asked (lag {:.2} s, real speed {:.1} s/s); quirks {}",
+        "{main}; bodies: thrown {thrown}, solid fragments {solid}, gas fragments {gas}; births {}, deaths {}, removed far {}; \
+         frame {}, game time {:.3} s, world time {:.3} s (lag {:.3} s; asked {:.1} s), real speed {:.1} s/s; quirks {}",
         s.births,
         s.deaths,
         s.removed_far,
         s.frames,
-        s.ran_s,
+        k.game_s(),
+        k.world_s(),
+        k.lag_s(),
         s.asked_s,
-        s.lag_s,
         s.real_speed,
         c.quirks.name()
     )

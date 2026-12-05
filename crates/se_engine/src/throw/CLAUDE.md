@@ -23,16 +23,42 @@ first part). This file: what is here, who must honour it, and the gotchas.
   of a run is not a change either: a script's first commands may set overrides.
 - Collisions (P2b, the spec's "try-point A"). `ThrowWorlds` (`worlds.rs`) holds up to four `Collision`s, each one
   `se_core::usim::UsWorld` with its target and everything thrown at it. Each frame the bridge (`bridge.rs` `step_worlds`,
-  between `SystemSteps::Select` and `Bodies`) steps every world, then writes the target's `BodyOverride` (its place is
-  the anchor, the target's place on its catalog orbit this frame from the ephemeris, plus its world metres; its turn,
+  between `SystemSteps::Select` and `Bodies`) steps every world, then writes the target's `BodyOverride` (its turn,
   radius and mass; `gone` once it is swallowed, and the swallower carries on as the collision's main body) and rebuilds
   `ThrownBodies` (everything else: thrown bodies, solid and gas fragments), which is all `draw.rs` reads. With no
   collision the bridge and the drawing return after one `is_empty` test.
-- The frame a world gets: Bevy's frame time and the time speed, both 0 while paused or running backwards (the worlds
-  freeze: US eases radii by real time even at speed 0, and a speed reaches a world a frame late); US's real-time substep
-  budget on a clock running N times fast for N worlds, or no budget in a test run's `timing frame` (so runs repeat); the
-  frame rate (smoothed; in `timing frame` the clock's own 60, so the fragment budget repeats too); milliseconds since
-  start as the tick count. `throw state` shows what each world really covered and its lag.
+- Where things are drawn (`frames::Shown`, the ONE conversion between a world's places and the game's, used by the
+  drawing, the override and every throw): a world is inertial, but it is shown in the frame of its main body. The main
+  body is drawn at the anchor (the target's place on its catalog orbit this frame, from the ephemeris) and everything else
+  at `anchor + (its world place - the main body's world place)`. So a hit planet never leaves its orbit, its moons or its
+  orbit line, however far the impact pushes it in its world (`throw state` shows both: "0.000 km from the orbit's place
+  (its world has carried it 1,548,553 km)"). After a takeover the swallower becomes the main body and is drawn where it
+  was (an offset from the anchor, kept from the frame it swallowed the target), so nothing jumps; the gone target's
+  override stays at the anchor, so a camera following it does not jump either. A throw's place is an SE place, turned
+  into world metres by the same `Shown`; a throw aimed at a body whose target is gone aims at the survivor
+  (`ThrowWorlds::aim`).
+- A world's clock (`clock.rs`, `WorldClock`, one per collision): it keeps the game time that has passed since the
+  collision started (the date's forward steps while not frozen) and the world's own time, and each frame gives the world
+  the speed that makes its next frame cover what is missing (US uses a speed one frame late, caps a frame at 0.1 s, and
+  runs a new world's first two frames for 1e-5 s: all of that is made up on the next frame instead of piling up). When
+  the speed given is too high for this frame (the game slowed down, or the frame is shorter) this frame's time is
+  shortened instead, so the world never runs ahead (US reads the frame time only for that; the smoothed frame time, which
+  eases radii, stays the real one). While paused or running backwards the world gets no time at all and is given the
+  speed the game will resume at, so a resume costs nothing. So the target's turn stays on the catalog's for the same date:
+  `throw state` says how far ("turned 0.000045 deg from the catalog's"; one frame's turn at 100,000x is 7 degrees) and the
+  true lag (game time minus world time), which is only not 0 while a world's substep budget cannot keep up. Running time
+  backwards and forward again leaves the world ahead of the date by the backward stretch (it cannot run backwards).
+- The rest of a world's frame: US's real-time substep budget on a clock running N times fast for N worlds, or no budget
+  in a test run's `timing frame`; the frame rate (smoothed; in `timing frame` the clock's own 60); the tick count US's
+  seeds read: wall-clock milliseconds, or in `timing frame` the collision's frame count times 16. With those a test run
+  that throws with `throw place` repeats bit for bit (a `throw rock` starts from the camera, whose place can differ by a
+  little between runs).
+- What ends by itself: a thrown body or a fragment that is unbound from the main body, moving away from it and more than
+  1,000 of its radii away is removed (`worlds::escapes`; a rock still on its way in from further is kept). A collision
+  with nothing thrown left, no fragments and a target nothing ever touched then ends and frees its slot (one log line).
+  A collision any of whose bodies turns non-finite is ended at once, its target restored, with one error line naming it
+  and its last throw (the safety net: nothing non-finite ever reaches an override or `ThrownBodies`; `throw poison`
+  tests it).
 - Frames and the pole (`frames.rs`): no mirror flip, a world's vectors are SE's universe vectors. SE's and US's body
   frames both have the pole on +Y (`Ephemeris::orientation * Y`; US's `orientation_from_axis`), so the fixed turn
   `BODY_TURN` is the identity. A target starts with the catalog's exact turn and its spin taken from the turn over 60 s;
@@ -45,17 +71,23 @@ first part). This file: what is here, who must honour it, and the gotchas.
 - Stand-ins (`draw.rs`, until P8): one ico sphere and two unlit `StandardMaterial`s (grey thrown bodies, orange
   fragments; the port has no Bevy lights, a lit one would be black), on two fixed pools (256 + 8,448 slots) made on the
   first throw. Placed like `apply_floating_origin` (camera-relative, the scaled space's far compression) but written by
-  the drawing itself and only for the slots in use, at least 2 px wide.
+  the drawing itself and only for the slots in use, at least 2 px wide. A gas fragment is a dot of at most 4 px (at
+  their true size, opaque, gas clouds of 16,000-31,000 km covered the screen). A full pool is warned about once per
+  collision.
 - Collision dev commands: `throw rock|iron|ice DIAM_KM SPEED_KMS [TARGET [LAT LON]]` (from 3 of its radii ahead of the
   camera, at the target's centre or a surface spot), `throw place KIND DIAM_KM X Y Z VX VY VZ [TARGET]` (relative to the
   main body, m and m/s), `throw reset [TARGET]`, `throw state`, `throw trace FILE|off` (the recordings' `frames.csv`
-  columns), `throw quirks us|game`. Refused, with the reason in the log and nothing changed: a fifth target, a throw that
-  would start touching or inside the target (with how far to back away), a target that is not in the active system, any
-  number that is not finite or out of its range (every `throw` arm, the `override` ones too).
+  columns), `throw quirks us|game`, `throw poison [TARGET]` (the safety net's test: the main body gets a velocity no world
+  can hold). Refused, with the reason in the log and nothing changed: a fifth target; a throw from the camera whose start
+  would touch the target, lie inside it or beyond the aimed point, with how far to back away (to where the start is one
+  rock radius clear); a target that is not in the active system; any number that is not finite or out of its range
+  (`worlds::check_throw`: a diameter above 0 and at most 1e9 km, a speed at most light's, a start within 1e13 m of the
+  target; the `override` arms' numbers must be finite too).
 - The dev command (it stays in the game): `throw override NAME scale S`, `ramp S0 S1 SECS` (the scale going from S0 to S1
   over that many real seconds, then holding: a size that changes every frame), `offset X Y Z` (km from the orbit's place),
   `gone`, `star LUM_SUNS TEMP_K`, `throw override off`. Arms for one body add up (a scale replaces a ramp). A command
-  with bad arguments is refused before anything is set. The log says `throw: override ...`. `throw camera` logs where the
+  with bad arguments is refused before anything is set. Dev overrides are written before the bridge, so on a body in a
+  collision the collision's override wins (the command says so). The log says `throw: override ...`. `throw camera` logs where the
   camera is on the nearest body to the centimetre (for round trips of size).
 
 ## Who honours it (keep this list current)
@@ -134,8 +166,13 @@ first part). This file: what is here, who must honour it, and the gotchas.
   - The core's tier-1 surface temperature runs far hotter than the recordings: Earth after the Moon-sized impact peaks
     near 1.1e5 K and is 1.2e4-1.6e4 K hours later, where the recording (R5, R3b) climbs to about 1,800 K by frame 600
     (the core's acceptance notes give surface temperature to P5's surface grid).
-  - The impact's momentum moves the target off its orbit's place (the Moon by 406 km after 1.5 days at 3,600 s/s from a
-    300 km rock at 3 km/s): `throw state` gives the distance. The anchor is the catalog orbit; a world never changes it.
+  - The impact's momentum moves the target in its world (Earth by 1.5 million km over 120 days after the main run's
+    hits); it is still drawn on its orbit (the main body's frame, above). Never draw a world's places as `anchor + world
+    metres`: that is how a hit planet drifted away from its orbit and moons without limit.
+  - A speed given to a world is used the frame after, so never pass the game's speed straight through: every frame lost
+    (two at the start, one at each resume or speed change, one for every frame over 0.1 s) became a permanent turn offset
+    (seen: Earth 20.9 degrees off its catalog turn after one throw at 100,000x, 41.8 after three pauses). The clock
+    (`clock.rs`) is the only thing that decides a world's speed and frame time.
   - Measured (2026-12-05, 1600x900 test window, real-time budget): one collision with 700-1,100 fragments added 2.6 ms
     a frame (5.1 to 7.7 ms mean), nearly all of it main-thread CPU (the world's step).
 

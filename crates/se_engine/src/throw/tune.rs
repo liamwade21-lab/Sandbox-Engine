@@ -11,9 +11,30 @@ pub const FIFTH_REFUSED: &str = "Four collisions are running. Reset one first.";
 /// "The click": far enough that the camera is never inside it, near enough to start where the player looks).
 pub const SPAWN_RADII: f64 = 3.0;
 
-/// A thrown body that is unbound from the collision's main body and further than this many of its radii is removed
-/// from its world (the spec's "Reset, and the end of a collision": a miss stops costing).
+/// A throw from the camera must start clear of what it is aimed at: [`SPAWN_RADII`] ahead of the camera, the body may
+/// not touch the target, lie inside it or beyond the aimed point. A refused throw says how far to back away: to where its
+/// start is this many of its own radii clear of the target (one: room to see it start).
+pub const SPAWN_CLEAR_RADII: f64 = 1.0;
+
+/// A thrown body or a fragment that is unbound from the collision's main body, moving away from it and further than
+/// this many of its radii is removed from its world (the spec's "Reset, and the end of a collision": a miss stops
+/// costing). Moving away matters: a rock thrown from further than this and still on its way in is not a miss.
 pub const FAR_RADII: f64 = 1000.0;
+
+/// The ranges every `throw` number is checked against (refused outside them, so no number the physics cannot hold ever
+/// reaches a world): a thrown body's diameter (km; a billion km is past any star), its speed (m/s; light's), and its
+/// start's distance from the target (m; 1e13 is about 67 AU, past the planets).
+pub const MAX_DIAMETER_KM: f64 = 1.0e9;
+pub const MAX_SPEED_MS: f64 = 299_792_458.0;
+pub const MAX_PLACE_M: f64 = 1.0e13;
+
+/// A gas fragment's stand-in is a dot at most this many pixels in radius (4 px wide) until the real look draws puffs
+/// (P8): at their true size, opaque, a few dozen clouds of 16,000-31,000 km covered the screen.
+pub const GAS_MAX_PX_RADIUS: f64 = 2.0;
+
+/// The tick count a world's seeds read, in a test run's fixed-frame timing: the collision's frame count times this
+/// (about a 60 fps frame's milliseconds), so runs repeat; the wall clock's milliseconds otherwise.
+pub const FIXED_TICKS_PER_FRAME: i32 = 16;
 
 /// A fragment at or below this density (kg/m³) is drawn as gas (the brief's split; US's own `IsGas` is below 2,000).
 pub const GAS_DENSITY: f64 = 2000.0;

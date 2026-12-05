@@ -7,9 +7,11 @@
 //! compression (`ScaledSpace::map`, which scales a far sphere with its distance so it keeps its size on screen and
 //! true depth order), but the transform is written here, after the camera has moved, and only for the slots in use:
 //! hidden slots carry no `UPosition`, so the floating origin never touches them. A body under
-//! [`tune::MIN_PX_RADIUS`] pixels of radius is drawn that large, so fragments stay visible from afar.
+//! [`tune::MIN_PX_RADIUS`] pixels of radius is drawn that large, so fragments stay visible from afar; a gas fragment is a
+//! dot of at most [`tune::GAS_MAX_PX_RADIUS`] (opaque at their true size, gas clouds covered the screen).
 
 use bevy::prelude::*;
+use se_core::catalog::ObjectRef;
 
 use super::bridge::ThrownBodies;
 use super::tune;
@@ -32,7 +34,8 @@ struct Pools {
     slots: [Vec<Entity>; 2],
     /// How many slots of each were shown last frame.
     shown: [usize; 2],
-    full_logged: bool,
+    /// The collisions (by target) already warned about a full pool.
+    full_warned: Vec<ObjectRef>,
 }
 
 impl Pools {
@@ -47,7 +50,7 @@ impl Pools {
         };
         let slots = [pool(tune::THROWN_RGB, tune::THROWN_POOL), pool(tune::FRAGMENT_RGB, tune::FRAGMENT_POOL)];
         info!("throw: the stand-ins' pools are made ({} + {} slots)", tune::THROWN_POOL, tune::FRAGMENT_POOL);
-        Pools { slots, shown: [0, 0], full_logged: false }
+        Pools { slots, shown: [0, 0], full_warned: Vec::new() }
     }
 }
 
@@ -84,9 +87,9 @@ pub(super) fn draw_stand_ins(
     for b in &bodies.0 {
         let pool = usize::from(b.kind != Kind::Thrown);
         let Some(&e) = pools.slots[pool].get(used[pool]) else {
-            if !pools.full_logged {
+            if !pools.full_warned.contains(&b.collision) {
                 warn!("throw: the stand-ins' pool {pool} is full ({} slots): the rest are not drawn", pools.slots[pool].len());
-                pools.full_logged = true;
+                pools.full_warned.push(b.collision);
             }
             continue;
         };
@@ -94,7 +97,10 @@ pub(super) fn draw_stand_ins(
         let Ok((mut tf, mut vis)) = slots.get_mut(e) else { continue };
         let delta = b.pos.delta_m(cam.pos);
         let (translation, k) = space.map(delta);
-        let radius = b.radius_m.max(delta.length() * tune::MIN_PX_RADIUS / px);
+        // Metres per pixel at its distance: at least MIN_PX_RADIUS wide; a gas fragment a dot of at most GAS_MAX_PX_RADIUS.
+        let per_px = delta.length() / px;
+        let radius = b.radius_m.max(per_px * tune::MIN_PX_RADIUS);
+        let radius = if b.kind == Kind::GasFragment { radius.min(per_px * tune::GAS_MAX_PX_RADIUS) } else { radius };
         *tf = Transform { translation, rotation: b.orient.as_quat(), scale: Vec3::splat((radius * k) as f32) };
         vis.set_if_neq(Visibility::Visible);
     }
@@ -106,4 +112,8 @@ pub(super) fn draw_stand_ins(
         }
     }
     pools.shown = used;
+    // A collision is warned about once: forgotten when it has nothing drawn any more (it ended).
+    if !pools.full_warned.is_empty() {
+        pools.full_warned.retain(|c| bodies.0.iter().any(|b| b.collision == *c));
+    }
 }

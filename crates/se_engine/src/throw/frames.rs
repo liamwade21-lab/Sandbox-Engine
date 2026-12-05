@@ -1,7 +1,9 @@
 //! The pure conversions between a collision's world (`se_core::usim`) and SE: places, turns and spins. No Bevy.
 //!
-//! - **Places.** A world's coordinates are f64 metres from its anchor, the target's place on its catalog orbit this
-//!   frame; SE's place is `anchor + world metres`, in SE's universe axes (no mirror flip: architecture-throw.md B3).
+//! - **Places.** A world's coordinates are f64 metres, in SE's universe axes (no mirror flip: architecture-throw.md B3);
+//!   the world is inertial and is shown in the frame of its main body: SE's place is `centre + (world place − the main
+//!   body's world place)`, the centre being the anchor (the target's place on its catalog orbit this frame) plus the
+//!   hand-over offset after a takeover ([`Shown`]).
 //! - **Turns.** Both sides hold a body's turn as body frame to universe frame, and both put the pole on the body's +Y:
 //!   SE's `Ephemeris::orientation` maps body +Y to the pole (`rotation.rs` `body_to_iau`, the ephemeris's
 //!   `orientation(parent) * Y` as a parent's equator), and US's new bodies have their axis on body +Y
@@ -22,9 +24,26 @@ use super::tune;
 /// `a_spinning_tilted_body_stays_on_its_catalog_turn` proves it).
 pub const BODY_TURN: DQuat = DQuat::IDENTITY;
 
-/// SE's place of a world point.
-pub fn to_se_place(anchor: UPos, world_m: DVec3) -> UPos {
-    anchor.offset_m(world_m)
+/// Where a collision is shown: the one conversion between its world's places and the game's, used by the drawing, the
+/// overrides and every throw. The world stays inertial; it is shown in the frame that moves with its main body, whose
+/// world place `main_m` is drawn at `centre` (the anchor, plus the hand-over offset once something swallowed the target),
+/// so the main body never wanders from its orbit however hard it was hit.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shown {
+    pub centre: UPos,
+    pub main_m: DVec3,
+}
+
+impl Shown {
+    /// SE's place of a world point.
+    pub fn to_se(&self, world_m: DVec3) -> UPos {
+        self.centre.offset_m(world_m - self.main_m)
+    }
+
+    /// The world point of an SE place.
+    pub fn to_world(&self, p: UPos) -> DVec3 {
+        self.main_m + p.delta_m(self.centre)
+    }
 }
 
 /// SE's turn of a world body (`Body::rotation`, f32).
@@ -64,7 +83,6 @@ pub fn us_spin(orient: DQuat, spin: DVec3) -> Spin {
 }
 
 /// The angle (rad) between two turns.
-#[cfg(test)]
 pub fn turn_angle(a: DQuat, b: DQuat) -> f64 {
     scaled_axis(a.inverse() * b).length()
 }
@@ -92,11 +110,16 @@ mod tests {
 
     #[test]
     fn places_round_trip() {
-        let anchor = UPos::from_meters(DVec3::new(1.5e11, -2.0e10, 3.0e9));
-        let m = DVec3::new(-13_343_042.0, 12.5, 0.25);
-        let p = to_se_place(anchor, m);
-        assert!((p.delta_m(anchor) - m).length() < 1e-3);
-        assert_eq!(to_se_place(anchor, DVec3::ZERO), anchor);
+        let centre = UPos::from_meters(DVec3::new(1.5e11, -2.0e10, 3.0e9));
+        // The main body has drifted far in its inertial world; it is still drawn at the centre, the rest round it.
+        let shown = Shown { centre, main_m: DVec3::new(1.41e9, -2.5e7, 3.0e5) };
+        assert_eq!(shown.to_se(shown.main_m), centre);
+        let m = shown.main_m + DVec3::new(-13_343_042.0, 12.5, 0.25);
+        let p = shown.to_se(m);
+        assert!((p.delta_m(centre) - (m - shown.main_m)).length() < 1e-3);
+        assert!((shown.to_world(p) - m).length() < 1e-3);
+        let q = centre.offset_m(DVec3::new(7.0e9, 0.0, -1.0));
+        assert!(shown.to_se(shown.to_world(q)).delta_m(q).length() < 1e-3);
     }
 
     #[test]

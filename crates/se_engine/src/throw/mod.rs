@@ -1,11 +1,12 @@
 //! Throw (Universe Sandbox's physics in free flight, `docs/spec-throw.md`, `docs/architecture-throw.md`). A core plugin,
 //! not a mod. [`BodyOverrides`], through which a simulation moves, resizes, reshapes and destroys catalog bodies for a
 //! while; up to four collisions, each a `se_core::usim` world run round its target (`worlds.rs`), stepped every frame by
-//! the bridge (`bridge.rs`, the conversions in `frames.rs`) and drawn with stand-ins (`draw.rs`); the `throw` dev
-//! command (`dev.rs`). Our own numbers: `tune.rs`. Notes: `throw/CLAUDE.md`.
+//! the bridge (`bridge.rs`, its clock `clock.rs`, the conversions in `frames.rs`) and drawn with stand-ins (`draw.rs`); the
+//! `throw` dev command (`dev.rs`). Our own numbers: `tune.rs`. Notes: `throw/CLAUDE.md`.
 
 pub mod body_override;
 mod bridge;
+mod clock;
 mod dev;
 mod draw;
 mod frames;
@@ -39,7 +40,7 @@ impl Plugin for ThrowPlugin {
             .init_resource::<draw::StandIns>()
             .add_systems(
                 PostUpdate,
-                (end_overrides, bridge::step_worlds, dev::apply_dev_overrides, carry_camera_with_scale)
+                (end_overrides, dev::apply_dev_overrides, bridge::step_worlds, carry_camera_with_scale)
                     .chain()
                     .after(crate::universe::advance_time)
                     .after(SystemSteps::Select)
@@ -173,9 +174,11 @@ Planet \"Gamma\" { ParentBody \"Sol\" Radius 2000 Mass 0.05 }
             spin: DVec3::ZERO,
             surface_temperature_k: 200.0,
             record,
+            jd: 2_461_000.5,
         };
-        let t = Throw { mix: RockMix::Rock, radius_m: 1.0e4, place_m: DVec3::new(0.0, 1.0e8, 0.0), velocity_ms: DVec3::ZERO, surface_temperature_k: 200.0 };
-        worlds.throw(g, Some(&spec), &t, 1.0).unwrap();
+        let place = se_core::upos::UPos::from_meters(DVec3::new(0.0, 1.0e8, 0.0));
+        let t = Throw { mix: RockMix::Rock, radius_m: 1.0e4, place, velocity_ms: DVec3::ZERO, surface_temperature_k: 200.0 };
+        worlds.throw(g, Some(&spec), &t, 1.0, se_core::upos::UPos::ZERO).unwrap();
         let o = BodyOverride { pos: se_core::upos::UPos::ZERO, orient: DQuat::IDENTITY, radius_m: 1.0, shape: DVec3::ONE, mass_kg: 1.0, gone: false, star: None };
         for x in [a, b, g] {
             overrides.set(x, o);
