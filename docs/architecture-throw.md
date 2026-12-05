@@ -53,7 +53,7 @@ crates/se_engine/src/throw/     the game: owns up to four `UsWorld`s, feeds them
 | `usim::ids` | `BodyId` and the generational arena | std |
 | `usim::quirks` | the switches | nothing |
 | `usim::config` | US's globals: `SimulationConfig`, `SimulationState`, `HermiteIntegration`, `StepContext`, `TimeStepPerformance` | std |
-| `usim::body` | the `Body` record, its tags, the body kinds and each kind's default tags (arch §3.6) | `ids`, `materials` (types), glam |
+| `usim::body` | the `Body` record, its tags, the body kinds and each kind's default tags (arch §3.6) | `ids`, glam, and the area modules' DATA TYPES only (each area's components are declared in its own module) |
 | `usim::world` | `UsWorld`: the stores, the command buffers, adding, removing and editing bodies (arch §5.7, §5.8) | the four above |
 | `usim::report` | what happened this frame, for the game to show and sound | `ids` |
 | `usim::frame` | one frame and one substep in US's order; the clock rules. The only caller of the systems | everything |
@@ -96,6 +96,28 @@ is added to `se_core` without the orchestrator's yes (it has glam, libm, serde, 
 - **`w.report`** is cleared at the start of a frame; each system appends what it did (body added or gone with US's
   reason, contact started, mass moved, fragments born, a break-up, a supernova, a body turned black hole).
 - **As built** signatures are written here after each task's review; a later task that needs one changed reports it.
+- **As built by T1 (2026-12-05):**
+  ```rust
+  UsWorld::new(settings: Settings, quirks: Quirks, speed: f64) -> UsWorld
+  add_body(&mut self, body: Body) -> Result<BodyId, UsimError>     // waits for US's `TryInitBodies`
+  remove_body(&mut self, id: BodyId, reason: KillReason) -> Result<(), UsimError>
+  edit(&mut self, id: BodyId, edit: BodyEdit) -> Result<(), UsimError>   // applied at `write_ecs_data_system`
+  step_frame(&mut self, input: FrameInput<'_>) -> FrameOutput
+  body(id), bodies(), pairs(), settings(), settings_mut(), quirks(), config(), state(), simulation(), report()
+  FrameInput { delta_time: f32, speed: f64, budget: SubstepBudget, fps: f32, tick_count: i32 }
+  SubstepBudget::{ Unbudgeted, Fixed(i32), RealTime(&mut dyn FnMut() -> f64) }   // the caller's clock, in seconds
+  FrameOutput { advance_time: f64, step_count: i32 }
+  ```
+  - The speed given to a frame takes effect on the next one (US's rule); speed 0 is a pause.
+  - There is no copy of the bodies on a "managed" side. What US's managed side decides is kept as rules: edits wait
+    for `write_ecs_data_system`, new bodies for `TryInitBodies`, and `Body::managed` holds the managed-only state.
+  - Body versions start at 1. Bodies and collision pairs draw their indices from ONE allocator, as Unity's entities
+    do (US seeds some random streams from a pair's id and some from a body's: two spaces would let them collide).
+    The numbers are still our own, so the port is a "port with its own IDs" in the sense of the golden traces'
+    tolerances.
+  - The real-time substep budget only learns on frames run with `SubstepBudget::RealTime`: the game passes it on
+    every frame; tests use `Unbudgeted` or `Fixed`.
+  - The table of every live system, in order, with its module and whether it is built, is the header of `frame.rs`.
 
 ## Standards
 

@@ -66,8 +66,8 @@ fn set_lights(u: &mut HullUniform, light: &BodyLighting, ambient: f32) {
     u.ambient.x = ambient;
 }
 
-/// Spawns a model's parts following `entity`'s body: scaled by `scale` (the body's radius for a
-/// normalized model, 1 for metres), offset by `center` in the body frame, with the body's Lambert /
+/// Spawns a model's parts following `entity`'s body: scaled by `scale` (the body's catalog radius for a
+/// normalized model, 1 for metres; times `SystemBody::scale`), offset by `center` in the body frame, with the body's Lambert /
 /// Hapke mix and opposition spots when given.
 #[allow(clippy::too_many_arguments)]
 fn spawn_parts(
@@ -96,13 +96,13 @@ fn spawn_parts(
         let e = commands
             .spawn((
                 SystemMember,
-                BodyAttached { body: entity, center },
+                BodyAttached { body: entity, center, model_m: Some(scale) },
                 Mesh3d(meshes.add(p.mesh)),
                 MeshMaterial3d(mat.clone()),
                 UPosition(body.pos),
                 UOrientation(body.orient),
                 ScaleAnchor(body.pos),
-                MeterScale(DVec3::splat(scale)),
+                MeterScale(DVec3::splat(scale * body.scale())),
                 Transform::IDENTITY,
                 Visibility::Hidden,
             ))
@@ -171,7 +171,7 @@ fn update_body_models(
                                 _ => None,
                             };
                             let hapke = surface_hapke(surface);
-                            let parts = spawn_parts(&mut commands, &mut meshes, &mut mats, &mut images, &defaults, entity, body, light, ambient.0, loaded.parts, body.radius_m, DVec3::ZERO, Some(hapke));
+                            let parts = spawn_parts(&mut commands, &mut meshes, &mut mats, &mut images, &defaults, entity, body, light, ambient.0, loaded.parts, body.catalog_radius_m, DVec3::ZERO, Some(hapke));
                             info!("loaded model {} ({} parts)", model.model_ref, parts.len());
                             ModelState::Ready(parts)
                         }

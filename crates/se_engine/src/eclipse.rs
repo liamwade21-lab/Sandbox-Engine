@@ -155,7 +155,8 @@ pub fn update_eclipse_casters(
     if receivers.is_empty() {
         return;
     }
-    let bodies: Vec<Body> = all.iter().map(|(entity, b)| Body { entity, pos: b.pos, radius_m: b.radius_m, star: b.star }).collect();
+    // (A gone body casts no shadow: `throw::BodyOverrides`.)
+    let bodies: Vec<Body> = all.iter().filter(|(_, b)| !b.gone).map(|(entity, b)| Body { entity, pos: b.pos, radius_m: b.radius_m, star: b.star }).collect();
     let mut done: Vec<Entity> = Vec::new();
     for &(entity, _) in &receivers {
         if done.contains(&entity) {

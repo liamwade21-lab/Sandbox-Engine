@@ -193,7 +193,7 @@ fn spawn_missing_comets(
         let orient = eph.orientation(obj, sim.jd);
         commands.spawn((
             SystemMember,
-            SystemBody { obj, radius_m, star: false, pos, orient, px_radius: 0.0, shape: DVec3::ONE },
+            SystemBody::new(obj, radius_m, false, pos, orient, DVec3::ONE),
             BodyLighting::default(),
             UPosition(pos),
             UOrientation(orient),

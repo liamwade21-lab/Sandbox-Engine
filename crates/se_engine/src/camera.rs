@@ -1770,6 +1770,9 @@ fn run_commands(
         // hero keys KEYS SECS | aim Y P | state | trace FILE [BODY] | clip NAME|auto | light auto|free: the Viltrumite
         // mod's hero (viltrumite::dev_command).
         "hero" => commands.queue(move |w: &mut World| crate::viltrumite::dev_command(w, &arg)),
+        // throw override NAME scale S | offset X Y Z | gone | star LUM TEMP, throw override off: body overrides by hand
+        // (throw::dev_command).
+        "throw" => commands.queue(move |w: &mut World| crate::throw::dev_command(w, &arg)),
         // sbx walk [LAT LON] | fly | look YAW PITCH | state | spawn NAME | ...: the sandbox's first-person player
         // (sandbox::dev_command).
         "sbx" => commands.queue(move |w: &mut World| crate::sandbox::dev_command(w, &arg)),

@@ -80,6 +80,7 @@ mod system;
 mod sysbrowser;
 mod terrain;
 mod terrain_gen;
+mod throw;
 mod universe;
 mod volumetric_clouds;
 mod waypoints;
@@ -167,6 +168,8 @@ fn main() {
     ))
     // Volumetric clouds and weather; Megaton Rainfall's assets and the GPU scatter (vegetation, cities).
     .add_plugins((volumetric_clouds::VolumetricCloudsPlugin, mr_assets::MrAssetsPlugin, scatter::ScatterPlugin, orbital::OrbitalPlugin))
+    // Throw: catalog bodies changed for a while (`BodyOverrides`).
+    .add_plugins(throw::ThrowPlugin)
     // Interface and audio.
     .add_plugins((
         i18n::I18nPlugin,

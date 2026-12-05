@@ -1034,12 +1034,14 @@ fn update_cloud_view(
                     !t.clouds.is_empty()
                         || (t.atmosphere.is_some() && (if t.proc.kind.is_giant() { giant_decks_on() && t.biome.is_some() } else { switches.fog || switches.dust }))
                 })
+                // (In the terrain's units: a body drawn scaled, `throw::BodyOverrides`, has its clouds scaled with it.)
+                .filter(|(_, b, _, _)| !b.gone)
                 .map(|(e, b, t, l)| (e, b, t, l, cam.pos.delta_m(b.pos)))
-                .filter(|(_, _, t, _, rel)| {
+                .filter(|(_, b, t, _, rel)| {
                     // A gas giant's decks only once the camera comes down towards them.
-                    rel.length() < if t.proc.kind.is_giant() { t.radius + GIANT_NEAR * giant_scale_height(t) } else { MAX_RANGE_RADII * t.radius }
+                    rel.length() / b.scale() < if t.proc.kind.is_giant() { t.radius + GIANT_NEAR * giant_scale_height(t) } else { MAX_RANGE_RADII * t.radius }
                 })
-                .min_by(|a, b| (a.4.length() - a.2.radius).total_cmp(&(b.4.length() - b.2.radius)))
+                .min_by(|a, b| (a.4.length() / a.1.scale() - a.2.radius).total_cmp(&(b.4.length() / b.1.scale() - b.2.radius)))
         })
         .flatten();
     // The setup, rebuilt when the body or its drawable layers change.
@@ -1104,7 +1106,8 @@ fn update_cloud_view(
     match active.filter(|_| body.is_some()) {
         Some((e, b, terrain, light, rel)) => {
             let giant = terrain.proc.kind.is_giant();
-            let s = DMat3::from_diagonal(DVec3::ONE / b.shape) * DMat3::from_quat(b.orient.inverse());
+            // (World metres to the terrain's sphere frame: a body drawn scaled, `throw::BodyOverrides`, scaled back.)
+            let s = DMat3::from_diagonal(DVec3::ONE / b.drawn_shape()) * DMat3::from_quat(b.orient.inverse());
             let cam_s = s * rel;
             let r = cam_s.length();
             let clip_from_view = proj.get_clip_from_view().as_dmat4();

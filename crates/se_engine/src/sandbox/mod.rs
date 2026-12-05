@@ -40,7 +40,7 @@ use crate::data::SeData;
 use crate::mods::ModControl;
 use crate::scatter::library::ScatterLibrary;
 use crate::scatter::probe::{BuildingProbe, ProbeAsk, ProbeBuilding, ProbeCapsule};
-use crate::ship::{body_mass, ground_on};
+use crate::ship::{body_mass_now, ground_on};
 use crate::system::SystemBody;
 use crate::terrain::Terrain;
 use crate::universe::{SimTime, UniverseSet};
@@ -739,7 +739,7 @@ fn walkable_near<'a>(bodies: &'a Query<(&SystemBody, Option<&Terrain>)>, pos: se
         .iter()
         .filter_map(|(b, t)| {
             let t = t?;
-            if b.star || b.radius_m <= 0.0 || t.proc.kind.is_giant() {
+            if b.star || b.gone || b.radius_m <= 0.0 || t.proc.kind.is_giant() {
                 return None;
             }
             let h = b.from_shape(b.orient.inverse() * pos.delta_m(b.pos)).length() - b.radius_m;
@@ -783,6 +783,7 @@ pub(crate) fn sandbox_step(
     mut msg: ResMut<crate::messages::Messages>,
     (mut probe, mut ask, lib, broken): (ResMut<BuildingProbe>, ResMut<ProbeAsk>, Res<ScatterLibrary>, Option<Res<crate::viltrumite::breakable::BrokenSet>>),
     bodies: Query<(&SystemBody, Option<&Terrain>)>,
+    overrides: Res<crate::throw::BodyOverrides>,
 ) {
     let sb = &mut *sb;
     sb.events.clear();
@@ -860,7 +861,7 @@ pub(crate) fn sandbox_step(
         lib: &lib,
         broken: broken.as_deref(),
     };
-    let lost = world_frame(sb, &mut cam, &data, &input, time.delta_secs().min(0.25), &bodies, &near);
+    let lost = world_frame(sb, &mut cam, (&data, &overrides), &input, time.delta_secs().min(0.25), &bodies, &near);
     // The buildings and trees round him, for the frames to come (the list comes back 3-5 frames after it is asked for).
     if sb.mode == Mode::Walk && sb.placed && sb.pending.is_none() && sb.world.is_some() && leave.is_none() && !lost {
         ask.capsule = Some(ProbeCapsule { from: cam.pos, to: cam.pos, margin_m: solids::BUILDING_REACH_M, both: false, trees_m: solids::TREE_REACH_M });
@@ -886,11 +887,19 @@ pub(crate) fn sandbox_step(
 }
 
 /// The frame's work on the world: where he's to be set down, the ground field, the ticks, the camera. `true` if he walks
-/// and the body under him has gone (free flight takes over).
-fn world_frame(sb: &mut Sandbox, cam: &mut FlyCamera, data: &SeData, input: &WalkInput, dt: f32, bodies: &Query<(&SystemBody, Option<&Terrain>)>, near: &Near) -> bool {
+/// and the body under him has gone (its system left, or the body destroyed: `throw::BodyOverrides`; free flight takes over).
+fn world_frame(
+    sb: &mut Sandbox,
+    cam: &mut FlyCamera,
+    (data, overrides): (&SeData, &crate::throw::BodyOverrides),
+    input: &WalkInput,
+    dt: f32,
+    bodies: &Query<(&SystemBody, Option<&Terrain>)>,
+    near: &Near,
+) -> bool {
     // The body the world is on (or is to be on).
     let obj = sb.pending.map(|p| p.obj).or(sb.world.as_ref().map(|w| w.frame.obj));
-    let found = obj.and_then(|o| bodies.iter().find(|(b, _)| b.obj == o)).and_then(|(b, t)| Some((b, t?)));
+    let found = obj.and_then(|o| bodies.iter().find(|(b, _)| b.obj == o && !b.gone)).and_then(|(b, t)| Some((b, t?)));
     let Some((b, terrain)) = found else {
         // Its system has gone (a trip to another star in free flight): the props go with it. (At the very start the
         // bodies aren't made yet: he waits.)
@@ -900,7 +909,7 @@ fn world_frame(sb: &mut Sandbox, cam: &mut FlyCamera, data: &SeData, input: &Wal
         }
         return sb.mode == Mode::Walk && sb.pending.is_none() && sb.world.is_some();
     };
-    let gm = G * body_mass(data, b.obj, b.radius_m);
+    let gm = G * body_mass_now(data, overrides, b);
 
     // Set down where he was asked to be, once there is ground there. Until then the camera waits at the spot, on the body.
     if let Some(p) = sb.pending {

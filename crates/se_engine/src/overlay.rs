@@ -688,6 +688,7 @@ pub(crate) fn draw_orbits(
     ships: Query<(Entity, &crate::ship::Ship, &crate::universe::UPosition)>,
     flight: Res<crate::ship::Flight>,
     control: Res<crate::mods::ModControl>,
+    overrides: Res<crate::throw::BodyOverrides>,
 ) -> Result {
     // (Nor over the main menu: these layers draw over its Background area.)
     if !settings.orbits || control.main_menu || control.tunnel {
@@ -723,7 +724,8 @@ pub(crate) fn draw_orbits(
             k => k,
         };
         let selected = cam.selected == Some(obj);
-        if !selected && !settings.orbit_kinds.has(kind) {
+        // A gone body (`throw::BodyOverrides`) has no path.
+        if (!selected && !settings.orbit_kinds.has(kind)) || overrides.get(obj).is_some_and(|o| o.gone) {
             continue;
         }
         let Some((parent, pts)) = eph.orbit_path(obj, sim.jd, ORBIT_POINTS) else { continue };
@@ -774,8 +776,8 @@ pub(crate) fn draw_orbits(
     if settings.orbit_kinds.has(MarkerKind::Ship) {
         let pulls: Vec<(se_core::upos::UPos, f64, f64)> = bodies
             .iter()
-            .filter(|b| b.radius_m > 0.0)
-            .map(|b| (b.pos, se_core::units::G * crate::ship::body_mass(&data, b.obj, b.radius_m), b.radius_m))
+            .filter(|b| b.radius_m > 0.0 && !b.gone)
+            .map(|b| (b.pos, se_core::units::G * crate::ship::body_mass_now(&data, &overrides, b), b.radius_m))
             .collect();
         for (entity, ship, pos) in &ships {
             if ship.landed.is_some() || ship.parked.is_some() {
@@ -1168,7 +1170,7 @@ fn compute_markers(
     // Rays from the camera blocked by a nearby body's sphere (e.g. the ground we stand on).
     let spheres: Vec<(DVec3, f64)> = bodies
         .iter()
-        .filter(|b| b.radius_m > 0.0 && b.pos.delta_m(cam.pos).length() < b.radius_m * 50.0)
+        .filter(|b| b.radius_m > 0.0 && !b.gone && b.pos.delta_m(cam.pos).length() < b.radius_m * 50.0)
         .map(|b| (b.pos.delta_m(cam.pos), b.radius_m))
         .collect();
     let ray_blocked = |dir: DVec3, max_dist: f64| {
@@ -1179,6 +1181,10 @@ fn compute_markers(
         })
     };
     for b in &bodies {
+        // A gone body (`throw::BodyOverrides`) has no marker or label.
+        if b.gone {
+            continue;
+        }
         let kind = body_kind(&data, b.obj);
         let delta = b.pos.delta_m(cam.pos);
         let Some(screen) = project(camera, &cam_tf, space.map(delta).0) else { continue };

@@ -571,9 +571,10 @@ fn draw_hud(
         Local<Option<(ObjectRef, [Vec<ObjectRef>; 4])>>,
     ),
     (mut browser, mut msg, control): (ResMut<crate::browser::BrowserState>, ResMut<crate::messages::Messages>, Res<crate::mods::ModControl>),
-    (terrains, clusters): (
+    (terrains, clusters, overrides): (
         Query<(&crate::system::SystemBody, &crate::terrain::Terrain)>,
         Option<Res<crate::clusters::ClusterField>>,
+        Res<crate::throw::BodyOverrides>,
     ),
 ) -> Result {
     // The panel's system and child lists hold while the catalog stands (the temperature model
@@ -843,7 +844,9 @@ fn draw_hud(
             let d = pos.delta_m(cam.pos);
             let dist = d.length();
             line(ui, "Distance", format_distance(dist));
-            let r = eph.radius_m(sel);
+            // A body changed for a while (`throw::BodyOverrides`) shows its size and mass now.
+            let now = overrides.get(sel);
+            let r = now.map_or_else(|| eph.radius_m(sel), |o| o.radius_m);
             if r > 0.0 {
                 line(ui, "Diameter", format_distance(2.0 * r));
             }
@@ -865,7 +868,7 @@ fn draw_hud(
                         line(ui, "Temperature", format!("{:.0} K", s.teff));
                     }
                     if !s.barycenter {
-                        line(ui, "Mass", format!("{:.3} Sun", s.mass_kg / se_core::units::SOLAR_MASS_KG));
+                        line(ui, "Mass", format!("{:.3} Sun", now.map_or(s.mass_kg, |o| o.mass_kg) / se_core::units::SOLAR_MASS_KG));
                         if let Some(age) = s.block.f64("Age") {
                             line(ui, "Age", format!("{age:.3} billion years"));
                         }
@@ -874,11 +877,12 @@ fn draw_hud(
                 ObjectRef::Body(i) => {
                     let b = &cat.bodies[i as usize];
                     line(ui, "Parent", b.parent.clone());
-                    if b.mass_kg > 0.0 {
-                        line(ui, "Mass", format!("{:.4} Earth", b.mass_kg / se_core::units::EARTH_MASS_KG));
+                    let mass = now.map_or(b.mass_kg, |o| o.mass_kg);
+                    if mass > 0.0 {
+                        line(ui, "Mass", format!("{:.4} Earth", mass / se_core::units::EARTH_MASS_KG));
                         if r > 0.0 {
-                            line(ui, "Gravity", format!("{:.3} g", 6.674_30e-11 * b.mass_kg / (r * r) / 9.806_65));
-                            line(ui, "Density", format!("{:.3} g/cm³", b.mass_kg / (4.0 / 3.0 * std::f64::consts::PI * r * r * r) / 1000.0));
+                            line(ui, "Gravity", format!("{:.3} g", 6.674_30e-11 * mass / (r * r) / 9.806_65));
+                            line(ui, "Density", format!("{:.3} g/cm³", mass / (4.0 / 3.0 * std::f64::consts::PI * r * r * r) / 1000.0));
                         }
                     }
                     line(ui, "Albedo", format!("{:.3}", b.albedo));

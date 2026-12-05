@@ -413,7 +413,7 @@ fn update_eclipses(
     let mut occluders: Vec<(Entity, ObjectRef, UPos, f64)> = Vec::new();
     let mut visit: Vec<Entity> = Vec::new();
     for (entity, b) in &bodies {
-        if !b.star && b.radius_m > 1000.0 {
+        if !b.star && !b.gone && b.radius_m > 1000.0 {
             occluders.push((entity, b.obj, b.pos, b.radius_m));
         }
         if b.px_radius > 0.5 {
@@ -1892,13 +1892,14 @@ fn spawn_cloud_patch(
             BodyAttached {
                 body: s.body_entity,
                 center: ccenter,
+                model_m: None,
             },
             Mesh3d(meshes.add(cmesh)),
             MeshMaterial3d(cmat),
-            UPosition(body.pos.offset_m(body.orient * body.to_shape(ccenter))),
+            UPosition(body.pos.offset_m(body.orient * body.to_drawn(ccenter))),
             UOrientation(body.orient),
             ScaleAnchor(body.pos),
-            MeterScale(body.shape),
+            MeterScale(body.drawn_shape()),
             Transform::IDENTITY,
             Visibility::Hidden,
             Disabled,
@@ -2292,11 +2293,14 @@ pub struct CloudNode {
     pub layer: usize,
 }
 
-/// A patch rigidly attached to a body: centre in body frame (meters).
+/// A patch rigidly attached to a body: centre in body frame (meters, at the body's catalog size).
 #[derive(Component)]
 pub struct BodyAttached {
     pub body: Entity,
     pub center: DVec3,
+    /// A model's part (`body_models.rs`): its metres a mesh unit at the body's catalog size, drawn without the
+    /// ellipsoid. `None`: the ground's nodes and cloud shells, drawn on the body's ellipsoid.
+    pub model_m: Option<f64>,
 }
 
 /// A node's sea surface (SE's 3D water mesh, water.glsl), a child of its ground node; `extent_m`
@@ -2332,7 +2336,7 @@ fn cull_sea_patches(
     for (sea, parent, mut vis) in &mut seas {
         let Ok(node) = nodes.get(parent.parent()) else { continue };
         let Ok((body, terrain)) = bodies.get(node.body) else { continue };
-        let cam_body = body.from_shape(body.orient.inverse() * cam.pos.delta_m(body.pos));
+        let cam_body = body.from_drawn(body.orient.inverse() * cam.pos.delta_m(body.pos));
         let reach = water_reach_m(cam_body.length() - terrain.radius, terrain.surf_gen.classes.volq);
         let near = reach.is_none_or(|r| (cam_body - node.center).length() - sea.extent_m < r);
         vis.set_if_neq(if near { Visibility::Inherited } else { Visibility::Hidden });
@@ -2867,7 +2871,7 @@ fn update_terrain(
                 .map(|(patch, tex)| spawn_cloud_patch(&mut commands, &mut meshes, &mut cloud_mats, terrain, &shared, patch, tex))
                 .collect();
             let mesh = meshes.add(build.mesh);
-            let center_u = body.pos.offset_m(body.orient * body.to_shape(build.center));
+            let center_u = body.pos.offset_m(body.orient * body.to_drawn(build.center));
             let node_noise = NodeNoise { want: want_noise, used: used_noise, sea: build.water.is_some(), ground: material.clone(), skirt: skirt_mat.clone() };
             let mut node = commands.spawn((
                     SystemMember,
@@ -2876,13 +2880,14 @@ fn update_terrain(
                     BodyAttached {
                         body: body_entity,
                         center: build.center,
+                        model_m: None,
                     },
                     Mesh3d(mesh),
                     MeshMaterial3d(material),
                     UPosition(center_u),
                     UOrientation(body.orient),
                     ScaleAnchor(body.pos),
-                    MeterScale(body.shape),
+                    MeterScale(body.drawn_shape()),
                     Transform::IDENTITY,
                     Visibility::Hidden,
                     Disabled,
@@ -2987,8 +2992,9 @@ fn update_terrain(
         }
         let layers = terrain.layers.clone().unwrap();
 
-        // Camera in body frame.
-        let cam_body = body.from_shape(body.orient.inverse() * cam.pos.delta_m(body.pos));
+        // Camera in body frame, on the terrain's sphere (a scaled body's camera scaled back: its nodes split by their size
+        // on screen).
+        let cam_body = body.from_drawn(body.orient.inverse() * cam.pos.delta_m(body.pos));
         let mut visible: Vec<TileKey> = Vec::new();
         let mut requests: Vec<TileKey> = Vec::new();
         select_all(terrain, &cam_body, frame, &mut visible, &mut requests, quality.split_scale);
@@ -3561,7 +3567,7 @@ pub(crate) fn keep_camera_above_ground(
     for body in &spheres {
         let rel = cam.pos.delta_m(body.pos);
         let dist = rel.length();
-        if body.radius_m <= 0.0 || dist > body.radius_m * 1.2 || dist <= 0.0 {
+        if body.gone || body.radius_m <= 0.0 || dist > body.radius_m * 1.2 || dist <= 0.0 {
             continue;
         }
         let min_r = body.radius_m + (body.radius_m * SPHERE_MIN_ALTITUDE).max(MIN_ALTITUDE_M);
@@ -3571,7 +3577,9 @@ pub(crate) fn keep_camera_above_ground(
     for (e, body, terrain) in &bodies {
         let rel = cam.pos.delta_m(body.pos);
         let dist = rel.length();
-        if dist > terrain.top_radius().max(body.radius_m) * 1.2 || dist <= 0.0 {
+        // The terrain's heights are at the body's catalog size: drawn `scale` times (`throw::BodyOverrides`).
+        let scale = body.scale();
+        if body.gone || dist > (terrain.top_radius() * scale).max(body.radius_m) * 1.2 || dist <= 0.0 {
             continue;
         }
         // On SE's ellipsoid: the terrain sphere's direction drawn along the camera's, and how far out
@@ -3579,11 +3587,11 @@ pub(crate) fn keep_camera_above_ground(
         let dir_body = body.from_shape(body.orient.inverse() * rel).normalize();
         let k = body.to_shape(dir_body).length();
         if let (Some(back), true) = (cam.find_shore.take(), terrain.has_ocean) {
-            match terrain.nearest_shore(dir_body, body.radius_m, back) {
+            match terrain.nearest_shore(dir_body, body.catalog_radius_m, back) {
                 Some((land, to_sea)) => {
                     let up = body.orient * land;
                     let g = terrain.ground_height(land).unwrap_or(0.0).max(0.0);
-                    cam.pos = body.pos.offset_m(body.orient * body.to_shape(land * (body.radius_m + g)) + up * 2.0);
+                    cam.pos = body.pos.offset_m(body.orient * body.to_drawn(land * (body.catalog_radius_m + g)) + up * 2.0);
                     cam.rot = crate::camera::look_rotation((body.orient * to_sea - up * 0.035).normalize(), up);
                     cam.velocity = DVec3::ZERO;
                 }
@@ -3600,10 +3608,10 @@ pub(crate) fn keep_camera_above_ground(
             clearance = clearance.min((dist - body.radius_m * k).abs());
             continue;
         };
-        let min_r = (body.radius_m + ground) * k + min_alt;
+        let min_r = (body.catalog_radius_m + ground) * k * scale + min_alt;
         let (rel, dist) = match cam.hold_agl {
             Some(agl) => {
-                let r = (body.radius_m + ground) * k + agl.max(min_alt);
+                let r = (body.catalog_radius_m + ground) * k * scale + agl.max(min_alt);
                 cam.pos = body.pos.offset_m(rel * (r / dist));
                 (rel * (r / dist), r)
             }
@@ -3637,9 +3645,9 @@ pub(crate) fn keep_camera_above_ground(
 pub(crate) fn update_node_transforms(
     time: Res<crate::universe::SimTime>,
     bodies: Query<(&SystemBody, Option<&Terrain>)>,
-    mut nodes: Query<(&BodyAttached, Option<&CloudNode>, &Visibility, &mut UPosition, &mut UOrientation, &mut ScaleAnchor)>,
+    mut nodes: Query<(&BodyAttached, Option<&CloudNode>, &Visibility, &mut UPosition, &mut UOrientation, &mut ScaleAnchor, &mut MeterScale)>,
 ) {
-    for (node, cloud, vis, mut pos, mut rot, mut anchor) in &mut nodes {
+    for (node, cloud, vis, mut pos, mut rot, mut anchor, mut scale) in &mut nodes {
         if *vis == Visibility::Hidden {
             continue;
         }
@@ -3650,9 +3658,14 @@ pub(crate) fn update_node_transforms(
                 .zip(terrain)
                 .and_then(|(c, t)| t.clouds.get(c.layer))
                 .map_or(DQuat::IDENTITY, |l| DQuat::from_rotation_y(l.spin_at(time.jd)));
-            pos.0 = b.pos.offset_m(b.orient * b.to_shape(spin * node.center));
+            pos.0 = b.pos.offset_m(b.orient * b.to_drawn(spin * node.center));
             rot.0 = b.orient * spin;
             anchor.0 = b.pos;
+            // The body's size (`throw::BodyOverrides`): the node scales with it about the body's centre.
+            let drawn = node.model_m.map_or_else(|| b.drawn_shape(), |m| DVec3::splat(m * b.scale()));
+            if scale.0 != drawn {
+                scale.0 = drawn;
+            }
         }
     }
 }
@@ -4204,15 +4217,7 @@ mod tests {
             for i in 0..2500u32 {
                 let a = i as f64;
                 let p = DVec3::new(a.sin(), (a * 1.7).cos(), (a * 0.3).sin()) * 1.5e11 * (1.0 + 0.001 * a);
-                let b = SystemBody {
-                    obj: ObjectRef::Body(i),
-                    radius_m: 1.0e6,
-                    star: false,
-                    pos: UPos::ZERO.offset_m(p),
-                    orient: DQuat::IDENTITY,
-                    px_radius: if i < 3 { 50.0 } else { 0.01 },
-                    shape: DVec3::ONE,
-                };
+                let b = SystemBody { px_radius: if i < 3 { 50.0 } else { 0.01 }, ..SystemBody::new(ObjectRef::Body(i), 1.0e6, false, UPos::ZERO.offset_m(p), DQuat::IDENTITY, DVec3::ONE) };
                 w.spawn((b, light, test_terrain(1.0e6)));
             }
             s.run(&mut w);
@@ -4243,13 +4248,8 @@ mod tests {
         let au = 1.5e11;
         let light = BodyLighting { star_radius_m: 7.0e8, ..Default::default() };
         let body = |i: u32, x: f64, y: f64, r: f64, px: f64| SystemBody {
-            obj: ObjectRef::Body(i),
-            radius_m: r,
-            star: false,
-            pos: UPos::ZERO.offset_m(DVec3::new(x, y, 0.0)),
-            orient: DQuat::IDENTITY,
             px_radius: px,
-            shape: DVec3::ONE,
+            ..SystemBody::new(ObjectRef::Body(i), r, false, UPos::ZERO.offset_m(DVec3::new(x, y, 0.0)), DQuat::IDENTITY, DVec3::ONE)
         };
         let atm = || AtmosphereGpu {
             params: se_core::atm::AtmParams {

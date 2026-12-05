@@ -229,15 +229,7 @@ mod tests {
         use se_core::upos::UPos;
         // Earth's ellipsoid; the camera 300 m up at latitude 40 deg, inside the equatorial sphere.
         let (a, f) = (6_378_137.0, 1.0 / 298.257);
-        let earth = SystemBody {
-            obj: ObjectRef::Body(0),
-            radius_m: a,
-            star: false,
-            pos: UPos::ZERO,
-            orient: DQuat::IDENTITY,
-            px_radius: 1e6,
-            shape: DVec3::new(1.0, 1.0 - f, 1.0),
-        };
+        let earth = SystemBody { px_radius: 1e6, ..SystemBody::new(ObjectRef::Body(0), a, false, UPos::ZERO, DQuat::IDENTITY, DVec3::new(1.0, 1.0 - f, 1.0)) };
         let lat = 40f64.to_radians();
         let n = DVec3::new(lat.cos(), lat.sin(), 0.0);
         let ground = n * earth.shape * a;

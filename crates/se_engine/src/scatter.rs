@@ -692,8 +692,9 @@ pub(crate) fn update_scatter(
     let best = bodies
         .iter()
         // Bodies with land: not stars, nor giants (gas and ice giants, brown dwarfs: terrain.rs's test).
-        .filter(|(_, b, t)| !b.star && !t.proc.kind.is_giant() && t.surf_gen.classes.bulk < se_core::surface_gen::bulk::NEPTUNE)
-        .map(|(e, b, t)| (e, b, t, cam.pos.delta_m(b.pos).length() - t.radius))
+        .filter(|(_, b, t)| !b.star && !b.gone && !t.proc.kind.is_giant() && t.surf_gen.classes.bulk < se_core::surface_gen::bulk::NEPTUNE)
+        // (In the terrain's units: a body drawn scaled, `throw::BodyOverrides`, has its scatter scaled with it.)
+        .map(|(e, b, t)| (e, b, t, cam.pos.delta_m(b.pos).length() / b.scale() - t.radius))
         // (A civilization's skyline shows from its far buildings' range, over high ground too.)
         .filter(|x| x.3 < (range * 4.0).max(if x.2.civ.is_some() { lv.far_range * 1.5 } else { 0.0 }))
         .min_by(|a, b| a.3.total_cmp(&b.3));
@@ -724,7 +725,7 @@ pub(crate) fn update_scatter(
     }
     let r = terrain.radius;
     // The camera in the body frame, on the sphere the terrain is built on.
-    let cam_body = body.from_shape(body.orient.inverse() * rel);
+    let cam_body = body.from_drawn(body.orient.inverse() * rel);
     let dir = cam_body.normalize();
     let ground = terrain.ground_height(dir).unwrap_or(0.0);
     let height = (cam_body.length() - r - ground).max(0.0);
@@ -932,9 +933,9 @@ pub(crate) fn update_scatter(
             continue;
         }
         let center = key.center_dir() * r;
-        let node_pos = body.pos.offset_m(orient * body.to_shape(center));
+        let node_pos = body.pos.offset_m(orient * body.to_drawn(center));
         let t = node_pos.delta_m(cam.pos);
-        let cam_local = body.from_shape(inv * (-t));
+        let cam_local = body.from_drawn(inv * (-t));
         let edge = r * std::f64::consts::FRAC_PI_2 / (1u64 << key.level) as f64;
         pages[p.page as usize] = PageGpu {
             t: t.as_vec3().to_array(),
@@ -945,7 +946,7 @@ pub(crate) fn update_scatter(
             _pad2: 0.0,
         };
     }
-    let m = DMat3Ext::from_quat_scale(orient, body.shape * k);
+    let m = DMat3Ext::from_quat_scale(orient, body.drawn_shape() * k);
     if sc.debug && frame % 120 == 0 {
         info!(
             "scatter debug (cpu): height {height:.0} m, cells {} ({} jobs), pages {} of {PAGES}, tree {}, drawn nodes {} (levels {}..{})",

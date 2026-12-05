@@ -40,9 +40,20 @@ pub struct SystemBody {
     /// SE's ellipsoid: the semi-axes in the body frame relative to `radius_m`
     /// (`BodyRecord::shape`; 1 for a sphere).
     pub shape: DVec3,
+    /// Destroyed by a `throw::BodyOverrides` entry: nothing of it is drawn, it lights, shades and pulls nothing.
+    pub gone: bool,
+    /// The catalog's radius and shape, which `radius_m` and `shape` go back to when an override ends. What was built
+    /// once from the radius (the ground, sea, clouds, sky, scatter) is in these units, drawn [`Self::scale`] times.
+    pub catalog_radius_m: f64,
+    pub catalog_shape: DVec3,
 }
 
 impl SystemBody {
+    /// A body as its catalog record and orbit have it.
+    pub fn new(obj: ObjectRef, radius_m: f64, star: bool, pos: UPos, orient: DQuat, shape: DVec3) -> Self {
+        Self { obj, radius_m, star, pos, orient, px_radius: 0.0, shape, gone: false, catalog_radius_m: radius_m, catalog_shape: shape }
+    }
+
     /// A body-frame point of the sphere drawn as this body's ellipsoid.
     pub fn to_shape(&self, p: DVec3) -> DVec3 {
         p * self.shape
@@ -51,6 +62,35 @@ impl SystemBody {
     /// A body-frame point of the ellipsoid on the sphere the terrain is built on.
     pub fn from_shape(&self, p: DVec3) -> DVec3 {
         p / self.shape
+    }
+
+    /// How many times its catalog size the body is drawn (`throw::BodyOverrides`); exactly 1 without an override.
+    pub fn scale(&self) -> f64 {
+        self.radius_m / self.catalog_radius_m
+    }
+
+    /// The ellipsoid the ground's nodes are drawn with (their `MeterScale`): the shape times the scale.
+    pub fn drawn_shape(&self) -> DVec3 {
+        self.shape * self.scale()
+    }
+
+    /// A body-frame point of the terrain's sphere (catalog metres) where it is drawn: on the ellipsoid, scaled.
+    pub fn to_drawn(&self, p: DVec3) -> DVec3 {
+        self.to_shape(p) * self.scale()
+    }
+
+    /// A drawn body-frame point on the terrain's sphere (catalog metres): [`Self::to_drawn`] undone.
+    pub fn from_drawn(&self, p: DVec3) -> DVec3 {
+        self.from_shape(p) / self.scale()
+    }
+}
+
+/// The catalog's ellipsoid of `obj` (`SystemBody::shape`).
+pub(crate) fn catalog_shape(cat: &se_core::catalog::Catalog, obj: ObjectRef) -> DVec3 {
+    match obj {
+        ObjectRef::Body(i) => DVec3::from_array(cat.bodies[i as usize].shape()),
+        ObjectRef::Star(i) => DVec3::from_array(cat.stars[i as usize].shape()),
+        _ => DVec3::ONE,
     }
 }
 
@@ -135,6 +175,8 @@ impl Default for BodyLighting {
 pub struct BodySprite {
     pub owner: Entity,
     pub material: Handle<SunSpriteMaterial>,
+    /// The colour and absolute magnitude its mesh shows in place of the catalog's (a `throw::BodyOverrides` light).
+    pub shown: Option<([f32; 3], f32)>,
 }
 
 /// A planet, moon or minor body drawn as a point in the shared sprite batch.
@@ -153,8 +195,11 @@ struct BodySpriteBatch {
 }
 
 /// Emissive sphere of a star.
-#[derive(Component)]
-pub struct StarSphere;
+#[derive(Component, Default)]
+pub struct StarSphere {
+    /// The temperature its material shows in place of the catalog's (a `throw::BodyOverrides` light).
+    shown_teff: Option<f32>,
+}
 
 /// Atmosphere sky shell belonging to a body.
 #[derive(Component)]
@@ -370,6 +415,14 @@ fn load_lighting_fade(mut commands: Commands, cfg: Res<crate::config::EngineConf
     }
 }
 
+/// Steps of the active system's frame others order against: whoever writes `throw::BodyOverrides` for the frame runs
+/// after `Select` (the system may have changed) and before `Bodies` (`update_bodies` puts them on the bodies).
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub enum SystemSteps {
+    Select,
+    Bodies,
+}
+
 pub struct SystemPlugin;
 
 impl Plugin for SystemPlugin {
@@ -384,7 +437,13 @@ impl Plugin for SystemPlugin {
             .add_systems(Last, log_frame_times)
             .add_systems(
                 PostUpdate,
-                (select_active_system, spawn_system_members, attach_pending_atmospheres, update_bodies, update_lighting)
+                (
+                    select_active_system.in_set(SystemSteps::Select),
+                    spawn_system_members,
+                    attach_pending_atmospheres,
+                    update_bodies.in_set(SystemSteps::Bodies),
+                    update_lighting,
+                )
                     .chain()
                     .after(crate::universe::advance_time)
                     .in_set(UniverseSet::Simulate),
@@ -753,22 +812,10 @@ fn spawn_system_members(
         let pos = eph.position(obj, sim.jd);
         let orient = eph.orientation(obj, sim.jd);
         let star = matches!(obj, ObjectRef::Star(_));
-        let shape = match obj {
-            ObjectRef::Body(i) => DVec3::from_array(cat.bodies[i as usize].shape()),
-            ObjectRef::Star(i) => DVec3::from_array(cat.stars[i as usize].shape()),
-            _ => DVec3::ONE,
-        };
+        let shape = catalog_shape(cat, obj);
         let mut ec = commands.spawn((
             SystemMember,
-            SystemBody {
-                obj,
-                radius_m,
-                star,
-                pos,
-                orient,
-                px_radius: 0.0,
-                shape,
-            },
+            SystemBody::new(obj, radius_m, star, pos, orient, shape),
             BodyLighting::default(),
             UPosition(pos),
             UOrientation(orient),
@@ -793,7 +840,7 @@ fn spawn_system_members(
                         u: StarSurfaceUniform::new(s.teff.max(500.0) as f32, &surf),
                         noise,
                     })),
-                    StarSphere,
+                    StarSphere::default(),
                 ));
             }
             spawn_sprite(&mut commands, &mut meshes, &mut star_mats, &settings, body_entity, rgb, s.abs_mag as f32);
@@ -1021,7 +1068,8 @@ fn attach_pending_atmospheres(
         };
         let mut terrain = p.terrain.take();
         if let Some(gpu) = gpu {
-            let sky = Sky { body: e, radius_m: body.radius_m, height_km: p.height_km, bright: p.bright, look: p.look, pos: body.pos, orient: body.orient, shape: body.shape };
+            // (The catalog's size: the model's height is made relative to it, and the shell drawn scaled.)
+            let sky = Sky { body: e, radius_m: body.catalog_radius_m, height_km: p.height_km, bright: p.bright, look: p.look, pos: body.pos, orient: body.orient, shape: body.catalog_shape };
             attach_atmosphere(&mut commands, &mut meshes, &mut sky_mats, gpu, &sky, terrain.as_mut());
         }
         let mut ec = commands.entity(e);
@@ -1252,9 +1300,7 @@ fn spawn_sprite(
     rgb: [f32; 3],
     abs_mag: f32,
 ) {
-    let (mut p, mut d, mut c, mut i) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-    push_star(&mut p, &mut d, &mut c, &mut i, [0.0; 3], rgb, abs_mag);
-    let mesh = meshes.add(build_sprite_mesh(p, d, c, i));
+    let mesh = meshes.add(star_sprite_mesh(rgb, abs_mag));
     let material = mats.add(SunSpriteMaterial {
         uniforms: uniforms_for(Vec3::ZERO, settings),
     });
@@ -1265,9 +1311,16 @@ fn spawn_sprite(
         Transform::IDENTITY,
         Visibility::Visible,
         NoFrustumCulling,
-        BodySprite { owner, material },
+        BodySprite { owner, material, shown: None },
     ));
     let _ = RenderAssetUsages::RENDER_WORLD;
+}
+
+/// A star's own sprite: one point of colour `rgb` and absolute magnitude `abs_mag`.
+fn star_sprite_mesh(rgb: [f32; 3], abs_mag: f32) -> Mesh {
+    let (mut p, mut d, mut c, mut i) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    push_star(&mut p, &mut d, &mut c, &mut i, [0.0; 3], rgb, abs_mag);
+    build_sprite_mesh(p, d, c, i)
 }
 
 /// update_bodies' plan of the members' parent chains, and its ancestors' positions this frame.
@@ -1280,8 +1333,10 @@ struct BodyPlan {
 fn update_bodies(
     data: Res<SeData>,
     sim: Res<SimTime>,
-    mut q: Query<(&mut SystemBody, &mut UPosition, &mut UOrientation)>,
+    overrides: Res<crate::throw::BodyOverrides>,
+    mut q: Query<(&mut SystemBody, &mut UPosition, &mut UOrientation, Option<&mut MeterScale>)>,
     mut plan: Local<BodyPlan>,
+    mut overridden: Local<bool>,
 ) {
     let eph = Ephemeris::new(&data.catalog);
     // The plan holds parents found by name: rebuild it when the catalog changes (names are
@@ -1293,11 +1348,34 @@ fn update_bodies(
     let BodyPlan { plan, frame } = &mut *plan;
     plan.solve_parents(&eph, sim.jd, frame);
     // Thousands of bodies (asteroids, comets) in the Solar System: spread over threads.
-    q.par_iter_mut().for_each(|(mut b, mut pos, mut rot)| {
+    q.par_iter_mut().for_each(|(mut b, mut pos, mut rot, _)| {
         (b.pos, b.orient) = plan.solve(&eph, b.obj, frame);
         pos.0 = b.pos;
         rot.0 = b.orient;
     });
+    // After the orbits: a body's moons were solved from its orbit, never from its override (the spec's D2).
+    if overrides.is_empty() && !*overridden {
+        return;
+    }
+    *overridden = !overrides.is_empty();
+    for (mut b, mut pos, mut rot, scale) in &mut q {
+        match overrides.get(b.obj) {
+            Some(o) => {
+                (b.pos, b.orient, b.radius_m, b.shape, b.gone) = (o.pos, o.orient, o.radius_m, o.shape, o.gone);
+                pos.0 = b.pos;
+                rot.0 = b.orient;
+            }
+            None if b.radius_m != b.catalog_radius_m || b.shape != b.catalog_shape || b.gone => {
+                (b.radius_m, b.shape, b.gone) = (b.catalog_radius_m, b.catalog_shape, false);
+            }
+            None => continue,
+        }
+        // A star's sphere (and a body drawn as a sphere) is the body's own mesh.
+        let want = DVec3::splat(b.radius_m) * b.shape;
+        if let Some(mut s) = scale.filter(|s| s.0 != want) {
+            s.0 = want;
+        }
+    }
 }
 
 /// SE's colour of a star's light on its planets (FUN_1404d6970): the star's colour, brightest channel
@@ -1402,25 +1480,36 @@ impl ShineTree {
     }
 }
 
+/// A star's luminosity (the Sun's) and effective temperature (K): its catalog record's, or the light a
+/// `throw::BodyOverrides` entry gives it.
+pub(crate) fn star_light(cat: &se_core::catalog::Catalog, i: u32, overrides: &crate::throw::BodyOverrides) -> (f64, f64) {
+    let s = &cat.stars[i as usize];
+    match overrides.get(ObjectRef::Star(i)).and_then(|o| o.star) {
+        Some(l) => (l.luminosity_suns(), l.temperature_k),
+        None => (se_core::star::lum_from_abs_mag(s.abs_mag), s.teff),
+    }
+}
+
 fn update_lighting(
     data: Res<SeData>,
     fade: Res<LightingFade>,
     settings: Res<StarSettings>,
     sprites: Query<&BatchedSprite>,
     terrains: Query<&crate::terrain::Terrain>,
+    overrides: Res<crate::throw::BodyOverrides>,
     mut tree: Local<ShineTree>,
     mut q: Query<(Entity, &SystemBody, &mut BodyLighting)>,
 ) {
     let cat = &data.catalog;
-    // Collect luminous stars of the system.
+    // Collect luminous stars of the system (a gone one lights nothing).
     let stars: Vec<(UPos, f64, Vec3, f64, f64)> = q
         .iter()
+        .filter(|(_, b, _)| !b.gone)
         .filter_map(|(_, b, _)| match b.obj {
             ObjectRef::Star(i) => {
-                let s = &cat.stars[i as usize];
-                let lum = se_core::star::lum_from_abs_mag(s.abs_mag);
-                let rgb = star_render_color(s.class.kind, s.teff);
-                Some((b.pos, lum, Vec3::from_array(rgb), b.radius_m, s.teff))
+                let (lum, teff) = star_light(cat, i, &overrides);
+                let rgb = star_render_color(cat.stars[i as usize].class.kind, teff);
+                Some((b.pos, lum, Vec3::from_array(rgb), b.radius_m, teff))
             }
             _ => None,
         })
@@ -1476,6 +1565,9 @@ fn update_lighting(
             .map(|&e| {
                 let Ok((_, b, _)) = q.get(e) else { return (UPos::ZERO, 0.0, 0.0) };
                 let ObjectRef::Body(i) = b.obj else { return (b.pos, 0.0, 0.0) };
+                if b.gone {
+                    return (b.pos, 0.0, 0.0);
+                }
                 let albedo = Some(cat.bodies[i as usize].albedo).filter(|&a| a > 0.0).unwrap_or(0.36);
                 // A body inside its star (an orbit the port cannot place) reflects nothing.
                 let flux = brightest_at(b.pos).filter(|&(_, k)| stars[k].0.delta_m(b.pos).length() > stars[k].3).map_or(0.0, |l| l.0);
@@ -1485,7 +1577,7 @@ fn update_lighting(
         let end_flux = fade.end_flux() / fade.planet_shine_bright.max(1e-30);
         let mut colors: Option<std::collections::HashMap<Entity, Vec3>> = None;
         let mut sources = Vec::new();
-        for (e, b, _) in q.iter().filter(|(_, b, _)| !b.star && b.px_radius >= 0.5) {
+        for (e, b, _) in q.iter().filter(|(_, b, _)| !b.star && !b.gone && b.px_radius >= 0.5) {
             let Some(&i) = tree.index.get(&e) else { continue };
             let mut lights: Vec<Light> = star_lights(b.pos).into_iter().map(|l| star_light(b.pos, l)).collect();
             tree.sources(i, b.obj, &mut sources);
@@ -1516,8 +1608,8 @@ fn update_lighting(
         if b.star {
             continue;
         }
-        let Some((main_flux, main_star)) = brightest_at(b.pos) else {
-            // No star: SE lights nothing.
+        let Some((main_flux, main_star)) = brightest_at(b.pos).filter(|_| !b.gone) else {
+            // No star (or the body is gone): SE lights nothing.
             (light.sun_intensity, light.rings_intensity, light.heat, light.n_extra) = (0.0, 0.0, 0.0, 0);
             continue;
         };
@@ -1570,6 +1662,11 @@ fn update_projected_size(
         .unwrap_or(1.0);
     let k = h * 0.5 / (fov * 0.5).tan();
     for mut b in &mut q {
+        // A gone body covers nothing: whatever is drawn from its size on screen (ground, sky, star sphere) hides.
+        if b.gone {
+            b.px_radius = 0.0;
+            continue;
+        }
         let d = b.pos.delta_m(cam.pos).length().max(1e-3);
         b.px_radius = if d <= b.radius_m { 1e9 } else { (b.radius_m / (d * d - b.radius_m * b.radius_m).sqrt()) * k };
     }
@@ -1634,7 +1731,8 @@ fn update_sprites(
     settings: Res<StarSettings>,
     bodies: Query<(&SystemBody, &BodyLighting)>,
     occluders: Query<(&SystemBody, Option<&crate::terrain::Terrain>)>,
-    mut sprites: Query<(&BodySprite, &mut Visibility)>,
+    overrides: Res<crate::throw::BodyOverrides>,
+    mut sprites: Query<(&mut BodySprite, &Mesh3d, &mut Visibility)>,
     batched: Query<&BatchedSprite>,
     batch: Option<Res<BodySpriteBatch>>,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -1643,8 +1741,28 @@ fn update_sprites(
     mut last: Local<(Vec<[f32; 3]>, Vec<[f32; 4]>)>,
 ) {
     // Stars: a few sprites with their own material.
-    for (sprite, mut vis) in &mut sprites {
+    for (mut sprite, mesh, mut vis) in &mut sprites {
         let Ok((body, _)) = bodies.get(sprite.owner) else { continue };
+        if body.gone {
+            *vis = Visibility::Hidden;
+            continue;
+        }
+        // A star given another light: its point rebuilt once for it, and once more when the light ends.
+        let light = match body.obj {
+            ObjectRef::Star(i) if !overrides.is_empty() || sprite.shown.is_some() => {
+                overrides.get(body.obj).and_then(|o| o.star).map(|l| (data.catalog.stars[i as usize].class.kind, l.temperature_k, se_core::star::abs_mag_from_lum(l.luminosity_suns())))
+            }
+            _ => None,
+        };
+        let want = light.map(|(kind, t, mag)| (star_render_color(kind, t), mag as f32));
+        if want != sprite.shown {
+            if let (ObjectRef::Star(i), Some(mut m)) = (body.obj, meshes.get_mut(&mesh.0)) {
+                let s = &data.catalog.stars[i as usize];
+                let (rgb, mag) = want.unwrap_or((star_render_color(s.class.kind, s.teff), s.abs_mag as f32));
+                *m = star_sprite_mesh(rgb, mag);
+            }
+            sprite.shown = want;
+        }
         let rel_pc = (cam.pos.delta_m(body.pos) / METERS_PER_PC).as_vec3();
         let tint = sun_sprite_tint(body, cam.pos, &occluders);
         *vis = if tint.max_element() > 0.0 { Visibility::Visible } else { Visibility::Hidden };
@@ -1663,6 +1781,9 @@ fn update_sprites(
     let (mut p, mut d, mut c, mut i) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for s in &batched {
         let Ok((body, light)) = bodies.get(s.owner) else { continue };
+        if body.gone {
+            continue;
+        }
         // Hand over to the resolved disk as it grows.
         let fade = 1.0 - ((body.px_radius - 0.5) / 1.0).clamp(0.0, 1.0) as f32;
         if fade <= 0.0 {
@@ -1739,7 +1860,7 @@ pub(crate) fn star_tint(star: &SystemBody, cam: UPos, occluders: &Query<(&System
     let mut visible = 1.0;
     let mut tr = DVec3::ONE;
     for (b, t) in occluders {
-        if b.star || b.radius_m <= 0.0 {
+        if b.star || b.gone || b.radius_m <= 0.0 {
             continue;
         }
         let (o, dir) = if flattened {
@@ -1769,9 +1890,25 @@ pub(crate) fn star_tint(star: &SystemBody, cam: UPos, occluders: &Query<(&System
     (tr * visible).as_vec3()
 }
 
-fn update_star_spheres(mut q: Query<(&SystemBody, &mut Visibility), With<StarSphere>>) {
-    for (b, mut vis) in &mut q {
+fn update_star_spheres(
+    data: Res<SeData>,
+    overrides: Res<crate::throw::BodyOverrides>,
+    mut mats: ResMut<Assets<StarSurfaceMaterial>>,
+    mut q: Query<(&SystemBody, &mut StarSphere, &MeshMaterial3d<StarSurfaceMaterial>, &mut Visibility)>,
+) {
+    for (b, mut sphere, mat, mut vis) in &mut q {
         *vis = if b.px_radius > 0.4 { Visibility::Visible } else { Visibility::Hidden };
+        // A star given another light: its surface's temperature written once for it, and once more when it ends.
+        if overrides.is_empty() && sphere.shown_teff.is_none() {
+            continue;
+        }
+        let want = overrides.get(b.obj).and_then(|o| o.star).map(|l| l.temperature_k.max(500.0) as f32);
+        if want != sphere.shown_teff {
+            if let (ObjectRef::Star(i), Some(mut m)) = (b.obj, mats.get_mut(&mat.0)) {
+                m.u = m.u.with_teff(want.unwrap_or(data.catalog.stars[i as usize].teff.max(500.0) as f32));
+            }
+            sphere.shown_teff = want;
+        }
     }
 }
 
@@ -1962,17 +2099,9 @@ impl StarSurfaceUniform {
     pub fn new(teff: f32, g: &se_core::surface_gen::SurfaceGen) -> Self {
         use se_core::surface_gen as sg;
         let v = |i: usize| g.v(i);
-        // GlowMapSun's spotTemp: sunGranBotTemp x clamp(1.27944 x 0.999889^Teff, 0.1, 0.95), so
-        // umbrae are darker on hotter stars.
-        let spot = v(sg::TROPIC_LATITUDE) * (1.27944 * 0.999889f32.powf(teff)).clamp(0.1, 0.95);
-        // SE's brightness at the disc centre's mean temperature (`star_surface.wesl` tc); the shader
-        // carries it to each pixel's temperature.
-        let (bot, top) = (v(sg::TROPIC_LATITUDE) as f64, v(sg::ICECAP_LATITUDE) as f64);
-        let tc = teff as f64 * 1.1 * (bot + (top - bot) * 0.3);
-        let rgb = planck_table_rgb(tc).map(|c| (c * star_surface_gain(teff as f64)) as f32);
         Self {
-            color: Vec4::new(rgb[0], rgb[1], rgb[2], 1.0),
-            temp: Vec4::new(teff, STAR_LIMB_DARKENING, spot, 0.0),
+            color: Vec4::ZERO,
+            temp: Vec4::ZERO,
             randomize: Vec4::new(v(0), v(1), v(2), 0.0),
             gran: Vec4::new(v(sg::COLOR_DIST_FREQ), v(sg::HILLS_MAGN), v(sg::HILLS_FREQ), v(sg::CRACKS_OCTAVES).clamp(0.0, 15.0)),
             gran2: Vec4::new(v(sg::CANYONS_MAGN), v(sg::TROPIC_LATITUDE), v(sg::ICECAP_LATITUDE), 0.0),
@@ -1980,6 +2109,20 @@ impl StarSurfaceUniform {
             spots: Vec4::new(v(sg::MARE_DENSITY).max(0.0).sqrt(), v(sg::MARE_FREQ), v(sg::MONTES_FREQ), 0.0),
             spots2: Vec4::new(v(sg::CLIMATE_POLE), v(sg::CLIMATE_TROPIC), 0.0, 0.0),
         }
+        .with_teff(teff)
+    }
+
+    /// The same surface at temperature `teff`: its brightness and spots' temperature follow it.
+    pub fn with_teff(self, teff: f32) -> Self {
+        // GlowMapSun's spotTemp: sunGranBotTemp x clamp(1.27944 x 0.999889^Teff, 0.1, 0.95), so
+        // umbrae are darker on hotter stars.
+        let spot = self.gran2.y * (1.27944 * 0.999889f32.powf(teff)).clamp(0.1, 0.95);
+        // SE's brightness at the disc centre's mean temperature (`star_surface.wesl` tc); the shader
+        // carries it to each pixel's temperature.
+        let (bot, top) = (self.gran2.y as f64, self.gran2.z as f64);
+        let tc = teff as f64 * 1.1 * (bot + (top - bot) * 0.3);
+        let rgb = planck_table_rgb(tc).map(|c| (c * star_surface_gain(teff as f64)) as f32);
+        Self { color: Vec4::new(rgb[0], rgb[1], rgb[2], 1.0), temp: Vec4::new(teff, STAR_LIMB_DARKENING, spot, 0.0), ..self }
     }
 }
 

@@ -1426,6 +1426,15 @@ pub(crate) fn body_mass(data: &SeData, obj: ObjectRef, radius: f64) -> f64 {
     if m > 0.0 { m } else { 4.0 / 3.0 * std::f64::consts::PI * radius.powi(3) * DEFAULT_DENSITY }
 }
 
+/// A system body's mass now: a `throw::BodyOverrides` entry's while one is set, else [`body_mass`] (none while gone).
+pub(crate) fn body_mass_now(data: &SeData, overrides: &crate::throw::BodyOverrides, b: &SystemBody) -> f64 {
+    match overrides.get(b.obj) {
+        Some(o) if o.gone => 0.0,
+        Some(o) => o.mass_kg,
+        None => body_mass(data, b.obj, b.radius_m),
+    }
+}
+
 /// Gravitational acceleration at `pos` summed over `bodies` (m/s^2).
 pub(crate) fn gravity_at(bodies: &[BodyInfo], pos: UPos) -> DVec3 {
     let mut a = DVec3::ZERO;
@@ -1451,6 +1460,7 @@ fn ship_physics(
     mut flight: ResMut<Flight>,
     mut air: ResMut<AirCache>,
     body_q: Query<(&SystemBody, Option<&Terrain>)>,
+    overrides: Res<crate::throw::BodyOverrides>,
     mut ships: Query<(&mut Ship, &mut UPosition, &mut UOrientation)>,
 ) {
     let Some(entity) = flight.ship else { return };
@@ -1468,13 +1478,14 @@ fn ship_physics(
 
     let infos: Vec<BodyInfo> = body_q
         .iter()
+        .filter(|(b, _)| !b.gone)
         .map(|(b, terrain)| BodyInfo {
             obj: b.obj,
             pos: b.pos,
             orient: b.orient,
             radius: b.radius_m,
             shape: b.shape,
-            gm: G * body_mass(&data, b.obj, b.radius_m),
+            gm: G * body_mass_now(&data, &overrides, b),
             terrain,
         })
         .collect();
@@ -2091,8 +2102,10 @@ fn ground_radius_local(b: &BodyInfo, local: DVec3) -> (f64, Option<u8>) {
 pub(crate) fn ground_on(radius: f64, shape: DVec3, terrain: Option<&Terrain>, local: DVec3) -> (f64, Option<u8>) {
     let Some(dir) = (local / shape).try_normalize() else { return (radius, None) };
     let k = (dir * shape).length();
-    let s = terrain.and_then(|t| t.surface_sample(dir));
-    ((radius + s.map_or(0.0, |s| s.0)) * k, s.map(|s| s.1))
+    let s = terrain.and_then(|t| t.surface_sample(dir).map(|s| (s, t.radius)));
+    // The terrain's heights are at the body's catalog radius (`Terrain::radius`): a body drawn at another
+    // (`throw::BodyOverrides`) has them scaled with it.
+    ((radius + s.map_or(0.0, |(s, catalog_r)| s.0 * (radius / catalog_r))) * k, s.map(|(s, _)| s.1))
 }
 
 /// A landed ship on the ground now under it (`ground`: radius and node level, as
@@ -2152,7 +2165,7 @@ fn ship_camera(
     for (body, terrain) in &bodies {
         let rel = cam.pos.delta_m(body.pos);
         let d = rel.length();
-        if d > terrain.top_radius().max(body.radius_m) * body.shape.max_element().max(1.0) * 1.2 || d <= 0.0 {
+        if body.gone || d > terrain.top_radius().max(body.radius_m) * body.shape.max_element().max(1.0) * 1.2 || d <= 0.0 {
             continue;
         }
         let min_r = surface_radius_on(body.radius_m, body.shape, Some(terrain), body.orient.inverse() * rel) + 2.0;

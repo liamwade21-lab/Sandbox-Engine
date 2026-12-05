@@ -391,7 +391,8 @@ fn update_volumes(
     for (mut v, mut pos, mut vis) in &mut vols {
         let Ok((ring, ring_vis)) = rings.get(v.ring) else { continue };
         let Ok((body, light, casters)) = bodies.get(v.body) else { continue };
-        let r_km = body.radius_m / 1000.0;
+        // (Rings keep their size when the body is drawn scaled: `throw::BodyOverrides`.)
+        let r_km = body.catalog_radius_m / 1000.0;
         let scale_km = v.vol.rocks_max_size_km * settings.rock_scale as f64;
         let inv = 1.0 / scale_km;
         let q: DQuat = body.orient.normalize();

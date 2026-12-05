@@ -307,7 +307,7 @@ fn spawn_auroras(
         let extras = BodyExtras::from_body_block(&rec.block);
         let Some(a) = extras.aurora.filter(|_| !extras.no_aurora) else { continue };
         let a: AuroraParams = a;
-        let radius_km = body.radius_m / 1000.0;
+        let radius_km = body.catalog_radius_m / 1000.0;
         // The base: the top of the atmosphere (sea level + its Height, FUN_1404543d0).
         let atm_km = rec.block.sub("Atmosphere").and_then(|b| b.f64("Height")).unwrap_or(0.0).max(0.0);
         let base_km = radius_km + atm_km;
@@ -357,7 +357,7 @@ fn spawn_auroras(
                 UOrientation(body.orient),
                 ScaleAnchor(body.pos),
                 // Over SE's ellipsoid, flattened with the body.
-                MeterScale(body.shape),
+                MeterScale(body.drawn_shape()),
                 Transform::IDENTITY,
                 Visibility::Hidden,
                 NoFrustumCulling,
@@ -396,7 +396,7 @@ fn update_auroras(
     windows: Query<&Window>,
     cams: Query<&Projection, With<crate::camera::MainCamera>>,
     bodies: Query<(&SystemBody, &BodyLighting)>,
-    mut auroras: Query<(&mut AuroraOf, &Mesh3d, &mut UPosition, &mut UOrientation, &mut ScaleAnchor, &mut Visibility)>,
+    mut auroras: Query<(&mut AuroraOf, &Mesh3d, &mut UPosition, &mut UOrientation, &mut ScaleAnchor, &mut MeterScale, &mut Visibility)>,
     mut mats: ResMut<Assets<AuroraMaterial>>,
     mut meshes: ResMut<Assets<Mesh>>,
     switches: Res<crate::switches::RenderSwitches>,
@@ -412,10 +412,11 @@ fn update_auroras(
         })
         .unwrap_or(1.0);
     let px_per_rad = h * 0.5 / (fov * 0.5).tan();
-    for (mut aurora, mesh, mut pos, mut rot, mut anchor, mut vis) in &mut auroras {
+    for (mut aurora, mesh, mut pos, mut rot, mut anchor, mut scale, mut vis) in &mut auroras {
         let Ok((b, light)) = bodies.get(aurora.body) else { continue };
-        let cam_km = b.from_shape(b.orient.inverse() * cam.pos.delta_m(b.pos)) / 1000.0;
-        let k = if switches.aurora { oval_brightness(&aurora.oval, aurora.base_km, cam_km, px_per_rad) } else { 0.0 };
+        // (Its ovals are at the body's catalog size: a body drawn scaled, `throw::BodyOverrides`, has them scaled.)
+        let cam_km = b.from_drawn(b.orient.inverse() * cam.pos.delta_m(b.pos)) / 1000.0;
+        let k = if switches.aurora && !b.gone { oval_brightness(&aurora.oval, aurora.base_km, cam_km, px_per_rad) } else { 0.0 };
         let v = if k > 0.0 { Visibility::Visible } else { Visibility::Hidden };
         vis.set_if_neq(v);
         if k <= 0.0 {
@@ -432,6 +433,10 @@ fn update_auroras(
         pos.0 = b.pos;
         rot.0 = b.orient;
         anchor.0 = b.pos;
+        let drawn = b.drawn_shape();
+        if scale.0 != drawn {
+            scale.0 = drawn;
+        }
         // The oval's frame (FUN_140441140(lon, lat - pi/2)): y its axis.
         let y = o.axis();
         let x = DVec3::new(-o.lon.sin(), 0.0, -o.lon.cos());
