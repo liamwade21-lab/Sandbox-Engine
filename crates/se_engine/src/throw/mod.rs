@@ -1,14 +1,24 @@
 //! Throw (Universe Sandbox's physics in free flight, `docs/spec-throw.md`, `docs/architecture-throw.md`). A core plugin,
-//! not a mod. So far: [`BodyOverrides`], through which a simulation moves, resizes, reshapes and destroys catalog bodies
-//! for a while, and the `throw` dev command that drives it by hand (`dev.rs`). Notes: `throw/CLAUDE.md`.
+//! not a mod. [`BodyOverrides`], through which a simulation moves, resizes, reshapes and destroys catalog bodies for a
+//! while; up to four collisions, each a `se_core::usim` world run round its target (`worlds.rs`), stepped every frame by
+//! the bridge (`bridge.rs`, the conversions in `frames.rs`) and drawn with stand-ins (`draw.rs`); the `throw` dev
+//! command (`dev.rs`). Our own numbers: `tune.rs`. Notes: `throw/CLAUDE.md`.
 
 pub mod body_override;
+mod bridge;
 mod dev;
+mod draw;
+mod frames;
+mod tune;
+mod worlds;
 
 use bevy::prelude::*;
+use se_core::catalog::{Catalog, ObjectRef};
 
-pub use body_override::{BodyOverride, BodyOverrides, StarLight, TEMPERATURE_STEP, star_redraw};
+pub use body_override::{BodyOverride, BodyOverrides, RecordId, StarLight, TEMPERATURE_STEP, star_redraw};
+pub use bridge::ThrownBodies;
 pub use dev::dev_command;
+pub use worlds::ThrowWorlds;
 
 use crate::camera::FlyCamera;
 use crate::data::SeData;
@@ -23,28 +33,35 @@ impl Plugin for ThrowPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<BodyOverrides>()
             .init_resource::<dev::DevOverrides>()
+            .init_resource::<ThrowWorlds>()
+            .init_resource::<ThrownBodies>()
+            .init_resource::<bridge::ThrowTrace>()
+            .init_resource::<draw::StandIns>()
             .add_systems(
                 PostUpdate,
-                (end_overrides, dev::apply_dev_overrides, carry_camera_with_scale)
+                (end_overrides, bridge::step_worlds, dev::apply_dev_overrides, carry_camera_with_scale)
                     .chain()
                     .after(crate::universe::advance_time)
                     .after(SystemSteps::Select)
                     .before(SystemSteps::Bodies)
                     .in_set(UniverseSet::Simulate),
-            );
+            )
+            .add_systems(PostUpdate, draw::draw_stand_ins.in_set(UniverseSet::FloatingOrigin));
     }
 }
 
-/// Every override ends when the active star system changes to another (or to none), or when a record of the catalog is
-/// changed in place (`Catalog::edits`: a body may be another one then). Records only added (the procedural stars round
-/// the camera, added every few seconds while it moves, and at start-up) change `revision()` but no body: a record's
-/// index never moves (`Catalog::unload_generated`, `retire`), so they end nothing. The first system of a run is no change
-/// either: overrides a script sets in its first commands stay.
+/// Every override and every collision ends when the active star system changes to another (or to none). When a record
+/// of the catalog is changed in place (`Catalog::edits`) only those whose body's record is no longer the one they started
+/// on end ([`end_edited`]): the count also changes with no body in use touched (a procedural multiple star made real,
+/// the Milky Way rebuilt). Records only added (the procedural stars round the camera, and at start-up) change
+/// `revision()` but no body: a record's index never moves (`Catalog::unload_generated`, `retire`), so they end nothing.
+/// The first system of a run is no change either: overrides a script sets in its first commands stay.
 fn end_overrides(
     active: Res<ActiveSystem>,
     data: Res<SeData>,
     mut overrides: ResMut<BodyOverrides>,
     mut dev: ResMut<dev::DevOverrides>,
+    mut worlds: ResMut<ThrowWorlds>,
     mut seen: Local<Option<(Option<u32>, u64)>>,
 ) {
     let now = (active.root, data.catalog.edits());
@@ -52,16 +69,40 @@ fn end_overrides(
     if seen.is_none() && active.root.is_none() {
         return;
     }
-    if let Some(was) = seen.filter(|s| *s != now) {
-        if !overrides.is_empty() {
-            info!("throw: the system changed or a record was edited ({was:?} to {now:?}, as root and edits): every body override ends");
-            overrides.clear();
+    match *seen {
+        Some((root, _)) if root != now.0 => {
+            if !overrides.is_empty() {
+                info!("throw: the active system changed ({root:?} to {:?}): every body override ends", now.0);
+                overrides.clear();
+            }
+            if !dev.is_empty() {
+                dev.clear();
+            }
+            if !worlds.is_empty() {
+                info!("throw: the active system changed: {} collisions end", worlds.len());
+                worlds.clear();
+            }
         }
-        if !dev.is_empty() {
-            dev.clear();
+        Some((_, edits)) if edits != now.1 && (!dev.is_empty() || !worlds.is_empty()) => {
+            let ended = end_edited(&data.catalog, &mut dev, &mut worlds, &mut overrides);
+            if !ended.is_empty() {
+                info!("throw: records edited in place ({} to {}): what changed {ended:?} ends", edits, now.1);
+            }
         }
+        _ => {}
     }
     *seen = Some(now);
+}
+
+/// Ends the dev overrides and the collisions whose body's record is no longer the one they started on, with their
+/// overrides; returns those bodies.
+fn end_edited(cat: &Catalog, dev: &mut dev::DevOverrides, worlds: &mut ThrowWorlds, overrides: &mut BodyOverrides) -> Vec<ObjectRef> {
+    let mut ended = dev.retain_matching(cat);
+    ended.extend(worlds.retain_matching(cat));
+    for o in &ended {
+        overrides.remove(*o);
+    }
+    ended
 }
 
 /// A free camera near a body whose size or shape changes stays where it was on it: over the same place of its ground
@@ -99,3 +140,60 @@ fn carry_camera_with_scale(
 
 /// How near a body (in its radii from the centre) the free camera is carried with its size.
 const CARRY_RADII: f64 = 1.5;
+
+#[cfg(test)]
+mod tests {
+    use bevy::math::{DQuat, DVec3};
+    use se_core::usim::RockMix;
+
+    use super::worlds::{TargetSpec, Throw};
+    use super::*;
+
+    /// A record edited in place ends the override and the collision set on it; an edit of another record ends nothing.
+    #[test]
+    fn an_edited_record_ends_only_its_own_overrides() {
+        let mut cat = Catalog::new();
+        cat.load_sc("Planet \"Alpha\" { ParentBody \"Sol\" Radius 6000 Mass 1 }
+Planet \"Beta\" { ParentBody \"Sol\" Radius 3000 Mass 0.1 }
+Planet \"Gamma\" { ParentBody \"Sol\" Radius 2000 Mass 0.05 }
+", "test");
+        cat.finalize();
+        let [a, b, g] = ["Alpha", "Beta", "Gamma"].map(|n| cat.find(n).unwrap());
+        let (mut dev, mut worlds, mut overrides) = (dev::DevOverrides::default(), ThrowWorlds::default(), BodyOverrides::default());
+        dev.set_scale(&cat, a, 1.1);
+        dev.set_scale(&cat, b, 0.9);
+        let record = RecordId::of(&cat, g).unwrap();
+        let spec = TargetSpec {
+            obj: g,
+            name: record.name.clone(),
+            mass_kg: record.mass_kg,
+            radius_m: record.radius_km * 1000.0,
+            shape: DVec3::ONE,
+            orient: DQuat::IDENTITY,
+            spin: DVec3::ZERO,
+            surface_temperature_k: 200.0,
+            record,
+        };
+        let t = Throw { mix: RockMix::Rock, radius_m: 1.0e4, place_m: DVec3::new(0.0, 1.0e8, 0.0), velocity_ms: DVec3::ZERO, surface_temperature_k: 200.0 };
+        worlds.throw(g, Some(&spec), &t, 1.0).unwrap();
+        let o = BodyOverride { pos: se_core::upos::UPos::ZERO, orient: DQuat::IDENTITY, radius_m: 1.0, shape: DVec3::ONE, mass_kg: 1.0, gone: false, star: None };
+        for x in [a, b, g] {
+            overrides.set(x, o);
+        }
+        // An edit that leaves these records as they were (as making a procedural star real does) ends nothing.
+        cat.note_edit();
+        assert!(end_edited(&cat, &mut dev, &mut worlds, &mut overrides).is_empty());
+        // Beta's record edited in place: its override ends, Alpha's stays.
+        let ObjectRef::Body(i) = b else { unreachable!() };
+        cat.bodies[i as usize].radius_km = 3100.0;
+        cat.note_edit();
+        assert_eq!(end_edited(&cat, &mut dev, &mut worlds, &mut overrides), vec![b]);
+        assert!(overrides.get(a).is_some() && overrides.get(b).is_none() && overrides.get(g).is_some());
+        // Gamma's mass edited: its collision ends with its override.
+        let ObjectRef::Body(i) = g else { unreachable!() };
+        cat.bodies[i as usize].mass_kg *= 2.0;
+        cat.note_edit();
+        assert_eq!(end_edited(&cat, &mut dev, &mut worlds, &mut overrides), vec![g]);
+        assert!(worlds.is_empty() && overrides.get(g).is_none() && !dev.is_empty());
+    }
+}

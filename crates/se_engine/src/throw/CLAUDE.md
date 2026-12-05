@@ -8,15 +8,50 @@ first part). This file: what is here, who must honour it, and the gotchas.
 - `BodyOverrides` (`body_override.rs`) is the one way anything changes a catalog body of the active system for a while:
   where it is, how it is turned, its size and shape, its mass, whether it is there at all (`gone`), a star's light
   (`StarLight`). Whoever runs a simulation writes it every frame before `system.rs` `update_bodies` (order against
-  `system::SystemSteps`: after `Select`, before `Bodies`). Today only the dev command does (`dev.rs`).
+  `system::SystemSteps`: after `Select`, before `Bodies`). The bridge does for collisions (`bridge.rs`), the dev command's
+  `override` arms by hand (`dev.rs`).
 - `update_bodies` puts an override on the body's `SystemBody` after the orbits are solved, so a body's moons keep
   following its orbit, not its override. `SystemBody` keeps the catalog's radius and shape (`catalog_radius_m`,
   `catalog_shape`): when an override ends the body goes back to them. `scale()` is the drawn radius over the catalog's.
-- Every override ends when the active star system changes to another one (or to none) or a catalog record is changed
-  in place (`Catalog::edits()`; `end_overrides`). Not on `revision()`: it changes whenever records are only added (the
-  procedural stars round the camera, every few seconds while it moves, and at start-up), and a record's index never moves,
-  so an override still names the same body. The first system of a run is not a change either: a script's first commands
-  may set overrides. (architecture-throw.md B2/B3 still say `revision()`: the orchestrator's to settle.)
+- Every override and collision ends when the active star system changes to another one (or to none). When a catalog
+  record is changed in place (`Catalog::edits()` changes; `end_overrides`, `end_edited`) only those whose body's record
+  is no longer the one they started on end: each dev override and each collision keeps a `RecordId` (the first name, the
+  catalog radius and mass, bit for bit) and is checked against it. `edits()` also changes with no body in use touched
+  (a procedural multiple star made real, `system.rs` `materialize_star`; the Milky Way rebuilt, `procsystems.rs`), which
+  used to end everything. Not on `revision()`: it changes whenever records are only added (the procedural stars round the
+  camera, and at start-up), and a record's index never moves, so an override still names the same body. The first system
+  of a run is not a change either: a script's first commands may set overrides.
+- Collisions (P2b, the spec's "try-point A"). `ThrowWorlds` (`worlds.rs`) holds up to four `Collision`s, each one
+  `se_core::usim::UsWorld` with its target and everything thrown at it. Each frame the bridge (`bridge.rs` `step_worlds`,
+  between `SystemSteps::Select` and `Bodies`) steps every world, then writes the target's `BodyOverride` (its place is
+  the anchor, the target's place on its catalog orbit this frame from the ephemeris, plus its world metres; its turn,
+  radius and mass; `gone` once it is swallowed, and the swallower carries on as the collision's main body) and rebuilds
+  `ThrownBodies` (everything else: thrown bodies, solid and gas fragments), which is all `draw.rs` reads. With no
+  collision the bridge and the drawing return after one `is_empty` test.
+- The frame a world gets: Bevy's frame time and the time speed, both 0 while paused or running backwards (the worlds
+  freeze: US eases radii by real time even at speed 0, and a speed reaches a world a frame late); US's real-time substep
+  budget on a clock running N times fast for N worlds, or no budget in a test run's `timing frame` (so runs repeat); the
+  frame rate (smoothed; in `timing frame` the clock's own 60, so the fragment budget repeats too); milliseconds since
+  start as the tick count. `throw state` shows what each world really covered and its lag.
+- Frames and the pole (`frames.rs`): no mirror flip, a world's vectors are SE's universe vectors. SE's and US's body
+  frames both have the pole on +Y (`Ephemeris::orientation * Y`; US's `orientation_from_axis`), so the fixed turn
+  `BODY_TURN` is the identity. A target starts with the catalog's exact turn and its spin taken from the turn over 60 s;
+  US's creation path is given the period that spins the same way (US's positive period spins about body -Y). The test
+  `a_spinning_tilted_body_stays_on_its_catalog_turn` proves it.
+- A target is made with `usim::create::from_mass_and_radius` (mass as the game's gravity has it, catalog radius, seeded
+  from its name), starting at SE's own average temperature (the info panel's) or, without one, the equilibrium under its
+  star (`tune.rs`). A rock is `usim::create::rock(.., keep_radius: true, ..)` at that equilibrium. Every number of ours
+  is in `tune.rs` with its reason.
+- Stand-ins (`draw.rs`, until P8): one ico sphere and two unlit `StandardMaterial`s (grey thrown bodies, orange
+  fragments; the port has no Bevy lights, a lit one would be black), on two fixed pools (256 + 8,448 slots) made on the
+  first throw. Placed like `apply_floating_origin` (camera-relative, the scaled space's far compression) but written by
+  the drawing itself and only for the slots in use, at least 2 px wide.
+- Collision dev commands: `throw rock|iron|ice DIAM_KM SPEED_KMS [TARGET [LAT LON]]` (from 3 of its radii ahead of the
+  camera, at the target's centre or a surface spot), `throw place KIND DIAM_KM X Y Z VX VY VZ [TARGET]` (relative to the
+  main body, m and m/s), `throw reset [TARGET]`, `throw state`, `throw trace FILE|off` (the recordings' `frames.csv`
+  columns), `throw quirks us|game`. Refused, with the reason in the log and nothing changed: a fifth target, a throw that
+  would start touching or inside the target (with how far to back away), a target that is not in the active system, any
+  number that is not finite or out of its range (every `throw` arm, the `override` ones too).
 - The dev command (it stays in the game): `throw override NAME scale S`, `ramp S0 S1 SECS` (the scale going from S0 to S1
   over that many real seconds, then holding: a size that changes every frame), `offset X Y Z` (km from the orbit's place),
   `gone`, `star LUM_SUNS TEMP_K`, `throw override off`. Arms for one body add up (a scale replaces a ramp). A command
@@ -74,6 +109,20 @@ first part). This file: what is here, who must honour it, and the gotchas.
   stays by him. A waiting set-down (`Pending::drawn`) is carried the same way. `sbx where` logs his place to 9 decimals.
 
 ## Gotchas
+
+- Collisions (P2b, found while building the bridge):
+  - A `UsWorld` is `Send` but not `Sync` (its command buffers hold `Send` closures), and a resource must be both: each
+    `Collision` keeps its world in a `Mutex` reached only through `&mut` (`Collision::world`), never locked.
+  - US keeps a body's turn in f32: it wanders by about 1e-7 rad a substep (1.3e-6 rad after 120 substeps), so a turn
+    compared with the catalog's over many frames drifts by that much; it is not a frame error.
+  - Before P7 no sun is in a world: a target slowly cools (Earth 286.6 to 286.1 K over four days at high speed).
+  - The core's tier-1 surface temperature runs far hotter than the recordings: Earth after the Moon-sized impact peaks
+    near 1.1e5 K and is 1.2e4-1.6e4 K hours later, where the recording (R5, R3b) climbs to about 1,800 K by frame 600
+    (the core's acceptance notes give surface temperature to P5's surface grid).
+  - The impact's momentum moves the target off its orbit's place (the Moon by 406 km after 1.5 days at 3,600 s/s from a
+    300 km rock at 3 km/s): `throw state` gives the distance. The anchor is the catalog orbit; a world never changes it.
+  - Measured (2026-12-05, 1600x900 test window, real-time budget): one collision with 700-1,100 fragments added 2.6 ms
+    a frame (5.1 to 7.7 ms mean), nearly all of it main-thread CPU (the world's step).
 
 - With the resource empty nothing may change: same pictures bit for bit. `scale()` is then exactly 1, and every scaled
   expression multiplies or divides by it (exact), never re-associates. Gone is a plain bool on `SystemBody`; lookups in

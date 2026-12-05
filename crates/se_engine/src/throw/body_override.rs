@@ -8,7 +8,7 @@ use std::collections::HashMap;
 
 use bevy::math::{DQuat, DVec3};
 use bevy::prelude::*;
-use se_core::catalog::ObjectRef;
+use se_core::catalog::{Catalog, ObjectRef};
 use se_core::upos::UPos;
 
 /// A star's light in place of its catalog luminosity and temperature.
@@ -61,6 +61,35 @@ pub struct BodyOverride {
     pub gone: bool,
     /// A star's light; `None` keeps the catalog's.
     pub star: Option<StarLight>,
+}
+
+/// What identifies a catalog body when something started changing it (its first name, catalog radius and mass): when
+/// the catalog is edited in place (`Catalog::edits`), an override or collision whose record no longer matches ends, and
+/// the others go on (an edit elsewhere, such as a procedural multiple star made real, changes nothing of theirs).
+#[derive(Clone, Debug, PartialEq)]
+pub struct RecordId {
+    pub name: String,
+    pub radius_km: f64,
+    pub mass_kg: f64,
+}
+
+impl RecordId {
+    /// `obj`'s record as the catalog has it now (`None` for what is not a body or a star, or not there).
+    pub fn of(cat: &Catalog, obj: ObjectRef) -> Option<RecordId> {
+        let (names, radius_km, mass_kg) = match obj {
+            ObjectRef::Body(i) => cat.bodies.get(i as usize).map(|b| (&b.names, b.radius_km, b.mass_kg))?,
+            ObjectRef::Star(i) => cat.stars.get(i as usize).map(|s| (&s.names, s.radius_km, s.mass_kg))?,
+            _ => return None,
+        };
+        Some(RecordId { name: names.first().cloned().unwrap_or_default(), radius_km, mass_kg })
+    }
+
+    /// Whether `obj`'s record is still this one (the numbers bit for bit).
+    pub fn matches(&self, cat: &Catalog, obj: ObjectRef) -> bool {
+        RecordId::of(cat, obj).is_some_and(|r| {
+            r.name == self.name && r.radius_km.to_bits() == self.radius_km.to_bits() && r.mass_kg.to_bits() == self.mass_kg.to_bits()
+        })
+    }
 }
 
 #[derive(Resource, Default, Debug)]

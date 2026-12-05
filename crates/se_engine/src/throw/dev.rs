@@ -11,18 +11,32 @@
 //! Arms for the same body add up (a scale, then an offset; a scale replaces a ramp and a ramp a scale). A command with bad
 //! arguments changes nothing. An override set here is written again every frame by [`apply_dev_overrides`] from the
 //! body's orbit, before `system.rs` `update_bodies`.
+//!
+//! P2b's arms run collisions (`worlds.rs`; the spec's "Dev commands"):
+//!   throw rock|iron|ice DIAM_KM SPEED_KMS [TARGET [LAT LON]]   thrown from the camera at the target (default: the
+//!                                        selection), at its centre or at a spot of its surface
+//!   throw place KIND DIAM_KM X Y Z VX VY VZ [TARGET]   at an exact place and velocity in the target's frame (m, m/s)
+//!   throw reset [TARGET]                 ends one collision or all
+//!   throw state                          logs every collision
+//!   throw trace FILE | off               appends one row per world body per frame (the recordings' `frames.csv`)
+//!   throw quirks us|game                 the fixes collisions started afterwards use
+//! A refused throw (a fifth target, touching or inside the target, not a body of the active system) changes nothing and
+//! says why in the log.
 
 use std::collections::HashMap;
 
 use bevy::math::DVec3;
 use bevy::prelude::*;
-use se_core::catalog::ObjectRef;
+use se_core::catalog::{Catalog, ObjectRef};
 use se_core::ephemeris::Ephemeris;
+use se_core::usim::RockMix;
 
-use super::{BodyOverride, BodyOverrides, StarLight};
+use super::bridge::{ThrowTrace, state_line};
+use super::worlds::{QuirkSet, TargetSpec, Throw, ThrowWorlds};
+use super::{BodyOverride, BodyOverrides, RecordId, StarLight, frames, tune};
 use crate::camera::FlyCamera;
 use crate::data::SeData;
-use crate::system::SystemBody;
+use crate::system::{BodyLighting, SystemBody};
 use crate::terrain::Terrain;
 use crate::universe::SimTime;
 
@@ -52,10 +66,10 @@ impl Scale {
     }
 }
 
-/// The overrides the dev command set, by body.
+/// The overrides the dev command set, by body, with the record each was set on.
 #[derive(Resource, Default)]
 pub(super) struct DevOverrides {
-    edits: HashMap<ObjectRef, DevEdit>,
+    edits: HashMap<ObjectRef, (RecordId, DevEdit)>,
 }
 
 impl DevOverrides {
@@ -65,6 +79,25 @@ impl DevOverrides {
 
     pub(super) fn clear(&mut self) {
         self.edits.clear();
+    }
+
+    /// Ends the overrides whose body's record was edited into another one; returns their bodies.
+    pub(super) fn retain_matching(&mut self, cat: &Catalog) -> Vec<ObjectRef> {
+        let mut ended = Vec::new();
+        self.edits.retain(|&obj, (record, _)| {
+            let keep = record.matches(cat, obj);
+            if !keep {
+                ended.push(obj);
+            }
+            keep
+        });
+        ended
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_scale(&mut self, cat: &Catalog, obj: ObjectRef, s: f64) {
+        let record = RecordId::of(cat, obj).expect("a body of the catalog");
+        self.edits.entry(obj).or_insert_with(|| (record, DevEdit::default())).1.scale = Some(Scale::Fixed(s));
     }
 }
 
@@ -81,7 +114,163 @@ pub fn dev_command(world: &mut World, arg: &str) {
         }
         ["override", rest @ ..] => override_body(world, rest),
         ["camera"] => log_camera(world),
-        _ => warn!("throw: unknown command '{arg}' (override NAME scale S | ramp S0 S1 SECS | offset X Y Z | gone | star LUM TEMP, override off)"),
+        [kind @ ("rock" | "iron" | "ice"), diam, speed, rest @ ..] => throw_from_camera(world, kind, diam, speed, rest),
+        ["place", kind, diam, x, y, z, vx, vy, vz, rest @ ..] => throw_place(world, kind, diam, [x, y, z, vx, vy, vz], rest),
+        ["reset", rest @ ..] => reset(world, &rest.join(" ")),
+        ["state"] => log_state(world),
+        ["trace", "off"] => {
+            let stopped = world.resource_mut::<ThrowTrace>().stop();
+            info!("throw: trace off{}", if stopped { "" } else { " (none was on)" });
+        }
+        ["trace", path @ ..] if !path.is_empty() => {
+            let path = path.join(" ");
+            match world.resource_mut::<ThrowTrace>().start(std::path::Path::new(&path)) {
+                Ok(()) => info!("throw: trace to {path}"),
+                Err(e) => warn!("throw: trace: cannot write {path}: {e}"),
+            }
+        }
+        ["quirks", q @ ("us" | "game")] => {
+            let set = if *q == "us" { QuirkSet::Us } else { QuirkSet::Game };
+            world.resource_mut::<ThrowWorlds>().quirks = set;
+            info!("throw: collisions started from now on use the quirks '{}'", set.name());
+        }
+        _ => warn!(
+            "throw: unknown command '{arg}' (rock|iron|ice DIAM_KM SPEED_KMS [TARGET [LAT LON]] | place KIND DIAM_KM X Y Z VX VY VZ [TARGET] | \
+             reset [TARGET] | state | trace FILE|off | quirks us|game | override NAME scale S | ramp S0 S1 SECS | offset X Y Z | gone | \
+             star LUM TEMP | override off | camera)"
+        ),
+    }
+}
+
+fn mix_of(kind: &str) -> Option<RockMix> {
+    match kind {
+        "rock" => Some(RockMix::Rock),
+        "iron" => Some(RockMix::Iron),
+        "ice" => Some(RockMix::Ice),
+        _ => None,
+    }
+}
+
+/// The target a throw names (`name`, possibly empty for the selection) as SE draws it now, with its lighting.
+fn target_of(world: &mut World, name: &str) -> Option<(SystemBody, Option<BodyLighting>)> {
+    let obj = if name.is_empty() {
+        world.resource::<FlyCamera>().selected
+    } else {
+        world.resource::<SeData>().catalog.find(name)
+    };
+    let Some(obj) = obj else {
+        warn!("throw: refused: no target ('{name}' not found, or nothing selected)");
+        return None;
+    };
+    let mut q = world.query::<(&SystemBody, Option<&BodyLighting>)>();
+    let found = q.iter(world).find(|(b, _)| b.obj == obj).map(|(b, l)| (b.clone(), l.copied()));
+    if found.is_none() {
+        warn!("throw: refused: '{}' is not a body or star of the active star system", world.resource::<SeData>().catalog.display_name(obj));
+    }
+    found
+}
+
+/// `throw KIND DIAM_KM SPEED_KMS [TARGET [LAT LON]]`: from 3 of its radii ahead of the camera, straight at the target's
+/// centre or at the spot at LAT LON on its surface, at SPEED_KMS relative to it.
+fn throw_from_camera(world: &mut World, kind: &str, diam: &str, speed: &str, rest: &[&str]) {
+    let bad = || warn!("throw {kind}: bad arguments '{diam} {speed} {}' (DIAM_KM > 0, SPEED_KMS >= 0 [TARGET [LAT LON]])", rest.join(" "));
+    let (Some(mix), Ok(diam_km), Ok(speed_kms)) = (mix_of(kind), diam.parse::<f64>(), speed.parse::<f64>()) else { return bad() };
+    if !(diam_km > 0.0 && diam_km.is_finite() && speed_kms >= 0.0 && speed_kms.is_finite()) {
+        return bad();
+    }
+    // A trailing pair of numbers after a name is a spot; both must be finite.
+    let spot = match rest {
+        [.., lat, lon] if rest.len() >= 3 => lat.parse::<f64>().ok().zip(lon.parse::<f64>().ok()),
+        _ => None,
+    };
+    if spot.is_some_and(|(lat, lon)| !(lat.is_finite() && lon.is_finite())) {
+        return bad();
+    }
+    let name = rest[..rest.len() - if spot.is_some() { 2 } else { 0 }].join(" ");
+    let Some((body, lighting)) = target_of(world, &name) else { return };
+    let radius = diam_km * 500.0;
+    let aim = spot.map_or(DVec3::ZERO, |(lat, lon)| body.orient * (frames::surface_dir(lat, lon) * body.shape * body.radius_m));
+    let camera = world.resource::<FlyCamera>().pos.delta_m(body.pos);
+    let Some(dir) = (aim - camera).try_normalize() else {
+        warn!("throw: refused: the camera is at the aimed point");
+        return;
+    };
+    let t = Throw {
+        mix,
+        radius_m: radius,
+        place_m: camera + dir * (tune::SPAWN_RADII * radius),
+        velocity_ms: dir * speed_kms * 1000.0,
+        surface_temperature_k: tune::equilibrium_temperature(lighting.map_or(0.0, |l| l.heat as f64)),
+    };
+    throw_at(world, &body, lighting.as_ref(), &t);
+}
+
+/// `throw place KIND DIAM_KM X Y Z VX VY VZ [TARGET]`: at an exact place and velocity relative to the target (m, m/s).
+fn throw_place(world: &mut World, kind: &str, diam: &str, nums: [&&str; 6], rest: &[&str]) {
+    let parsed: Vec<f64> = nums.iter().filter_map(|s| s.parse().ok()).filter(|v: &f64| v.is_finite()).collect();
+    let bad = || warn!("throw place: bad arguments '{kind} {diam} {}' (rock|iron|ice DIAM_KM > 0, X Y Z VX VY VZ finite [TARGET])", nums.map(|s| *s).join(" "));
+    let (Some(mix), Ok(diam_km), [x, y, z, vx, vy, vz]) = (mix_of(kind), diam.parse::<f64>(), parsed.as_slice()) else { return bad() };
+    if !(diam_km > 0.0 && diam_km.is_finite()) {
+        return bad();
+    }
+    let Some((body, lighting)) = target_of(world, &rest.join(" ")) else { return };
+    let t = Throw {
+        mix,
+        radius_m: diam_km * 500.0,
+        place_m: DVec3::new(*x, *y, *z),
+        velocity_ms: DVec3::new(*vx, *vy, *vz),
+        surface_temperature_k: tune::equilibrium_temperature(lighting.map_or(0.0, |l| l.heat as f64)),
+    };
+    throw_at(world, &body, lighting.as_ref(), &t);
+}
+
+/// Throws `t` at `body`: into its collision, or a new one made from the catalog.
+fn throw_at(world: &mut World, body: &SystemBody, lighting: Option<&BodyLighting>, t: &Throw) {
+    let sim = world.resource::<SimTime>().clone();
+    let spec = if world.resource::<ThrowWorlds>().contains(body.obj) {
+        None
+    } else {
+        match TargetSpec::from_catalog(world.resource::<SeData>(), sim.jd, body, lighting) {
+            Ok(s) => Some(s),
+            Err(e) => {
+                warn!("throw: refused: {e}");
+                return;
+            }
+        }
+    };
+    let speed = if sim.paused || !(sim.rate > 0.0) { 0.0 } else { sim.rate };
+    match world.resource_mut::<ThrowWorlds>().throw(body.obj, spec.as_ref(), t, speed) {
+        Ok(msg) => info!("throw: {msg}"),
+        Err(e) => warn!("throw: refused: {e}"),
+    }
+}
+
+/// `throw reset [TARGET]`.
+fn reset(world: &mut World, name: &str) {
+    let target = if name.is_empty() {
+        None
+    } else {
+        match world.resource::<SeData>().catalog.find(name) {
+            Some(o) => Some(o),
+            None => {
+                warn!("throw: reset: '{name}' not found");
+                return;
+            }
+        }
+    };
+    let names = world.resource_scope(|world, mut worlds: Mut<ThrowWorlds>| worlds.reset(target, &mut world.resource_mut::<BodyOverrides>()));
+    info!("throw: reset: {} collisions ended{}{}", names.len(), if names.is_empty() { "" } else { ": " }, names.join(", "));
+}
+
+/// `throw state`: every collision, one line each.
+fn log_state(world: &mut World) {
+    let mut worlds = world.resource_mut::<ThrowWorlds>();
+    if worlds.is_empty() {
+        info!("throw: state: no collision");
+        return;
+    }
+    for c in worlds.iter_mut() {
+        info!("throw: state: {}", state_line(c));
     }
 }
 
@@ -94,7 +283,8 @@ fn override_body(world: &mut World, words: &[&str]) {
     };
     let name = words[..at].join(" ");
     let args = &words[at + 1..];
-    let nums: Vec<f64> = args.iter().filter_map(|s| s.parse().ok()).collect();
+    // Every number must be finite (`inf` and `NaN` parse): a word that is not one refuses the command below.
+    let nums: Vec<f64> = args.iter().filter_map(|s| s.parse().ok()).filter(|v: &f64| v.is_finite()).collect();
     let now = world.resource::<Time<Real>>().elapsed_secs_f64();
     let arm = match (words[at], nums.as_slice()) {
         _ if nums.len() != args.len() => None,
@@ -111,12 +301,13 @@ fn override_body(world: &mut World, words: &[&str]) {
         warn!("throw override: bad arguments '{}'", words[at..].join(" "));
         return;
     };
-    let Some(obj) = world.resource::<SeData>().catalog.find(&name) else {
-        warn!("throw override: '{name}' not found");
+    let cat = &world.resource::<SeData>().catalog;
+    let Some((obj, record)) = cat.find(&name).and_then(|o| Some((o, RecordId::of(cat, o)?))) else {
+        warn!("throw override: '{name}' not found, or not a body or a star");
         return;
     };
     let mut dev = world.resource_mut::<DevOverrides>();
-    let edit = dev.edits.entry(obj).or_default();
+    let edit = &mut dev.edits.entry(obj).or_insert_with(|| (record, DevEdit::default())).1;
     match arm {
         Arm::Scale(s) => edit.scale = Some(s),
         Arm::Offset(o) => edit.offset_km = Some(o),
@@ -170,7 +361,7 @@ pub(super) fn apply_dev_overrides(dev: Res<DevOverrides>, data: Res<SeData>, sim
     let cat = &data.catalog;
     let eph = Ephemeris::new(cat);
     let now = time.elapsed_secs_f64();
-    for (&obj, e) in &dev.edits {
+    for (&obj, (_, e)) in &dev.edits {
         let radius = eph.radius_m(obj);
         let offset = e.offset_km.unwrap_or(DVec3::ZERO) * 1000.0;
         overrides.set(
