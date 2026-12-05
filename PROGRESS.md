@@ -1,93 +1,75 @@
 # Progress
 
-## Now (2026-12-05): Throw is being built (Universe Sandbox's physics; a `/project-coordinator` run)
+## Now (2026-12-05, PAUSED): Throw is about half built (Universe Sandbox's physics; a `/project-coordinator` run)
 
-Your goal: a "throw a body at a planet" tab in free flight, run by Universe Sandbox's physics. You said: "do not stop
-until the feature is fully complete."
+Your goal: a "throw a body at a planet" tab in free flight, run by Universe Sandbox's physics. You said "do not stop
+until the feature is fully complete", then asked for a pause once the running agents had finished (you were running out
+of Claude usage) and a shutdown; you will say when to resume.
 
-- **Where things are.** What it does: `docs/spec-throw.md`. How the code is organised: `docs/architecture-throw.md`.
-  The decompile: `C:\Users\liamw\Desktop\us decomp` (its second pass is done; the spec is updated with it).
-- **You can try it now** (try-point B; the exe in `target\release` was built 2026-12-05 15:38): go into free
-  flight (V), press the new **Throw** button in the toolbar, pick a size and a speed, point at a planet (a line
-  shows the path and a ring where it lands) and click. Speed time up (L) to watch it arrive. Reset is in the panel.
-  - What you will see is not the final look: thrown rocks are grey balls, fragments orange dots, the planet
-    keeps its normal surface (no craters or glow yet), and there is no sound.
-  - Known faults in that exe, being fixed: a click still throws while the panel says "back away" (ten quick
-    clicks can break a collision); a throw made at a very high time speed starts in the wrong place and can miss
-    where the line promised a hit; hidden asteroid markers can be picked as targets; the landing ring does not
-    allow for the planet turning during the flight; a fast rock at an extreme time speed can pass through a planet.
+- **To resume:** open this project, type `/project-coordinator`, keep the session on Fable. Everything is committed
+  (nothing pushed) and no agent is running. Carry on at "Next" below. The builders are Opus "executor" agents, the
+  reviewers "checker" agents; the coordinator writes no code.
+- **Where things are.** What it does: `docs/spec-throw.md`. How the code is organised, the designs B1 to B5, the
+  as-built interfaces and the working rules: `docs/architecture-throw.md`. The game side's notes:
+  `crates/se_engine/src/throw/CLAUDE.md`. The decompile: `C:\Users\liamw\Desktop\us decomp`.
+- **You can try it** (the exe in `target\release`; a release build was started at the pause: if the exe's time is
+  after 17:00 on 2026-12-05 it has everything below, else it is the 15:38 build without the panel's fixes): free flight
+  (V), the **Throw** button in the toolbar, pick a size and a speed, point at a planet (a line shows the path, a ring
+  where it lands), click. Speed time up (L). Reset is in the panel. Fragments are Universe Sandbox's glowing rocks
+  and gas puffs; thrown rocks are still grey balls; the planet shows no craters or glow yet; no sound.
+  - Known in that exe: a hit planet reads about 100,000 K, so gas puffs grow four times too big and can fill the
+    view (the cure is built but switched off: `SE_THROW_SURFACE=1` turns it on); the glow is too bright up close.
   - The 1.4.1 exe is kept at `.optimize\scratch\restore_141\spaceengine-rs-1.4.1.exe`.
-- **What the decompile's answer changed** (the spec lists these as choices you can overrule): Universe Sandbox draws
-  no impact flash, fireball or fragment trails and has only one sound (the collision), so neither have we; SE's own
-  sky, clouds, bloom and exposure stay; craters you can walk in are our own addition from its crater map; of the
-  planned bug fixes two were dropped (they made things worse), and three new ones were added (the biggest: in
-  Universe Sandbox a thrown neutron star is swallowed by Earth, because the bigger ball always wins).
-- **Tasks** (`[x]` = built, checked and committed):
-  - P1, the physics core (`crates/se_core/src/usim`), checked against recordings of the real game:
-    - [x] T1 to T8: the foundation, gravity and motion, materials and Universe Sandbox's random numbers,
-      collisions, heat, fragments, making bodies, and the recordings compared. Each was reviewed by a second agent.
-      Committed (d7a452c): `cargo test -p se_core` passes 715 tests, among them replays of the real game's recorded
-      collisions (trimmed copies in `crates/se_core/tests/usim_data`).
-    - How close it is to the real game, replaying its recorded Earth-Moon impact: before the hit the positions
-      agree to a ten-trillionth of a metre; first contact on the same frame; 1,592 fragments against 1,595; the
-      Moon gone on the same frame. The list of what does not match yet, each with its cause, is the table at the
-      top of `crates/se_core/src/usim/acceptance/mod.rs`.
-    - [x] T6 fixes (20f3afb): gas fragments now puff up as in the real game (a third of Universe Sandbox's
-      fragments are gas; that step had been planned for later, so ours fell back too early); a bad frame-rate
-      reading can no longer switch fragment decay off; one random stream now draws as the real game's does.
-    - [x] T9 (c8040d1): why two recorded scenes still part from ours, each proved by a test. Earth hit by Mars at
-      an angle: the real Mars sheds 8 % of itself from its surface (tides and shedding: P4a, being built).
-      Earth into Earth: the real merged planet boils away from a 740,000 K surface (mass loss: P7).
-    - Known until P5: a hit planet's surface gets far too hot (100,000 K), because in Universe Sandbox a planet's
-      surface temperature comes from its surface map, which is P5. Gas fragments are born at that temperature and
-      grow too fast. The tests feed the recorded temperature in to check everything else.
-  - P2, connect it to the game (**try-point A** at its end):
-    - [ ] P2a catalog bodies can be moved, resized and removed for a while (`BodyOverrides`): built, reviewed and
-      committed (aa13de2). Try it in a test run: `throw override Earth scale 0.5`, `... gone`, `throw override off`.
-      Its fix round is in too (a0ffd07): the player on foot stays put on a planet that changes size; Go To, the
-      pointer, stations and a gone star's glare follow. A second review found more: on a planet shrunk below about
-      half its size a walking player falls through the ground, and very slow size changes lose precision. That
-      second fix round is queued.
-    - [x] P2b the bridge (c7c9e9b): in a test run `throw rock 3475 10 Earth` sends a Moon-sized rock into Earth:
-      contact, a gradual merge, about 1,570 fragments (orange dots), Earth ends heavier and larger; `throw reset`
-      puts everything back. Up to four at once.
-    - [x] P2b fixes (f32d162; re-tested by a second agent, all passed): the hit planet's turn stays in step with
-      the clock, it never leaves its orbit, a rock thrown from far away arrives, a throw that would start inside
-      or beyond its target is refused with how far to back away, gas fragments are dots for now.
-    - [x] The player on foot through a real impact (b47b956; re-tested by a second agent): standing in New York
-      while a Moon-sized rock hits the far side, he stays on the ground at the same spot.
-  - [x] P3 the Throw button and panel, aiming, the path line, up to four collisions (**try-point B**; 9be7b30).
-    Its review failed it on the faults listed above; the fix task is queued for the next free builder.
-  - P4, the core's second tier:
-    - [x] P4a tides, the shape of a body, break-up near a planet, shedding (ffbb087): a Moon put 15,000 km from
-      Earth breaks into about 1,175 fragments (the real game: 1,179), outside the limit it stays whole. Being
-      reviewed.
-    - [ ] P4b explosions
-  - P5, the surface map (heat, craters, oceans), design B5 in `docs/architecture-throw.md`:
-    - [ ] P5a the core's side: being written
-    - [ ] P5b the game's side: the textures, the first kernels (craters, heat), seeded from our own terrain
-    - [ ] P5c the rest of the kernels (materials, flows, phases, sea level)
-  - [ ] P6 the ground really changes: craters seen and walked in (**try-point C**)
-  - [ ] P7 stars, black holes, atmospheres; the suns' heat
-  - P8, Universe Sandbox's look:
-    - [x] P8a its files copied into `crates/se_engine/assets/usim` by a tool (8b69ea2): 43 textures, 14 meshes,
-      the three collision sounds, its tables; 122 MB. To remake them Universe Sandbox must be installed.
-    - [ ] P8b fragments as it draws them (rock meshes that glow by temperature, gas puffs): being written
-    - [ ] P8c thrown rocks; P8d the ring, glow marks and supernova blobs; P8e the black-hole lens
-  - [ ] P9 the collision sound and the shake
-  - [ ] P10 the fixes on and checked, speed, the manual, a release build
-- **Next:** P5a and P8b are being written, side by side. Then the panel's fixes, P5b, P4b.
-- **To carry on in a new session:** type `/project-coordinator` and keep the session on Fable. The builders are Opus
-  "executor" agents, the reviewers "checker" agents; the coordinator writes no code. The core's tests:
-  `cargo test -p se_core usim`.
+- **Done and committed** (each reviewed by a second agent unless marked):
+  - The physics core, `crates/se_core/src/usim` (803 tests): gravity and motion, materials, collisions, heat,
+    fragments, making bodies, tides and break-up near a planet, the surface map's CPU side. Replaying the real
+    game's recordings: positions before a hit agree to a ten-trillionth of a metre, first contact on the same
+    frame, 1,592 fragments against 1,595. What does not match yet, each with its cause: the table at the top of
+    `usim/acceptance/mod.rs`.
+  - The game side, `crates/se_engine/src/throw` (806 tests): bodies that can be moved, resized or removed
+    (`BodyOverrides`), the player on foot carried through an impact, the bridge (up to four collisions, each on
+    its target's orbit, in step with the game clock), the Throw panel with aiming and the path line, its fixes
+    (not re-reviewed), Universe Sandbox's files copied into `assets/usim` (122 MB), its fragment look, and the
+    surface map on the graphics card (off by default; not reviewed; checked on the GPU against 19 worked values;
+    with it on, a hit Earth's temperature follows the real game's recording).
+- **Next, in this order** (each a task for a builder; the fix lists come from the reviews):
+  1. Core chores, then P4b explosions (port guide step 17). The chores: the eigen-solver can panic on a NaN
+     (`maths/factorization.rs:163`); the Roche comparison is too lenient (give bodies their recorded ids, which
+     makes it exact); `surface_resolution` unchecked and settable only when a world is made (the bridge rebuilds
+     the world for it); `seed_surface` accepts a late or oversized seed; a thrown airless body can read 0 K for
+     3 to 5 frames (add a switch); `materials/mod.rs:478` still has a P5 mark; the job list grows if nobody takes it.
+  2. P5b's unfinished checks: the hitch at the first throw, four collisions and reuse of the texture sets, pause /
+     reset / leaving the system mid-readback, speed and video memory (1.3 GB for the first set); no fallback yet
+     when video memory runs out or the card cannot read and write float textures in place. Then an Opus review.
+  3. P5c: the kernels still skipped (material transfer and volumes, flows, diffusion, phases, sea level, ram
+     pressure, gas redistribution, the two render-only ones); then answer the material-sum readbacks; then the
+     surface map ON by default.
+  4. P7a: radiation, the suns as light-only bodies, atmospheres (until then a planet with the map on slowly
+     cools). P7b: stars, black holes, mass loss and boiling away (the recorded Earth-into-Earth scene needs it),
+     supernovae; the star row in the panel.
+  5. P6: craters and glow drawn on the planet (`planet.wesl`), walking in them, trees and cities gone in craters;
+     the stretched shape from tides drawn; the hero, Skate 3 and the Sidewinder following a changed planet.
+  6. P8's rest: the fragment review's fixes (glow scale 1 for gas and a threshold for rocks; gas costs up to 9 ms
+     with the camera inside the cloud: cap a puff's size on screen or draw gas at half resolution; one frame of lag
+     at the first fragment; two GPU objects made per frame in the gas pass); thrown rocks' look; the shockwave ring,
+     glow marks and supernova blobs; the black-hole lens.
+  7. P9: the collision sound and the shake.
+  8. P10: the default fix set, speed (the physics alone takes 2.7 ms a frame; the budget is 3 ms in all), add
+     `usim` to `.audit/tools/package_release.sh`, the manual and README, a release build, and the scratch exes
+     under `.optimize\scratch\throw_*` (about 1 GB) to the Recycle Bin.
 - **Lessons (verified):**
-  - A scene rebuilt from a recording needs each body's recorded materials, temperatures and the radius tag, and
-    the integrator "primed"; without them it drifts after the first frames (`docs/architecture-throw.md`).
-  - Universe Sandbox makes bodies with .NET's random generator, not Unity's.
-  - `serde_json` is one digit off on 17-digit numbers: tools copy numbers as text.
-  - A builder that hits something its brief does not cover stops and asks; that has worked every time.
-  - Build the release exe only in this folder, never from a worktree or a copy (the exe remembers the folder it
-    was built in and looks for the game's files there).
+  - Build the release exe only in this folder, at a moment when no builder is mid-edit; never from a worktree or
+    a copy (the exe remembers the folder it was built in and looks for the game's files there).
+  - A builder that hits something its brief does not cover stops and asks; that has worked every time. Every
+    first review of a game-side task found real faults: always review before calling one done.
+  - A scene rebuilt from a recording needs each body's recorded materials, temperatures, ids and the radius tag,
+    and the integrator "primed" (`docs/architecture-throw.md`).
+  - Universe Sandbox makes bodies with .NET's random generator, fragments with Unity's. `serde_json` is one
+    digit off on 17-digit numbers: tools copy numbers as text.
+  - In Universe Sandbox a planet's surface temperature comes only from its surface map; without the map it reads
+    100,000 K after a hit.
+  - Agents share one scratch folder and delete each other's files: the coordinator's tools are in its
+    `orchestrator` subfolder.
 
 ## Before (2026-12-04): flying up with the arm out points him the way he goes; the arm only past 31 km/s
 
