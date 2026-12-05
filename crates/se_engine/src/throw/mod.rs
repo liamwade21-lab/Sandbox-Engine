@@ -3,14 +3,17 @@
 //! while; up to four collisions, each a `se_core::usim` world run round its target (`worlds.rs`), stepped every frame by
 //! the bridge (`bridge.rs`, its clock `clock.rs`, the conversions in `frames.rs`) and drawn with stand-ins (`draw.rs`); the
 //! Throw panel (`panel.rs`), aiming and the click (`aim.rs`, `click.rs`), the path preview (`preview.rs`) and the one way a
-//! throw from the camera is made (`launch.rs`); the `throw` dev command (`dev.rs`). Our own numbers: `tune.rs`. Notes:
-//! `throw/CLAUDE.md`.
+//! throw from the camera is made (`launch.rs`); the `throw` dev command (`dev.rs`); Universe Sandbox's own files for the
+//! look and sound (`assets.rs`, made by the copy tool `copy.rs`). Our own numbers: `tune.rs`. Notes: `throw/CLAUDE.md`.
 
 mod aim;
+mod assets;
 pub mod body_override;
 mod bridge;
 mod click;
 mod clock;
+#[cfg(test)]
+mod copy;
 mod dev;
 mod draw;
 mod frames;

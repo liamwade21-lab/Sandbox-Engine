@@ -1,0 +1,113 @@
+{
+ "colors": {
+  "_SimulationTime": [
+   0.0,
+   0.0,
+   0.0,
+   0.0
+  ]
+ },
+ "floats": {
+  "_Intensity": 0.0,
+  "_QueueControl": -1.0,
+  "_QueueOffset": 0.0,
+  "_RandomIntensity": 0.0,
+  "_RandomOffset": 0.0,
+  "_RandomSpeed": 0.0,
+  "_StreakCount": 0.0,
+  "_Temperature": 0.0
+ },
+ "ints": {},
+ "keywords": [],
+ "name": "SolarFlare",
+ "render_queue": -1,
+ "shader": {
+  "file": "resources.assets",
+  "name": "Shader Graphs/SolarFlare",
+  "path_id": 3971
+ },
+ "source": {
+  "file": "resources.assets",
+  "path_id": 36
+ },
+ "textures": {
+  "_Texture2DAsset_2f52af3458304a0cb62f7446adf32301_Out_0_Texture2D": {
+   "offset": [
+    0.0,
+    0.0
+   ],
+   "scale": [
+    1.0,
+    1.0
+   ],
+   "texture": {
+    "file": "resources.assets",
+    "name": "flare_01",
+    "path_id": 1700
+   }
+  },
+  "_Texture2DAsset_b741a3d0fb2549a2b0e0284454d87902_Out_0_Texture2D": {
+   "offset": [
+    0.0,
+    0.0
+   ],
+   "scale": [
+    1.0,
+    1.0
+   ],
+   "texture": {
+    "file": "resources.assets",
+    "name": "flare_01",
+    "path_id": 1700
+   }
+  },
+  "_Texture2DAsset_d2dd9eaadce24670b7986a4b4397c623_Out_0_Texture2D": {
+   "offset": [
+    0.0,
+    0.0
+   ],
+   "scale": [
+    1.0,
+    1.0
+   ],
+   "texture": {
+    "file": "globalgamemanagers.assets",
+    "name": "LDR_Blackbody_Temperature_Ramp",
+    "path_id": 16
+   }
+  },
+  "unity_Lightmaps": {
+   "offset": [
+    0.0,
+    0.0
+   ],
+   "scale": [
+    1.0,
+    1.0
+   ],
+   "texture": null
+  },
+  "unity_LightmapsInd": {
+   "offset": [
+    0.0,
+    0.0
+   ],
+   "scale": [
+    1.0,
+    1.0
+   ],
+   "texture": null
+  },
+  "unity_ShadowMasks": {
+   "offset": [
+    0.0,
+    0.0
+   ],
+   "scale": [
+    1.0,
+    1.0
+   ],
+   "texture": null
+  }
+ }
+}

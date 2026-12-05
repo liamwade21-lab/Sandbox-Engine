@@ -1,0 +1,151 @@
+{
+ "colors": {
+  "_Color": [
+   0.0,
+   0.503448486328125,
+   1.0,
+   1.0
+  ],
+  "_ColorCold": [
+   0.0,
+   0.7902097702026367,
+   1.0,
+   1.0
+  ],
+  "_ColorHot": [
+   1.0,
+   0.23076924681663513,
+   0.0,
+   1.0
+  ],
+  "_ColorTemperate": [
+   0.38059699535369873,
+   1.0,
+   0.38059699535369873,
+   1.0
+  ],
+  "_PositionOffset": [
+   0.0,
+   0.0,
+   0.0,
+   0.0
+  ],
+  "_Scaling": [
+   1.0,
+   1.0,
+   1.0,
+   1.0
+  ],
+  "_SimulationTime": [
+   0.0,
+   0.0,
+   0.0,
+   0.0
+  ],
+  "_StarDirection": [
+   0.0,
+   0.0,
+   0.0,
+   0.0
+  ],
+  "_TintColor": [
+   1.0,
+   0.0,
+   0.0,
+   0.0
+  ]
+ },
+ "floats": {
+  "_AlphaClip": 0.0,
+  "_AlphaToMask": 0.0,
+  "_Blend": 0.0,
+  "_BlendModePreserveSpecular": 0.0,
+  "_CastShadows": 0.0,
+  "_Cull": 0.0,
+  "_DstBlend": 10.0,
+  "_FIELDTYPE": 0.0,
+  "_InnerRadius": 0.33000001311302185,
+  "_MAGNETICTYPE": 0.0,
+  "_MagneticFieldOpacity": 0.10000000149011612,
+  "_MagneticJetOpacity": 0.10000000149011612,
+  "_Magnetic_Pointer_Count": 18.0,
+  "_Magnetic_Pointer_Scale": 0.25,
+  "_OuterRadius": 0.6600000262260437,
+  "_QueueControl": 0.0,
+  "_QueueOffset": 0.0,
+  "_ReceiveShadows": 0.0,
+  "_SrcBlend": 5.0,
+  "_Surface": 1.0,
+  "_UseCutout": 0.0,
+  "_WorkflowMode": 1.0,
+  "_ZTest": 4.0,
+  "_ZWrite": 1.0,
+  "_ZWriteControl": 1.0
+ },
+ "ints": {},
+ "keywords": [
+  "_FIELDTYPE_SIMPLE",
+  "_MAGNETICTYPE_JET"
+ ],
+ "name": "IonTail",
+ "render_queue": 3000,
+ "shader": {
+  "file": "globalgamemanagers.assets",
+  "name": "SRP/MagneticField",
+  "path_id": 71
+ },
+ "source": {
+  "file": "resources.assets",
+  "path_id": 308
+ },
+ "textures": {
+  "_MainTex": {
+   "offset": [
+    0.0,
+    0.0
+   ],
+   "scale": [
+    1.0,
+    1.0
+   ],
+   "texture": {
+    "file": "resources.assets",
+    "name": "starnoise_03",
+    "path_id": 1223
+   }
+  },
+  "unity_Lightmaps": {
+   "offset": [
+    0.0,
+    0.0
+   ],
+   "scale": [
+    1.0,
+    1.0
+   ],
+   "texture": null
+  },
+  "unity_LightmapsInd": {
+   "offset": [
+    0.0,
+    0.0
+   ],
+   "scale": [
+    1.0,
+    1.0
+   ],
+   "texture": null
+  },
+  "unity_ShadowMasks": {
+   "offset": [
+    0.0,
+    0.0
+   ],
+   "scale": [
+    1.0,
+    1.0
+   ],
+   "texture": null
+  }
+ }
+}

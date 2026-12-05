@@ -1,0 +1,782 @@
+{
+ "colors": {
+  "_BaseColor": [
+   1.0,
+   1.0,
+   1.0,
+   1.0
+  ],
+  "_BaseColorMap_MipInfo": [
+   0.0,
+   0.0,
+   0.0,
+   0.0
+  ],
+  "_BaseMetalnessSmoothness": [
+   0.0,
+   0.0,
+   0.0,
+   0.0
+  ],
+  "_CityLightWeights": [
+   0.0,
+   0.0,
+   0.0,
+   0.0
+  ],
+  "_CityLightsColor1": [
+   1.0,
+   0.6520000100135803,
+   0.24099993705749512,
+   1.0
+  ],
+  "_CityLightsPressureRange": [
+   0.0,
+   0.0,
+   0.0,
+   0.0
+  ],
+  "_CityLightsTemperatureRange": [
+   0.0,
+   0.0,
+   0.0,
+   0.0
+  ],
+  "_CityLights_Cold_Fade": [
+   -20.0,
+   -15.0,
+   0.0,
+   0.0
+  ],
+  "_CityLights_HighPressure_Fade": [
+   1.2000000476837158,
+   1.600000023841858,
+   0.0,
+   0.0
+  ],
+  "_CityLights_Hot_Fade": [
+   50.0,
+   55.0,
+   0.0,
+   0.0
+  ],
+  "_CityLights_LowPressure_Fade": [
+   0.5,
+   0.6000000238418579,
+   0.0,
+   0.0
+  ],
+  "_Color": [
+   1.0,
+   1.0,
+   1.0,
+   1.0
+  ],
+  "_ColorVarianceTint": [
+   0.49000000953674316,
+   0.28999996185302734,
+   0.2399999499320984,
+   0.0
+  ],
+  "_CustomLightColor": [
+   0.0,
+   0.0,
+   0.0,
+   0.0
+  ],
+  "_DiffusionProfileAsset": [
+   0.0,
+   0.0,
+   0.0,
+   0.0
+  ],
+  "_DoubleSidedConstants": [
+   1.0,
+   1.0,
+   -1.0,
+   0.0
+  ],
+  "_EmissionColor": [
+   1.0,
+   1.0,
+   1.0,
+   1.0
+  ],
+  "_EmissiveColor": [
+   0.0,
+   0.0,
+   0.0,
+   1.0
+  ],
+  "_EmissiveColorLDR": [
+   0.0,
+   0.0,
+   0.0,
+   1.0
+  ],
+  "_FreezePointMinMax": [
+   200.0,
+   215.0,
+   0.0,
+   0.0
+  ],
+  "_HeightMapFlip": [
+   0.0,
+   0.0,
+   0.0,
+   0.0
+  ],
+  "_HeightMapFlips": [
+   0.0,
+   0.0,
+   0.0,
+   0.0
+  ],
+  "_HeightMapMix": [
+   0.0,
+   0.0,
+   0.0,
+   0.0
+  ],
+  "_HeightMapOffset": [
+   0.0,
+   0.0,
+   0.0,
+   0.0
+  ],
+  "_HeightMapOffsets": [
+   0.0,
+   0.0,
+   0.0,
+   0.0
+  ],
+  "_HighColor": [
+   0.8396226167678833,
+   0.14653784036636353,
+   0.14653784036636353,
+   0.0
+  ],
+  "_IceColor": [
+   1.0,
+   1.0,
+   1.0,
+   1.0
+  ],
+  "_IceThicknessMinMax": [
+   25.0,
+   1000.0,
+   0.0,
+   0.0
+  ],
+  "_InvPrimScale": [
+   1.0,
+   1.0,
+   0.0,
+   0.0
+  ],
+  "_IridescenceThicknessRemap": [
+   0.0,
+   1.0,
+   0.0,
+   0.0
+  ],
+  "_LifeOpacityMinMax0": [
+   0.0,
+   0.0,
+   0.0,
+   0.0
+  ],
+  "_LifeOpacityMinMax1": [
+   0.0,
+   0.0,
+   0.0,
+   0.0
+  ],
+  "_LiquidFadeMinMax": [
+   0.0,
+   0.019999999552965164,
+   0.0,
+   0.0
+  ],
+  "_LiquidMetalnessSmoothness": [
+   0.6000000238418579,
+   0.30000001192092896,
+   0.0,
+   0.0
+  ],
+  "_LowColor": [
+   0.23843002319335938,
+   0.25382623076438904,
+   0.358490526676178,
+   0.0
+  ],
+  "_MapOffset": [
+   0.0,
+   0.0,
+   0.0,
+   0.0
+  ],
+  "_Melt_Fade_Start_Full": [
+   1400.0,
+   20000.0,
+   0.0,
+   0.0
+  ],
+  "_MidColor": [
+   0.2741633355617523,
+   0.5754716396331787,
+   0.29783153533935547,
+   0.0
+  ],
+  "_NoiseScalars": [
+   0.0,
+   0.0,
+   1.0,
+   0.0
+  ],
+  "_PhaseTemps": [
+   0.0,
+   0.0,
+   0.0,
+   0.0
+  ],
+  "_SnowColor": [
+   1.0,
+   1.0,
+   1.0,
+   1.0
+  ],
+  "_SpecularColor": [
+   1.0,
+   1.0,
+   1.0,
+   1.0
+  ],
+  "_ThicknessRemap": [
+   0.0,
+   1.0,
+   0.0,
+   0.0
+  ],
+  "_ToolImpact": [
+   0.0,
+   0.0,
+   0.0,
+   0.0
+  ],
+  "_TransmittanceColor": [
+   1.0,
+   1.0,
+   1.0,
+   1.0
+  ],
+  "_UVDetailsMappingMask": [
+   1.0,
+   0.0,
+   0.0,
+   0.0
+  ],
+  "_UVMappingMask": [
+   1.0,
+   0.0,
+   0.0,
+   0.0
+  ],
+  "_UVMappingMaskEmissive": [
+   1.0,
+   0.0,
+   0.0,
+   0.0
+  ],
+  "_VegetationColor": [
+   0.0,
+   0.5820000171661377,
+   0.0,
+   0.0
+  ],
+  "_VegetationPressureRange": [
+   0.0,
+   0.0,
+   0.0,
+   0.0
+  ],
+  "_VegetationTemperatureRange": [
+   0.0,
+   0.0,
+   0.0,
+   0.0
+  ],
+  "_Vegetation_Cold_Fade_In_Out": [
+   -25.0,
+   -20.0,
+   0.0,
+   0.0
+  ],
+  "_Vegetation_HighPressure_Fade": [
+   2.0,
+   2.5,
+   0.0,
+   0.0
+  ],
+  "_Vegetation_Hot_Fade_In_Out": [
+   50.0,
+   55.0,
+   0.0,
+   0.0
+  ],
+  "_Vegetation_LowPressure_Fade": [
+   0.5,
+   0.6000000238418579,
+   0.0,
+   0.0
+  ],
+  "_WaterColor": [
+   0.15557125210762024,
+   0.18442025780677795,
+   0.5377357602119446,
+   1.0
+  ]
+ },
+ "floats": {
+  "GRIDS_DATA_VIEW": 0.0,
+  "IS_VIEWPORT_PREVIEW": 0.0,
+  "USE_POINT_FILTER": 0.0,
+  "_AORemapMax": 1.0,
+  "_AORemapMin": 0.0,
+  "_ATDistance": 1.0,
+  "_AddPrecomputedVelocity": 0.0,
+  "_AlbedoAffectEmissive": 0.0,
+  "_AlphaClip": 0.0,
+  "_AlphaCutoff": 0.5,
+  "_AlphaCutoffEnable": 0.0,
+  "_AlphaCutoffPostpass": 0.5,
+  "_AlphaCutoffPrepass": 0.5,
+  "_AlphaCutoffShadow": 0.5,
+  "_AlphaDstBlend": 0.0,
+  "_AlphaSrcBlend": 1.0,
+  "_AlphaToMask": 0.0,
+  "_AlphaToMaskInspectorValue": 0.0,
+  "_Anisotropy": 0.0,
+  "_AtlasIndex": 0.0,
+  "_Base_Planet_Metalness": 0.0,
+  "_Base_Planet_Smoothness": 0.0,
+  "_Blackbody_Noise_Variance": 0.15000000596046448,
+  "_Blackbody_Variance": 0.25,
+  "_Blend": 0.0,
+  "_BlendMode": 0.0,
+  "_BlendModePreserveSpecular": 0.0,
+  "_BrightnessVariation": 0.5,
+  "_CastShadows": 1.0,
+  "_CityLightsMode": 0.0,
+  "_City_Lights_Brightness_Ev100": 15.0,
+  "_City_Lights_Brightness_Multiplier": 1.0,
+  "_CoatMask": 0.0,
+  "_ConservativeDepthOffsetEnable": 0.0,
+  "_Contrast": 0.0,
+  "_Cull": 2.0,
+  "_CullMode": 2.0,
+  "_CullModeForward": 2.0,
+  "_CustomIce": 0.0,
+  "_CustomLightIntensity": -1.0,
+  "_CustomWater": 0.0,
+  "_Cutoff": 0.5,
+  "_DepthOffsetEnable": 0.0,
+  "_DetailAlbedoScale": 1.0,
+  "_DetailNormalScale": 1.0,
+  "_DetailSmoothnessScale": 1.0,
+  "_DiffusionProfile": 0.0,
+  "_DiffusionProfileHash": 0.0,
+  "_DisplacementAmount": 1.0,
+  "_DisplacementExponent": 0.20000000298023224,
+  "_DisplacementLockObjectScale": 1.0,
+  "_DisplacementLockTilingScale": 1.0,
+  "_DisplacementMode": 0.0,
+  "_DoubleSidedEnable": 0.0,
+  "_DoubleSidedGIMode": 0.0,
+  "_DoubleSidedNormalMode": 1.0,
+  "_DstBlend": 0.0,
+  "_ElevationRange": 0.0,
+  "_EmissiveColorMode": 1.0,
+  "_EmissiveExposureWeight": 1.0,
+  "_EmissiveIntensity": 1.0,
+  "_EmissiveIntensityUnit": 0.0,
+  "_EnableBlendModePreserveSpecularLighting": 1.0,
+  "_EnableFogOnTransparent": 1.0,
+  "_EnableGeometricSpecularAA": 0.0,
+  "_EnergyConservingSpecularColor": 1.0,
+  "_FlipColorMap": 0.0,
+  "_GridSize": 0.0,
+  "_GridsDisplayChannel": 0.0,
+  "_GridsDisplayChannelType": 0.0,
+  "_GridsDisplayMaxValue": 0.0,
+  "_GridsDisplayMinValue": 0.0,
+  "_GridsLiveLit": 0.0,
+  "_HeightAmplitude": 0.019999999552965164,
+  "_HeightCenter": 0.5,
+  "_HeightMapParametrization": 0.0,
+  "_HeightMax": 1.0,
+  "_HeightMin": -1.0,
+  "_HeightOffset": 0.0,
+  "_HeightPoMAmplitude": 2.0,
+  "_HeightTessAmplitude": 2.0,
+  "_HeightTessCenter": 0.5,
+  "_HoloOpacity": 0.0,
+  "_HueVariation": 0.03999999910593033,
+  "_InvTilingScale": 1.0,
+  "_Ior": 1.5,
+  "_IridescenceMask": 1.0,
+  "_IridescenceThickness": 1.0,
+  "_LapseRate": 0.0,
+  "_Life0SurfaceDensity": 0.0,
+  "_Life1SurfaceDensity": 0.0,
+  "_Lights_Fully_On_Brightness": 0.009999999776482582,
+  "_Lights_Start_Turning_On_Brightness": 0.10000000149011612,
+  "_LinkDetailsWithBase": 1.0,
+  "_Logarithmic": 0.0,
+  "_MapIndex1": 0.0,
+  "_MapIndex2": 0.0,
+  "_MasterVariationAmount": 0.0,
+  "_MaterialID": 1.0,
+  "_Metallic": 0.0,
+  "_MetallicRemapMax": 1.0,
+  "_MetallicRemapMin": 0.0,
+  "_NoiseOffsetAmount": 0.0,
+  "_NormalIntensity": 0.10000000149011612,
+  "_NormalMapSpace": 0.0,
+  "_NormalScale": 1.0,
+  "_NormalStrength": 1.0,
+  "_Normalizing_Albedo": 1.0,
+  "_OpaqueCullMode": 2.0,
+  "_OrganicMatterSurfaceDensity": 0.0,
+  "_PPDLodThreshold": 5.0,
+  "_PPDMaxSamples": 15.0,
+  "_PPDMinSamples": 5.0,
+  "_PPDPrimitiveLength": 1.0,
+  "_PPDPrimitiveWidth": 1.0,
+  "_PlanetContrast": 0.0,
+  "_QueueControl": 0.0,
+  "_QueueOffset": 0.0,
+  "_RandomOffset": 0.0,
+  "_RayTracing": 0.0,
+  "_ReceiveShadows": 1.0,
+  "_ReceivesSSR": 1.0,
+  "_ReceivesSSRTransparent": 0.0,
+  "_RefractionModel": 0.0,
+  "_RenderQueueType": 1.0,
+  "_RequireSplitLighting": 0.0,
+  "_Roughness": 0.0,
+  "_SAMPLE_PHASE": 0.0,
+  "_SaturationVariation": 0.10000000149011612,
+  "_SeaLevelElevation": 0.0,
+  "_Smoothness": 0.5,
+  "_SmoothnessRemapMax": 1.0,
+  "_SmoothnessRemapMin": 0.0,
+  "_SpecularAAScreenSpaceVariance": 0.10000000149011612,
+  "_SpecularAAThreshold": 0.20000000298023224,
+  "_SpecularOcclusionMode": 1.0,
+  "_SrcBlend": 1.0,
+  "_StencilRef": 0.0,
+  "_StencilRefDepth": 8.0,
+  "_StencilRefDistortionVec": 4.0,
+  "_StencilRefGBuffer": 10.0,
+  "_StencilRefMV": 40.0,
+  "_StencilWriteMask": 6.0,
+  "_StencilWriteMaskDepth": 8.0,
+  "_StencilWriteMaskDistortionVec": 4.0,
+  "_StencilWriteMaskGBuffer": 14.0,
+  "_StencilWriteMaskMV": 40.0,
+  "_SubsurfaceMask": 1.0,
+  "_SupportDecals": 1.0,
+  "_Surface": 0.0,
+  "_SurfaceType": 0.0,
+  "_Target_Emissive_Exposure": 15.0,
+  "_Target_Enussive_Exposure": 15.0,
+  "_Temperature": 0.0,
+  "_TexWorldScale": 1.0,
+  "_TexWorldScaleEmissive": 1.0,
+  "_TexelU": 0.0,
+  "_TexelV": 0.0,
+  "_Thickness": 1.0,
+  "_TintAmount": 1.0,
+  "_ToolOutlineOpacity": 0.0,
+  "_TransformScaleUniform": 0.0,
+  "_TransmissionEnable": 1.0,
+  "_TransparentBackfaceEnable": 0.0,
+  "_TransparentCullMode": 2.0,
+  "_TransparentDepthPostpassEnable": 0.0,
+  "_TransparentDepthPrepassEnable": 0.0,
+  "_TransparentSortPriority": 0.0,
+  "_TransparentWritingMotionVec": 0.0,
+  "_TransparentZWrite": 0.0,
+  "_UVBase": 0.0,
+  "_UVDetail": 0.0,
+  "_UVEmissive": 0.0,
+  "_UseBlackbody": 0.0,
+  "_UseCityLights": 1.0,
+  "_UseCutout": 0.0,
+  "_UseDiffuse": 0.0,
+  "_UseDisplacementMap": 0.0,
+  "_UseEmissiveIntensity": 0.0,
+  "_UseFiltering": 0.0,
+  "_UseHighResElevation": 0.0,
+  "_UseIce": 0.0,
+  "_UseIceDiffuseTexture": 0.0,
+  "_UseLapse": 0.0,
+  "_UseLifeSimulation": 0.0,
+  "_UseLowResCoastlines": 0.0,
+  "_UsePointFilter": 0.0,
+  "_UseProceduralCityLights": 0.0,
+  "_UseShadowThreshold": 0.0,
+  "_UseSnow": 0.0,
+  "_UseVegetation": 0.0,
+  "_UseWater": 0.0,
+  "_VegetationSimulated": 0.0,
+  "_WorkflowMode": 1.0,
+  "_ZTest": 4.0,
+  "_ZTestDepthEqualForOpaque": 3.0,
+  "_ZTestGBuffer": 4.0,
+  "_ZTestTransparent": 4.0,
+  "_ZWrite": 1.0,
+  "_ZWriteControl": 0.0
+ },
+ "ints": {},
+ "keywords": [
+  "_SAMPLE_PHASE_SOLID_LIQUID"
+ ],
+ "name": "HDRP Planet",
+ "render_queue": 2450,
+ "shader": {
+  "file": "globalgamemanagers.assets",
+  "name": "SRP/Planet",
+  "path_id": 77
+ },
+ "source": {
+  "file": "resources.assets",
+  "path_id": 230
+ },
+ "textures": {
+  "_BumpTex": {
+   "offset": [
+    0.0,
+    0.0
+   ],
+   "scale": [
+    1.0,
+    1.0
+   ],
+   "texture": {
+    "file": "resources.assets",
+    "name": "Blank_Planet_Normalmap_1px",
+    "path_id": 2941
+   }
+  },
+  "_BumpTex2": {
+   "offset": [
+    0.0,
+    0.0
+   ],
+   "scale": [
+    1.0,
+    1.0
+   ],
+   "texture": {
+    "file": "resources.assets",
+    "name": "Blank_Planet_Normalmap_1px",
+    "path_id": 2941
+   }
+  },
+  "_ElevationLookupTex": {
+   "offset": [
+    0.0,
+    0.0
+   ],
+   "scale": [
+    1.0,
+    1.0
+   ],
+   "texture": null
+  },
+  "_EmissiveTex": {
+   "offset": [
+    0.0,
+    0.0
+   ],
+   "scale": [
+    1.0,
+    1.0
+   ],
+   "texture": null
+  },
+  "_GetShadowsCustomFunction_22edc6ca63f34ec1a3457a78c144fa7b_ShadowTexture_2_Texture2D": {
+   "offset": [
+    0.0,
+    0.0
+   ],
+   "scale": [
+    1.0,
+    1.0
+   ],
+   "texture": {
+    "file": "globalgamemanagers.assets",
+    "name": "Shadow",
+    "path_id": 7
+   }
+  },
+  "_GridsSamplerBilinear_8b1ccc34a2d04f2b845ceec3fe3f03d5_GasFlow_1636891657_Texture2D": {
+   "offset": [
+    0.0,
+    0.0
+   ],
+   "scale": [
+    1.0,
+    1.0
+   ],
+   "texture": null
+  },
+  "_HeightTex": {
+   "offset": [
+    0.0,
+    0.0
+   ],
+   "scale": [
+    1.0,
+    1.0
+   ],
+   "texture": {
+    "file": "resources.assets",
+    "name": "Blank_Planet_Heightmap_050_1px",
+    "path_id": 1844
+   }
+  },
+  "_HeightTex2": {
+   "offset": [
+    0.0,
+    0.0
+   ],
+   "scale": [
+    1.0,
+    1.0
+   ],
+   "texture": {
+    "file": "resources.assets",
+    "name": "Blank_Planet_Heightmap_050_1px",
+    "path_id": 1844
+   }
+  },
+  "_MainTex": {
+   "offset": [
+    0.0,
+    0.0
+   ],
+   "scale": [
+    1.0,
+    1.0
+   ],
+   "texture": {
+    "file": "resources.assets",
+    "name": "Blank_Planet_Diffusemap_1px",
+    "path_id": 2459
+   }
+  },
+  "_MainTexIce": {
+   "offset": [
+    0.0,
+    0.0
+   ],
+   "scale": [
+    1.0,
+    1.0
+   ],
+   "texture": null
+  },
+  "_MoltenTex": {
+   "offset": [
+    0.0,
+    0.0
+   ],
+   "scale": [
+    1.0,
+    1.0
+   ],
+   "texture": {
+    "file": "resources.assets",
+    "name": "molten_01",
+    "path_id": 2742
+   }
+  },
+  "_Texture2DAsset_5087f44ee535407ea97d4bde1bb44f1d_Out_0_Texture2D": {
+   "offset": [
+    0.0,
+    0.0
+   ],
+   "scale": [
+    1.0,
+    1.0
+   ],
+   "texture": {
+    "file": "globalgamemanagers.assets",
+    "name": "WHITTAKER_BIOME_MATRIX",
+    "path_id": 51
+   }
+  },
+  "_Texture2DAsset_d2dd9eaadce24670b7986a4b4397c623_Out_0_Texture2D": {
+   "offset": [
+    0.0,
+    0.0
+   ],
+   "scale": [
+    1.0,
+    1.0
+   ],
+   "texture": {
+    "file": "globalgamemanagers.assets",
+    "name": "LDR_Blackbody_Temperature_Ramp",
+    "path_id": 16
+   }
+  },
+  "_VegetationMaskTex": {
+   "offset": [
+    0.0,
+    0.0
+   ],
+   "scale": [
+    1.0,
+    1.0
+   ],
+   "texture": null
+  },
+  "unity_Lightmaps": {
+   "offset": [
+    0.0,
+    0.0
+   ],
+   "scale": [
+    1.0,
+    1.0
+   ],
+   "texture": null
+  },
+  "unity_LightmapsInd": {
+   "offset": [
+    0.0,
+    0.0
+   ],
+   "scale": [
+    1.0,
+    1.0
+   ],
+   "texture": null
+  },
+  "unity_ShadowMasks": {
+   "offset": [
+    0.0,
+    0.0
+   ],
+   "scale": [
+    1.0,
+    1.0
+   ],
+   "texture": null
+  }
+ }
+}

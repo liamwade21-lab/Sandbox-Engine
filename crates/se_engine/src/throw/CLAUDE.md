@@ -135,6 +135,32 @@ first part). This file: what is here, who must honour it, and the gotchas.
   choices, the hover (body, lat / lon, distance, arrival or misses or the refusal, the previewed first contact and its
   place) and every button's centre for `uiclick`. `SE_UI_OPEN=throw` opens it at start.
 
+## Universe Sandbox's files (`assets/usim`, P8a)
+
+- `crates/se_engine/assets/usim/` holds the Universe Sandbox files Throw's look and sound use (the spec's D13): 43
+  textures (KTX2, as the game stores them), 14 meshes (`.usm`, our own small format), the 3 collision sounds (WAV), 14
+  material property sets and 9 look tables (JSON / CSV), and the physics' 4 stellar tables (`tables/*.csv`). About 122 MB,
+  the largest file 11 MB. It ships inside the `assets` folder like `mr` and `gmod`. `SOURCES.txt` there says where every
+  file came from (with its sha256); Universe Sandbox is by Giant Army.
+- It is written only by the copy tool, never by hand: `cargo test -p se_engine --release copy_universe_sandbox --
+  --ignored --nocapture` (`copy.rs`). It needs Universe Sandbox 2 installed (`US_PATH`, default the Steam folder on D:),
+  the decompile (`US_DECOMP`, default `Desktop\us decomp`) and Python with UnityPy; it runs the decompile's extractor
+  into `.optimize/scratch/usim_extract`, checks it, converts and copies, and reads everything back. Running it twice gives
+  the same bytes. The game itself never reads the install or the decompile: a clean clone needs neither.
+- `assets.rs` is the one list of what is shipped (`USIM_TEXTURES`, `USIM_MESHES`, `USIM_SOUNDS`, `USIM_MATERIALS`,
+  `USIM_TABLES`, `USIM_STELLAR_TABLES`, with AL's row, size and format) and the loaders: `usim_file` / `read_usim`
+  (through `config::asset_file`), `load_usim_texture` / `load_ktx2_image`, `load_usim_mesh` / `load_usm` and
+  `UsmMesh::to_bevy_mesh`, `load_usim_sound` (the mods' own `check_wav`). A missing or damaged file is an `Err` naming it.
+  To ship another file: add it to a list there and re-run the tool; the test `the_folder_holds_exactly_the_lists` fails
+  until the folder matches.
+- Rules a drawing or sound task must keep (AL §2.2; spelled out in `assets.rs`): textures are not flipped (Unity's row
+  order, v = 0 is the first row); the height maps are R8, so read `.r` where US reads `.a`; the RGB24 ramps are RGBA8;
+  sRGB or linear is the file's own (the loader refuses the wrong one); set each sampler yourself (KTX2 has none, and
+  where US's shader brings its own sampler, use that one); meshes are in Unity's left-handed space with clockwise
+  triangles, NOT converted: keep US's conventions in the ported shaders and convert at the boundary (negating an axis
+  also flips the tangents' w). Play the sounds through `pitched_audio.rs` (two are at 6,210 Hz), never with a speed
+  given to rodio.
+
 ## Who honours it (keep this list current)
 
 - Gone: `update_projected_size` sets its `px_radius` to 0, so everything shown by size on screen hides by itself (the

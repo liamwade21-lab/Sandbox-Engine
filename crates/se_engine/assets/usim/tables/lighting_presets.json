@@ -1,0 +1,234 @@
+[
+ {
+  "AmbientColor": [
+   0.0,
+   0.0,
+   0.0,
+   1.0
+  ],
+  "AmbientMode": "Automatic",
+  "AuxLightColor": [
+   1.0,
+   1.0,
+   1.0,
+   1.0
+  ],
+  "AuxiliaryLightType": "DirectionalLight",
+  "AuxiliaryLightingMode": "On",
+  "Experimental": false,
+  "Hidden": false,
+  "ID": "a8eb3268543657c40af700d3e8ce7700",
+  "Name": "ENUM:19ea547b342042f6927dbeaaf51c0ac3",
+  "Order": 4,
+  "SceneLightingMode": "Off",
+  "SpecularMultiplier": 1.0,
+  "_bytes_left": 0,
+  "_object_name": "Directional",
+  "_path_id": -5063688328598200426,
+  "fileId": 11400000,
+  "guid": "a8eb3268543657c40af700d3e8ce7700"
+ },
+ {
+  "AmbientColor": [
+   0.0,
+   0.0,
+   0.0,
+   1.0
+  ],
+  "AmbientMode": "Automatic",
+  "AuxLightColor": [
+   1.0,
+   1.0,
+   1.0,
+   1.0
+  ],
+  "AuxiliaryLightType": "DirectionalLight",
+  "AuxiliaryLightingMode": "Auto",
+  "Experimental": false,
+  "Hidden": false,
+  "ID": "9acc64da43d53af409908da7117b1d34",
+  "Name": "ENUM:3435c8f365fe4c0aafb9c127296cf09f",
+  "Order": 0,
+  "SceneLightingMode": "All",
+  "SpecularMultiplier": 1.0,
+  "_bytes_left": 0,
+  "_object_name": "Enhanced",
+  "_path_id": 4485824238121945013,
+  "fileId": 11400000,
+  "guid": "9acc64da43d53af409908da7117b1d34"
+ },
+ {
+  "AmbientColor": [
+   0.0,
+   0.0,
+   0.0,
+   1.0
+  ],
+  "AmbientMode": "Automatic",
+  "AuxLightColor": [
+   1.0,
+   1.0,
+   1.0,
+   1.0
+  ],
+  "AuxiliaryLightType": "Flashlight",
+  "AuxiliaryLightingMode": "On",
+  "Experimental": false,
+  "Hidden": false,
+  "ID": "09a57331f4641444184f421632818e41",
+  "Name": "ENUM:be9dc7c757f343d68cc8903694d79b9e",
+  "Order": 5,
+  "SceneLightingMode": "Off",
+  "SpecularMultiplier": 0.10000000149011612,
+  "_bytes_left": 0,
+  "_object_name": "Flashlight",
+  "_path_id": 3083318962655104792,
+  "fileId": 11400000,
+  "guid": "09a57331f4641444184f421632818e41"
+ },
+ {
+  "AmbientColor": [
+   0.0,
+   0.0,
+   0.0,
+   1.0
+  ],
+  "AmbientMode": "Automatic",
+  "AuxLightColor": [
+   1.0,
+   1.0,
+   1.0,
+   1.0
+  ],
+  "AuxiliaryLightType": "Headlamp",
+  "AuxiliaryLightingMode": "On",
+  "Experimental": false,
+  "Hidden": false,
+  "ID": "772ade3c1374f6840a3c165619546be0",
+  "Name": "ENUM:87835af3beae4fdbb072322c3f15e9b8",
+  "Order": 2,
+  "SceneLightingMode": "Off",
+  "SpecularMultiplier": 1.0,
+  "_bytes_left": 0,
+  "_object_name": "Headlamp",
+  "_path_id": -3419833154555048609,
+  "fileId": 11400000,
+  "guid": "772ade3c1374f6840a3c165619546be0"
+ },
+ {
+  "AmbientColor": [
+   0.1225593090057373,
+   0.1225593090057373,
+   0.1225593090057373,
+   1.0
+  ],
+  "AmbientMode": "Manual",
+  "AuxLightColor": [
+   1.0,
+   1.0,
+   1.0,
+   1.0
+  ],
+  "AuxiliaryLightType": "Studio",
+  "AuxiliaryLightingMode": "On",
+  "Experimental": false,
+  "Hidden": true,
+  "ID": "cf72656031a12b748ac2619464f5f8de",
+  "Name": "OTHER:Preview.Name",
+  "Order": 9,
+  "SceneLightingMode": "Off",
+  "SpecularMultiplier": 1.0,
+  "_bytes_left": 0,
+  "_object_name": "Preview",
+  "_path_id": 6549247172953855970,
+  "fileId": 11400000,
+  "guid": "cf72656031a12b748ac2619464f5f8de"
+ },
+ {
+  "AmbientColor": [
+   0.0,
+   0.0,
+   0.0,
+   1.0
+  ],
+  "AmbientMode": "Automatic",
+  "AuxLightColor": [
+   1.0,
+   1.0,
+   1.0,
+   1.0
+  ],
+  "AuxiliaryLightType": "DirectionalLight",
+  "AuxiliaryLightingMode": "Off",
+  "Experimental": false,
+  "Hidden": false,
+  "ID": "b9aeefeb42305cd41986f7c3c0709570",
+  "Name": "ENUM:7878d0a21715483a8fd1f5f88bf30075",
+  "Order": 1,
+  "SceneLightingMode": "All",
+  "SpecularMultiplier": 1.0,
+  "_bytes_left": 0,
+  "_object_name": "Realistic",
+  "_path_id": -6675280334966884763,
+  "fileId": 11400000,
+  "guid": "b9aeefeb42305cd41986f7c3c0709570"
+ },
+ {
+  "AmbientColor": [
+   0.0,
+   0.0,
+   0.0,
+   1.0
+  ],
+  "AmbientMode": "Automatic",
+  "AuxLightColor": [
+   1.0,
+   1.0,
+   1.0,
+   1.0
+  ],
+  "AuxiliaryLightType": "Studio",
+  "AuxiliaryLightingMode": "On",
+  "Experimental": false,
+  "Hidden": false,
+  "ID": "d2870d1c545a2e54bbb563fa9d4bc2e9",
+  "Name": "ENUM:22a08085a9b74266aee5272727d4c988",
+  "Order": 3,
+  "SceneLightingMode": "Off",
+  "SpecularMultiplier": 1.0,
+  "_bytes_left": 0,
+  "_object_name": "Studio",
+  "_path_id": -1328396299647231708,
+  "fileId": 11400000,
+  "guid": "d2870d1c545a2e54bbb563fa9d4bc2e9"
+ },
+ {
+  "AmbientColor": [
+   0.0,
+   0.5,
+   1.0,
+   1.0
+  ],
+  "AmbientMode": "Manual",
+  "AuxLightColor": [
+   1.0,
+   0.5,
+   0.0,
+   1.0
+  ],
+  "AuxiliaryLightType": "Studio",
+  "AuxiliaryLightingMode": "On",
+  "Experimental": true,
+  "Hidden": false,
+  "ID": "2dc30e4ffa4874f4c92c058ded9aafeb",
+  "Name": "OTHER:TealAndOrange.Name",
+  "Order": 6,
+  "SceneLightingMode": "Off",
+  "SpecularMultiplier": 1.0,
+  "_bytes_left": 0,
+  "_object_name": "TealAndOrange",
+  "_path_id": -8816828735673709780,
+  "fileId": 11400000,
+  "guid": "2dc30e4ffa4874f4c92c058ded9aafeb"
+ }
+]
