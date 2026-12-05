@@ -2,8 +2,9 @@
 //!
 //! The rules, each found by an earlier task's review: start from `frames.csv` frame 0, not from the preset; build each
 //! starting body with `create::from_known_composition` from its recorded buckets (`comp`), then set what frame 0
-//! records (mass, radius, the stale `Density`, place, velocity, spin, core and surface temperature); give the
-//! tuning-factor signal as US's loader does (`determines_tuning_factor`: not to Solar System objects); prime the
+//! records (mass, radius, the stale `Density`, place, velocity, spin, core and surface temperature); give a body of
+//! US's database what its catalog load gave it (`catalog`: its orientation, its spin-only steady shape and its
+//! tuning-factor signal, none for a Solar System object); prime the
 //! Hermite intermediates as US's are after its own frame 0 (unprimed, a new body moves by millimetres); step each frame
 //! with the recording's frame time, speed and frame rate, unbudgeted, and check its advance and step count.
 
@@ -14,10 +15,11 @@ use glam::DVec3;
 use super::trace::{FragmentKind, FragmentStats, SummaryRow, Trace, FRAGMENT_STATS_EVERY};
 use crate::usim::body::{Body, BodyKind, Tags};
 use crate::usim::config::{OrbitalSafeTimestepMode, Settings, G_LITERAL};
-use crate::usim::create::{from_known_composition, known_body, KnownKind};
+use crate::usim::create::{from_known_composition, from_mass_and_radius, known_body, CreationRandom};
 use crate::usim::fragment::BodyOrigin;
 use crate::usim::frame::{FrameInput, SubstepBudget};
-use crate::usim::gravity;
+use crate::usim::world::CommandBuffer;
+use crate::usim::{frame, gravity, shedding, tides};
 use crate::usim::ids::{BodyId, KillReason};
 use crate::usim::quirks::Quirks;
 use crate::usim::report::{ParticleDeath, ReportEvent};
@@ -33,14 +35,33 @@ fn kind(b: &Body) -> FragmentKind {
     }
 }
 
-/// Whether US gave a starting body the tuning-factor signal (`DetermineTuningFactor`), which a recording does not
-/// carry: the scene's loader decides it from the body's database table, which the body's name gives. `DatabaseToPlanet`
-/// sets `NeedsSetTuningFactor` for a planet with a radius (`DatabaseToBody.cs:545`), `DatabaseToMoon` for a moon with
-/// one (`:798`), `DatabaseToSolarSystemObject` never (`:876-1010`); a name the database lacks is a made body, which
-/// always has it (BC §5). So R3a's Ceres, a Solar System object, relaxes to the model's radius before contact
-/// (golden-traces §2: 392,629 m at frame 0, 393,921 m at frame 59).
-fn determines_tuning_factor(name: &str) -> bool {
-    known_body(name).is_none_or(|k| k.kind != KnownKind::SolarSystemObject)
+/// What a starting body of US's database took from its catalog load and a recording does not carry (every golden
+/// scene's bodies come from the database, golden-traces §2, and none needed stabilising, `stabilization.csv`): its
+/// orientation, its spin-only steady shape (from the catalog spin, before the scene set its own) and its tuning-factor
+/// signal (`DatabaseToBody.cs`: a planet's and a moon's, never a Solar System object's, so R3a's Ceres relaxes to the
+/// model's radius before contact, golden-traces §2: 392,629 m at frame 0, 393,921 m at frame 59). `create` makes the
+/// catalog body as US does, from its row's own mass and radius (the recordings' are the composition's total and a Solar
+/// System object's uncompressed radius, which the catalog path never saw); a name the database lacks is a made body,
+/// which keeps `from_known_composition`'s (identity orientation, stabilised on its first frame, the signal).
+fn catalog(row: &super::trace::BodyRow, b: &mut Body) {
+    let Some(k) = known_body(&row.name) else { return };
+    let tsurf = row.tsurf.expect("a surface temperature");
+    let c = from_mass_and_radius(&row.name, k.mass, k.radius, None, Some(tsurf), &mut CreationRandom::new(12345))
+        .unwrap_or_else(|e| panic!("{}: {e}", row.name));
+    b.rotation = c.rotation;
+    b.deformation_state = c.deformation_state;
+    for tag in [Tags::STABILIZE_DEFORMATION, Tags::DETERMINE_TUNING_FACTOR] {
+        b.tags.set(tag, c.tags.contains(tag));
+    }
+}
+
+/// How many `DeformationSystem` frames a starting body had run by the recorded frame 0. A collision scene's bodies ran
+/// three: the two load frames (each with the frame's whole `DesiredDelta`, though they advance 1e-5 s) and frame 0;
+/// after two, R3c's Earth's eigenvalues are the `scene.json` dump's (`0.99884665, 1.000571, 1.0005825` against
+/// `0.99884665, 1.00057101, 1.00058234`), after one they are not. R4a's and R4b's frame 0 is the Moon's first frame
+/// (the Earth was alone before, so its shape kept the catalog's), and R4c starts in mid-run: one.
+fn primed_deformation_frames(t: &Trace) -> usize {
+    if t.scene.starts_with("R4") { 1 } else { 3 }
 }
 
 /// Where a replay's starting bodies take their surface temperature from (golden-traces §4: US's real planets read
@@ -249,9 +270,7 @@ fn starting_body(t: &Trace, k: usize) -> Body {
     b.angular_velocity.value = row.w;
     let temperature = b.temperature.as_mut().expect("a celestial has a temperature");
     temperature.core = row.tcore.unwrap_or_else(|| panic!("{}: {} has no core temperature", t.scene, row.name));
-    if !determines_tuning_factor(&row.name) {
-        b.tags.remove(Tags::DETERMINE_TUNING_FACTOR);
-    }
+    catalog(row, &mut b);
     b
 }
 
@@ -297,6 +316,21 @@ impl<'t> Replay<'t> {
             b.acceleration.intermediate_value = b.acceleration.value;
             b.jerk.intermediate_value = b.jerk.value;
         }
+        // The shape's steps before the recorded frame 0 (`primed_deformation_frames`), each a `TidalEffectSystem` and
+        // a `DeformationSystem` with `DesiredDelta` = frame 0's advance: the last one's torque is what the first
+        // substep of frame 1 adds (tidal §4). Unprimed, every starting body's tidal spin-up lags the recording's by a
+        // frame (half of it at frame 1).
+        w.frame.delta_time = s0.unity_delta_time;
+        frame::configuration_system(&mut w);
+        w.config.desired_delta = s0.advance;
+        for _ in 0..primed_deformation_frames(trace) {
+            tides::tidal_effect_system(&mut w);
+            tides::deformation_system(&mut w);
+        }
+        // Frame 0's `ObserveDeformation` (frag §5.4): a starting body whose surface already gives way has
+        // `SurfaceFragmentation` and sheds from frame 1, as R4c's Moon does (ten shed births at frame 1).
+        shedding::surface_fragmentation_system(&mut w);
+        w.play_command_buffer(CommandBuffer::Fragmentation);
         let fps: f32 = trace.value("FPSCounter.FPS").parse().expect("an f32 frame rate");
         let mut replay = Replay { trace, w, ids, fps, surface: SurfaceSource::Port, densities: HashMap::new(), results: Vec::new() };
         let first = replay.result(0, s0.advance, s0.step_count, Default::default(), [0; 4]);

@@ -26,8 +26,10 @@ pub mod particles;
 pub mod quirks;
 pub mod report;
 pub mod rng;
+pub mod shedding;
 pub mod spin;
 pub mod thermal;
+pub mod tides;
 pub mod world;
 
 pub use body::{Body, BodyKind, Tags};

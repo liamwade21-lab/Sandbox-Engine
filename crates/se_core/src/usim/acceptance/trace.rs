@@ -59,7 +59,7 @@ pub(super) fn rel(a: f64, b: f64) -> f64 {
 pub(super) enum FragmentKind {
     /// Impact or total fragmentation (frag §5.3, §5.5).
     Built,
-    /// Surface shedding (`SurfaceFragmentationSystem`, frag §5.4, P4): in a recording, a birth whose centre is `R − r`
+    /// Surface shedding (`SurfaceFragmentationSystem`, frag §5.4, `shedding`): in a recording, a birth whose centre is `R − r`
     /// from a starting body's (`off = dir · (R − r)`, where impact fragments sit at `R − 1.5 r` and volatiles at `R`).
     Shed,
     /// Volatilization (`VolatilizationSystem`, frag §5.9, P7): in a recording, a birth with the same `mass` and `density`

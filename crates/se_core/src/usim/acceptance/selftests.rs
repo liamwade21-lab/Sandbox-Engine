@@ -108,3 +108,23 @@ fn earth_shrink_test() {
     assert_eq!(ty, CelestialType::Planetoid, "radius {} m, mass {:e} kg", b.radius.value, b.mass.value);
     assert!((b.radius.value - 1.0).abs() < 1e-9, "{}", b.radius.value);
 }
+
+#[test]
+fn saturn_j2_test() {
+    // `SaturnJ2Test` (`selftests.csv` R7_5, passes in the game; `SaturnJ2Test.cs`): Saturn of the Solar System scene,
+    // `J2Enabled` on and `J2Mode = Simulated`, after `UniTask.Delay(200)` (12 frames at 60 fps): `J2.Approximates(0.0163,
+    // 0.0025)`, |J2 - 0.0163| <= 0.0025. J2 comes from the shape alone (tidal §5.6: the catalog's spin-only steady
+    // shape, `DatabaseToBody.cs:639`, and the composition's moment of inertia); the scene's other bodies raise no
+    // shape Saturn's own spin does not, so Saturn is alone here, at the scene's speed of one day a second.
+    let k = crate::usim::create::known_body("Saturn").expect("Saturn's row");
+    let mut b = from_mass_and_radius("Saturn", k.mass, k.radius, None, None, &mut CreationRandom::new(12345)).unwrap();
+    b.attractor.as_mut().expect("an attractor").use_j2 = true;
+    let mut w = UsWorld::new(Settings::default(), Quirks::universe_sandbox(), 86400.0);
+    let id = w.add_body(b).unwrap();
+    for _ in 0..12 {
+        frame(&mut w, 86400.0);
+    }
+    let j2 = w.body(id).unwrap().attractor.unwrap().j2value;
+    eprintln!("Saturn's J2 after 12 frames: {j2}");
+    assert!((j2 - 0.0163).abs() <= 0.0025, "{j2}");
+}

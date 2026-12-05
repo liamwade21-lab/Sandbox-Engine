@@ -16,7 +16,7 @@ use super::trace::{
     self, col, int, num, rel, vec3, FragmentEvents, FragmentKind, FragmentSample, FragmentStats, MassChange,
     FRAGMENT_STATS_EVERY, HEADER,
 };
-use super::SCENES;
+use super::{ROCHE_SCENES, ROCHE_STARTING, SCENES};
 
 /// The R5 run kept whole, and the other three (golden-traces §2, §4).
 const R5_KEPT: &str = "R5/R5_burst1/R5_earth_moon_10kms";
@@ -83,15 +83,31 @@ fn write(dir: &Path, name: &str, header: &str, rows: &[String]) -> u64 {
     text.len() as u64
 }
 
-/// One frame's rows of `frames.csv`, split into starting bodies and the rest.
+/// How one recording is trimmed: where its `scene.json` is, the frame the trimmed copy starts at (frame 0 of the copy;
+/// earlier frames are dropped and every frame number is shifted down by it), and the starting bodies' names (`None`:
+/// the bodies present on frame 0, `initial = 1`).
+struct Trim<'a> {
+    scene_json: PathBuf,
+    first: i64,
+    starting: Option<&'a [&'a str]>,
+}
+
+/// A fragment's (index, version), as recorded (text).
+type Key = (String, String);
+
+fn key(c: &[&str]) -> Key {
+    (c[col::INDEX].to_string(), c[col::VERSION].to_string())
+}
+
+/// One frame's rows of `frames.csv`, split into starting bodies and the rest; `frame` is the recording's.
 struct FrameRows {
     frame: i64,
     starting: Vec<String>,
     others: Vec<String>,
 }
 
-/// `frames.csv` frame by frame (rows of one frame are consecutive).
-fn frames(path: &Path) -> (String, impl Iterator<Item = FrameRows> + use<>) {
+/// `frames.csv` frame by frame (rows of one frame are consecutive), split by `starting`'s (index, version)s.
+fn frames(path: &Path, starting: HashSet<Key>) -> (String, impl Iterator<Item = FrameRows> + use<>) {
     let mut it = lines(path);
     let header = it.next().expect("frames.csv header");
     let mut it = it.peekable();
@@ -102,14 +118,17 @@ fn frames(path: &Path) -> (String, impl Iterator<Item = FrameRows> + use<>) {
         while it.peek().is_some_and(|l| int(l.split(',').next().unwrap()) == frame) {
             rows.push(it.next().unwrap());
         }
-        let (starting, others) = rows.into_iter().partition(|l| l.split(',').nth(col::INITIAL) == Some("1"));
+        let (starting, others) = rows.into_iter().partition(|l| starting.contains(&key(&l.split(',').collect::<Vec<_>>())));
         Some(FrameRows { frame, starting, others })
     });
     (header, frames)
 }
 
-/// A fragment's (index, version), as recorded (text).
-type Key = (String, String);
+/// A recorded line with its first field (the frame) shifted down by `first`.
+fn renumber(line: &str, first: i64) -> String {
+    let (frame, rest) = line.split_once(',').expect("frame,...");
+    format!("{},{rest}", int(frame) - first)
+}
 
 /// golden-traces §3's fragment statistics from one frame's rows: the alive non-starting bodies, about the heaviest
 /// starting body alive.
@@ -158,23 +177,27 @@ fn is_shed(rows: &FrameRows, fragment: &[&str]) -> bool {
     })
 }
 
-/// The starting bodies' (index, version): the rows of frame 0 whose `initial` is 1.
-fn starting_ids(path: &Path) -> HashSet<Key> {
-    let (_, mut frames) = frames(path);
-    let first = frames.next().expect("frame 0");
-    assert_eq!(first.frame, 0);
-    first
-        .starting
-        .iter()
-        .map(|l| {
-            let c: Vec<&str> = l.split(',').collect();
-            (c[col::INDEX].to_string(), c[col::VERSION].to_string())
+/// The starting bodies' (index, version): on the trim's first frame, the rows of `trim.starting`'s names, or with
+/// none the rows whose `initial` is 1.
+fn starting_ids(path: &Path, trim: &Trim) -> HashSet<Key> {
+    let mut it = lines(path);
+    it.next().expect("frames.csv header");
+    let keys: HashSet<Key> = it
+        .map(|l| l.split(',').map(str::to_string).collect::<Vec<String>>())
+        .skip_while(|c| int(&c[col::FRAME]) < trim.first)
+        .take_while(|c| int(&c[col::FRAME]) == trim.first)
+        .filter(|c| match trim.starting {
+            Some(names) => names.contains(&c[col::NAME].as_str()),
+            None => c[col::INITIAL] == "1",
         })
-        .collect()
+        .map(|c| (c[col::INDEX].clone(), c[col::VERSION].clone()))
+        .collect();
+    assert_eq!(keys.len(), trim.starting.map_or(keys.len(), <[&str]>::len), "{}: the starting bodies", path.display());
+    keys
 }
 
-/// The `SUMMARY_COLUMNS` of every row of `summary.csv`, as recorded.
-fn summary(path: &Path) -> (String, Vec<String>) {
+/// The `SUMMARY_COLUMNS` of every row of `summary.csv` from the trim's first frame on, as recorded but for the frame.
+fn summary(path: &Path, first: i64) -> (String, Vec<String>) {
     let mut it = lines(path);
     let header: Vec<String> = it.next().expect("summary header").split(',').map(str::to_string).collect();
     let pick: Vec<usize> = trace::SUMMARY_COLUMNS
@@ -182,9 +205,10 @@ fn summary(path: &Path) -> (String, Vec<String>) {
         .map(|name| header.iter().position(|h| h == name).unwrap_or_else(|| panic!("summary.csv has no {name}")))
         .collect();
     let rows = it
+        .filter(|l| int(l.split(',').next().unwrap()) >= first)
         .map(|l| {
             let c: Vec<&str> = l.split(',').collect();
-            pick.iter().map(|&i| c[i]).collect::<Vec<_>>().join(",")
+            renumber(&pick.iter().map(|&i| c[i]).collect::<Vec<_>>().join(","), first)
         })
         .collect();
     (trace::SUMMARY_COLUMNS.join(","), rows)
@@ -192,15 +216,22 @@ fn summary(path: &Path) -> (String, Vec<String>) {
 
 /// `events.csv` (golden-traces §1: `frame,step,kind,index,version,bodyId,name,mass,radius,density,detail`) per frame,
 /// each fragment counted by its kind; the starting bodies' `death` rows as recorded and their `masschange` rows' frame,
-/// index, version, mass and detail.
+/// index, version, mass and detail. The events are those from the trim's first frame on, renumbered; a starting
+/// body's own birth on that frame (R4's Moon, added by the test) is not a fragment's. With `starting` given by name
+/// (`strict` false) the recorder's other `initial` bodies (R4c's ten fragments of frame 0) have mass changes too: they
+/// are left out.
 fn per_frame_events(
     events: &[Vec<String>],
     starting: &HashSet<Key>,
     kinds: &HashMap<Key, FragmentKind>,
+    strict: bool,
 ) -> (BTreeMap<i64, FragmentEvents>, Vec<String>, Vec<String>) {
     let (mut per_frame, mut starting_deaths, mut masschange) = (BTreeMap::new(), Vec::new(), Vec::new());
     for c in events {
         let key = (c[3].clone(), c[4].clone());
+        if starting.contains(&key) && c[2] == "birth" {
+            continue;
+        }
         let is_starting = starting.contains(&key);
         let kind = kinds.get(&key).copied().unwrap_or(FragmentKind::Built);
         match c[2].as_str() {
@@ -236,6 +267,7 @@ fn per_frame_events(
                     }
                 }
             }
+            "masschange" if !is_starting && !strict => {}
             "masschange" => {
                 assert!(is_starting, "a mass change of a body that is not a starting body: {c:?}");
                 masschange.push([&c[0], &c[3], &c[4], &c[7], &c[10]].map(String::as_str).join(","));
@@ -266,13 +298,17 @@ fn scene_values(dir: &Path) -> Vec<String> {
 }
 
 /// Trims one scene into `out`; returns the bytes written.
-fn trim_scene(source: &Path, out: &Path) -> u64 {
+fn trim_scene(source: &Path, out: &Path, trim: &Trim) -> u64 {
     std::fs::create_dir_all(out).expect("the scene's folder");
     let mut bytes = 0;
-    let starting = starting_ids(&source.join("frames.csv"));
+    let first = trim.first;
+    let starting = starting_ids(&source.join("frames.csv"), trim);
     let mut it = lines(&source.join("events.csv"));
     let events_header = it.next().expect("events header");
-    let events: Vec<Vec<String>> = it.map(|l| l.split(',').map(str::to_string).collect()).collect();
+    let events: Vec<Vec<String>> = it
+        .map(|l| renumber(&l, first).split(',').map(str::to_string).collect::<Vec<String>>())
+        .filter(|c| int(&c[0]) >= 0)
+        .collect();
     let mut births: BTreeMap<i64, Vec<Vec<String>>> = BTreeMap::new();
     for c in events.iter().filter(|c| c[2] == "birth") {
         births.entry(int(&c[0])).or_default().push(c.clone());
@@ -283,10 +319,13 @@ fn trim_scene(source: &Path, out: &Path) -> u64 {
         .values()
         .flat_map(|frame| frame.iter().filter(|b| is_volatile_birth(frame, b)).map(|b| ((b[3].clone(), b[4].clone()), FragmentKind::Volatile)))
         .collect();
-    // frames.csv: the starting bodies' rows, and the fragments' statistics every 10th frame.
-    let (header, frames) = frames(&source.join("frames.csv"));
+    // frames.csv: the starting bodies' rows, and the fragments' statistics every 10th recorded frame (the recordings
+    // hold every body only then, golden-traces §1), under the frame's renumbered number.
+    let (header, frames) = frames(&source.join("frames.csv"), starting.clone());
     let (mut starting_rows, mut stats) = (Vec::new(), Vec::new());
-    for rows in frames {
+    for mut rows in frames.skip_while(|rows| rows.frame < first) {
+        let recorded = rows.frame;
+        rows.frame -= first;
         if let Some(born) = births.get(&rows.frame) {
             let born: HashSet<Key> = born.iter().map(|b| (b[3].clone(), b[4].clone())).collect();
             for l in &rows.others {
@@ -297,22 +336,22 @@ fn trim_scene(source: &Path, out: &Path) -> u64 {
                 }
             }
         }
-        if rows.frame % FRAGMENT_STATS_EVERY == 0 {
+        if recorded % FRAGMENT_STATS_EVERY == 0 {
             stats.push(fragment_stats(&rows, &kinds).to_csv());
         }
-        starting_rows.extend(rows.starting);
+        starting_rows.extend(rows.starting.iter().map(|l| renumber(l, first)));
     }
     bytes += write(out, trace::BODIES, &header, &starting_rows);
     bytes += write(out, trace::FRAGMENTS, FragmentStats::CSV_HEADER, &stats);
     // events.csv: births and deaths of the others per frame, by kind; the starting bodies' deaths and mass changes.
-    let (per_frame, starting_deaths, masschange) = per_frame_events(&events, &starting, &kinds);
+    let (per_frame, starting_deaths, masschange) = per_frame_events(&events, &starting, &kinds, trim.starting.is_none());
     let rows: Vec<String> = per_frame.iter().map(|(f, x)| x.to_csv(*f)).collect();
     bytes += write(out, trace::FRAGMENT_EVENTS, FragmentEvents::CSV_HEADER, &rows);
     bytes += write(out, trace::STARTING_DEATHS, &events_header, &starting_deaths);
     bytes += write(out, trace::MASSCHANGE, MassChange::CSV_HEADER, &masschange);
-    let (summary_header, summary_rows) = summary(&source.join("summary.csv"));
+    let (summary_header, summary_rows) = summary(&source.join("summary.csv"), first);
     bytes += write(out, trace::SUMMARY, &summary_header, &summary_rows);
-    bytes += write(out, trace::SCENE, "key,value", &scene_values(source));
+    bytes += write(out, trace::SCENE, "key,value", &scene_values(&trim.scene_json));
     bytes
 }
 
@@ -320,7 +359,8 @@ fn trim_scene(source: &Path, out: &Path) -> u64 {
 type Values = BTreeMap<(String, i64), [f64; 11]>;
 
 fn r5_values(source: &Path) -> (Values, usize) {
-    let (_, frames) = frames(&source.join("frames.csv"));
+    let trim = Trim { scene_json: source.to_path_buf(), first: 0, starting: None };
+    let (_, frames) = frames(&source.join("frames.csv"), starting_ids(&source.join("frames.csv"), &trim));
     let mut values = Values::new();
     for rows in frames {
         for l in &rows.starting {
@@ -398,7 +438,15 @@ fn trim_usim_traces() {
     let mut report = String::new();
     let mut total = 0;
     for scene in SCENES {
-        let bytes = trim_scene(&root.join(scene.source), &out_root.join(scene.name));
+        let source = root.join(scene.source);
+        let trim = Trim { scene_json: source.clone(), first: 0, starting: None };
+        let bytes = trim_scene(&source, &out_root.join(scene.name), &trim);
+        total += bytes;
+        writeln!(report, "{}: {bytes} bytes", scene.name).unwrap();
+    }
+    for scene in ROCHE_SCENES {
+        let trim = Trim { scene_json: root.join(scene.scene_json), first: scene.first, starting: Some(&ROCHE_STARTING) };
+        let bytes = trim_scene(&root.join(scene.source), &out_root.join(scene.name), &trim);
         total += bytes;
         writeln!(report, "{}: {bytes} bytes", scene.name).unwrap();
     }
@@ -406,5 +454,5 @@ fn trim_usim_traces() {
     total += bytes;
     writeln!(report, "R5 repeat: {bytes} bytes; total {total} bytes").unwrap();
     eprint!("{report}");
-    assert!(total < 4_000_000, "the trimmed data must stay under 4 MB: {total} bytes");
+    assert!(total < 6_000_000, "the trimmed data must stay under 6 MB: {total} bytes");
 }

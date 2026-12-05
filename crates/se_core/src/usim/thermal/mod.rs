@@ -3,8 +3,8 @@
 //! and `SinglePointTempJob`.
 //!
 //! Tier boundaries: star and nova light arrive in `Temperature::stellar_flux` / `nova_flux` (P7, therm §5.2, §5.9);
-//! atmospheres, luminosities, brown dwarfs and realistic stars (P7) and tidal heating and explosion shells (P4) are
-//! the empty slots of `HeatingInputs` and the marked places below. Grid bodies (P5, therm §5.7) are not split off yet.
+//! atmospheres, luminosities, brown dwarfs and realistic stars (P7) and explosion shells (P4b) are the empty slots of
+//! `HeatingInputs` and the marked places below; tidal heating is `tides`'. Grid bodies (P5, therm §5.7) are not split off yet.
 
 use crate::usim::config::{math_max, math_min, Settings};
 use crate::usim::ids::BodyId;
@@ -213,8 +213,8 @@ pub(crate) fn temperature_system(w: &mut UsWorld) {
             atmosphere: None,
             // P7 (stars §5.1, therm §3.2) writes this: `Luminosity.Value` of stars and novas.
             luminosity: None,
-            // P4 (tidal §5.9) writes this: `TidalEffects.Heating`.
-            tidal_heating: None,
+            // `TidalEffects.Heating` (tidal §5.9, `DeformationHeatingSystem`, earlier in the frame).
+            tidal_heating: b.tidal_effects.map(|t| t.heating),
             // P7 (stars §5.1): `StellarLookup.MassAgeGivesRadiusTempLuminosity(age, mass, BrownDwarfs).Temperature` for
             // `2.46818e28 <= mass < 1.4898358999999998e29`, once the stellar blob exists.
             brown_dwarf_temperature: None,

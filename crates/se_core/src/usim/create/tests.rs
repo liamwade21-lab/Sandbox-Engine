@@ -8,7 +8,7 @@ use super::estimate::{density, seed_from_name};
 use super::managed::Managed;
 use super::*;
 use crate::usim::collide::ImpactEvent;
-use crate::usim::config::Settings;
+use crate::usim::config::{Settings, G_LITERAL};
 use crate::usim::frame::{FrameInput, SubstepBudget};
 use crate::usim::ids::BodyId;
 use crate::usim::materials::{
@@ -287,6 +287,41 @@ fn earth_and_moon_from_the_catalog() {
     // radius (6371010 m) against the body's radius.
     let r = w.body(ei).unwrap().radius.value;
     assert!((6371010.0 - r).abs() <= 0.01 * r);
+}
+
+#[test]
+fn catalog_bodies_take_their_steady_shape() {
+    // tidal §5.7, BC §5.1 (`DatabaseToBody.cs:639`): a catalog body's `Celestial.Deformation` is the spin-only steady
+    // shape with its cohesion and `G = 6.6740831E-11`, which clears `NeedsStabilization`: no `StabilizeDeformation`.
+    let mut random = CreationRandom::new(12345);
+    let e = from_mass_and_radius("earth", 5.97219e24, 6371000.0, None, Some(288.0), &mut random).unwrap();
+    assert!(!e.tags.contains(Tags::STABILIZE_DEFORMATION));
+    let c = e.constitution.unwrap();
+    let f = e.deformation_state.as_deref().unwrap().deformation;
+    let want = crate::usim::tides::spin_only_steady_state(e.angular_velocity.value, c.cohesion, e.mass.value, e.radius.value, e.density.value, G_LITERAL);
+    assert_eq!(f, want);
+    // A sidereal day about the body's -Y: flattened along y by about 1/580 (tidal §8.4's 1.725e-3).
+    assert!(((1.0 - f.y_axis.y / f.x_axis.x) - 1.725e-3).abs() < 1e-4, "{f}");
+    // A code-made body is stabilised on its first frame instead.
+    let r = rock(1e5, RockMix::Rock, true, Some(200.0)).unwrap();
+    assert!(r.tags.contains(Tags::STABILIZE_DEFORMATION));
+    assert_eq!(r.deformation_state.as_deref().unwrap().deformation, glam::DMat3::IDENTITY);
+}
+
+#[test]
+fn solar_system_objects_get_no_tuning_factor_signal() {
+    // `DatabaseToSolarSystemObject` (`DatabaseToBody.cs:876-1010`) never sets `NeedsSetTuningFactor`, so Ceres (below
+    // the 7.349e22 kg gate) starts at its uncompressed radius and its model radius is not tuned to the catalog's
+    // (BC §5.4; R3a's recorded Ceres relaxes from 392,629 m to 393,921 m before contact); a moon has the signal
+    // (`DatabaseToMoon`, `:798`) and keeps its radius.
+    let mut random = CreationRandom::new(12345);
+    let k = known_body("Ceres").unwrap();
+    assert_eq!(k.kind, KnownKind::SolarSystemObject);
+    let c = from_mass_and_radius("Ceres", k.mass, k.radius, None, Some(200.0), &mut random).unwrap();
+    assert!(!c.tags.contains(Tags::DETERMINE_TUNING_FACTOR) && c.tags.contains(Tags::SIMULATE_RADIUS));
+    assert!(c.radius.value < 0.9 * k.radius, "the uncompressed radius: {} against {}", c.radius.value, k.radius);
+    let m = from_mass_and_radius("Moon", 7.3460292995153155e22, 1737500.0, None, None, &mut random).unwrap();
+    assert!(m.tags.contains(Tags::DETERMINE_TUNING_FACTOR));
 }
 
 #[test]

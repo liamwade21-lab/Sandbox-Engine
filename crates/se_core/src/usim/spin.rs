@@ -1,11 +1,14 @@
 //! Spin and orientation, force and torque kicks (port guide §4 step 5; grav §5.10, §5.11; tidal §5.10), and Unity's
 //! f32 quaternion maths they use (`data/v07/unimath/math.cs`), written out so the operation order is Unity's.
 //!
-//! Bodies with `DeformationState` take other branches in US (`DeformableTorqueJob`, `BodyOrientationIntegratorJob`:
-//! tidal §5.10, grav §5.11). That component comes with the tides task (P4); until then every body is rigid.
+//! Bodies with a `DeformationState` take the deformable branches (`DeformableTorqueJob`, `BodyOrientationIntegratorJob`:
+//! tidal §5.10, grav §5.11): their inertia is the shape's, and the tidal torque `tides` writes into
+//! `AngularAcceleration.Forces` is scaled by `1 - SC`.
 
 use glam::{DVec3, Quat, Vec3};
 
+use crate::usim::maths::{inverse, mul_vec, normalize_safe};
+use crate::usim::tides::DeformationState;
 use crate::usim::world::UsWorld;
 
 /// `AngularAcceleration` (grav §3.1; tidal §3): accumulated by the tidal and precession systems, consumed and zeroed
@@ -103,8 +106,8 @@ pub(crate) fn force_integration_system(w: &mut UsWorld) {
             b.velocity.value += b.force.value / mass * delta;
         }
         b.force.value = DVec3::ZERO;
-        // grav §5.11 `TorqueJob` (`:440`), rigid bodies. P4 (tidal §5.10, grav §5.11): bodies with `DeformationState`
-        // take `DeformableTorqueJob` (`:762`) instead.
+        // grav §5.11 `TorqueJob` (`:440`), rigid bodies; `DeformableTorqueJob` (`:762`) for bodies with a
+        // `DeformationState` (tidal §5.10).
         let t = b.torque.value;
         let gate = if any {
             // FR T1.2 fix: `math.any(torque != 0)` (`:442`, `:764`).
@@ -114,18 +117,64 @@ pub(crate) fn force_integration_system(w: &mut UsWorld) {
             t.x != 0.0 && t.y != 0.0 && t.z != 0.0
         };
         if mass > 0.0 && gate {
-            // `Equations.Sphere.MomentOfInertia(radius, mass)` (`DOTS/Equations.cs:683`).
-            let inertia = 0.4 * mass * b.radius.value * b.radius.value;
             let q = quat_inverse(b.rotation.value);
-            b.angular_velocity.value += math_s_rotate(q, t / inertia) * delta;
+            match b.deformation_state.as_deref() {
+                Some(def) => {
+                    // tidal §5.10: the shape's inertia over `M R²` (a sphere's is 5 times the rigid one).
+                    // quirk kept (port guide §6.2): force-tool torque uses 5x the inertia on deformable bodies.
+                    let r2 = mass * b.radius.value * b.radius.value;
+                    let a = crate::usim::maths::div(&inverse(&def.inertia_tensor()), r2);
+                    b.angular_velocity.value += mul_vec(&a, math_s_rotate(q, t)) * delta;
+                }
+                None => {
+                    // `Equations.Sphere.MomentOfInertia(radius, mass)` (`DOTS/Equations.cs:683`).
+                    let inertia = 0.4 * mass * b.radius.value * b.radius.value;
+                    b.angular_velocity.value += math_s_rotate(q, t / inertia) * delta;
+                }
+            }
         }
         // Outside the gate: a rejected torque is thrown away, not deferred.
         b.torque.value = DVec3::ZERO;
     }
 }
 
-/// grav §5.10, tidal §5.10: `OrientationIntegratorSystem`'s rigid job (`OrientationIntegratorJob`, `:136`), once a
-/// substep for every `NBodyMember` with the global substep `dt`.
+/// tidal §5.10: `BodyOrientationIntegratorJob.Execute` (`OrientationIntegratorSystem.cs:440-478`): after the turn, the
+/// precession rotates the spin about the angular-momentum direction, the shape's change of inertia is taken out while
+/// the deformation is resolved, and the tidal torque is added, all scaled by `dt (1 - SC)`.
+// quirk kept (port guide §6.2): the precession angle is always positive about the angular-momentum direction.
+fn integrate_deformable_spin(dt: f64, w: DVec3, aa: &AngularAcceleration, def: &DeformationState) -> DVec3 {
+    let mut w = w;
+    let s = dt * (1.0 - def.stability_criterion);
+    let ib = def.inertia_tensor();
+    // `math.mul(I, (float3)ω)`: the spin rounded to f32.
+    let d = normalize_safe(mul_vec(&ib, w.as_vec3().as_dvec3()));
+    let wperp = (w - d * w.dot(d)).length();
+    let dp = aa.precession * s;
+    let angle = (dp - d * dp.dot(d)).length() / wperp;
+    if wperp < 1E-12 || angle < 1E-12 {
+        w += dp;
+    } else {
+        // `quaternion.AxisAngle((float3)d, (float)angle)` = `(axis sin(angle / 2), cos(angle / 2))`, f32.
+        let half = 0.5 * angle as f32;
+        let (sin, cos) = ((half as f64).sin() as f32, (half as f64).cos() as f32);
+        let axis = d.as_vec3();
+        let rot = Quat::from_xyzw(axis.x * sin, axis.y * sin, axis.z * sin, cos);
+        if normalize_safe(w.cross(d)) == DVec3::ZERO {
+            w += dp;
+        } else {
+            w = rotate_f32(rot, w.as_vec3()).as_dvec3();
+        }
+    }
+    if def.stability_criterion == 0.0 {
+        w -= mul_vec(&inverse(&ib), mul_vec(&def.inertia_tensor_rate(), w)) * s;
+    }
+    w + aa.forces * s
+}
+
+/// grav §5.10, tidal §5.10: `OrientationIntegratorSystem`'s two jobs, once a substep for every `NBodyMember` with the
+/// global substep `dt`: the rigid `OrientationIntegratorJob` (`:136`) and, for bodies with a `DeformationState`,
+/// `BodyOrientationIntegratorJob` (`:440`). The accelerations `tides` wrote last frame are used on the first substep
+/// that runs, then zeroed (tidal §4).
 pub(crate) fn orientation_integrator_system(w: &mut UsWorld) {
     let dt = w.state.step_context.timestep;
     if dt <= 0.0 {
@@ -137,10 +186,11 @@ pub(crate) fn orientation_integrator_system(w: &mut UsWorld) {
             continue;
         }
         b.rotation.value = integrate_orientation(dt, b.rotation.value, b.angular_velocity.value);
-        // P4 (tidal §5.3, §5.10) writes `precession` and `forces`; P4 also adds the `DeformationState` job (tidal
-        // §5.10).
         let aa = &mut b.angular_acceleration;
-        b.angular_velocity.value += (aa.precession + aa.forces) * dt;
+        match b.deformation_state.as_deref() {
+            Some(def) => b.angular_velocity.value = integrate_deformable_spin(dt, b.angular_velocity.value, aa, def),
+            None => b.angular_velocity.value += (aa.precession + aa.forces) * dt,
+        }
         aa.precession = DVec3::ZERO;
         aa.forces = DVec3::ZERO;
     }
@@ -171,7 +221,8 @@ mod tests {
     fn spin_kick(torque: DVec3, fix: bool) -> f64 {
         let (mut w, id) = earth_world(Quirks { t1_2_torque_kick_any: fix, ..Quirks::universe_sandbox() });
         let b = w.body_mut(id).unwrap();
-        // The script's Earth.
+        // The script's Earth, rigid (`TorqueJob`; FR's example uses `0.4 M R²`).
+        b.deformation_state = None;
         b.mass.value = 5.9724e24;
         b.torque.value = torque;
         force_integration_system(&mut w);
@@ -192,6 +243,20 @@ mod tests {
         near(spin_kick(DVec3::new(t, 0.0, t), true), 1.0313e-11);
         near(spin_kick(DVec3::new(t, 1e-30, t), false), 1.0313e-11);
         near(spin_kick(DVec3::new(t, 1e-30, t), true), 1.0313e-11);
+    }
+
+    #[test]
+    fn deformable_torque_uses_the_shapes_inertia() {
+        // grav §5.11, tidal §5.10 `DeformableTorqueJob`: `inverse(InertiaTensor) / (M R²)`; a sphere's shape inertia is
+        // 2I, so the kick is 1 / (2 M R²), 5 times smaller than the rigid `0.4 M R²` one. The T1.2 gate is the same.
+        let (mut w, id) = earth_world(Quirks::universe_sandbox());
+        let t = DVec3::new(1e26, 2e26, -3e26);
+        w.body_mut(id).unwrap().torque.value = t;
+        force_integration_system(&mut w);
+        let b = w.body(id).unwrap();
+        let expected = t / (2.0 * b.mass.value * b.radius.value * b.radius.value) * FRAME;
+        assert!((b.angular_velocity.value - expected).length() < 1e-6 * expected.length(), "{}", b.angular_velocity.value);
+        assert_eq!(b.torque.value, DVec3::ZERO);
     }
 
     #[test]

@@ -1,0 +1,3 @@
+# Written by the tool test trim_usim_traces; do not edit.
+frame,step,kind,index,version,bodyId,name,mass,radius,density,detail
+77,187,death,159,17,13753,Moon,0,30408.885375780621,3343.409769177611,

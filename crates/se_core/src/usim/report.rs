@@ -26,12 +26,18 @@ pub enum ReportEvent {
         hardness: f64,
         max_crater_radius: f64,
     },
-    /// Fragments were queued from a body this frame (impact or total fragmentation, frag §5.3, §5.5): their count and
-    /// requested mass (kg). Each one's entity follows as `BodyAdded` when the `Fragmentation` buffer plays; what the
+    /// Fragments were queued from a body this frame (impact, total or surface fragmentation, frag §5.3-§5.5): their
+    /// count and requested mass (kg). Each one's entity follows as `BodyAdded` when the `Fragmentation` buffer plays; what the
     /// source really gives is capped by its buckets (frag §5.6).
     FragmentsBorn { source: BodyId, count: u32, mass: f64 },
     /// A body broke up totally (frag §5.5): it is removed with `KillReason::Explosion` at the start of the next frame.
     BreakUp { id: BodyId },
+    /// One fragment was shed from a body's surface this frame (spin or Roche shedding, frag §5.4): its source and mass
+    /// (kg). Its entity follows as `BodyAdded` when the `Fragmentation` buffer plays.
+    SurfaceShed { source: BodyId, mass: f64 },
+    /// A body's shape passed the eigenvalue clamp (tidal §5.5): an eigenvalue of its deformation above 1.499
+    /// (`stretched`) or below 0.501 (`squashed`). With total fragmentation on it breaks up in the next frame (`BreakUp`).
+    DeformationClamped { id: BodyId, stretched: bool, squashed: bool },
     /// `ParticleLifetimeSystem` ended a particle (expl §5.10, frag §5.7): it is removed with `KillReason::Timeout` in
     /// this frame's `DestroyEntitySystem`. A fragment merged back into a major body is `Absorbed` instead.
     ParticleDied { id: BodyId, cause: ParticleDeath },

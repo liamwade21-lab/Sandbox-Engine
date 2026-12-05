@@ -48,6 +48,7 @@ use crate::usim::materials::{
 };
 use crate::usim::rng::DotNetRandom;
 use crate::usim::thermal::{Albedo, Temperature};
+use crate::usim::tides::{spin_only_steady_state, DeformationState};
 use crate::usim::world::UsimError;
 
 /// A rock's material (the spec's "Making bodies").
@@ -204,10 +205,13 @@ pub fn rock(radius_m: f64, mix: RockMix, keep_radius: bool, surface_temperature:
 /// A `name` US's database has with a composition of its own ([`known_body`]) takes that row: its composition (as its
 /// table adds it), age, albedo, elevation ratio and spin. Any other name gets the type hint from radius and density,
 /// the prototype randomised by `SeedFromName(name)` and `EstimateCompositionFromMassAndRadius`, with
-/// `PropertyEstimate`'s albedo and spin and `MathS.Random`'s elevation ratio from `random`. The radius is kept:
-/// `NeedsSetTuningFactor` is set before the composition is first applied, as `DatabaseToMoon` does it, so a body
-/// below the 7.349e22 kg gate keeps `radius_m` too (US's `DatabaseToPlanet` sets it after `ForceUpdate`, so its small
-/// planets take the uncompressed radius, and its asteroids never set it). `spin` replaces the row's or estimated spin.
+/// `PropertyEstimate`'s albedo and spin and `MathS.Random`'s elevation ratio from `random`. A planet's, a moon's and
+/// an unknown name's radius is kept: `NeedsSetTuningFactor` is set before the composition is first applied, as
+/// `DatabaseToMoon` does it, so a body below the 7.349e22 kg gate keeps `radius_m` too (US's `DatabaseToPlanet` sets
+/// it after `ForceUpdate`, so its small planets take the uncompressed radius). A Solar System object never gets it
+/// (`DatabaseToSolarSystemObject`, `DatabaseToBody.cs:876-1010`): below the gate it takes the uncompressed radius and
+/// eases to the model's, as R3a's Ceres does. `spin` replaces the row's or estimated spin. Every catalog path sets the
+/// spin-only steady shape (`catalog_deformation`), so the body is not stabilised on its first frame.
 /// With `surface_temperature: None` a planet (or an unknown name) starts at its row's temperature or 290-300 K; a
 /// moon or SSO snaps (US gives a moon `(3.846e26 / (2.85e-6 a²))^¼` from its parent planet's semi-major axis `a`,
 /// which the decoded tables do not carry, so a game that wants it passes it).
@@ -226,7 +230,8 @@ pub fn from_mass_and_radius(
     let mut m = Managed::new(mass, radius, 0.0);
     let mut extras = Extras::default();
     let given = spin.map(|s| (Some(s.axis), s.rotation_period_s));
-    match known_body(name) {
+    // The (mass, radius, density) the catalog path's `SteadyStateDeformation` reads (`catalog_deformation`).
+    let shape_at = match known_body(name) {
         Some(k) if k.kind == KnownKind::Planet => {
             extras.age = k.age;
             k.add_composition(&mut m);
@@ -238,6 +243,7 @@ pub fn from_mass_and_radius(
             let (axis, period) = given.unwrap_or_else(|| k.spin(m.density, &mut random.property_estimate));
             extras.set_spin(axis, period);
             m.starting_temperature = Some(planet_starting_temperature(k.temperature, random));
+            (m.mass, m.radius, m.density)
         }
         Some(k) => {
             // `DatabaseToMoon` (BC §5.1) and `DatabaseToSolarSystemObject` (BC §5.4): density, age, spin, then (moons)
@@ -254,7 +260,9 @@ pub fn from_mass_and_radius(
                 m.surface_grid.elevation_to_radius_ratio = elevation_ratio(k.elevation_to_radius_ratio, random);
             }
             k.add_composition(&mut m);
-            m.needs_set_tuning_factor = true;
+            // `DatabaseToMoon` sets `NeedsSetTuningFactor` (`:798`); `DatabaseToSolarSystemObject` never does.
+            m.needs_set_tuning_factor = k.kind == KnownKind::Moon;
+            (m.mass, m.radius, m.density)
         }
         None => {
             estimate_composition_from_mass_and_radius(&mut m, name);
@@ -267,14 +275,30 @@ pub fn from_mass_and_radius(
                 given.unwrap_or_else(|| (Some(DVec3::Y), estimate_rotation_period(m.density, &mut random.property_estimate)));
             extras.set_spin(axis, period);
             m.starting_temperature = Some(planet_starting_temperature(0.0, random));
+            (m.mass, m.radius, m.density)
         }
-    }
+    };
     // The caller's temperature replaces the path's own; the path's draws are made all the same.
     if temperature.is_some() {
         m.starting_temperature = temperature;
     }
     m.initialize();
-    hand_off(m, extras)
+    let mut b = hand_off(m, extras)?;
+    catalog_deformation(&mut b, shape_at);
+    Ok(b)
+}
+
+/// tidal §5.7, BC §5.1: the catalog paths' `Celestial.Deformation = SteadyStateDeformation(CentrifugalForceTensor(ω),
+/// Cohesion, M, R, ρ, 6.6740831E-11)` (`DatabaseToBody.cs:639, 841, 1002`), with the mass, radius and density the
+/// body has at that point of its path (`at`: before `Body.Initialize`, so a Solar System object's catalog radius, not
+/// its uncompressed one) and its spin and cohesion (fixed by its composition at creation). The setter clears
+/// `NeedsStabilization`, so the body gets no `StabilizeDeformation` (`Body.cs:3239-3247`).
+fn catalog_deformation(b: &mut Body, at: (f64, f64, f64)) {
+    let cohesion = b.constitution.map_or(0.0, |c| c.cohesion);
+    let (mass, radius, density) = at;
+    let f = spin_only_steady_state(b.angular_velocity.value, cohesion, mass, radius, density, G_LITERAL);
+    b.deformation_state = Some(Box::new(DeformationState::new(f)));
+    b.tags.remove(Tags::STABILIZE_DEFORMATION);
 }
 
 /// BC §5.1 (`DatabaseToBody.cs:640-647`): a catalog planet's `StartingTemperature`, the row's if above 0, else

@@ -1,0 +1,14 @@
+# Written by the tool test trim_usim_traces; do not edit.
+frame,count,mass,momX,momY,momZ,gas_count,gas_mass,mass_q10,mass_q50,mass_q90,speed_q10,speed_q50,speed_q90,distance_q10,distance_q50,distance_q90,shed_count,shed_mass,volatile_count,volatile_mass
+6,0,0e0,0e0,0e0,0e0,0,0e0,NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN,0,0e0,0,0e0
+16,0,0e0,0e0,0e0,0e0,0,0e0,NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN,0,0e0,0,0e0
+26,0,0e0,0e0,0e0,0e0,0,0e0,NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN,0,0e0,0,0e0
+36,0,0e0,0e0,0e0,0e0,0,0e0,NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN,0,0e0,0,0e0
+46,0,0e0,0e0,0e0,0e0,0,0e0,NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN,0,0e0,0,0e0
+56,0,0e0,0e0,0e0,0e0,0,0e0,NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN,0,0e0,0,0e0
+66,0,0e0,0e0,0e0,0e0,0,0e0,NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN,0,0e0,0,0e0
+76,0,0e0,0e0,0e0,0e0,0,0e0,NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN,0,0e0,0,0e0
+86,0,0e0,0e0,0e0,0e0,0,0e0,NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN,0,0e0,0,0e0
+96,0,0e0,0e0,0e0,0e0,0,0e0,NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN,0,0e0,0,0e0
+106,0,0e0,0e0,0e0,0e0,0,0e0,NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN,0,0e0,0,0e0
+116,0,0e0,0e0,0e0,0e0,0,0e0,NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN,0,0e0,0,0e0

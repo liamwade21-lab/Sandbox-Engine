@@ -17,15 +17,15 @@
 //! | 2 | `FrameStartSystemTimer` | frame | 1 | built |
 //! | 3 | `ReadECSDataSystem` | — | 1 | not needed: no managed mirror (world.rs) |
 //! | 4 | `StellarDeathSystem` | stars | 3 | slot (P7) |
-//! | 5 | `TimedExplosionSystem` | explosion | 2 | slot (P4) |
+//! | 5 | `TimedExplosionSystem` | explosion | 2 | slot (P4b) |
 //! | | **game ECS `Update`** (arch §4.5) | | | |
 //! | 6 | `ReadNBodySystem` → `Simulation.Update` | frame | 1 | built |
 //! | 7 | `AutoSpeedSystem` | frame | 1 | stub (the game sets the speed) |
 //! | 8 | `UpdateBudgetSystem` | fragment | 1 | built |
-//! | 9 | `ParticleTransitionSystem` | particles | 2 | slot (P4) |
+//! | 9 | `ParticleTransitionSystem` | particles | 2 | slot (P4b) |
 //! | 10 | `ParticleLifetimeSystem` | particles | 1 | built |
 //! | 11 | `TriggerNovaSystem` | stars | 3 | slot (P7) |
-//! | 12 | `SmoothObliquitySystem` | tides | 2 | slot (P4) |
+//! | 12 | `SmoothObliquitySystem` | tides | 2 | no work: it acts only on the UI's smoothed spin and obliquity edits (tidal §5.10), which the port has none of |
 //! | 13 | `MagneticJetSystem` | stars | 3 | slot (P7) |
 //! | 14 | `RemoveDeadBodiesSystem` | — | 1 | no work: `Kill` and `Destroy` run together in `DestroyEntitySystem` |
 //! | | **PreIntegratorGroup** | | | |
@@ -33,12 +33,12 @@
 //! | 16 | `PendingDestructionSystem` | world | 1 | built |
 //! | 17 | `WriteECSDataSystem` | world | 1 | built |
 //! | 18 | `AtmosphericDragSystem` | atmosphere | 3 | slot (P7) |
-//! | 19 | `ForceIntegrationSystem` | spin | 1 | built (rigid bodies; P4 adds the deformable torque job) |
+//! | 19 | `ForceIntegrationSystem` | spin | 1 | built (rigid and deformable torque jobs) |
 //! | 20 | `IntegratorBaseSystem` | frame (+ gravity, hermite) | 1 | built |
 //! | | **IntegratorGroup** | | | |
 //! | 21 | `PreIntegratorSubstepSystemTimer` | frame | 1 | built |
 //! | 22 | `TimestepSystem` (substep) | frame | 1 | built |
-//! | 23 | `OrientationIntegratorSystem` (substep) | spin | 1 | built (rigid bodies; P4 adds the deformable job) |
+//! | 23 | `OrientationIntegratorSystem` (substep) | spin | 1 | built (rigid and deformable jobs) |
 //! | 24 | `HermitePredictorSystem` (substep) | hermite | 1 | built |
 //! | 25 | `AdaptiveGravitySystem` (substep × iterations) | gravity | 1 | built |
 //! | 26 | `HermiteAdaptiveCorrectorSystem` (substep × iterations) | hermite | 1 | built |
@@ -48,18 +48,18 @@
 //! | 30 | `PostIntegratorSubstepSystemTimer` | frame | 1 | built |
 //! | | **PostIntegratorGroup** | | | |
 //! | 31 | `SimulationPropertiesSystem` | frame | 1 | built (state and radius swap; the system totals are not ported) |
-//! | 32 | `ExplosionDragSystem` | explosion | 2 | slot (P4) |
+//! | 32 | `ExplosionDragSystem` | explosion | 2 | slot (P4b) |
 //! | 33 | `BlackHoleSystem` | blackhole | 3 | slot (P7) |
-//! | 34 | `GlobalDragSystem` | explosion | 2 | slot (P4) |
-//! | 35 | `DeformationHeatingSystem` | tides | 2 | slot (P4) |
+//! | 34 | `GlobalDragSystem` | explosion | 2 | slot (P4b) |
+//! | 35 | `DeformationHeatingSystem` | tides | 2 | built |
 //! | 36 | `RadiationSystem` | radiation | 3 | slot (P7) |
-//! | 37 | `TidalLockingSystem` | tides | 2 | slot (P4) |
+//! | 37 | `TidalLockingSystem` | tides | 2 | built |
 //! | 38 | `StarSystem` | stars | 3 | slot (P7) |
 //! | 39 | `StellarEvolutionSystem` | stars | 3 | slot (P7) |
 //! | 40 | `LuminosityTargetSystem` | stars | 3 | slot (P7) |
-//! | 41 | `TidalEffectSystem` | tides | 2 | slot (P4) |
-//! | 42 | `DeformationSystem` | tides | 2 | slot (P4) |
-//! | 43 | `ExpandExplosionSystem` | explosion | 2 | slot (P4) |
+//! | 41 | `TidalEffectSystem` | tides | 2 | built |
+//! | 42 | `DeformationSystem` | tides | 2 | built |
+//! | 43 | `ExpandExplosionSystem` | explosion | 2 | slot (P4b) |
 //! | 44 | `TemperatureSystem` | thermal | 1 | built |
 //! | 45 | `BarycenterMaintenanceSystem` | orbit | 1 | not built: never created here |
 //! | 46 | `DOTS.AgeSystem` | frame | 1 | built |
@@ -86,26 +86,26 @@
 //! | | **FragmentationGroup** | | | |
 //! | 65 | `StellarCollisionSystem` | stars | 3 | slot (P7) |
 //! | 66 | `VolatilizationSystem` | atmosphere | 3 | slot (P7) |
-//! | 67 | `ExplosionFragmentationSystem` | explosion | 2 | slot (P4) |
+//! | 67 | `ExplosionFragmentationSystem` | explosion | 2 | slot (P4b) |
 //! | 68 | `TotalFragmentationSystem` | fragment | 1 | built |
 //! | 69 | `ImpactEventFragmentationSystem` | fragment | 1 | built |
-//! | 70 | `SurfaceFragmentationSystem` | shedding | 2 | slot (P4) |
+//! | 70 | `SurfaceFragmentationSystem` | shedding | 2 | built |
 //! | 71 | `FragmentationCommandBufferSystem` | world | 1 | built |
 //! | | **PostFragmentationGroup** | | | |
 //! | 72 | `InstantiateFragmentSystem` | fragment | 1 | built |
 //! | | **SurfaceSystemGroup** (Init, Reactive, Simulation, Readback; members in `order.txt`) | surface | 2 | slot (P5) |
 //! | | **OrderLast** | | | |
-//! | 73 | `RequestRemovalSystem` | world | 2 | slot (P4: its only physics request is `StabilizeDeformation`) |
+//! | 73 | `RequestRemovalSystem` | world | 2 | no work: its only physics request, `StabilizeDeformation`, is the tag `Tags::STABILIZE_DEFORMATION`, which the stabilize job removes itself (removing the disabled component changes nothing else) |
 //! | 74 | `FrameEndSystemTimer` (`LateSimulationSystemGroup`) | frame | 1 | built |
 //! | 75 | `SignalRemovalSystem` | world | 1 | built |
-//! | 76 | `EndSimulationEntityCommandBufferSystem` | world | 2 | built (only P4's `DeformationSystem` queues on it) |
+//! | 76 | `EndSimulationEntityCommandBufferSystem` | world | 2 | built (only `DeformationSystem` queues on it: the clamp's `TotalFragmentation`) |
 //!
 //! `AdvanceNBodySystem` (LateUpdate, `Simulation.AdvancePhysics`) is single-step bookkeeping with no physics effect
 //! (arch §4.2) and is not ported.
 
 use crate::usim::config::MAXIMUM_DELTA_TIME;
 use crate::usim::world::{sanitize_speed, CommandBuffer, UsWorld};
-use crate::usim::{collide, fragment, gravity, hermite, materials, orbit, particles, spin, thermal, world};
+use crate::usim::{collide, fragment, gravity, hermite, materials, orbit, particles, shedding, spin, thermal, tides, world};
 
 mod clock;
 
@@ -189,7 +189,7 @@ impl UsWorld {
         configuration_system(self);
         frame_start_system_timer(self, now());
         // stellar_death_system(self);                    // stars §5.6 (P7)
-        // timed_explosion_system(self);                  // expl §5.2 (P4)
+        // timed_explosion_system(self);                  // expl §5.2 (P4b)
 
         // Game ECS `Update` (arch §4.5)
         read_n_body_system(self);
@@ -197,10 +197,10 @@ impl UsWorld {
         self.simulation.target_time_step_per_real_sec = sanitize_speed(speed);
         auto_speed_system(self);
         fragment::update_budget_system(self);
-        // particle_transition_system(self);              // expl §5.11 (P4)
+        // particle_transition_system(self);              // expl §5.11 (P4b)
         particles::particle_lifetime_system(self);
         // trigger_nova_system(self);                     // stars §5.6 (P7)
-        // smooth_obliquity_system(self);                 // tidal §5.10 (P4)
+        // `SmoothObliquitySystem`: no work (tidal §5.10: only the UI's smoothed spin and obliquity edits).
         // magnetic_jet_system(self);                     // stars (P7)
 
         // PreIntegratorGroup
@@ -231,18 +231,18 @@ impl UsWorld {
 
         // PostIntegratorGroup
         simulation_properties_system(self);
-        // explosion_drag_system(self);                   // expl §5.6, therm §5.9 (P4)
+        // explosion_drag_system(self);                   // expl §5.6, therm §5.9 (P4b)
         // black_hole_system(self);                       // stars §5.7 (P7)
-        // global_drag_system(self);                      // therm §5.14, expl §5.12 (P4)
-        // deformation_heating_system(self);              // tidal §5.9 (P4)
+        // global_drag_system(self);                      // therm §5.14, expl §5.12 (P4b)
+        tides::deformation_heating_system(self);
         // radiation_system(self);                        // therm §5.2 (P7)
-        // tidal_locking_system(self);                    // tidal §5.8 (P4)
+        tides::tidal_locking_system(self);
         // star_system(self);                             // stars §5.3 (P7)
         // stellar_evolution_system(self);                // stars §5.4 (P7)
         // luminosity_target_system(self);                // stars §5.8, therm §5.8 (P7)
-        // tidal_effect_system(self);                     // tidal §5.1 (P4)
-        // deformation_system(self);                      // tidal §5.2-§5.7 (P4)
-        // expand_explosion_system(self);                 // expl §5.5 (P4)
+        tides::tidal_effect_system(self);
+        tides::deformation_system(self);
+        // expand_explosion_system(self);                 // expl §5.5 (P4b)
         thermal::temperature_system(self);
         orbit::barycenter_maintenance_system(self);
         age_system(self);
@@ -272,10 +272,10 @@ impl UsWorld {
         // FragmentationGroup
         // stellar_collision_system(self);                // stars §5.5 (P7)
         // volatilization_system(self);                   // frag §5.9, §5.10 (P7)
-        // explosion_fragmentation_system(self);          // expl §5.7 (P4)
+        // explosion_fragmentation_system(self);          // expl §5.7 (P4b)
         fragment::total_fragmentation_system(self);
         fragment::impact_event_fragmentation_system(self);
-        // surface_fragmentation_system(self);            // frag §5.4 (P4)
+        shedding::surface_fragmentation_system(self);
         self.play_command_buffer(CommandBuffer::Fragmentation);
 
         // PostFragmentationGroup
@@ -285,7 +285,7 @@ impl UsWorld {
         // surface_system_group(self);                    // SI §4, STF §4: Init, Reactive, Simulation, Readback (P5)
 
         // OrderLast, LateSimulationSystemGroup, end of frame
-        // request_removal_system(self);                  // `StabilizeDeformation` (P4)
+        // `RequestRemovalSystem`: no work (the stabilize job removes `StabilizeDeformation` itself).
         frame_end_system_timer(self, now());
         world::signal_removal_system(self);
         self.play_command_buffer(CommandBuffer::EndSimulation);

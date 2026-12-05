@@ -3,10 +3,10 @@
 //!
 //! One struct per body. What every body has is a plain field named after US's component (`mass.value`,
 //! `n_body_member.safe_timestep`); what only some kinds have is an `Option`. Tier-2/3 components are added by their
-//! tasks: `TidalEffects`, `DeformationState` (P4, tidal §3), `SurfaceFragmentation`, `ExplosionForce`,
-//! `ExplosionFragmentation` (P4, frag §3, expl §3.1), `Surface` (P5, SI §3.3), `Atmosphere`, `MagneticField`,
-//! `Luminosity`, `StellarState` (P7, therm §3.2, stars §3) go after `temperature` below. `Polytrope` (mat §3.3, §5.9)
-//! is built: `materials/polytrope.rs`.
+//! tasks: `ExplosionForce`, `ExplosionFragmentation` (P4b, expl §3.1), `Surface` (P5, SI §3.3), `Atmosphere`,
+//! `MagneticField`, `Luminosity`, `StellarState` (P7, therm §3.2, stars §3) go after `temperature` below. Built:
+//! `Polytrope` (mat §3.3, §5.9, `materials/polytrope.rs`), `TidalEffects` and `DeformationState` (tidal §3, `tides`),
+//! `SurfaceFragmentation` and `SurfaceFragment` (frag §3, `shedding`).
 
 use glam::{DVec3, Quat};
 
@@ -21,8 +21,10 @@ use crate::usim::materials::{
 };
 use crate::usim::orbit::OrbitalInfo;
 use crate::usim::particles::{Expansivity, ParticleComponent};
+use crate::usim::shedding::SurfaceFragmentation;
 use crate::usim::spin::AngularAcceleration;
 use crate::usim::thermal::{Albedo, Temperature};
+use crate::usim::tides::{DeformationState, TidalEffects};
 
 /// The ECS tags a body can carry (arch §3.1, §3.6; port guide §3.2). Components with data are `Option` fields of
 /// `Body` instead (`Attractor`, `MajorCollider`, `Snap`, `Crackle`, ...).
@@ -52,6 +54,11 @@ impl Tags {
     pub const BLACK_HOLE: Tags = Tags(1 << 12);
     /// `GalaxyBlackHole`: `MassFromCompositionJob` skips it (coll §3).
     pub const GALAXY_BLACK_HOLE: Tags = Tags(1 << 13);
+    /// `StabilizeDeformation` (tidal §4, §5.7): the next `DeformationSystem` sets the spin-only steady shape, then
+    /// removes it. A new celestial has it unless its deformation was given or it is `LOCK_DEFORMATION`.
+    pub const STABILIZE_DEFORMATION: Tags = Tags(1 << 14);
+    /// `LockDeformation` (tidal §4): the shape is frozen (its `SC` too) and feels no tidal torque.
+    pub const LOCK_DEFORMATION: Tags = Tags(1 << 15);
 
     pub const fn empty() -> Tags {
         Tags(0)
@@ -276,6 +283,16 @@ pub struct Body {
     pub temperature: Option<Temperature>,
     /// `Polytrope` and its `PolytropeLayer` buffer (mat §5.9): celestials (`Body.cs:3255`, not black holes).
     pub polytrope: Option<Box<Polytrope>>,
+    /// `TidalEffects` (tidal §3): every body but a fragment (`EntityTypeFactory.nbodyComponents`).
+    pub tidal_effects: Option<TidalEffects>,
+    /// `DeformationState` (tidal §3): celestials that are not black holes (`Body.cs:3219-3233`). Its `eigenvalues` and
+    /// `eigenvectors` are the shape to draw (`tides`' module doc).
+    pub deformation_state: Option<Box<DeformationState>>,
+    /// `SurfaceFragmentation` (frag §3, §5.4): present while the body sheds its surface.
+    pub surface_fragmentation: Option<SurfaceFragmentation>,
+    /// `SurfaceFragment { Source }` (frag §5.4): on a shed fragment until it leaves its source's radius. Read by P5's
+    /// `SurfaceEjectionHeatSystem`.
+    pub surface_fragment: Option<BodyId>,
     pub albedo: Albedo,
     pub age: Age,
     pub expansivity: Option<Expansivity>,
@@ -305,14 +322,16 @@ impl Body {
         // arch §3.6: every body is Attracted | Collider.
         let mut tags = Tags::ATTRACTED | Tags::CAN_COLLIDE;
         let celestial = kind == BodyKind::Celestial;
+        let fragment = kind == BodyKind::Fragment;
         let time_step_scalar = match kind {
             BodyKind::Celestial | BodyKind::Other => 1.0,
             BodyKind::Particle(_) => 100.0,
             BodyKind::Fragment => f64::MAX,
         };
         match kind {
-            // Attracting | Fragmenting | ColliderGroupMajor (TidalEffects is tier 2); TimeStepScalar <= 1 → 8th order.
-            BodyKind::Celestial => tags.insert(Tags::CAN_FRAGMENT | Tags::HERMITE_8TH_ORDER),
+            // Attracting | Fragmenting | ColliderGroupMajor | TidalEffects; TimeStepScalar <= 1 → 8th order. A new
+            // celestial's `Celestial.NeedsStabilization` is true (`Celestial.cs:130`): `StabilizeDeformation`.
+            BodyKind::Celestial => tags.insert(Tags::CAN_FRAGMENT | Tags::HERMITE_8TH_ORDER | Tags::STABILIZE_DEFORMATION),
             BodyKind::Particle(ty) => {
                 tags.insert(Tags::HERMITE_4TH_ORDER);
                 match ty {
@@ -341,7 +360,6 @@ impl Body {
                 surface_grid: SurfaceGridSettings::default(),
             })),
         };
-        let fragment = kind == BodyKind::Fragment;
         Body {
             kind,
             tags,
@@ -367,13 +385,19 @@ impl Body {
             major_collider: celestial.then(MajorCollider::default),
             material_buckets: Vec::new(),
             composition: Composition::default(),
-            constitution: celestial.then(Constitution::default),
+            // `Constitution { SolidFraction 1, Viscosity: Celestial.Viscosity, Cohesion: Celestial.Cohesion }` with the
+            // `Celestial` defaults 1e13 Pa s and 1e5 Pa (`Celestial.cs:105-107`).
+            constitution: celestial.then_some(Constitution { solid_fraction: 1.0, viscosity: 10000000000000.0, cohesion: 100000.0 }),
             mass_radius_density_target: matches!(kind, BodyKind::Celestial | BodyKind::Particle(_))
                 .then(MassRadiusDensityTarget::default),
             profile_points: Vec::new(),
             temperature: (kind != BodyKind::Other)
                 .then(|| Temperature { needs_initialization: celestial, ..Default::default() }),
             polytrope: celestial.then(Box::default),
+            tidal_effects: (!fragment).then(TidalEffects::default),
+            deformation_state: celestial.then(Box::default),
+            surface_fragmentation: None,
+            surface_fragment: None,
             albedo: Albedo::default(),
             age: Age::default(),
             expansivity: (!celestial).then(Expansivity::default),
