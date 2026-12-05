@@ -121,7 +121,9 @@ git, and `re/` must be kept).
   way (always, in fast flight). That quarter turn goes with the clips' crossfade, never with `BODY_TAU_S`: `Hero.upright` is
   last frame's share, `turn_body` eases his body with it taken off and `play_clips` puts back `Director::upright` (eased
   as the base layer's crossfade, from `go_at`, on a clock of its own: never the sampler's fade, which an action's fade-in
-  and the walk's blend restart, and the turn came back 85 degrees in a frame); eased on its own his spine swung 27 degrees
+  and the walk's blend restart, and the turn came back 85 degrees in a frame; every faded change of the base layer's pose
+  goes through `Director::crossfade_to`, or the turn stays where it was: a landing into the walk's blend left him a quarter
+  tipped on his feet); eased on its own his spine swung 27 degrees
   off his way for half a second (`into_the_arm_up_his_spine_stays_on_his_way` measures it on the real model). `turn_on`
   settles it to 0 (`settle_upright`), and the leans are worked out in the frame without it. Above a body's horizon height (Earth's
   air top, 8.7 km on the Moon) there is no up to climb against: HyperUp gives way to Hyper. `hero trace` logs `lead_deg` (his

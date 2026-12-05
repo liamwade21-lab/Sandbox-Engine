@@ -375,6 +375,8 @@ pub struct Director {
     upright_to: f32,
     upright_t: f32,
     upright_s: f32,
+    /// The step `update` was last given: the sampler's `advance` after it moved its fade on by that much.
+    upright_dt: f32,
     /// Seconds still in Hover.
     still: f32,
     /// Right, up, forward, each -1..1, smoothed.
@@ -481,6 +483,17 @@ impl Director {
         self.upright_from + (self.upright_to - self.upright_from) * k
     }
 
+    /// The base layer's crossfade into `pose`, the upright share easing with it: every change of pose that fades goes
+    /// through here (a fade that didn't left the share where it was, a quarter turn on his feet).
+    fn crossfade_to(&mut self, s: &mut Sampler, pose: Pose, fade: f32) {
+        self.upright_from = self.upright(0.0);
+        self.upright_to = if pose == Pose::HyperUp { 1.0 } else { 0.0 };
+        self.upright_t = 0.0;
+        self.pose = pose;
+        // (No crossfade before the first sample: the pose and the turn both go at once.)
+        self.upright_s = if s.crossfade(fade) { fade } else { 0.0 };
+    }
+
     /// Turned back on: his body starts without the upright clip's quarter turn, whatever pose was left (`hero::turn_on`).
     pub fn settle_upright(&mut self) {
         (self.upright_from, self.upright_to, self.upright_s) = (0.0, 0.0, 0.0);
@@ -489,12 +502,7 @@ impl Director {
     /// `pose` from `time` into its clip, at `rate`. (The walk's blend stops: its other slots are emptied.)
     fn go_at(&mut self, s: &mut Sampler, pose: Pose, time: f32, rate: f32, fade: f32) {
         let Some(clips) = self.clips else { return };
-        self.upright_from = self.upright(0.0);
-        self.upright_to = if pose == Pose::HyperUp { 1.0 } else { 0.0 };
-        self.upright_t = 0.0;
-        self.pose = pose;
-        // (No crossfade before the first sample: the pose and the turn both go at once.)
-        self.upright_s = if s.crossfade(fade) { fade } else { 0.0 };
+        self.crossfade_to(s, pose, fade);
         s.layers[0] = Layer { clip: clips.of(pose), time, weight: 1.0, rate, ..Layer::default() };
         s.layers[BLEND_LAYERS].fill(Layer::default());
     }
@@ -511,9 +519,8 @@ impl Director {
 
     /// Into the walk's blend from another pose, easing from the pose as it stands; moving, as setting off from standing.
     fn enter_blend(&mut self, s: &mut Sampler, fade: f32) {
-        s.crossfade(fade);
+        self.crossfade_to(s, Pose::GroundIdle, fade);
         self.moving = 0.0;
-        self.pose = Pose::GroundIdle;
     }
 
     /// On his feet, standing to sprinting, as Garry's Mod's player does (`walk_all`, `run_all_01`, `run_all_02`; the user,
@@ -709,8 +716,9 @@ impl Director {
 
     /// Sets the layers for this frame.
     pub fn update(&mut self, c: &Cue, s: &mut Sampler, set: &ClipSet, dt: f32) {
-        // (Last frame's `advance` moved the sampler's crossfade on by this much.)
-        self.upright_t += dt;
+        // (Last frame's `advance` moved the sampler's crossfade on by last frame's step.)
+        self.upright_t += self.upright_dt;
+        self.upright_dt = dt;
         if self.pinned {
             return;
         }
@@ -2384,6 +2392,26 @@ mod tests {
             s.sample(&model, &set);
         }
         assert!(d.pose == Pose::HyperUp && d.upright(dt) > 0.999);
+        // Down on his feet straight from it (the walk's blend fades in its own way), or falling: the turn unwinds.
+        for down in [Cue { state: State::Grounded, ..Default::default() }, Cue { state: State::Falling, speed: 50.0, ..Default::default() }] {
+            for _ in 0..60 {
+                d.update(&fast_up, &mut s, &set, dt);
+                s.advance(&set, dt);
+                s.sample(&model, &set);
+            }
+            assert!(d.pose == Pose::HyperUp && d.upright(dt) > 0.999);
+            for _ in 0..60 {
+                d.update(&down, &mut s, &set, dt);
+                s.advance(&set, dt);
+                s.sample(&model, &set);
+            }
+            assert!(d.upright(dt) < 1e-6, "{:?}: {:?} {}", down.state, d.pose, d.upright(dt));
+        }
+        for _ in 0..60 {
+            d.update(&fast_up, &mut s, &set, dt);
+            s.advance(&set, dt);
+            s.sample(&model, &set);
+        }
         d.settle_upright();
         assert!(d.upright(dt) < 1e-6);
         d.update(&Cue { state: State::Hover, ..Default::default() }, &mut s, &set, dt);
