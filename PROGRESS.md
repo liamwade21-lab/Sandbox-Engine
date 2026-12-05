@@ -15,20 +15,27 @@ until the feature is fully complete."
   Universe Sandbox a thrown neutron star is swallowed by Earth, because the bigger ball always wins).
 - **Tasks** (`[x]` = built, checked and committed):
   - P1, the physics core (`crates/se_core/src/usim`), checked against recordings of the real game:
-    - T1 to T6 and T8 are written and each was reviewed by a second agent (all passed, with small fixes that are
-      in): the foundation, gravity and motion, materials and Universe Sandbox's random numbers, collisions, heat,
-      fragments, making bodies. They are committed together once T7's tests pass.
-    - [ ] T7 the recordings compared (six collisions, the game's own self-tests): being written
-    - How close it is to the real game so far, replaying its recorded Earth-Moon impact: before the hit the
-      positions agree to a ten-trillionth of a metre; first contact on the same frame; 1,592 fragments against
-      1,595; the Moon gone on the same frame. **One mismatch is open:** our fragments fall back about a quarter
-      faster, which leaves Earth 0.2 % too heavy after 300 frames. A reviewer is looking for the cause.
+    - [x] T1 to T8: the foundation, gravity and motion, materials and Universe Sandbox's random numbers,
+      collisions, heat, fragments, making bodies, and the recordings compared. Each was reviewed by a second agent.
+      Committed (d7a452c): `cargo test -p se_core` passes 715 tests, among them replays of the real game's recorded
+      collisions (trimmed copies in `crates/se_core/tests/usim_data`).
+    - How close it is to the real game, replaying its recorded Earth-Moon impact: before the hit the positions
+      agree to a ten-trillionth of a metre; first contact on the same frame; 1,592 fragments against 1,595; the
+      Moon gone on the same frame. The list of what does not match yet, each with its cause, is the table at the
+      top of `crates/se_core/src/usim/acceptance/mod.rs`.
+    - [ ] T6 fixes, being written: Universe Sandbox makes a third of its fragments out of gas that puffs up at
+      about 1.3 km/s; that step was planned for later, so our gas fragments fell back too early and left Earth
+      0.2 % too heavy. Also two faults a review found (a bad frame-rate reading could switch fragment decay off for
+      a whole session; one random stream drew differently from the real game).
+    - Open: in the recorded Earth-into-Earth scene the merged planet drains away to nothing; ours keeps its mass.
+      The cause is being looked for (the decompile calls that recording "not a tight reference").
   - P2, connect it to the game (**try-point A** at its end):
     - [ ] P2a catalog bodies can be moved, resized and removed for a while (`BodyOverrides`): built, reviewed and
       committed (aa13de2). Try it in a test run: `throw override Earth scale 0.5`, `... gone`, `throw override off`.
-      Still to fix (the review's list): the player on foot is not carried properly when the planet under him
-      changes size; Go To and Land, the selection pointer, stations, the lens flare and the hero's weapon light do
-      not follow an override yet
+      Its fix round is in too (a0ffd07): the player on foot stays put on a planet that changes size; Go To, the
+      pointer, stations and a gone star's glare follow. A second review found more: on a planet shrunk below about
+      half its size a walking player falls through the ground, and very slow size changes lose precision. That
+      second fix round is queued.
     - [ ] P2b the bridge: collisions run and ride their target, stand-in drawing, the `throw` test commands
   - [ ] P3 the Throw button and panel, aiming, the path line, up to four collisions (**try-point B**)
   - [ ] P4 tides, break-up near a planet, explosions
@@ -38,7 +45,8 @@ until the feature is fully complete."
   - [ ] P8 Universe Sandbox's look; the tool that copies its files
   - [ ] P9 the collision sound and the shake
   - [ ] P10 the fixes on and checked, speed, the manual, a release build
-- **Next:** T7 and the P2a fixes are being written, side by side. Then P2b (the bridge, try-point A) beside P4.
+- **Next:** the T6 fixes and P2b (the bridge, try-point A) are being written, side by side. Then the second
+  round of on-foot fixes, P3 (the panel) and P4 (tides).
 - **To carry on in a new session:** type `/project-coordinator` and keep the session on Fable. The builders are Opus
   "executor" agents, the reviewers "checker" agents; the coordinator writes no code. The core's tests:
   `cargo test -p se_core usim`.
