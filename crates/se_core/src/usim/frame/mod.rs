@@ -63,7 +63,7 @@
 //! | 44 | `TemperatureSystem` | thermal | 1 | built |
 //! | 45 | `BarycenterMaintenanceSystem` | orbit | 1 | not built: never created here |
 //! | 46 | `DOTS.AgeSystem` | frame | 1 | built |
-//! | 47 | `ExpansionSystem` | explosion | 2 | slot (P4) |
+//! | 47 | `ExpansionSystem` | materials | 1 | built (mat §5.10: gas fragments grow) |
 //! | 48 | `MassRadiusDensityTargetSystem` | materials | 1 | built |
 //! | 49 | `CompositionSystem` | materials | 1 | built |
 //! | 50 | `PostIntegratorCommandBufferSystem` | world | 1 | built |
@@ -246,7 +246,7 @@ impl UsWorld {
         thermal::temperature_system(self);
         orbit::barycenter_maintenance_system(self);
         age_system(self);
-        // expansion_system(self);                        // mat §5.10 (P4)
+        materials::expansion_system(self);
         materials::mass_radius_density_target_system(self);
         materials::composition_system(self);
         self.play_command_buffer(CommandBuffer::PostIntegrator);

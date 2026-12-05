@@ -8,6 +8,7 @@ use crate::usim::collide::equations::sqr;
 use crate::usim::ids::BodyId;
 use crate::usim::materials::{materials, transfer_material_to_fragment};
 use crate::usim::particles::{ParticleComponent, ParticleDecayMode};
+use crate::usim::rng::NRandom;
 use crate::usim::world::{Command, CommandBuffer, UsWorld};
 
 /// `ParticleCreator.Create`'s `TimeStepScalar` (`ParticleCreator.cs:11`): the managed value only; the entity keeps
@@ -28,9 +29,30 @@ fn particle_materials(taken: &[(i32, f64)]) -> Vec<f64> {
     out
 }
 
-/// frag §5.6: the managed half for one fragment whose source is a managed body: `ParticleCreator.Create`'s
-/// `StartEnergy = 3600 · Range(0.5, 2)²` (the main thread's `ThreadSafeRandom`; its other draws are display only),
-/// `TransferMaterialToFragment`, `BudgetType`, and `Lifetime`. Returns false when the source cannot give it one.
+/// frag §5.6: `ParticleCreator.Create`'s eleven or more draws from the main thread's `ThreadSafeRandom`, in its order
+/// (`ParticleCreator.cs:12-19`): `StartEnergy = 3600 · Range(0.5, 2)²`, `DoubleData`'s three `Range`s, `Rotation =
+/// Quat()` (`Range(0, 360)`, then `OnUnitSphere`'s two, drawn again while 0), `Seed = Range(0, 4)` and `Color2`'s three
+/// `Range(0f, 1f)`. Returns `StartEnergy`, the only one physics reads; the others are the particle sprite's display
+/// values (turn, wobble, scale, rotation, variant, tint) and are drawn and dropped, so that the next fragment's
+/// `StartEnergy` comes from the same place in the stream as US's.
+fn particle_creator_draws(r: &mut NRandom) -> f64 {
+    let start_energy = 3600.0 * sqr(r.range_f64(0.5, 2.0));
+    r.range_f64(-180.0, 180.0);
+    r.range_f64(-0.05, 0.05);
+    r.range_f64(0.75, 1.25);
+    r.range_i32(0, 360);
+    r.on_unit_sphere();
+    r.range_i32(0, 4);
+    for _ in 0..3 {
+        r.range_f32(0.0, 1.0);
+    }
+    start_energy
+}
+
+/// frag §5.6: the managed half for one fragment whose source is a managed body: `ParticleCreator.Create`'s draws,
+/// `TransferMaterialToFragment`, `BudgetType`, and `Lifetime`. Returns false when the source cannot give it one. The
+/// only other draws of a fragment's making (`ColorHelper.RandomBodyColor`, `InstantiateFragmentSystem.cs:402`, and
+/// the pool's `DOTSReset`, `Body.cs:2728`) are display only and come from `ColorHelper.Random`, a stream of their own.
 fn instantiate(w: &mut UsWorld, id: BodyId, request: InstantiateFragment) -> bool {
     let Some(source) = request.source.filter(|&s| w.live_body(s).is_some_and(|b| b.managed.is_some())) else {
         return false;
@@ -39,7 +61,8 @@ fn instantiate(w: &mut UsWorld, id: BodyId, request: InstantiateFragment) -> boo
         return false;
     }
     // `body.Heat` (its seeding, and 0 K when heating is off) is managed-only state with no ECS effect here.
-    let start_energy = 3600.0 * sqr(w.budget.thread_safe_random.range_f64(0.5, 2.0));
+    let seed = w.settings.random_seed;
+    let start_energy = particle_creator_draws(w.budget.thread_safe_random(seed));
     // `TransferMaterialToFragment`: the source's buckets drain in processing order; volatile fragments copy only.
     let subtract = request.budget != BudgetContext::VolatileFragmentation;
     let mut buckets = Vec::new();
@@ -98,6 +121,8 @@ pub(crate) fn instantiate_fragment_system(w: &mut UsWorld) {
             w.queue(CommandBuffer::Fragmentation, Command::DestroyBody(id));
         }
     }
-    // An immediate destroy: the `Fragmentation` buffer has played already this frame and holds nothing else.
+    // US destroys these entities at once inside this system (`EntityManager.DestroyEntity(nativeList)`,
+    // `InstantiateFragmentSystem.cs:454`), not through a command-buffer system, so they are played here, not by `frame`.
+    // The `Fragmentation` buffer has played already this frame and holds nothing else.
     w.play_command_buffer(CommandBuffer::Fragmentation);
 }

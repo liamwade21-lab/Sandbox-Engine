@@ -47,6 +47,19 @@ fn earth_like() -> Body {
     b
 }
 
+/// frag §8's impactor: 1e20 kg of silicate, 200 km, 600 km above an Earth-like body's surface at 20 km/s towards it.
+fn rock() -> Body {
+    let rock_mass = 1.0e20;
+    let mut rock = Body::new(BodyKind::Celestial);
+    rock.mass.value = rock_mass;
+    rock.radius.value = 2.0e5;
+    rock.density.value = rock_mass / (4.1887902047863905 * 8.0e15);
+    rock.material_buckets = vec![MaterialBucket { material_id: SILICATE, mass: rock_mass, ..Default::default() }];
+    rock.position.value = DVec3::new(6.371e6 + 2.0e5 + 6.0e5, 1.0e5, 0.0);
+    rock.velocity.value = DVec3::new(-2.0e4, 0.0, 0.0);
+    rock
+}
+
 #[test]
 fn rock_into_earth_through_frames() {
     // frag §8's impactor (1e20 kg, 2e5 m) at 20 km/s into an Earth-like body, 600 s/s at 60 fps. Fragments are born
@@ -57,15 +70,7 @@ fn rock_into_earth_through_frames() {
     // then run down to show decay: `ParticleDied { Decayed }`, removed with `KillReason::Timeout` the same frame.
     let mut w = UsWorld::new(Settings::default(), Quirks::universe_sandbox(), 600.0);
     let earth = w.add_body(earth_like()).unwrap();
-    let rock_mass = 1.0e20;
-    let mut rock = Body::new(BodyKind::Celestial);
-    rock.mass.value = rock_mass;
-    rock.radius.value = 2.0e5;
-    rock.density.value = rock_mass / (4.1887902047863905 * 8.0e15);
-    rock.material_buckets = vec![MaterialBucket { material_id: SILICATE, mass: rock_mass, ..Default::default() }];
-    rock.position.value = DVec3::new(6.371e6 + 2.0e5 + 6.0e5, 1.0e5, 0.0);
-    rock.velocity.value = DVec3::new(-2.0e4, 0.0, 0.0);
-    w.add_body(rock).unwrap();
+    w.add_body(rock()).unwrap();
     frame(&mut w, 60.0);
     let m0: f64 = live(&w).map(|(_, b)| b.mass.value).sum();
     let (mut births, mut absorbed, mut max_count) = (0usize, 0usize, 0usize);
@@ -142,9 +147,42 @@ fn rock_into_earth_through_frames() {
 }
 
 #[test]
+fn a_bad_first_frame_rate_changes_nothing() {
+    // frag §5.11: a frame rate of 0 or NaN keeps the last good one (60 before any, `FPSCounter.FPS`'s start). Frame 0
+    // at fps 0 or NaN, then 79 at 60, gives the same budget, births and deaths every frame as 80 at 60. (Taken as 0,
+    // with no non-attracting body yet, it made the smoothed fill 0/0 = NaN for good: with FR T1.10 on, every later
+    // fragment then died on its first lifetime pass.)
+    let run = |first_fps: f32| {
+        let quirks = Quirks { t1_10_start_energy_zero: true, ..Quirks::universe_sandbox() };
+        let mut w = UsWorld::new(Settings::default(), quirks, 600.0);
+        w.add_body(earth_like()).unwrap();
+        w.add_body(rock()).unwrap();
+        let mut frames = Vec::new();
+        for f in 0..80 {
+            frame(&mut w, if f == 0 { first_fps } else { 60.0 });
+            let events: Vec<ReportEvent> = w
+                .report()
+                .events
+                .iter()
+                .filter(|e| matches!(e, ReportEvent::BodyAdded { .. } | ReportEvent::ParticleDied { .. } | ReportEvent::BodyRemoved { .. }))
+                .cloned()
+                .collect();
+            frames.push((w.budget.clone(), events));
+        }
+        frames
+    };
+    let good = run(60.0);
+    let births = good.iter().flat_map(|(_, e)| e).filter(|e| matches!(e, ReportEvent::BodyAdded { .. })).count();
+    assert!(births > 100, "{births} births");
+    for bad in [0.0, f32::NAN] {
+        assert!(run(bad) == good, "fps {bad} on frame 0");
+    }
+}
+
+#[test]
 fn edge_cases_through_frames() {
-    // Budget 0 (no fragments: the NaN mean volume, FR T1.5 switch off), FPS 0 and NaN, and a rock born inside two
-    // planets: no panic, nothing non-finite.
+    // Budget 0 (no fragments: the NaN mean volume, FR T1.5 switch off), FPS 0 and NaN on every frame (taken as the
+    // first 60), and a rock born inside two planets: no panic, nothing non-finite.
     for (max_na, fps) in [(0, 60.0f32), (2048, 0.0), (2048, f32::NAN)] {
         let settings = Settings { max_non_attracting: max_na, ..Settings::default() };
         let mut w = UsWorld::new(settings, Quirks::universe_sandbox(), 600.0);
@@ -163,8 +201,7 @@ fn edge_cases_through_frames() {
             frame(&mut w, fps);
         }
         assert!(live(&w).all(|(_, b)| b.position.value.is_finite() && b.mass.value.is_finite()), "{max_na} {fps}");
-        if max_na == 0 || fps == 0.0 || fps.is_nan() {
-            assert_eq!(live(&w).filter(|(_, b)| b.fragment_info.is_some()).count(), 0, "{max_na} {fps}");
-        }
+        let fragments = live(&w).filter(|(_, b)| b.fragment_info.is_some()).count();
+        assert_eq!(fragments == 0, max_na == 0, "{max_na} {fps}: {fragments} fragments");
     }
 }

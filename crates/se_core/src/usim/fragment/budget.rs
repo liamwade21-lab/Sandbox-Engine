@@ -76,10 +76,14 @@ pub(crate) fn update_budget_system(w: &mut UsWorld) {
             non_attracting += 1;
         }
     }
+    // `FPSCounter.FPS` is `1 / average(finite smoothDeltaTime)`, starting at 60: never NaN, 0 or negative in US. Such a
+    // value from the caller keeps the last good one, so one bad frame cannot leave the budget at 0 (and with no
+    // non-attracting body its smoothed fill NaN for good, below).
+    if w.frame.fps.is_finite() && w.frame.fps > 0.0 {
+        w.budget.fps = w.frame.fps;
+    }
+    let fps = w.budget.fps;
     let s = &w.settings;
-    // `FPSCounter.FPS` is `1 / average(finite smoothDeltaTime)`, never NaN in US; a NaN from the caller is taken as 0
-    // (the budget shrinks to nothing), so no NaN reaches `MaxNonAttracting` and the impact mean volume.
-    let fps = if w.frame.fps.is_nan() { 0.0 } else { w.frame.fps };
     // `Budget.Update` (`Budget.cs:87-102`): the `Reduction` setter rescales both maxima.
     let reduction = if s.budget_enable_reduction && s.enable_budget_reduction {
         if s.budget_target_fps < 1.0 {

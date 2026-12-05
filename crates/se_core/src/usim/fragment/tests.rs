@@ -50,8 +50,18 @@ fn add_planet(w: &mut UsWorld, mass: f64, radius: f64, density: f64, position: D
 fn budget_follows_the_frame_rate() {
     // frag §5.11, §6: Reduction = clamp(FPS / 60); MaxNonAttracting = 2048 × it; GetMax runs from 2048 (s = 0) to
     // 2048 / 6 = 341.3 (s ≥ 1).
+    // A frame rate that is not finite or not above 0 keeps the last good one (60 before any: `FPSCounter.FPS`'s start).
     let mut w = world(Quirks::universe_sandbox());
-    for (fps, reduction) in [(60.0f32, 1.0), (30.0, 0.5), (120.0, 1.0), (0.0, 0.0), (f32::NAN, 0.0), (-5.0, 0.0)] {
+    for (fps, reduction) in [
+        (0.0f32, 1.0),
+        (60.0, 1.0),
+        (30.0, 0.5),
+        (0.0, 0.5),
+        (f32::NAN, 0.5),
+        (-5.0, 0.5),
+        (f32::INFINITY, 0.5),
+        (120.0, 1.0),
+    ] {
         w.frame.fps = fps;
         update_budget_system(&mut w);
         assert_eq!(w.budget.reduction, reduction, "fps {fps}");
@@ -264,7 +274,7 @@ fn impact_budget_carries_over_and_edge_cases() {
 }
 
 /// The worked example with a secondary the size of the Moon, so the secondary's crater context is open.
-fn n1b_case(quirks: Quirks) -> Vec<NewFragment> {
+fn n1b_case(quirks: Quirks, secondary_surface_temperature: f32) -> Vec<NewFragment> {
     let (mut impact, mut f) = worked_example_event();
     impact.opening_angle = 0.5;
     f.available_fragment_volume = 1.0e13;
@@ -280,7 +290,7 @@ fn n1b_case(quirks: Quirks) -> Vec<NewFragment> {
         transferred_mass: 3.673e22,
         radius: 1.7375e6,
         density: 3344.0,
-        surface_temperature: 100.0,
+        surface_temperature: secondary_surface_temperature,
     };
     let mut rnd = job_rng(12, 1, 1000, false);
     impact_fragmentation_job(&impact, &mut f, Some(&p), Some(&s), 60.0, &mut rnd, &quirks)
@@ -289,21 +299,27 @@ fn n1b_case(quirks: Quirks) -> Vec<NewFragment> {
 #[test]
 fn n1b_secondary_fragments_use_the_secondary_density_and_temperature() {
     // FR §7 N1b: US gives a fragment from the secondary the primary's density (and so its mass) and surface
-    // temperature; with the fix (N1's switch) it uses `(m_s + transferredMass_s) / Sphere.Volume(r_s)` and the
-    // secondary's own surface temperature. The draws are the same, so the two runs pick the same contexts.
-    let us = n1b_case(Quirks::universe_sandbox());
-    let fixed = n1b_case(Quirks { n1_primary_by_mass: true, ..Quirks::universe_sandbox() });
+    // temperature; with the fix (N1's switch) it uses `(m_s + transferredMass_s) / Sphere.Volume(r_s)` for the mass,
+    // density and radius, and the secondary's own surface temperature. `FragmentTemperature` keeps the primary's
+    // density (`value4`) in FR's code: with both surfaces at 288 K the fixed temperatures are US's exactly. The draws
+    // are the same, so the runs pick the same contexts.
+    let fix = Quirks { n1_primary_by_mass: true, ..Quirks::universe_sandbox() };
+    let us = n1b_case(Quirks::universe_sandbox(), 100.0);
+    let fixed = n1b_case(fix, 100.0);
+    let same_surface = n1b_case(fix, 288.0);
     assert_eq!(us.len(), fixed.len());
     let secondary = BodyId { index: 2, version: 1 };
     let rho_s = (3.673e22 + 3.673e22) / sphere_volume(1.7375e6);
     let mut seen = 0;
-    for (a, b) in us.iter().zip(&fixed) {
+    for ((a, b), c) in us.iter().zip(&fixed).zip(&same_surface) {
         assert_eq!(a.origin, b.origin);
         if a.origin == secondary {
             seen += 1;
             // Same volume: the mass scales with the density used.
             assert_rel(b.mass / a.mass, rho_s / 5514.0, 1e-12, "mass ratio");
-            assert_ne!(a.temperature, b.temperature);
+            assert_rel(b.density / a.density, rho_s / 5514.0, 1e-12, "density ratio");
+            assert!(b.temperature < a.temperature, "the secondary's 100 K surface instead of 288 K");
+            assert_eq!(c.temperature, a.temperature, "the density term is the primary's");
         } else {
             assert_eq!(a, b, "the primary's fragments are untouched");
         }
@@ -459,6 +475,40 @@ fn total_break_up_drains_the_buckets_in_creation_order() {
 }
 
 #[test]
+fn start_energy_takes_every_eleventh_draw() {
+    // frag §5.6, `ParticleCreator.cs:12-19`: each fragment makes 11 draws from the main thread's `ThreadSafeRandom`
+    // (`StartEnergy`, `DoubleData` ×3, `Quat()` ×3, `Seed`, `Color2` ×3), so fragment k's `StartEnergy` is
+    // 3600 · Range(0.5, 2)² of draw 11k. NRandom(12345)'s xorshift128 recomputed in Python (no 0 or int.MaxValue among
+    // the first 40 draws, so no redraw): 11554.040402402463, 1895.5791847787023, 12159.982348403544 (one draw a
+    // fragment would give 9636.76 for the second).
+    let (mut w, _) = moon_world(Quirks::universe_sandbox());
+    let frags = break_up(&mut w);
+    let start = |id: BodyId| {
+        let b = w.body(id).unwrap();
+        let p = b.managed.as_ref().unwrap().particle.as_ref().unwrap();
+        assert_eq!(b.lifetime.unwrap().start_energy, p.start_energy);
+        p.start_energy
+    };
+    assert_eq!(
+        [start(frags[0]), start(frags[1]), start(frags[2])],
+        [11554.040402402463, 1895.5791847787023, 12159.982348403544]
+    );
+}
+
+#[test]
+fn random_seed_seeds_the_stream() {
+    // `Settings::random_seed` is `ThreadSafeRandom.Seed`; the stream is made at its first draw
+    // (`ThreadSafeRandom.Initialize`), so a seed set before the first fragment counts. NRandom(7) in Python: the first
+    // `StartEnergy` is 11782.035144233494.
+    let (mut w, _) = moon_world(Quirks::universe_sandbox());
+    assert_eq!(w.settings.random_seed, 12345, "the golden captures' seed by default");
+    w.settings.random_seed = 7;
+    let frags = break_up(&mut w);
+    let p = w.body(frags[0]).unwrap().managed.as_ref().unwrap().particle.as_ref().unwrap();
+    assert_eq!(p.start_energy, 11782.035144233494);
+}
+
+#[test]
 fn t1_6_break_up_keeps_every_fragment() {
     // FR T1.6 with the buckets: Σ requests = M, so every fragment gets its full mass and none is left empty.
     let (mut w, moon) = moon_world(Quirks { t1_6_total_fragmentation_mass_sum: true, ..Quirks::universe_sandbox() });
@@ -562,6 +612,7 @@ fn instantiation_edge_cases() {
     w.state.advance_time = 10.0;
     w.report.clear();
     instantiate_fragment_system(&mut w);
+    // Gone when the system returns: US destroys them inside it (`InstantiateFragmentSystem.cs:454`).
     assert!(w.body(ids[0]).is_none() && w.body(ids[1]).is_none());
     assert!(w.report.events.contains(&ReportEvent::BodyRemoved { id: ids[0], reason: KillReason::None }));
     let kept = w.body(ids[2]).unwrap();

@@ -7,6 +7,7 @@
 
 mod easing;
 mod eos;
+mod expansion;
 mod guard;
 mod hydrostatic;
 mod phases;
@@ -28,6 +29,7 @@ pub use table::{
 };
 
 pub(crate) use easing::EASE_SPEED;
+pub(crate) use expansion::expansion_system;
 #[allow(unused_imports)]
 pub(crate) use easing::set_bucket_mass;
 pub(crate) use polytrope::core_temperature;

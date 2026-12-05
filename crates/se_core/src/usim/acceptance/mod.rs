@@ -28,35 +28,43 @@
 //! | R3a | Ceres radius, core temperature | before | 1e-12 | 3.45e-4, 3.14e-4 | the recording starts mid-ease (US's ease began in the load frames; its start and time are not recorded); the port's begins at frame 1, both end at 393,921.263233 m | none: frame 0 |
 //! | R3a | births; births curve | all | 3e-2 | 3.73e-2; 4.40e-2 | own ids: shifted by 3 the port makes 1,207 (recorded 1,206, unshifted 1,161) | none: own ids |
 //! | R3a | solid deaths curve; solid mass | all | 3e-2 | 5.49e-2; 5.73e-2 | own ids (`own_ids_rows_are_the_ports_own_spread`) | none: own ids |
-//! | R3a | gas deaths curve; gas alive; gas mass | all | 3e-2 | 6.59e-1; 5.56e-1; 5.45e-1 | gas fragments do not grow | P4: ExpansionSystem |
-//! | R3b | solid deaths curve; solid alive; solid mass | all | 3e-2 | 4.09e-2; 5.70e-2; 4.50e-2 | own ids | none: own ids |
-//! | R3b | gas deaths curve; gas alive; gas mass | all | 3e-2 | 1.10; 4.77e-1; 4.11e-1 | gas fragments do not grow | P4: ExpansionSystem |
-//! | R3b | Earth mass; radius; position; velocity | after | 1e-3; 5e-4; 20 km; 5 m/s | 2.76e-3; 7.99e-4; 48.2 km; 16.5 m/s | gas fragments stay small and give less mass back (the reviewer's scratch `ExpansionSystem`: Earth at frame 300 to about 1e-4) | P4: ExpansionSystem |
-//! | R3c | births; births curve | all | 3e-2 | 5.25e-1 | from frame 230 the recording adds 5 volatile fragments of about 1.6e5 kg a frame (1,509 births, recorded 3,178) | P7: volatilization |
-//! | R3c | solid deaths curve; solid alive; solid mass | all | 3e-2 | 7.42e-2; 1.15e-1; 1.09e-1 | the merge differs (next row; own-id spread 7.1e-2) | P4: tides |
-//! | R3c | Earth radius; position; velocity; core temperature | merge | 1e-3; 100 m; 2 m/s; 1e-3 | 1.25e-3; 3.29 km; 21.0 m/s; 1.10e-3 | Mars's tidal spin-up before contact (`r3c_mars_spins_up_before_contact_only_in_the_recording`), grown by friction's kept 1.2× clamp, changes the drag between the bodies (own-id spread 572 m, 4.4 m/s) | P4: tides |
-//! | R3c | Earth mass; radius; position; velocity; core temperature | after | 1e-3; 5e-4; 20 km; 5 m/s; 1e-3 | 1.13e-2; 3.27e-3; 130 km; 63.2 m/s; 2.98e-3 | as above | P4: tides |
-//! | R3c | Mars mass; radius; position; velocity; core temperature | merge | 2e-2; 1e-3; 100 m; 2 m/s; 1e-3 | 3.59e-1; 3.36e-2; 14.5 km; 253 m/s; 2.81e-2 | as above | P4: tides |
-//! | R3c | Mars mass; radius; velocity; core temperature | after (120-121) | 1e-3; 5e-4; 5 m/s; 1e-3 | 6.13e-1; 4.19e-2; 265 m/s; 3.36e-2 | as above | P4: tides |
-//! | R3c | gas deaths curve; gas alive; gas mass | all | 3e-2 | 6.04e-1; 8.74e-1; 3.79e-1 | gas fragments do not grow | P4: ExpansionSystem |
+//! | R3a | gas deaths curve; gas alive; gas mass | all | 3e-2 | 6.49e-1; 4.41e-1; 4.73e-1 | gas fragments are born at the port's hot surface temperature and grow too fast | P5: surface temperature |
+//! | R3b | solid deaths curve; solid alive; solid mass | all | 3e-2 | 3.98e-2; 5.70e-2; 4.44e-2 | own ids | none: own ids |
+//! | R3b | gas deaths curve; gas alive; gas mass | all | 3e-2 | 5.42e-1; 2.03e-1; 8.35e-2 | as R3a | P5: surface temperature |
+//! | R3c | births; births curve | all | 3e-2 | 5.25e-1 | from frame 230 the recording adds 5 volatile fragments of about 1.6e5 kg a frame (1,509 births, recorded 3,178); without its 1,792 volatiles (density exactly 0.05) the recording has 1,386: the port's 1,509 is +8.9 %, outside ±3 % (the oblique merge's) | P7: volatilization |
+//! | R3c | solid deaths curve; solid alive; solid mass | all | 3e-2 | 7.60e-2; 1.12e-1; 1.07e-1 | the merge differs (next rows; own-id spread 7.1e-2) | OPEN: oblique merge |
+//! | R3c | gas deaths curve; gas alive; gas mass | all | 3e-2 | 9.53e-1; 7.31e-1; 1.25e-1 | as above (the surface read at 500 K at most does not move them) | OPEN: oblique merge |
+//! | R3c | Earth radius; position; velocity; core temperature | merge | 1e-3; 100 m; 2 m/s; 1e-3 | 1.25e-3; 3.29 km; 21.0 m/s; 1.10e-3 | not established: Mars's tidal spin-up before contact (`r3c_mars_spins_up_before_contact_only_in_the_recording`) is one difference, but the port fed both recorded spins does not improve these rows (the acceptance review); port and recording part from frame 65 (1 birth against 2), Mars's mass steps at frame 76 | OPEN: oblique merge |
+//! | R3c | Earth mass; radius; position; velocity; core temperature | after | 1e-3; 5e-4; 20 km; 5 m/s; 1e-3 | 1.27e-2; 3.41e-3; 57.0 km; 39.4 m/s; 3.10e-3 | as above | OPEN: oblique merge |
+//! | R3c | Mars mass; radius; position; velocity; core temperature | merge | 2e-2; 1e-3; 100 m; 2 m/s; 1e-3 | 3.59e-1; 3.36e-2; 14.5 km; 253 m/s; 2.81e-2 | as above | OPEN: oblique merge |
+//! | R3c | Mars mass; radius; velocity; core temperature | after (120-121) | 1e-3; 5e-4; 5 m/s; 1e-3 | 6.13e-1; 4.19e-2; 265 m/s; 3.36e-2 | as above | OPEN: oblique merge |
 //! | R3e | solid deaths curve; solid mass | all | 3e-2 | 3.80e-2; 4.02e-2 | own ids | none: own ids |
-//! | R3e | gas deaths curve; gas alive; gas mass | all | 3e-2 | 2.82e-1; 2.50e-1; 7.26e-2 | gas fragments do not grow | P4: ExpansionSystem |
-//! | R3f | gas deaths curve; gas alive; gas mass | all | 3e-2 | 1.41e-1; 1.16e-1; 1.13e-1 | gas fragments do not grow | P4: ExpansionSystem |
-//! | R5 | solid deaths curve; solid alive; solid mass | all | 3e-2 | 5.12e-2; 6.00e-2; 4.56e-2 | own ids | none: own ids |
-//! | R5 | gas deaths curve; gas alive; gas mass | all | 3e-2 | 1.17; 4.81e-1; 3.89e-1 | gas fragments do not grow | P4: ExpansionSystem |
-//! | R5 | Earth mass; radius; position; velocity | after | 1e-3; 5e-4; 20 km; 5 m/s | 2.20e-3; 6.50e-4; 39.8 km; 14.7 m/s | as R3b | P4: ExpansionSystem |
+//! | R3e | gas deaths curve; gas mass | all | 3e-2 | 6.67e-2; 4.86e-2 | own ids (shifted 4.49e-2; 3.00e-2) | none: own ids |
+//! | R3e | gas alive | all | 3e-2 | 8.06e-2 | not found: shifted ids give 3.22e-2, the surface read at 500 K at most changes nothing | OPEN |
+//! | R3f | gas deaths curve; gas alive; gas mass | all | 3e-2 | 5.34e-1; 5.34e-1; 4.98e-1 | as R3a | P5: surface temperature |
+//! | R3f | Jupiter mass; position; velocity | after | 1e-3; 20 km; 5 m/s | 1.74e-3; 112 km; 37.7 m/s | its gas fragments give their mass back differently (golden with the surface read at 500 K at most) | P5: surface temperature |
+//! | R5 | solid deaths curve; solid alive; solid mass | all | 3e-2 | 5.34e-2; 6.00e-2; 4.56e-2 | own ids | none: own ids |
+//! | R5 | gas deaths curve; gas alive; gas mass | all | 3e-2 | 5.40e-1; 2.44e-1; 1.43e-1 | as R3a | P5: surface temperature |
 //! | R5 | Moon mass; radius | merge | 2e-2; 1e-3 | 2.09e-2; 1.25e-3 | US's own launch-history spread: the same port run meets R3b's recording at golden (`launch_history_rows_meet_the_other_recording`) | none: launch history |
 //!
-//! Evidence for the causes: "gas fragments do not grow": every scene's solid-fragment rows are within the port's own
-//! id spread while its gas rows are 2 to 40 times the golden tolerance, and in R3b the 529 recorded fragments whose
-//! radius changes are exactly the gas births (the reviewer's count); "own ids": `own_ids_rows_are_the_ports_own_spread`
-//! (the port against itself with every index moved by 3 differs by at least half as much); P5 is no cause of any row
-//! (`surface_temperature_changes_no_compared_quantity`). Everything else of §4 is inside its golden tolerance in R3a, R3b,
-//! R3c, R3e, R3f and R5: the clock (every advance and substep count), before contact every quantity but surface
-//! temperature (P5's), the contact frame, the frame the secondary is gone, and the merge of R3a, R3b, R3e and R3f.
+//! Evidence for the causes: "P5: surface temperature": a fragment is born at `FragmentTemperature` (at most 2,400 K,
+//! times at most 2) plus its source's surface temperature and grows at the speed of that gas (`ExpansionSystem`, mat
+//! §5.10, built in T6); US reads the surface from P5's GPU grid (R3b's: under 500 K to frame 100), the port's single-point
+//! path heats it to 7e4-1e5 K during a merge, so the port's gas fragments are born at a median near 9.5e4 K
+//! (`gas_fragments_are_born_at_the_ports_surface_temperature`); measured with the source's surface read at 500 K at most
+//! (not kept), R3b's gas rows go to 1.17e-1, 2.84e-2, 6.08e-2, R3a's to 1.71e-1, 8.02e-2, 9.20e-2, R5's to 1.41e-1,
+//! 7.76e-2, 8.49e-2, R3f's to 5.64e-2, 2.38e-2, 4.53e-2 and Jupiter's to golden (what is left beyond golden there is not
+//! separated); "own ids": `own_ids_rows_are_the_ports_own_spread` (the port against itself with every index moved by 3
+//! differs by at least half as much). Before `ExpansionSystem` R3b's Earth after frame 120 was 2.76e-3 off in mass and R5's
+//! 2.20e-3; with it both are inside every golden tolerance (R3b over frames 120-599, frame 300 included: mass 4.39e-4
+//! and radius 9.09e-5 at most; R5: 7.48e-4 and 2.24e-4). The `StartEnergy` stream (T6) moves no row: no fragment of any scene decays within 600 frames. Everything
+//! else of §4 is inside its golden tolerance in R3a, R3b, R3c, R3e, R3f and R5: the clock (every advance and substep count),
+//! before contact every quantity but surface temperature (P5's), the contact frame, the frame the secondary is gone, and
+//! the merge of R3a, R3b, R3e and R3f.
 //!
 //! R3d is checked qualitatively (`r3d_qualitatively`): OPEN, the recording's merged Earth sheds about 1e24 kg a frame
-//! from frame 155 and is gone at 278; the port's keeps 9.16e24 kg (cause not found).
+//! from frame 155 and is gone at 278; the port's keeps 9.16e24 kg. The recording shows impact-event fragmentation with a
+//! fragment volume range 58 times larger from frame 155 (the test's comment); what makes it is not found.
 //!
 //! # The game's own self-tests (`runtime/captures/R7/selftests.csv`, 29)
 //!

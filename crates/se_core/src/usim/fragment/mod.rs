@@ -59,9 +59,8 @@ const TOTAL_FRAGMENTATION_FRAGMENT_DENSITY_FACTOR: f64 = 0.75;
 const GAS_FRAGMENTS_DENSITY_FACTOR: f64 = 0.05;
 /// `NBodyOptions.SpinFragmentationRandomVelocityFactor`.
 const SPIN_FRAGMENTATION_RANDOM_VELOCITY_FACTOR: f64 = 0.1;
-/// `ThreadSafeRandom.Seed` as the golden captures set it (frag §5.6; US seeds from the wall clock when it is unset,
-/// which the port does not read).
-const THREAD_SAFE_RANDOM_SEED: i32 = 12345;
+/// `FPSCounter.FPS`'s first value (frag §5.11), the frame rate the budget reads before the caller has passed a good one.
+const INITIAL_FPS: f32 = 60.0;
 
 // ---- Data types (frag §3) ----------------------------------------------------------------------------------------------
 
@@ -164,9 +163,13 @@ pub struct Budget {
     pub fraction_sum: f32,
     /// Initialised managed bodies per `Body.BudgetType` (`Budget.Add` / `Subtract`), in enum order.
     pub counts: [i32; 6],
-    /// The main thread's `ThreadSafeRandom` (`NRandom`), which draws each fragment's `StartEnergy` (frag §5.6). It
-    /// lives here because it is the world's only managed fragmentation state besides the budget.
-    pub thread_safe_random: NRandom,
+    /// The frame rate `Budget.Update` last read: the caller's `FrameInput::fps` when it is finite and above 0, else the
+    /// last such value (`FPSCounter.FPS` starts at 60 and is never NaN or 0 in US).
+    pub fps: f32,
+    /// The main thread's `ThreadSafeRandom` (`NRandom`), which draws each fragment's `StartEnergy` (frag §5.6); `None`
+    /// until its first draw, when `ThreadSafeRandom.Initialize` makes it from `Settings::random_seed`. It lives here
+    /// because it is the world's only managed fragmentation state besides the budget.
+    pub thread_safe_random: Option<NRandom>,
 }
 
 impl Default for Budget {
@@ -182,8 +185,17 @@ impl Default for Budget {
             fractions: [1.0; 6],
             fraction_sum: 6.0,
             counts: [0; 6],
-            thread_safe_random: NRandom::new(THREAD_SAFE_RANDOM_SEED),
+            fps: INITIAL_FPS,
+            thread_safe_random: None,
         }
+    }
+}
+
+impl Budget {
+    /// frag §5.6: the main thread's `ThreadSafeRandom`, made from `seed` (`ThreadSafeRandom.Seed`) at its first use
+    /// (`ThreadSafeRandom.Initialize`, `ThreadSafeRandom.cs:88-99`).
+    pub(crate) fn thread_safe_random(&mut self, seed: i32) -> &mut NRandom {
+        self.thread_safe_random.get_or_insert_with(|| NRandom::new(seed))
     }
 }
 

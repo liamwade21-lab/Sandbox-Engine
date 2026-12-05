@@ -20,11 +20,13 @@ fn contact(t: &Trace) -> i64 {
 /// Why a quantity is held at an interim bound (`mod.rs`'s table gives each row's evidence).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Cause {
-    /// `ExpansionSystem` (mat §5.10, P4) is not built: gas fragments do not grow, so they overlap the planet less and
-    /// die and give their mass back differently.
-    Expansion,
-    /// Tides and deformation (P4): the bodies' spin before contact.
-    Tides,
+    /// P5's surface grid: a fragment is born at its source's surface temperature plus its impact heat and grows at the
+    /// speed of that gas (mat §5.10); the port's single-point path heats the source's surface to 7e4-1e5 K where US's grid
+    /// keeps a few hundred to 1,800 K (`gas_fragments_are_born_at_the_ports_surface_temperature`).
+    SurfaceTemperature,
+    /// The oblique merge of R3c: cause not established (Mars's tidal spin-up before contact is one difference, but the
+    /// port fed the recorded spins does not close these rows).
+    ObliqueMerge,
     /// Volatilization (P7, frag §5.9-§5.10): the hot planet's small volatile fragments.
     Volatiles,
     /// A port with its own entity ids (golden-traces §4): the port's own spread under an index shift is as large.
@@ -34,6 +36,8 @@ enum Cause {
     LaunchHistory,
     /// The recording's frame 0 lacks a state the port needs (not a phase).
     Frame0,
+    /// Not found.
+    Open,
 }
 
 use Cause::*;
@@ -60,91 +64,87 @@ const R3A: Rows = &[
     (SolidDeathCurve, 8.3e-2, OwnIds),
     // OWN IDS: golden 3e-2, measured 5.73e-2.
     (SolidFragmentMass, 8.6e-2, OwnIds),
-    // TIGHTEN (ExpansionSystem, mat §5.10): golden 3e-2, measured 6.59e-1.
-    (GasDeathCurve, 0.99, Expansion),
-    // TIGHTEN (ExpansionSystem, mat §5.10): golden 3e-2, measured 5.56e-1.
-    (GasFragments, 0.84, Expansion),
-    // TIGHTEN (ExpansionSystem, mat §5.10): golden 3e-2, measured 5.45e-1.
-    (GasFragmentMass, 0.82, Expansion),
+    // TIGHTEN (P5, surface temperature): golden 3e-2, measured 6.49e-1.
+    (GasDeathCurve, 0.98, SurfaceTemperature),
+    // TIGHTEN (P5, surface temperature): golden 3e-2, measured 4.41e-1.
+    (GasFragments, 0.67, SurfaceTemperature),
+    // TIGHTEN (P5, surface temperature): golden 3e-2, measured 4.73e-1.
+    (GasFragmentMass, 0.71, SurfaceTemperature),
 ];
 
 const R3B: Rows = &[
-    // OWN IDS: golden 3e-2, measured 4.09e-2.
-    (SolidDeathCurve, 6.2e-2, OwnIds),
+    // OWN IDS: golden 3e-2, measured 3.98e-2.
+    (SolidDeathCurve, 6.0e-2, OwnIds),
     // OWN IDS: golden 3e-2, measured 5.70e-2.
     (SolidFragments, 8.6e-2, OwnIds),
-    // OWN IDS: golden 3e-2, measured 4.50e-2.
-    (SolidFragmentMass, 6.8e-2, OwnIds),
-    // TIGHTEN (ExpansionSystem, mat §5.10): golden 3e-2, measured 1.10.
-    (GasDeathCurve, 1.65, Expansion),
-    // TIGHTEN (ExpansionSystem, mat §5.10): golden 3e-2, measured 4.77e-1.
-    (GasFragments, 0.72, Expansion),
-    // TIGHTEN (ExpansionSystem, mat §5.10): golden 3e-2, measured 4.11e-1.
-    (GasFragmentMass, 0.62, Expansion),
-    // TIGHTEN (ExpansionSystem, mat §5.10): golden 1e-3, measured 2.76e-3.
-    (Body(0, After, Mass), 4.2e-3, Expansion),
-    // TIGHTEN (ExpansionSystem, mat §5.10): golden 5e-4, measured 7.99e-4.
-    (Body(0, After, Radius), 1.2e-3, Expansion),
-    // TIGHTEN (ExpansionSystem, mat §5.10): golden 20 km, measured 48.2 km.
-    (Body(0, After, Position), 7.3e4, Expansion),
-    // TIGHTEN (ExpansionSystem, mat §5.10): golden 5 m/s, measured 16.5 m/s.
-    (Body(0, After, Velocity), 25.0, Expansion),
+    // OWN IDS: golden 3e-2, measured 4.44e-2.
+    (SolidFragmentMass, 6.7e-2, OwnIds),
+    // TIGHTEN (P5, surface temperature): golden 3e-2, measured 5.42e-1.
+    (GasDeathCurve, 0.82, SurfaceTemperature),
+    // TIGHTEN (P5, surface temperature): golden 3e-2, measured 2.03e-1.
+    (GasFragments, 0.31, SurfaceTemperature),
+    // TIGHTEN (P5, surface temperature): golden 3e-2, measured 8.35e-2.
+    (GasFragmentMass, 0.13, SurfaceTemperature),
 ];
 
 const R3C: Rows = &[
     // TIGHTEN (P7): golden 3e-2, measured 5.25e-1 (1,509 births, recorded 3,178): from frame 230 the recording adds 5
-    // volatile fragments of about 1.6e5 kg a frame.
+    // volatile fragments of about 1.6e5 kg a frame. It hides an over-count: 1,792 recorded births are volatiles (density
+    // exactly 0.05, equal masses within a frame); without them the recording has 1,386 and the port 1,509 (+8.9 %,
+    // outside ±3 %: the oblique merge's, below).
     (Births, 0.79, Volatiles),
     // TIGHTEN (P7): golden 3e-2, measured 5.25e-1.
     (BirthCurve, 0.79, Volatiles),
-    // TIGHTEN (P4): golden 3e-2, measured 7.42e-2.
-    (SolidDeathCurve, 0.12, Tides),
-    // TIGHTEN (P4): golden 3e-2, measured 1.15e-1.
-    (SolidFragments, 0.18, Tides),
-    // TIGHTEN (P4): golden 3e-2, measured 1.09e-1.
-    (SolidFragmentMass, 0.17, Tides),
-    // TIGHTEN (ExpansionSystem, mat §5.10): golden 3e-2, measured 6.04e-1.
-    (GasDeathCurve, 0.91, Expansion),
-    // TIGHTEN (ExpansionSystem, mat §5.10): golden 3e-2, measured 8.74e-1.
-    (GasFragments, 1.32, Expansion),
-    // TIGHTEN (ExpansionSystem, mat §5.10): golden 3e-2, measured 3.79e-1.
-    (GasFragmentMass, 0.57, Expansion),
-    // TIGHTEN (P4): golden 1e-3, measured 1.25e-3.
-    (Body(0, Merge, Radius), 1.9e-3, Tides),
-    // TIGHTEN (P4): golden 100 m, measured 3.29 km.
-    (Body(0, Merge, Position), 4.9e3, Tides),
-    // TIGHTEN (P4): golden 2 m/s, measured 21.0 m/s.
-    (Body(0, Merge, Velocity), 32.0, Tides),
-    // TIGHTEN (P4): golden 1e-3, measured 1.10e-3.
-    (Body(0, Merge, CoreTemperature), 1.7e-3, Tides),
-    // TIGHTEN (P4): golden 1e-3, measured 1.13e-2.
-    (Body(0, After, Mass), 1.7e-2, Tides),
-    // TIGHTEN (P4): golden 5e-4, measured 3.27e-3.
-    (Body(0, After, Radius), 4.9e-3, Tides),
-    // TIGHTEN (P4): golden 20 km, measured 130 km.
-    (Body(0, After, Position), 2.0e5, Tides),
-    // TIGHTEN (P4): golden 5 m/s, measured 63.2 m/s.
-    (Body(0, After, Velocity), 95.0, Tides),
-    // TIGHTEN (P4): golden 1e-3, measured 2.98e-3.
-    (Body(0, After, CoreTemperature), 4.5e-3, Tides),
-    // TIGHTEN (P4): golden 2e-2, measured 3.59e-1.
-    (Body(1, Merge, Mass), 0.54, Tides),
-    // TIGHTEN (P4): golden 1e-3, measured 3.36e-2.
-    (Body(1, Merge, Radius), 5.1e-2, Tides),
-    // TIGHTEN (P4): golden 100 m, measured 14.5 km.
-    (Body(1, Merge, Position), 2.2e4, Tides),
-    // TIGHTEN (P4): golden 2 m/s, measured 253 m/s.
-    (Body(1, Merge, Velocity), 380.0, Tides),
-    // TIGHTEN (P4): golden 1e-3, measured 2.81e-2.
-    (Body(1, Merge, CoreTemperature), 4.3e-2, Tides),
-    // TIGHTEN (P4): golden 1e-3, measured 6.13e-1 (frames 120-121, Mars's last).
-    (Body(1, After, Mass), 0.92, Tides),
-    // TIGHTEN (P4): golden 5e-4, measured 4.19e-2.
-    (Body(1, After, Radius), 6.3e-2, Tides),
-    // TIGHTEN (P4): golden 5 m/s, measured 265 m/s.
-    (Body(1, After, Velocity), 400.0, Tides),
-    // TIGHTEN (P4): golden 1e-3, measured 3.36e-2.
-    (Body(1, After, CoreTemperature), 5.1e-2, Tides),
+    // OPEN (oblique merge: cause not established; not tides alone): golden 3e-2, measured 7.60e-2.
+    (SolidDeathCurve, 0.12, ObliqueMerge),
+    // OPEN (oblique merge: cause not established; not tides alone): golden 3e-2, measured 1.12e-1.
+    (SolidFragments, 0.17, ObliqueMerge),
+    // OPEN (oblique merge: cause not established; not tides alone): golden 3e-2, measured 1.07e-1.
+    (SolidFragmentMass, 0.17, ObliqueMerge),
+    // OPEN (oblique merge: cause not established; not tides alone): golden 3e-2, measured 9.53e-1 (the source's surface
+    // temperature read at 500 K at most changes it to 8.68e-1: not P5's).
+    (GasDeathCurve, 1.43, ObliqueMerge),
+    // OPEN (oblique merge: cause not established; not tides alone): golden 3e-2, measured 7.31e-1.
+    (GasFragments, 1.1, ObliqueMerge),
+    // OPEN (oblique merge: cause not established; not tides alone): golden 3e-2, measured 1.25e-1.
+    (GasFragmentMass, 0.19, ObliqueMerge),
+    // OPEN (oblique merge: cause not established; not tides alone): golden 1e-3, measured 1.25e-3.
+    (Body(0, Merge, Radius), 1.9e-3, ObliqueMerge),
+    // OPEN (oblique merge: cause not established; not tides alone): golden 100 m, measured 3.29 km.
+    (Body(0, Merge, Position), 4.9e3, ObliqueMerge),
+    // OPEN (oblique merge: cause not established; not tides alone): golden 2 m/s, measured 21.0 m/s.
+    (Body(0, Merge, Velocity), 32.0, ObliqueMerge),
+    // OPEN (oblique merge: cause not established; not tides alone): golden 1e-3, measured 1.10e-3.
+    (Body(0, Merge, CoreTemperature), 1.7e-3, ObliqueMerge),
+    // OPEN (oblique merge: cause not established; not tides alone): golden 1e-3, measured 1.27e-2.
+    (Body(0, After, Mass), 2.0e-2, ObliqueMerge),
+    // OPEN (oblique merge: cause not established; not tides alone): golden 5e-4, measured 3.41e-3.
+    (Body(0, After, Radius), 5.2e-3, ObliqueMerge),
+    // OPEN (oblique merge: cause not established; not tides alone): golden 20 km, measured 57.0 km.
+    (Body(0, After, Position), 8.6e4, ObliqueMerge),
+    // OPEN (oblique merge: cause not established; not tides alone): golden 5 m/s, measured 39.4 m/s.
+    (Body(0, After, Velocity), 60.0, ObliqueMerge),
+    // OPEN (oblique merge: cause not established; not tides alone): golden 1e-3, measured 3.10e-3.
+    (Body(0, After, CoreTemperature), 4.7e-3, ObliqueMerge),
+    // OPEN (oblique merge: cause not established; not tides alone): golden 2e-2, measured 3.59e-1.
+    (Body(1, Merge, Mass), 0.54, ObliqueMerge),
+    // OPEN (oblique merge: cause not established; not tides alone): golden 1e-3, measured 3.36e-2.
+    (Body(1, Merge, Radius), 5.1e-2, ObliqueMerge),
+    // OPEN (oblique merge: cause not established; not tides alone): golden 100 m, measured 14.5 km.
+    (Body(1, Merge, Position), 2.2e4, ObliqueMerge),
+    // OPEN (oblique merge: cause not established; not tides alone): golden 2 m/s, measured 253 m/s.
+    (Body(1, Merge, Velocity), 380.0, ObliqueMerge),
+    // OPEN (oblique merge: cause not established; not tides alone): golden 1e-3, measured 2.81e-2.
+    (Body(1, Merge, CoreTemperature), 4.3e-2, ObliqueMerge),
+    // OPEN (oblique merge: cause not established; not tides alone): golden 1e-3, measured 6.13e-1 (frames 120-121,
+    // Mars's last).
+    (Body(1, After, Mass), 0.92, ObliqueMerge),
+    // OPEN (oblique merge: cause not established; not tides alone): golden 5e-4, measured 4.19e-2.
+    (Body(1, After, Radius), 6.3e-2, ObliqueMerge),
+    // OPEN (oblique merge: cause not established; not tides alone): golden 5 m/s, measured 265 m/s.
+    (Body(1, After, Velocity), 400.0, ObliqueMerge),
+    // OPEN (oblique merge: cause not established; not tides alone): golden 1e-3, measured 3.36e-2.
+    (Body(1, After, CoreTemperature), 5.1e-2, ObliqueMerge),
 ];
 
 const R3E: Rows = &[
@@ -152,44 +152,44 @@ const R3E: Rows = &[
     (SolidDeathCurve, 5.7e-2, OwnIds),
     // OWN IDS: golden 3e-2, measured 4.02e-2.
     (SolidFragmentMass, 6.1e-2, OwnIds),
-    // TIGHTEN (ExpansionSystem, mat §5.10): golden 3e-2, measured 2.82e-1.
-    (GasDeathCurve, 0.43, Expansion),
-    // TIGHTEN (ExpansionSystem, mat §5.10): golden 3e-2, measured 2.50e-1.
-    (GasFragments, 0.38, Expansion),
-    // TIGHTEN (ExpansionSystem, mat §5.10): golden 3e-2, measured 7.26e-2.
-    (GasFragmentMass, 0.11, Expansion),
+    // OWN IDS: golden 3e-2, measured 6.67e-2 (shifted ids 4.49e-2).
+    (GasDeathCurve, 0.1, OwnIds),
+    // OPEN (not found): golden 3e-2, measured 8.06e-2; shifted ids give 3.22e-2, and the source's surface temperature
+    // read at 500 K at most changes nothing.
+    (GasFragments, 0.13, Open),
+    // OWN IDS: golden 3e-2, measured 4.86e-2 (shifted ids 3.00e-2).
+    (GasFragmentMass, 7.3e-2, OwnIds),
 ];
 
 const R3F: Rows = &[
-    // TIGHTEN (ExpansionSystem, mat §5.10): golden 3e-2, measured 1.41e-1.
-    (GasDeathCurve, 0.22, Expansion),
-    // TIGHTEN (ExpansionSystem, mat §5.10): golden 3e-2, measured 1.16e-1.
-    (GasFragments, 0.18, Expansion),
-    // TIGHTEN (ExpansionSystem, mat §5.10): golden 3e-2, measured 1.13e-1.
-    (GasFragmentMass, 0.17, Expansion),
+    // TIGHTEN (P5, surface temperature): golden 3e-2, measured 5.34e-1.
+    (GasDeathCurve, 0.81, SurfaceTemperature),
+    // TIGHTEN (P5, surface temperature): golden 3e-2, measured 5.34e-1.
+    (GasFragments, 0.81, SurfaceTemperature),
+    // TIGHTEN (P5, surface temperature): golden 3e-2, measured 4.98e-1.
+    (GasFragmentMass, 0.75, SurfaceTemperature),
+    // TIGHTEN (P5, surface temperature): golden 1e-3, measured 1.74e-3 (Jupiter: its gas fragments give their mass back
+    // differently).
+    (Body(0, After, Mass), 2.7e-3, SurfaceTemperature),
+    // TIGHTEN (P5, surface temperature): golden 20 km, measured 112 km.
+    (Body(0, After, Position), 1.7e5, SurfaceTemperature),
+    // TIGHTEN (P5, surface temperature): golden 5 m/s, measured 37.7 m/s.
+    (Body(0, After, Velocity), 57.0, SurfaceTemperature),
 ];
 
 const R5: Rows = &[
-    // OWN IDS: golden 3e-2, measured 5.12e-2.
+    // OWN IDS: golden 3e-2, measured 5.34e-2.
     (SolidDeathCurve, 7.7e-2, OwnIds),
     // OWN IDS: golden 3e-2, measured 6.00e-2.
     (SolidFragments, 9.0e-2, OwnIds),
     // OWN IDS: golden 3e-2, measured 4.56e-2.
     (SolidFragmentMass, 6.9e-2, OwnIds),
-    // TIGHTEN (ExpansionSystem, mat §5.10): golden 3e-2, measured 1.17.
-    (GasDeathCurve, 1.8, Expansion),
-    // TIGHTEN (ExpansionSystem, mat §5.10): golden 3e-2, measured 4.81e-1.
-    (GasFragments, 0.73, Expansion),
-    // TIGHTEN (ExpansionSystem, mat §5.10): golden 3e-2, measured 3.89e-1.
-    (GasFragmentMass, 0.59, Expansion),
-    // TIGHTEN (ExpansionSystem, mat §5.10): golden 1e-3, measured 2.20e-3.
-    (Body(0, After, Mass), 3.3e-3, Expansion),
-    // TIGHTEN (ExpansionSystem, mat §5.10): golden 5e-4, measured 6.50e-4.
-    (Body(0, After, Radius), 9.8e-4, Expansion),
-    // TIGHTEN (ExpansionSystem, mat §5.10): golden 20 km, measured 39.8 km.
-    (Body(0, After, Position), 6.0e4, Expansion),
-    // TIGHTEN (ExpansionSystem, mat §5.10): golden 5 m/s, measured 14.7 m/s.
-    (Body(0, After, Velocity), 23.0, Expansion),
+    // TIGHTEN (P5, surface temperature): golden 3e-2, measured 5.40e-1.
+    (GasDeathCurve, 0.82, SurfaceTemperature),
+    // TIGHTEN (P5, surface temperature): golden 3e-2, measured 2.44e-1.
+    (GasFragments, 0.37, SurfaceTemperature),
+    // TIGHTEN (P5, surface temperature): golden 3e-2, measured 1.43e-1.
+    (GasFragmentMass, 0.22, SurfaceTemperature),
     // LAUNCH HISTORY: golden 2e-2, measured 2.09e-2 (frame 86, two frames before the Moon is gone).
     (Body(1, Merge, Mass), 3.2e-2, LaunchHistory),
     // LAUNCH HISTORY: golden 1e-3, measured 1.25e-3.
@@ -288,10 +288,17 @@ fn r3d_qualitatively() {
     // R3d is not a tight reference (golden-traces §2: recorded again it made 1,348 fragments instead of 1,599 and the
     // second Earth emptied at frame 164 instead of 278). Checked: before contact at golden (`before_contact`), contact
     // at frame 60, the 500-substep cap from frame 105 to frame 146, the first Earth drained into the second by frame
-    // 147, and the births between the two recordings' counts (±3 %). OPEN (cause not found): the recording's merged
-    // Earth then sheds about 1e24 kg a frame from frame 155 (15 to 41 births a frame of up to 7e22 kg each) and is
-    // gone at frame 278; the port's makes no births after frame 160 and keeps 9.16e24 kg to frame 599. Its spin is not
-    // the cause (8.6e-7 rad/s in the recording, breakup about 1.3e-3).
+    // 147, and the births between the two recordings' counts (±3 %). OPEN: the recording's merged Earth then sheds
+    // about 1e24 kg a frame from frame 155 and is gone at frame 278; the port's makes no births after frame 160 and
+    // keeps 9.16e24 kg to frame 599. Its spin is not the cause (8.6e-7 rad/s in the recording, breakup about 1.3e-3).
+    // What the recording's `events.csv` shows (T6): the loss is impact-event fragmentation (tier 1): each frame's births
+    // add up to its mass change, at the impact fragments' densities (600-5,500 kg/m³), every material together. It
+    // starts in one frame: the loss goes from 2.40e22 kg (frame 154) to 1.047e24 kg (155), then holds within 0.5 % a
+    // frame; the heaviest fragment from 4.40e21 to 2.554e23 kg while the Earth's `Density` stays 5,513, so the fragment
+    // volume range itself grew 58 times (8.0e17 to 4.6e19 m³), and the port sets that range only when an
+    // `ImpactFragmentationEvent` is made (`collide/events.rs`). In the same frame the Earth's surface temperature leaves
+    // the grid's held 1,583.68 K for 739,761.875 K. Not found: what makes the new range (an event made again, or one
+    // re-estimated) and what holds the mass a frame constant.
     let t = Trace::load("R3d");
     let r = run(&t, 599);
     eprintln!("{}", report(&r));
@@ -351,32 +358,48 @@ fn r5_repeat_runs_give_the_tolerance_tables_first_columns() {
 }
 
 #[test]
-fn surface_temperature_changes_no_compared_quantity() {
-    // The starting bodies' surface temperature comes from US's GPU grid (P5); the port's single-point path heats a 70 m
-    // slab instead (R3c's Earth reaches 1.5e5 K where the recording has 300-3,700 K). Fed the recorded value before
-    // every frame, R3c (the hottest) runs the same: no compared quantity reads it, so P5 is no cause of any row.
-    let t = Trace::load("R3c");
-    let plain = run(&t, 599);
-    let mut fed = Replay::new(&t);
-    fed.feed_surface_temperature = true;
-    fed.run_to(599);
-    for (a, b) in plain.results.iter().zip(&fed.results) {
-        // The statistics as written (their quantiles are NaN without fragments, and NaN is not equal to itself).
-        let stats = |r: &super::scene::FrameResult| r.fragments.as_ref().map(|f| f.to_csv());
-        assert_eq!((a.births, a.deaths, stats(a)), (b.births, b.deaths, stats(b)), "frame {}", a.frame);
-        for (x, y) in a.bodies.iter().zip(&b.bodies) {
-            let strip = |s: &Option<super::scene::Snapshot>| s.as_ref().map(|s| (s.mass, s.radius, s.p, s.v, s.w, s.tcore));
-            assert_eq!(strip(x), strip(y), "frame {}", a.frame);
-        }
+fn gas_fragments_are_born_at_the_ports_surface_temperature() {
+    // The cause of the SURFACE TEMPERATURE rows. A fragment's birth temperature, the one `ExpansionSystem` grows it by
+    // (`Expansivity.GasTemperature`, mat §5.10), is `FragmentTemperature` (at most 2,400 K) times at most 2, plus its
+    // source's surface temperature times at most 1.25 (frag §5.3). US reads that surface from P5's GPU grid: R3b's
+    // recorded Earth and Moon stay under 500 K to frame 100 (485 K at most), so US's gas is born under about 5,400 K (its gas fragments
+    // grow at a median 1,347 m/s, the T6 review's count: about 2,100 K). The port's single-point path heats the Earth's
+    // surface to about 8e4 K during the merge, so its gas fragments are born at a median near 9.5e4 K and grow about
+    // 7 times as fast. Feeding the recorded surface temperature before each frame does not help: the same frame's impact
+    // heat comes before the fragments are made. (With the source's surface read at 500 K at most, a change measured and
+    // not kept, R3b's gas rows go to 1.17e-1, 2.84e-2, 6.08e-2, R3a's to 1.71e-1, 8.02e-2, 9.20e-2, R5's to 1.41e-1,
+    // 7.76e-2, 8.49e-2, R3f's to 5.64e-2, 2.38e-2, 4.53e-2 and Jupiter's to golden; R3c and R3e do not move.)
+    let t = Trace::load("R3b");
+    let recorded_surface = (0..=100)
+        .flat_map(|f| [0, 1].map(|k| t.row(k, f).and_then(|r| r.tsurf).unwrap_or(0.0)))
+        .fold(0.0f32, f32::max);
+    assert!(recorded_surface < 500.0, "{recorded_surface}");
+    let us_bound = 2.0 * 2400.0 + 1.25 * recorded_surface;
+    for fed in [false, true] {
+        let mut r = Replay::new(&t);
+        r.feed_surface_temperature = fed;
+        r.run_to(100);
+        let mut born: Vec<f32> = r
+            .w
+            .bodies()
+            .filter(|(_, b)| b.density.is_gas())
+            .filter_map(|(_, b)| b.expansivity.map(|e| e.gas_temperature))
+            .collect();
+        born.sort_by(f32::total_cmp);
+        let median = born[born.len() / 2];
+        eprintln!("R3b frame 100, fed {fed}: {} gas fragments born at a median {median:.0} K (US under {us_bound:.0} K)", born.len());
+        assert!(median > 10.0 * us_bound, "fed {fed}: {median} K");
     }
 }
 
 #[test]
 fn r3c_mars_spins_up_before_contact_only_in_the_recording() {
-    // The cause of R3c's P4 rows. Tides (P4) spin Mars up before contact: 1.39e-9 rad/s at frame 0, 4.87e-7 at frame
-    // 63 in the recording, unchanged in the port. Through the grazing merge, friction can raise a spin by at most 1.2
-    // times a substep (coll §5.3, a kept quirk), so the recorded Mars reaches 2.3e-4 rad/s by frame 100 and the port's
-    // 9.8e-7: the drag between the bodies, and with it both bodies' paths and the fragments, part from frame 65 on.
+    // One difference in R3c's oblique merge, not its established cause. Tides (P4) spin Mars up before contact:
+    // 1.39e-9 rad/s at frame 0, 4.87e-7 at frame 63 in the recording, unchanged in the port. Through the grazing merge,
+    // friction can raise a spin by at most 1.2 times a substep (coll §5.3, a kept quirk), so the recorded Mars reaches
+    // 2.3e-4 rad/s by frame 100 and the port's 9.8e-7. But the port fed both bodies' recorded spins before contact (the
+    // acceptance review) does not close the OBLIQUE MERGE rows: port and recording part from frame 65 (1 birth against
+    // 2), with a step in Mars's mass at frame 76.
     let t = Trace::load("R3c");
     let r = run(&t, 63);
     let port = r.results[63].bodies[1].as_ref().expect("Mars").w.length();

@@ -126,6 +126,11 @@ pub struct Settings {
     pub cmb_heating: bool,
     /// K (`_cmbTemperature`).
     pub cmb_temperature: f64,
+    /// US's `ThreadSafeRandom.Seed` (`ThreadSafeRandom.cs:22-39`), which seeds the world's `ThreadSafeRandom` stream
+    /// (each fragment's `StartEnergy`, frag §5.6) when it is first drawn from. The golden captures set 12345; in play US
+    /// takes it from the clock (`DateTime.Now.Millisecond` + the thread id), so the caller passes its own clock's value.
+    /// 0 is an ordinary seed here (US reads its clock for 0).
+    pub random_seed: i32,
 }
 
 impl Default for Settings {
@@ -171,6 +176,7 @@ impl Default for Settings {
             ram_pressure_heating: true,
             cmb_heating: true,
             cmb_temperature: 2.72548,
+            random_seed: 12345,
         }
     }
 }

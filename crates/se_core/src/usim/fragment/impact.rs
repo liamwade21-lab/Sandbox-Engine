@@ -214,13 +214,15 @@ pub(super) fn impact_fragmentation_job(
         // US: always the primary's density and surface temperature, for the secondary's fragments too.
         // quirk kept (port guide §6.1) with the switch off: fragments from the secondary use the primary's density.
         let (rho, surface) = if quirks.n1_primary_by_mass && from_secondary {
-            // FR §7 N1b: TransferMass's density of the secondary (its original mass over its volume) and its own
-            // surface temperature; the fragment temperature's density term follows it.
+            // FR §7 N1b: TransferMass's density of the secondary (its original mass over its volume) for the mass,
+            // density and radius, and its own surface temperature.
             ((s.mass + s.transferred_mass) / sphere_volume(s.radius), s.surface_temperature)
         } else {
             (rho1, p.surface_temperature)
         };
-        let mut t = fragment_temperature(0.5 * velocity.length_squared(), rho);
+        // `FragmentTemperature(½v², value4)` (`ImpactEventFragmentationSystem.cs:299`): the primary's density in both
+        // branches (FR's fix leaves it).
+        let mut t = fragment_temperature(0.5 * velocity.length_squared(), rho1);
         t *= lerp_clamped(1.0 - tr, 1.0 + 2.0 * tr, sqr(rnd.next_double()));
         t += surface as f64 * lerp_clamped(1.0 - 0.5 * tr, 1.0 + 0.5 * tr, rnd.next_double());
         position += src.position;
