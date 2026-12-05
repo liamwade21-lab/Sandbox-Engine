@@ -1,6 +1,28 @@
 # Progress
 
-## Now (2026-12-01, later): a faster run, a polished super run that breaks the sound barrier, the keys in a corner
+## Now (2026-12-04): flying up with the arm out points him the way he goes; the arm only past 31 km/s
+
+Your report (with a video): flying up in the arm-out pose he flew lying level instead of pointing where he went; and
+the arm-out pose should only play above "31,000" (read as 31 km/s, 31,000 m/s: a little over the air's limit of
+30 km/s, so in air it takes a boost stack; 31,000 km/s would be a tenth of light speed). Under it his arms stay back.
+
+- **The bug:** climbing steeply in fast flight he plays the arm-up pose (an upright clip), and his body for it was
+  built from the view: with the view along his way, which fast flight always steers to, that laid him level, his
+  head to one side. Now it's the same frame as the other flying poses turned a quarter, so his head and fist lead
+  the way he goes, and that turn goes with the pose's half-second blend (on its own clock his spine swung 27 degrees
+  off his way for a moment; now 5 degrees, the clip's own).
+- **31 km/s:** under it, his arms stay back at every speed and climb (your video, up to 18 km/s, now plays the
+  arms-back pose throughout); from 31 km/s (back under 30.5) the arm comes out. The sounds still change at 1.5 km/s
+  as before.
+- Tried in the game (Earth, a climb at 55 degrees, a boost stack at 41 km/s): arms back to 30 km/s, then the arm
+  up, his body on his way to 0.0 degrees, a side picture shows him head and fist first along his heat trail. Above
+  about 60 km on Earth (8.7 km on the Moon) the view keeps no horizon, so a climb counts as level and it's the arm
+  ahead instead (as before). 727 tests pass. Not tried: your planet from the video, your 3440x1440 screen.
+- The checker found the turn could come back for a moment when a punch or a clap started after the arm-up (it shared
+  the animations' fade clock): it has its own now, tested. Left as is: stopping straight out of the arm-up (Z, X, or
+  S twice at speed) leans him back a little for a third of a second as he straightens into the hover.
+
+## Before (2026-12-01, later): a faster run, a polished super run that breaks the sound barrier, the keys in a corner
 
 - **Released as 1.4.0** (yours: "update my wadeball mod collection website with the game update and push to github"):
   it has this and the Garry's Mod walk and run below. The players' zip is `release\Sandbox-Engine-1.4.0-windows.zip`

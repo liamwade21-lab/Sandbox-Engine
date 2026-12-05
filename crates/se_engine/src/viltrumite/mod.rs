@@ -329,6 +329,9 @@ pub struct Hero {
     pub rise_t: f64,
     /// Off a super run into fast flight: a shallow look down flies level until the view goes further down (`FLY_LEVEL_DEG`).
     pub take_off_level: bool,
+    /// The quarter turn `rot` holds for an upright flying clip (`Director::upright`, as of last frame): taken off before his
+    /// body is eased, put back at the new share after the clips (`hero::turn_body`, `play_clips`).
+    pub upright: f64,
     /// The dust behind his feet (`hero::run_dust`): the walk's phase last frame, and his clock at the last burst.
     pub dust_phase: f32,
     pub dust_t: f64,
@@ -420,6 +423,7 @@ impl Default for Hero {
             coast: false,
             rise_t: 0.0,
             take_off_level: false,
+            upright: 0.0,
             dust_phase: 0.0,
             dust_t: f64::NEG_INFINITY,
             dust_n: 0,
@@ -672,7 +676,7 @@ pub fn dev_command(world: &mut World, arg: &str) {
             hero.trace = if file.eq_ignore_ascii_case("off") {
                 None
             } else {
-                open_log(file, "clock,jd,rate,attached,state,pose,x,y,z,height,speed,vx,vy,vz,seen_x,seen_y,seen_z,roll", "hero trace").map(|out| Trace { out, body, last: None })
+                open_log(file, "clock,jd,rate,attached,state,pose,x,y,z,height,speed,vx,vy,vz,seen_x,seen_y,seen_z,roll,lead_deg,upright", "hero trace").map(|out| Trace { out, body, last: None })
             };
         }
         "feet" => {

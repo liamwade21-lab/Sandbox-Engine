@@ -323,6 +323,9 @@ and each stack) and faint speed lines run out from the middle of the screen. The
 the barrier (or in a dive) the roar plays too. All his sounds are twice as loud as before (your note: too quiet). Each boost stack
 also lifts the speed limit near planets (30 km/s in the air, 1.5 times a stack).
 
+In fast flight his arms stay back by his sides up to 31 km/s, a little over the air's limit (so in air it takes a stack); past that
+his right arm comes out ahead, or up over his head while he climbs steeply, his head and fist leading the way he goes.
+
 The lock-on: past the sound barrier in fast flight, put the cross on a planet, moon or star and click to select it, press G to lock
 on, and hold W. The view swings round to it and he speeds up by how far it is (doubling every quarter second, up to ten million times
 light's speed), then slows smoothly to stop in a hover 1.5 radii from a planet's or moon's middle (10 radii from a star's). A body in

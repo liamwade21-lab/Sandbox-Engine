@@ -112,6 +112,20 @@ git, and `re/` must be kept).
   animation (the lower foot, within 6 mm of the clips' lowest sole: Garry's Mod's walk carries its free foot 5-13 mm over the ground late in its swing), never by the gap to the ground: on a slope the uphill foot meets the
   ground in mid-swing (no foot IK) and read as a 5 m/s slide. Measure the walk on flat ground (`.optimize/bench/hero_walk.sh`, in Kansas); the slide
   is followed on one sole point, never the lowest, which jumps from heel to ball as the foot rolls.
+- His flying poses (`Director::wanted`, `turn_body`, `flight_frame`; the user's 2026-12-04): Hyper's tier plays the arm-out clips
+  (`Pose::Hyper` arm ahead, `Pose::HyperUp` arm up when climbing past `HYPER_UP_DEG`) only from `ARM_AHEAD_MS` (31 km/s; "31,000",
+  just over the air's cap, so in air it takes a stack); under it `Pose::Fast`, arms back. Both its values stay over `CAP_AIR_MS`.
+  The tier itself (sounds, `flying_hyper`) is untouched. Fast's and Hyper's clips lie along his body's front (-Z) with
+  the chest to -Y; HyperUp's clip is upright (head +Y, chest -Z), so its frame is the lying one turned a quarter about his
+  right (`upright_turn`). Never build it from the view: the old `facing(-up, dir)` laid him level whenever the view was along his
+  way (always, in fast flight). That quarter turn goes with the clips' crossfade, never with `BODY_TAU_S`: `Hero.upright` is
+  last frame's share, `turn_body` eases his body with it taken off and `play_clips` puts back `Director::upright` (eased
+  as the base layer's crossfade, from `go_at`, on a clock of its own: never the sampler's fade, which an action's fade-in
+  and the walk's blend restart, and the turn came back 85 degrees in a frame); eased on its own his spine swung 27 degrees
+  off his way for half a second (`into_the_arm_up_his_spine_stays_on_his_way` measures it on the real model). `turn_on`
+  settles it to 0 (`settle_upright`), and the leans are worked out in the frame without it. Above a body's horizon height (Earth's
+  air top, 8.7 km on the Moon) there is no up to climb against: HyperUp gives way to Hyper. `hero trace` logs `lead_deg` (his
+  front, the quarter off, against his velocity) and `upright`. Bench: `.optimize/bench/hero_climb.sh OUT [moon|earth|stack] [PITCH] [SIDE]`.
 - The super run (Shift held, W twice; the user's 2026-12-01 "visually feel the speed he is going on foot"): up to `SUPER_RUN_MS` (550 m/s, Mach
   1.6) on the ground. `ground::walk_step` takes `WalkIn::fast` (`FastFeet`, `fast_feet`): the speed eased at its own accel and brake, the heading
   turned at a rate (keys up to 120 degrees off; further round they only brake); it stays on while `Hero::coast` (set by the super run, cleared on

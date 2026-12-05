@@ -120,6 +120,10 @@ pub const BODY_ALONG_VELOCITY_MS: f64 = 30.0;
 pub const BODY_TAU_S: f64 = 0.18;
 /// Climbing steeper than this (degrees), rising and falling, Hyper plays the arm-up clip.
 pub const HYPER_UP_DEG: (f64, f64) = (48.0, 44.0);
+/// Hyper's arm-out clips (the arm ahead, or up climbing) only from the first speed (m/s), back to the arms-back pose under
+/// the second; the user's 2026-12-04 "only plays if he is going above 31,000" (m/s: a bit over the air's cap, so in air it
+/// takes a stack). Both over `CAP_AIR_MS`: braked to the cap coming in from space, his arm goes back.
+pub const ARM_AHEAD_MS: (f64, f64) = (31_000.0, 30_500.0);
 /// Still this long in Hover (s), he crosses his arms.
 pub const ARMS_CROSSED_AFTER_S: f32 = 4.0;
 /// Crossfades (s).

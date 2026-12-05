@@ -369,6 +369,12 @@ pub struct Director {
     clips: Option<Clips>,
     pub pose: Pose,
     pub tier: Tier,
+    /// The upright share's crossfade (`upright`): where it started, where it goes, its clock and length (s). Its own, never
+    /// the sampler's: an action's fade-in and the walk's blend restart that one, and the share came back with it.
+    upright_from: f32,
+    upright_to: f32,
+    upright_t: f32,
+    upright_s: f32,
     /// Seconds still in Hover.
     still: f32,
     /// Right, up, forward, each -1..1, smoothed.
@@ -440,9 +446,18 @@ impl Director {
                 Tier::Cruise => Pose::Cruise,
                 Tier::Fast => Pose::Fast,
                 Tier::Hyper => {
+                    // His arm out ahead only past the air's cap (the user's 2026-12-04); under it his arms stay back.
+                    let arm_out = matches!(self.pose, Pose::Hyper | Pose::HyperUp);
+                    let (out, back) = tune::ARM_AHEAD_MS;
                     let was_up = self.pose == Pose::HyperUp;
                     let (rise, fall) = tune::HYPER_UP_DEG;
-                    if c.climb_deg > if was_up { fall } else { rise } { Pose::HyperUp } else { Pose::Hyper }
+                    if c.speed < if arm_out { back } else { out } {
+                        Pose::Fast
+                    } else if c.climb_deg > if was_up { fall } else { rise } {
+                        Pose::HyperUp
+                    } else {
+                        Pose::Hyper
+                    }
                 }
             },
         }
@@ -452,11 +467,34 @@ impl Director {
         self.go_at(s, pose, 0.0, 1.0, fade);
     }
 
+    /// How far his body is turned for an upright flying clip (HyperUp's arm up, `flight_frame`), 0 to 1, as the pose will be
+    /// drawn after `dt`: it eases as the base layer's crossfade does (`Sampler::sample`'s smoothstep, from the same start and
+    /// over the same time), so his head stays on his way while the pose blends.
+    pub fn upright(&self, dt: f32) -> f32 {
+        let t = self.upright_t + dt;
+        let k = if self.upright_s <= 0.0 || t >= self.upright_s {
+            1.0
+        } else {
+            let x = t / self.upright_s;
+            x * x * (3.0 - 2.0 * x)
+        };
+        self.upright_from + (self.upright_to - self.upright_from) * k
+    }
+
+    /// Turned back on: his body starts without the upright clip's quarter turn, whatever pose was left (`hero::turn_on`).
+    pub fn settle_upright(&mut self) {
+        (self.upright_from, self.upright_to, self.upright_s) = (0.0, 0.0, 0.0);
+    }
+
     /// `pose` from `time` into its clip, at `rate`. (The walk's blend stops: its other slots are emptied.)
     fn go_at(&mut self, s: &mut Sampler, pose: Pose, time: f32, rate: f32, fade: f32) {
         let Some(clips) = self.clips else { return };
+        self.upright_from = self.upright(0.0);
+        self.upright_to = if pose == Pose::HyperUp { 1.0 } else { 0.0 };
+        self.upright_t = 0.0;
         self.pose = pose;
-        s.crossfade(fade);
+        // (No crossfade before the first sample: the pose and the turn both go at once.)
+        self.upright_s = if s.crossfade(fade) { fade } else { 0.0 };
         s.layers[0] = Layer { clip: clips.of(pose), time, weight: 1.0, rate, ..Layer::default() };
         s.layers[BLEND_LAYERS].fill(Layer::default());
     }
@@ -671,6 +709,8 @@ impl Director {
 
     /// Sets the layers for this frame.
     pub fn update(&mut self, c: &Cue, s: &mut Sampler, set: &ClipSet, dt: f32) {
+        // (Last frame's `advance` moved the sampler's crossfade on by this much.)
+        self.upright_t += dt;
         if self.pinned {
             return;
         }
@@ -721,7 +761,8 @@ impl Director {
             _ if speedy && c.braking && c.state == State::Flight && c.speed >= tune::FAST_FALL_MS => self.go(s, Pose::Break, tune::FADE_BREAK_S),
             _ if speedy && matches!(want, Pose::Cruise | Pose::Idle | Pose::ArmsCrossed) => self.go(s, Pose::ToIdle, tune::FADE_S),
             pose if pose != want => {
-                let fade = if matches!(want, Pose::Hyper | Pose::HyperUp) && speedy { tune::FADE_HYPER_S } else { tune::FADE_S };
+                // (Between the flying poses, his arm coming out or going back too.)
+                let fade = if matches!(want, Pose::Fast | Pose::Hyper | Pose::HyperUp) && speedy { tune::FADE_HYPER_S } else { tune::FADE_S };
                 self.go(s, want, fade);
             }
             _ => {}
@@ -817,6 +858,8 @@ fn turn_on(hero: &mut Hero, cam: &mut FlyCamera) {
     let aim = cam.rot;
     hero.frame = Frame::at(cam.pos.offset_m(-camera::offset(aim, hero.dist)));
     hero.rot = aim;
+    hero.upright = 0.0;
+    hero.director.settle_upright();
     hero.spawned = true;
     hero.cam_written = cam.pos;
     hero.carried = false;
@@ -1260,8 +1303,12 @@ fn log_trace(hero: &mut Hero, bodies: &[BodyInfo], near: Option<(&BodyInfo, DVec
         let seen = cam.rot.inverse() * pos.delta_m(cam.pos);
         // How far the view is rolled off his horizon.
         let roll = up_body.dot(cam.rot * DVec3::X).clamp(-1.0, 1.0).asin().to_degrees();
+        // How far his front, an upright clip's quarter turn taken off (where the flying clips lead), is off his velocity
+        // (degrees), and that turn's share.
+        let lead = hero.rot * upright_turn(hero.upright).inverse() * DVec3::NEG_Z;
+        let lead_deg = v.try_normalize().map_or(0.0, |d| lead.dot(d).clamp(-1.0, 1.0).acos().to_degrees());
         trace.write(&format!(
-            "{:.7},{:.9},{},{},{:?},{:?},{:.5},{:.5},{:.5},{:.4},{:.4},{:.4},{:.4},{:.4},{:.5},{:.5},{:.5},{:.4}\n",
+            "{:.7},{:.9},{},{},{:?},{:?},{:.5},{:.5},{:.5},{:.4},{:.4},{:.4},{:.4},{:.4},{:.5},{:.5},{:.5},{:.4},{:.2},{:.3}\n",
             hero.clock,
             sim.jd,
             sim.rate,
@@ -1280,6 +1327,8 @@ fn log_trace(hero: &mut Hero, bodies: &[BodyInfo], near: Option<(&BodyInfo, DVec
             seen.y,
             seen.z,
             roll,
+            lead_deg,
+            hero.upright,
         ));
     }
 }
@@ -1309,11 +1358,14 @@ fn turn_body(hero: &mut Hero, near: Option<(&BodyInfo, DVec3)>, v: DVec3, speed:
     } else {
         tune::BODY_TAU_S
     };
+    // His body without an upright clip's quarter turn: that goes with the clips' crossfade, off the easing (eased, it lagged
+    // the crossfade and he swung off his way while the pose blended); `play_clips` puts it back at the new share.
+    let base = (hero.rot * upright_turn(hero.upright).inverse()).normalize();
     let target = if landing {
         // Down from a head-first dive he's upright at once, still facing where he was going.
-        level(hero.rot * DVec3::NEG_Z, up_body)
+        level(base * DVec3::NEG_Z, up_body)
     } else if holds {
-        hero.rot
+        base
     } else if hero.state == State::Grounded && !stands {
         // A super run: leaning into the speed, and banking into a turn by its pull against gravity.
         let k = ((speed - tune::SPRINT_MS) / (tune::SUPER_RUN_LEAN_FULL_MS - tune::SPRINT_MS)).clamp(0.0, 1.0);
@@ -1328,18 +1380,27 @@ fn turn_body(hero: &mut Hero, near: Option<(&BodyInfo, DVec3)>, v: DVec3, speed:
         } else {
             level(dir, up_body)
         }
-    } else if hero.director.pose == Pose::HyperUp {
-        // Arm up: his head leads, and his back is to the camera.
-        let flat = fwd - dir * fwd.dot(dir);
-        facing(if flat.length() < 0.05 { -up_body } else { flat }, dir)
     } else if along {
-        // (Straight along his up: the view's.)
-        facing(dir, if dir.dot(up_body).abs() > 0.95 { aim_up } else { up_body })
+        flight_frame(dir, up_body, aim_up, 0.0)
     } else {
         level(fwd, up_body)
     };
-    hero.rot = hero.rot.slerp(target, 1.0 - (-dt / body_tau).exp()).normalize();
+    hero.rot = (base.slerp(target, 1.0 - (-dt / body_tau).exp()).normalize() * upright_turn(hero.upright)).normalize();
     (up_body, dir, climb_deg)
+}
+
+/// His body flying fast: its front along his velocity `dir`, its up the horizon's (the view's `aim_up` when he goes nearly
+/// straight along it). The flying clips lie along that front, chest down. `upright` (0 to 1) is for an upright clip
+/// (HyperUp's arm up): the frame turned a quarter about his right (`upright_turn`), so its head leads along `dir` and his
+/// chest is where the lying clips' is. (It went by the view before, with "face the ground" when the view was along his
+/// way, which is most of the time in fast flight: climbing, that lies along his way, and he flew level, his head to one side.)
+fn flight_frame(dir: DVec3, up_body: DVec3, aim_up: DVec3, upright: f64) -> DQuat {
+    facing(dir, if dir.dot(up_body).abs() > 0.95 { aim_up } else { up_body }) * upright_turn(upright)
+}
+
+/// An upright clip's share of a quarter turn about his right (`flight_frame`): his head to where his front was.
+fn upright_turn(share: f64) -> DQuat {
+    DQuat::from_rotation_x(-std::f64::consts::FRAC_PI_2 * share)
 }
 
 /// The clips this frame: what the poses' director is told (`Cue`), its step, and a finished turn clip's turn handed to his
@@ -1347,7 +1408,8 @@ fn turn_body(hero: &mut Hero, near: Option<(&BodyInfo, DVec3)>, v: DVec3, speed:
 #[allow(clippy::too_many_arguments)]
 fn play_clips(hero: &mut Hero, input: &ModInput, assets: &HeroAssets, flight_in: &FlightIn, v: DVec3, speed: f64, fwd: DVec3, dir: DVec3, up_body: DVec3, climb_deg: f64, walking: bool, was_hyper: bool, dt: f64) {
     // The clips.
-    let body_inv = hero.rot.inverse();
+    // (In the frame without an upright clip's quarter turn: the leans are the lying clips', and in it his way is ahead.)
+    let body_inv = (hero.rot * upright_turn(hero.upright).inverse()).inverse();
     let in_body = body_inv * v;
     // (Fast flight steers towards the look: its lean says how far.)
     let steer = body_inv * flight_in.wish.try_normalize().unwrap_or(if hero.fast { fwd } else { dir });
@@ -1396,6 +1458,10 @@ fn play_clips(hero: &mut Hero, input: &ModInput, assets: &HeroAssets, flight_in:
     if let Some(yaw) = hero.director.take_turned() {
         hero.rot = (hero.rot * DQuat::from_rotation_y(yaw)).normalize();
     }
+    // An upright clip's quarter turn at the share the pose will be drawn with (`turn_body` eased him without it).
+    let upright = hero.director.upright(dt as f32) as f64;
+    hero.rot = (hero.rot * upright_turn(upright - hero.upright)).normalize();
+    hero.upright = upright;
 }
 
 /// What the cape feels this frame (`Sampler::cape_in`). `was_rot`: his body's turn after the frame's carry, before his own.
@@ -2242,6 +2308,95 @@ mod tests {
         assert_eq!(at(2.9), Tier::Hover);
     }
 
+    /// Hyper's arm out only past the air's cap, both ways: braked to the cap, coming in from space, his arm goes back.
+    #[test]
+    fn the_arm_comes_out_only_past_the_air_cap() {
+        let (out, back) = tune::ARM_AHEAD_MS;
+        assert!(back > tune::CAP_AIR_MS && out > back && out > tune::FAST_RISE_MS, "{out} {back}");
+    }
+
+    /// Climbing fast along the view (fast flight steers to it): the lying clips' front and the arm-up's head both lead
+    /// along his way, his chest on the same side, the horizon's down. (The arm-up's frame laid him level, his head to one
+    /// side, the user's 2026-12-04 video.)
+    #[test]
+    fn climbing_his_head_leads_in_every_flying_pose() {
+        let (up, heading) = (DVec3::Y, DVec3::NEG_Z);
+        for deg in [50.0f64, 70.0, 89.0, 90.0] {
+            let p = deg.to_radians();
+            let dir = heading * p.cos() + up * p.sin();
+            // The view along his way, level: its up.
+            let aim_up = up * p.cos() - heading * p.sin();
+            let lying = flight_frame(dir, up, aim_up, 0.0);
+            let upright = flight_frame(dir, up, aim_up, 1.0);
+            assert!((lying * DVec3::NEG_Z).dot(dir) > 0.999, "{deg}: lying front {}", lying * DVec3::NEG_Z);
+            assert!((upright * DVec3::Y).dot(dir) > 0.999, "{deg}: upright head {}", upright * DVec3::Y);
+            // The chest: the lying clips' faces his down, the upright clip's his front.
+            let (chest_lying, chest_up) = (lying * DVec3::NEG_Y, upright * DVec3::NEG_Z);
+            assert!(chest_lying.dot(chest_up) > 0.999, "{deg}: chests {chest_lying} {chest_up}");
+            assert!(chest_up.dot(aim_up) < -0.999, "{deg}: chest {chest_up} against the view's up {aim_up}");
+        }
+    }
+
+    /// Into the arm-up and out of it, by the real clips and model, climbing along the view: his spine (pelvis to neck, as
+    /// drawn: the body's frame at its upright share, then the posed bones) stays on his way while the pose blends, both
+    /// ways. (With the quarter turn eased on its own it ran ahead of the clips' crossfade, and he swung off his way.)
+    #[test]
+    fn into_the_arm_up_his_spine_stays_on_his_way() {
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets/mods/viltrumite");
+        let (Ok(mb), Some(set)) = (std::fs::read(root.join("omniman.sevm")), real_clips()) else { return };
+        let model = se_core::hero_asset::parse_model(&mb).unwrap();
+        let bone = |n: &str| model.bones.iter().position(|b| b.name == n).unwrap();
+        let (pelvis, neck) = (bone("SKEL_Pelvis"), bone("SKEL_Neck_1"));
+        let (up, heading) = (DVec3::Y, DVec3::NEG_Z);
+        let p = 60f64.to_radians();
+        let dir = heading * p.cos() + up * p.sin();
+        let aim_up = up * p.cos() - heading * p.sin();
+        let mut d = Director::default();
+        let mut s = Box::<Sampler>::default();
+        let dt = 1.0f32 / 60.0;
+        let fast = Cue { state: State::Flight, speed: 20_000.0, climb_deg: 60.0, keys: true, fast: true, ..Default::default() };
+        // The spine's angle off his way each frame, and each stretch's steady angle at its end.
+        let mut stretch = Vec::new();
+        for (cue, secs) in [(fast, 1.0f32), (Cue { speed: 40_000.0, ..fast }, 1.0), (fast, 1.0)] {
+            let mut angles = Vec::new();
+            for _ in 0..(secs / dt) as usize {
+                d.update(&cue, &mut s, &set, dt);
+                let u = d.upright(dt) as f64;
+                s.advance(&set, dt);
+                s.sample(&model, &set);
+                let m = s.world(neck).translation - s.world(pelvis).translation;
+                // Model space (Z up, +Y forward) to his body's (Y up, -Z forward): `draw::model_to_port`.
+                let spine = flight_frame(dir, up, aim_up, u) * DVec3::new(m.x as f64, m.z as f64, -m.y as f64);
+                angles.push(spine.normalize().dot(dir).clamp(-1.0, 1.0).acos().to_degrees());
+            }
+            stretch.push((d.pose, angles));
+        }
+        assert_eq!([stretch[0].0, stretch[1].0, stretch[2].0], [Pose::Fast, Pose::HyperUp, Pose::Fast]);
+        // A crossfade of the sampler's own (an action's fade-in, the walk's blend) leaves the quarter turn where it is: on
+        // the sampler's clock it came back (0.95 the frame after).
+        s.crossfade(0.12);
+        assert!(d.upright(dt) < 1e-6, "{}", d.upright(dt));
+        // Turned back on in the arm up: he starts without the quarter turn.
+        let fast_up = Cue { speed: 40_000.0, ..fast };
+        for _ in 0..60 {
+            d.update(&fast_up, &mut s, &set, dt);
+            s.advance(&set, dt);
+            s.sample(&model, &set);
+        }
+        assert!(d.pose == Pose::HyperUp && d.upright(dt) > 0.999);
+        d.settle_upright();
+        assert!(d.upright(dt) < 1e-6);
+        d.update(&Cue { state: State::Hover, ..Default::default() }, &mut s, &set, dt);
+        assert!(d.upright(dt) < 1e-6, "{:?} {}", d.pose, d.upright(dt));
+        let steady = |k: usize| *stretch[k].1.last().unwrap();
+        for k in 1..3 {
+            let most = stretch[k].1.iter().cloned().fold(0.0, f64::max);
+            let ends = steady(k - 1).max(steady(k));
+            eprintln!("{:?}: the spine at most {most:.1} degrees off his way while it blends, {:.1} and {:.1} steady", stretch[k].0, steady(k - 1), steady(k));
+            assert!(most < ends + 8.0, "{:?}: the spine {most:.1} degrees off his way while it blends, {:.1} and {:.1} steady", stretch[k].0, steady(k - 1), steady(k));
+        }
+    }
+
     fn real_clips() -> Option<ClipSet> {
         let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets/mods/viltrumite");
         se_core::hero_asset::parse_clips(&std::fs::read(root.join("clips.sevc")).ok()?).ok()
@@ -2272,14 +2427,23 @@ mod tests {
         assert_eq!(d.pose, Pose::Fast);
         step(Cue { speed: 400.0, ..boost }, 1.5, &mut d, &mut s);
         assert_eq!(d.pose, Pose::Fast);
+        // Hyper's speeds: his arms stay back up to the air's cap, climbing too; the arm comes out past it.
         step(Cue { speed: 5000.0, ..boost }, 0.5, &mut d, &mut s);
+        assert_eq!(d.pose, Pose::Fast);
+        step(Cue { speed: 20_000.0, climb_deg: 60.0, ..boost }, 0.5, &mut d, &mut s);
+        assert_eq!(d.pose, Pose::Fast);
+        step(Cue { speed: 40_000.0, ..boost }, 0.5, &mut d, &mut s);
         assert_eq!(d.pose, Pose::Hyper);
-        step(Cue { speed: 5000.0, climb_deg: 60.0, ..boost }, 0.5, &mut d, &mut s);
+        step(Cue { speed: 40_000.0, climb_deg: 60.0, ..boost }, 0.5, &mut d, &mut s);
         assert_eq!(d.pose, Pose::HyperUp);
-        step(Cue { speed: 5000.0, climb_deg: 46.0, ..boost }, 0.5, &mut d, &mut s);
+        step(Cue { speed: 40_000.0, climb_deg: 46.0, ..boost }, 0.5, &mut d, &mut s);
         assert_eq!(d.pose, Pose::HyperUp, "hysteresis");
-        step(Cue { speed: 5000.0, climb_deg: 30.0, ..boost }, 0.5, &mut d, &mut s);
-        assert_eq!(d.pose, Pose::Hyper);
+        step(Cue { speed: 30_800.0, climb_deg: 30.0, ..boost }, 0.5, &mut d, &mut s);
+        assert_eq!(d.pose, Pose::Hyper, "the arm's hysteresis");
+        step(Cue { speed: tune::CAP_AIR_MS * 1.005, climb_deg: 60.0, ..boost }, 0.5, &mut d, &mut s);
+        assert_eq!(d.pose, Pose::Fast, "braked to the air's cap");
+        step(Cue { speed: 31_500.0, climb_deg: 60.0, ..boost }, 0.5, &mut d, &mut s);
+        assert_eq!(d.pose, Pose::HyperUp);
         // S held: the break, then still.
         step(Cue { speed: 2000.0, braking: true, ..boost }, 0.2, &mut d, &mut s);
         assert_eq!(d.pose, Pose::Break);

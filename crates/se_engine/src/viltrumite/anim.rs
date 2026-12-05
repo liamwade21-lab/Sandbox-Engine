@@ -105,15 +105,17 @@ impl Sampler {
         self.layers[0] = Layer { clip: Some(clip), time, weight: 1.0, ..Layer::default() };
     }
 
-    /// From now on, over `seconds`, the pose eases from what it is this moment to what the layers say.
-    pub fn crossfade(&mut self, seconds: f32) {
+    /// From now on, over `seconds`, the pose eases from what it is this moment to what the layers say. False before the
+    /// first sample: nothing to ease from, the layers' pose comes at once.
+    pub fn crossfade(&mut self, seconds: f32) -> bool {
         if !self.sampled {
-            return;
+            return false;
         }
         self.from_rot = self.rot;
         self.from_pos = self.pos;
         self.fade_t = 0.0;
         self.fade_s = seconds;
+        true
     }
 
     /// His body has just taken over `yaw` radians of turn (about model +Z) from the root's: turns the pose as it stands
