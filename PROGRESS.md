@@ -9,7 +9,10 @@ until the feature is complete unless you say so.
 
 - **Running since the resume (wave 1; nothing of it is committed yet):**
   - A builder: the core chores, then explosions (step 1 of "Next").
-  - A builder: the fragment look's fixes and thrown rocks drawn as Universe Sandbox draws them (from step 6).
+  - Built and committed (0d4f9e0), a reviewer is on it: thrown rocks drawn as Universe Sandbox draws them (small
+    ones lumpy, big ones round), gas at half resolution (9 ms down to 2.3 to 3.0 ms inside the cloud, 1.15 ms
+    from afar), the glow's fixes. Pictures: `.optimize\scratch\run\throw_p8c`.
+  - A builder: step 3 (the surface map's repairs, the remaining kernels, on by default).
   - Done: the surface map's review (step 2). On your card it works: 19 of 19 worked values, four collisions at
     once, the texture sets reused, pause / reset / leaving the system clean, 0.4 to 1.0 ms of graphics time,
     1.35 GB for the first set. To repair in step 3 (the list is `review_p5b_surface_gpu.txt` in the briefs folder,

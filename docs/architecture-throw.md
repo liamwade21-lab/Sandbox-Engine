@@ -272,7 +272,7 @@ is added to `se_core` without the orchestrator's yes (it has glam, libm, serde, 
   - **Corrections after P5b's review (2026-12-06), which replace what is said above where they differ:**
     - *On by default once P5c is done;* `SE_THROW_SURFACE=0` switches it off. The adapter is asked first whether
       it can read and write `rgba32float` storage textures; only then are the kernels' layouts and pipelines made
-      (ahead, in `WARM_ORDER`, so the first throw has no hitch). Switched off, or on an adapter that cannot:
+      (when the game starts, so the first throw has no hitch). Switched off, or on an adapter that cannot:
       nothing of the surface module is made at all, every collision runs without a grid, and the panel says why.
       The `tempSurface` ping-pong fallback is dropped (it cannot serve the four-map kernels).
     - *A set of textures is made before its world,* inside a wgpu error scope. If it cannot be made, one size
@@ -308,7 +308,11 @@ is added to `se_core` without the orchestrator's yes (it has glam, libm, serde, 
   - *Glow.* The emission scale that stood in for US's bloom threshold goes: gas uses US's emission as it is
     (factor 1); solids add extra light only above US's bloom threshold (linear 0.6038, port guide §9.4), so a cool
     rock does not glow and a hot one keeps its hotter-cracks detail up close. The numbers live in `tune.rs`.
-  - Nothing is made per frame: the gas pass's bind groups and views are kept. The pipelines are in `WARM_ORDER`.
+  - Nothing is made per frame: the gas pass's bind groups and views are kept. The pipelines are queued when the
+    game starts, which is what keeps the first throw free of a compile hitch; `WARM_ORDER` holds only the ground's
+    material variants and stays as it is (decided 2026-12-06).
+  - As built: a small body is lumpy whether or not it has a surface tile (US: only with one). Puffs behind the
+    volumetric clouds show through them, because those clouds write no depth.
 - **B8 Tier 3 (P7): light, air, stars and black holes.**
   - *Core modules, one job each:* `usim::radiation` (star light, radiation pressure, stellar flux: therm §5.2, §5.8,
     stars §5.8), `usim::atmosphere` (an atmosphere from the composition, drag, ablation, mass loss: therm §5.10 to
