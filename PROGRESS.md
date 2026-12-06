@@ -9,7 +9,10 @@ until the feature is complete unless you say so.
 
 - **Running since the resume (wave 1; nothing of it is committed yet):**
   - A builder: the core chores, then explosions (step 1 of "Next").
-  - Built and committed (0d4f9e0), a reviewer is on it: thrown rocks drawn as Universe Sandbox draws them (small
+  - Built, committed (0d4f9e0) and reviewed (pass with notes; depth, hiding behind the planet, object counts and
+    the rocks are right; left for step 6: fragments at 3,000 K are still flat cream shapes, the number behind
+    "a 1,000 K rock does not glow" in `tune.rs:56` is wrong (0.51, not 0.11: the ramp is an sRGB texture), and
+    one wrong line at `throw/CLAUDE.md:145`): thrown rocks drawn as Universe Sandbox draws them (small
     ones lumpy, big ones round), gas at half resolution (9 ms down to 2.3 to 3.0 ms inside the cloud, 1.15 ms
     from afar), the glow's fixes. Pictures: `.optimize\scratch\run\throw_p8c`.
   - A builder: step 3 (the surface map's repairs, the remaining kernels, on by default).
