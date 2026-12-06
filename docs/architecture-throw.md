@@ -295,6 +295,29 @@ is added to `se_core` without the orchestrator's yes (it has glam, libm, serde, 
     (factor 1); solids add extra light only above US's bloom threshold (linear 0.6038, port guide §9.4), so a cool
     rock does not glow and a hot one keeps its hotter-cracks detail up close. The numbers live in `tune.rs`.
   - Nothing is made per frame: the gas pass's bind groups and views are kept. The pipelines are in `WARM_ORDER`.
+- **B8 Tier 3 (P7): light, air, stars and black holes.**
+  - *Core modules, one job each:* `usim::radiation` (star light, radiation pressure, stellar flux: therm §5.2, §5.8,
+    stars §5.8), `usim::atmosphere` (an atmosphere from the composition, drag, ablation, mass loss: therm §5.10 to
+    §5.13), `usim::stars` (the lookup tables, evolution, stellar collisions, death, the supernova: stars §5.1 to
+    §5.6), `usim::blackhole` (stars §5.7). Volatilization (frag §5.9, §5.10) goes where fragments are spawned,
+    `usim::fragment`; explosion drag heating (therm §5.4) and nova flux (therm §5.9) go into `usim::thermal` at the
+    hooks P4b left. The same rules as every system module: components declared in the module, one function a live
+    US system, called only from `frame` in `order.txt`'s order.
+  - *The star tables* (`data/t12/*.csv`) become a tool-written Rust file, `stars/table.rs`, by an ignored tool test
+    `gen_usim_stars` that copies numbers as text (as `materials/table.rs` is made). The core reads no file.
+  - *Light-only suns.* `usim::create::light_only_sun(mass_kg, radius_m, luminosity_w, temperature_k, position)`
+    makes a body with exactly the set the spec's "Suns that only shine" lists, and `BodyEdit` gets an arm that
+    writes such a body's place. The bridge adds one for each star of the active system when a collision starts and
+    after every reset, and writes its place (relative to the anchor) after each step, at the frame's end time. A
+    star that is a collision's own target is a full body in its own world, and other worlds take its light from
+    its `BodyOverride.star`.
+  - *Two tasks in the core.* P7a: radiation, atmospheres, `Albedo` on made bodies, the light-only sun. P7b: stars,
+    black holes, mass loss, volatilization, the supernova, drag heating, nova flux; the recorded scenes R3d and R8
+    and the self-tests they unlock join the acceptance.
+  - *The game's side, after each:* P7a-game: the suns in the bridge (`worlds.rs`, `bridge.rs`), catalog albedo and
+    atmosphere into the made target. P7b-game: the panel's star row and making thrown stars (`panel.rs`,
+    `launch.rs`), a star target's `StarLight` written each frame, thrown stars drawn with SE's own star sphere,
+    sprite and light (`throw/stars.rs`). The rest of their look (the lens, nova blobs, the ring, glow marks) is P8d.
 - **B3 The bridge (P2b): collisions that run and ride their target.**
   - **Files, one job each** (`crates/se_engine/src/throw/`): `worlds.rs` (the resource `ThrowWorlds`: up to four
     `Collision`s, starting one, adding a thrown body, ending one), `bridge.rs` (the system that steps every world
