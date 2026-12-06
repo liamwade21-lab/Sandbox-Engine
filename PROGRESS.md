@@ -11,7 +11,9 @@ until the feature is complete unless you say so.
   - A builder: the core chores, then explosions (step 1 of "Next").
   - A builder: the fragment look's fixes and thrown rocks drawn as Universe Sandbox draws them (from step 6).
   - A reviewer: the surface map on the graphics card, with its unfinished checks (step 2).
-  - A tester: the panel's fixes, which nobody but their builder had tested.
+  - Done: a tester re-tested the panel's fixes, all seven pass (a refused throw is not thrown, fast time, hidden
+    markers, the landing ring, a moving target, the arrival guard, reset). One thing to weigh in step 8: at
+    100,000x a fast rock is swallowed while still 30,000 km out, which is Universe Sandbox's own behaviour.
   - If a session ends mid-wave: `git status` shows a builder's unfinished files. Do not throw them away; start a
     fresh builder on the same step and tell it to carry on from what is there.
   - The earlier reviews' reports are kept as files in `.optimize\scratch\throw_briefs` (builders are pointed at them).
