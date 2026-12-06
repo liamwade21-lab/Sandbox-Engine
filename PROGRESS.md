@@ -8,7 +8,10 @@ of Claude usage) and a shutdown. On 2026-12-06 you said "Resume": the run is goi
 until the feature is complete unless you say so.
 
 - **Running since the resume (wave 1; nothing of it is committed yet):**
-  - Built and committed (c8bcfe8), a reviewer is on it: the ten core chores and explosions (step 1). The Roche
+  - Built, committed (c8bcfe8) and reviewed (FAIL, five faults, all sent to the core's builder to repair inside its
+    current task: a step that never returns for a body of almost no mass inside an explosion's shell, which
+    Universe Sandbox itself would hang on; the fragment budget when an armed body dies early; three small ones):
+    the ten core chores and explosions (step 1). The Roche
     scene R4a now matches the real game's recording birth for birth (1,179 fragments); Universe Sandbox's own
     explosion tests pass. Open: one explosion test's temperature is 12.7 % above the game's, and the scene R4c
     breaks up 12 frames early; both are being looked into. A slip of Universe Sandbox's own was found and got

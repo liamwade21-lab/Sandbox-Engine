@@ -171,6 +171,9 @@ is added to `se_core` without the orchestrator's yes (it has glam, libm, serde, 
   `cargo test -p se_core --release usim -- --include-ignored`.
 - **No panics on bad numbers** inside a step: a NaN is either US's kept behaviour or its switch's fix. Bad input at
   the public edge is an `Err`. No `unsafe`.
+- **A step always returns.** Where US itself would never return (a spawning loop fed a negative or NaN mass spins
+  for ever), the port leaves the loop at the first pass that cannot make progress, with a comment naming US's
+  file and line. This is the one kind of US behaviour repaired without a switch: nobody can want the hang.
 - **Size.** A file over about 800 lines is split by the spec's sub-steps into a folder of the same name.
 - New files are LF. Tool-written files say so in their first line.
 
