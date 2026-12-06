@@ -294,6 +294,12 @@ is added to `se_core` without the orchestrator's yes (it has glam, libm, serde, 
   because P7b's supernovae come in through the same door; the game gets no button for it (the spec's non-goals).
   What a frame's explosions did goes into `report`. The tier-3 parts (drag heating therm §5.4, nova flux therm
   §5.9) wait for P7 behind a marked hook.
+  - As built (c8bcfe8): `BodyEdit::SetBodyToExplode { explode_after_seconds: f64, explosion_velocity: f64 }` (US's
+    `BodyTools.SetBodyToExplode`; a velocity of −1 is US's default, `explosion::explode_tool_velocity`). Also from
+    the same task: `surface::determine_best_atlas_size(video_memory_bytes: u64) -> i32`,
+    `surface::ATLAS_RESOLUTIONS`, `UsWorld::set_surface_resolution(resolution: i32) -> Result<(), UsimError>`
+    (any power of two from 16 to 2048 once P7a's first repair is in), and the port's first own switch,
+    `Quirks::p1_sea_level_readback_zero_kelvin`. `world.rs` is now `world/mod.rs` and `world/edit.rs`.
 - **B7 The look, second part (P8c): thrown rocks, and the fragment look's review.**
   - *Thrown bodies* that are not stars or black holes are drawn as US draws a rock (port guide §9.2 row 8;
     `rendering-surface.md`): US's lumpy mesh when small and a sphere when big, by US's own size rule, coloured by the
@@ -329,9 +335,10 @@ is added to `se_core` without the orchestrator's yes (it has glam, libm, serde, 
     after every reset, and writes its place (relative to the anchor) after each step, at the frame's end time. A
     star that is a collision's own target is a full body in its own world, and other worlds take its light from
     its `BodyOverride.star`.
-  - *Two tasks in the core.* P7a: radiation, atmospheres, `Albedo` on made bodies, the light-only sun. P7b: stars,
-    black holes, mass loss, volatilization, the supernova, drag heating, nova flux; the recorded scenes R3d and R8
-    and the self-tests they unlock join the acceptance.
+  - *Two tasks in the core.* P7a: radiation, atmospheres with their mass loss, volatilization (it feeds on that
+    mass loss), `Albedo` on made bodies, the light-only sun; the recorded scenes R3d, R4c and R6b are replayed
+    again. P7b: stars, black holes, the supernova, drag heating, nova flux; the recorded scene R8 and the
+    self-tests they unlock join the acceptance.
   - *The game's side, after each:* P7a-game: the suns in the bridge (`worlds.rs`, `bridge.rs`), catalog albedo and
     atmosphere into the made target. P7b-game: the panel's star row and making thrown stars (`panel.rs`,
     `launch.rs`), a star target's `StarLight` written each frame, thrown stars drawn with SE's own star sphere,

@@ -8,7 +8,13 @@ of Claude usage) and a shutdown. On 2026-12-06 you said "Resume": the run is goi
 until the feature is complete unless you say so.
 
 - **Running since the resume (wave 1; nothing of it is committed yet):**
-  - A builder: the core chores, then explosions (step 1 of "Next").
+  - Built and committed (c8bcfe8), a reviewer is on it: the ten core chores and explosions (step 1). The Roche
+    scene R4a now matches the real game's recording birth for birth (1,179 fragments); Universe Sandbox's own
+    explosion tests pass. Open: one explosion test's temperature is 12.7 % above the game's, and the scene R4c
+    breaks up 12 frames early; both are being looked into. A slip of Universe Sandbox's own was found and got
+    a switch (P1 in the spec's bug table).
+  - A builder: step 4's first half in the core (radiation, atmospheres and their loss, the suns as light-only
+    bodies). Its game side (the suns added to each collision) follows when the surface map's builder is done.
   - Built, committed (0d4f9e0) and reviewed (pass with notes; depth, hiding behind the planet, object counts and
     the rocks are right; left for step 6: fragments at 3,000 K are still flat cream shapes, the number behind
     "a 1,000 K rock does not glow" in `tune.rs:56` is wrong (0.51, not 0.11: the ramp is an sRGB texture), and

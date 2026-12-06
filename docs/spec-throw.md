@@ -441,6 +441,7 @@ How it is drawn, whatever the look:
 | N1 | The body that survives a collision is the one with the larger radius, not the larger mass (FR §7) | a thrown neutron star is swallowed by Earth, and a big ice ball swallows Earth. FR: high risk, one switch with its companion N1b (fragments of the smaller body use the right density), with new test scenes; checked again in P10 |
 | N2 | The merged spin is divided by the moment of inertia from before the merge (FR §7) | a slip; one argument |
 | N4 | A black hole inside a planet breaks it into only 10 pieces (FR §7) | a slip; one field |
+| P1 | A body that joins a running collision can read 0 K for 3 to 5 frames: a sea-level answer that arrives in the frame its surface tile is handed out marks its temperature as "received" before any temperature came (found by the port, 2026-12-06; `ResolveTemperatureReadbackJob.cs:132`, `TemperatureSystem.cs:1893`) | a slip: fragments made in that window would be at 0 K. The fix keeps the body's starting temperature until a real one arrives |
 
 Built as switches but off by default: T2.7b, the boiling point (FR: needs a clamp at the critical temperature and US's
 behaviour is partly tuned around the bug; tried in P10).
