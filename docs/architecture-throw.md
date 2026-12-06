@@ -269,6 +269,20 @@ is added to `se_core` without the orchestrator's yes (it has glam, libm, serde, 
     `ui_shipped_movies_load` does), run a kernel on a tiny atlas and compare with the worked values and the
     decompile's f32 emulations (`tools/v10_impactarea.py`, `tools/v11_*.py`); the same checks behind the dev command
     `throw selftest`. Each Rust record and its WESL twin get the two-file test.
+  - **Corrections after P5b's review (2026-12-06), which replace what is said above where they differ:**
+    - *On by default once P5c is done;* `SE_THROW_SURFACE=0` switches it off. The adapter is asked first whether
+      it can read and write `rgba32float` storage textures; only then are the kernels' layouts and pipelines made
+      (ahead, in `WARM_ORDER`, so the first throw has no hitch). Switched off, or on an adapter that cannot:
+      nothing of the surface module is made at all, every collision runs without a grid, and the panel says why.
+      The `tempSurface` ping-pong fallback is dropped (it cannot serve the four-map kernels).
+    - *A set of textures is made before its world,* inside a wgpu error scope. If it cannot be made, one size
+      smaller is tried, down to US's smallest; then that collision's world is made with `surface_grid` off and the
+      panel says so. The game never leaves a world with the grid on whose jobs nobody runs (as built, such a
+      world's surface temperatures stay frozen at their seed; it does NOT fall back by itself).
+    - *The size* is ours (wgpu cannot tell the video memory): US's size for an 8 GB card on a discrete adapter,
+      US's smallest on anything else, and a setting to choose (`tune.rs` holds the rule).
+    - *A job that cannot run* (a missing binding: a programming error) ends that collision as the NaN safety net
+      does: target restored, one line in the log. Textures are swapped only after the job that wrote them ran.
   - **Tasks.** P5a: the core's side. P5b: the game's atlas, the executor, the readbacks and the kernels a crater
     needs (clear, elevation seeding, starting and surface temperature, impact area and influence, ejecta heat, the
     reductions), with the tile seeded from SE's own terrain and sea level so that starting a collision changes

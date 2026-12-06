@@ -10,7 +10,12 @@ until the feature is complete unless you say so.
 - **Running since the resume (wave 1; nothing of it is committed yet):**
   - A builder: the core chores, then explosions (step 1 of "Next").
   - A builder: the fragment look's fixes and thrown rocks drawn as Universe Sandbox draws them (from step 6).
-  - A reviewer: the surface map on the graphics card, with its unfinished checks (step 2).
+  - Done: the surface map's review (step 2). On your card it works: 19 of 19 worked values, four collisions at
+    once, the texture sets reused, pause / reset / leaving the system clean, 0.4 to 1.0 ms of graphics time,
+    1.35 GB for the first set. To repair in step 3 (the list is `review_p5b_surface_gpu.txt` in the briefs folder,
+    the decisions in the architecture file's B5 "Corrections after P5b's review"): its 20 kernels are built at
+    every start even when it is off; no fallback when video memory runs out or the card cannot do it (the game
+    would quit); a 26 ms hitch when the seed lands; some smaller faults.
   - Done: a tester re-tested the panel's fixes, all seven pass (a refused throw is not thrown, fast time, hidden
     markers, the landing ring, a moving target, the arrival guard, reset). One thing to weigh in step 8: at
     100,000x a fast rock is swallowed while still 30,000 km out, which is Universe Sandbox's own behaviour.
