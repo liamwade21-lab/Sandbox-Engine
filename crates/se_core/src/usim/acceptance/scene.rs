@@ -79,26 +79,85 @@ pub(super) enum SurfaceSource {
 /// An entity-id set for a replay: `shift` placeholder entities take the lowest indices while the starting bodies are
 /// added, then go (the starting bodies' indices rise by `shift`); then `cycles` more placeholders are made and dropped
 /// one by one, each bumping the version of the lowest free index. The first collision pair takes that index, so every
-/// set gives the pair (whose id seeds the impact fragments, frag §5.0) and the fragments other ids.
+/// set gives the pair (whose id seeds the impact fragments, frag §5.0) and the fragments other ids. With `recorded`
+/// the starting bodies take their recorded (index, version) instead (`shift` is unused), so every stream seeded from a
+/// starting body's id (surface shedding's, frag §5.4) is the recording's; only the pair's and the fragments' ids
+/// are the port's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct IdSet {
     pub shift: usize,
     pub cycles: usize,
+    pub recorded: bool,
 }
 
 /// The id sets the "own IDs" spread is measured over; the first is the port's own (no placeholder). Their first pairs:
 /// (2, 1), (0, 2), (2, 2), (0, 4), (0, 3), (0, 6), (0, 5), (0, 7), (0, 8) (index, version) in a two-body scene.
 pub(super) const ID_SETS: [IdSet; 9] = [
-    IdSet { shift: 0, cycles: 0 },
-    IdSet { shift: 1, cycles: 0 },
-    IdSet { shift: 0, cycles: 1 },
-    IdSet { shift: 2, cycles: 2 },
-    IdSet { shift: 3, cycles: 1 },
-    IdSet { shift: 1, cycles: 4 },
-    IdSet { shift: 5, cycles: 3 },
-    IdSet { shift: 7, cycles: 5 },
-    IdSet { shift: 10, cycles: 6 },
+    IdSet { shift: 0, cycles: 0, recorded: false },
+    IdSet { shift: 1, cycles: 0, recorded: false },
+    IdSet { shift: 0, cycles: 1, recorded: false },
+    IdSet { shift: 2, cycles: 2, recorded: false },
+    IdSet { shift: 3, cycles: 1, recorded: false },
+    IdSet { shift: 1, cycles: 4, recorded: false },
+    IdSet { shift: 5, cycles: 3, recorded: false },
+    IdSet { shift: 7, cycles: 5, recorded: false },
+    IdSet { shift: 10, cycles: 6, recorded: false },
 ];
+
+/// The starting bodies at their recorded ids, the pair's id varied as `ID_SETS` vary it (`cycles`): the spread that is
+/// left comes from the impact fragments' streams alone.
+pub(super) const RECORDED_ID_SETS: [IdSet; 9] = {
+    let mut sets = ID_SETS;
+    let mut k = 0;
+    while k < sets.len() {
+        sets[k] = IdSet { shift: 0, cycles: k, recorded: true };
+        k += 1;
+    }
+    sets
+};
+
+/// Adds `bodies` at their recorded (index, version), in rising index order, as Unity's allocator would have handed
+/// them out (`BodyId`: the lowest free index, its version bumped on reuse): placeholders hold every lower index, and
+/// the index is taken and given back until its next version is the recorded one. The placeholders go once all are in
+/// (still waiting to join: dropped at once). Indices `0..n` are in use after each body, so the next free one is `n`.
+fn add_at_recorded_ids(w: &mut UsWorld, bodies: Vec<(BodyId, Body)>) -> Vec<BodyId> {
+    let mut order: Vec<usize> = (0..bodies.len()).collect();
+    order.sort_by_key(|&k| bodies[k].0.index);
+    let mut held = Vec::new();
+    let mut in_use = 0;
+    let mut ids = vec![BodyId { index: -1, version: 0 }; bodies.len()];
+    let mut bodies: Vec<Option<(BodyId, Body)>> = bodies.into_iter().map(Some).collect();
+    for k in order {
+        let (want, body) = bodies[k].take().expect("each body once");
+        assert!(want.index >= in_use, "{want:?}: two bodies at one index");
+        while in_use < want.index {
+            held.push(placeholder(w));
+            in_use += 1;
+        }
+        for _ in 1..want.version {
+            let p = placeholder(w);
+            drop_placeholder(w, p);
+        }
+        ids[k] = w.add_body(body).expect("a valid starting body");
+        assert_eq!(ids[k], want, "the recorded id");
+        in_use += 1;
+    }
+    for p in held {
+        drop_placeholder(w, p);
+    }
+    ids
+}
+
+fn placeholder(w: &mut UsWorld) -> BodyId {
+    let mut b = Body::new(BodyKind::Other);
+    b.mass.value = 1.0;
+    b.radius.value = 1.0;
+    w.add_body(b).expect("a placeholder")
+}
+
+fn drop_placeholder(w: &mut UsWorld, id: BodyId) {
+    w.remove_body(id, KillReason::Deletion).expect("still waiting to join: dropped at once");
+}
 
 /// A starting body's state at the end of a frame.
 #[derive(Clone, Debug, PartialEq)]
@@ -283,23 +342,25 @@ impl<'t> Replay<'t> {
         let s0: &SummaryRow = &trace.summary[0];
         assert!(trace.summary.iter().all(|r| r.unbudgeted), "{}: a budgeted frame", trace.scene);
         let mut w = UsWorld::new(settings(trace), Quirks::universe_sandbox(), s0.target_speed);
-        let placeholder = |w: &mut UsWorld| {
-            let mut b = Body::new(BodyKind::Other);
-            b.mass.value = 1.0;
-            b.radius.value = 1.0;
-            w.add_body(b).expect("a placeholder")
+        let starting: Vec<BodyId> = if ids.recorded {
+            let rows = trace.starting();
+            let bodies = (0..rows.len())
+                .map(|k| (BodyId { index: rows[k].index, version: rows[k].version }, starting_body(trace, k)))
+                .collect();
+            add_at_recorded_ids(&mut w, bodies)
+        } else {
+            let placeholders: Vec<BodyId> = (0..ids.shift).map(|_| placeholder(&mut w)).collect();
+            let starting = (0..trace.starting().len())
+                .map(|k| w.add_body(starting_body(trace, k)).expect("a valid starting body"))
+                .collect();
+            for id in placeholders {
+                drop_placeholder(&mut w, id);
+            }
+            starting
         };
-        let drop = |w: &mut UsWorld, id| w.remove_body(id, KillReason::Deletion).expect("still waiting to join: dropped at once");
-        let placeholders: Vec<BodyId> = (0..ids.shift).map(|_| placeholder(&mut w)).collect();
-        let starting: Vec<BodyId> = (0..trace.starting().len())
-            .map(|k| w.add_body(starting_body(trace, k)).expect("a valid starting body"))
-            .collect();
-        for id in placeholders {
-            drop(&mut w, id);
-        }
         for _ in 0..ids.cycles {
             let id = placeholder(&mut w);
-            drop(&mut w, id);
+            drop_placeholder(&mut w, id);
         }
         let ids = starting;
         // US's clock after frame 0: 3 substeps taken (two of 1E-05 s in the load frames, then frame 0's).

@@ -1,10 +1,11 @@
 //! The physics phase diagram (mat §5.1), vapour pressure and surface phases (mat §5.2), and the surface/interior split
 //! of a bucket (`MaterialBucket.SurfaceMassCap`, `InteriorMassFraction`).
 
-use glam::Vec4;
+use glam::{Vec3, Vec4};
 
 use super::{material, math_max_f32, MaterialBucket, MaterialParams, PhaseEnum, INV_NUM_LAYERS};
 use crate::usim::config::{math_max, math_min};
+use crate::usim::surface::SurfaceMaterial;
 
 /// One standard atmosphere, Pa.
 const ATM: f64 = 101325.0;
@@ -126,20 +127,39 @@ pub(crate) fn compute_phases(
     );
 }
 
-/// mat §5.2: `UpdateMaterialPhaseJob.Execute` for a body with no `Surface` (tier 1): every bucket of a known material
-/// gets `ComputePhases` at the surface temperature and `g = G M / R²`.
+/// mat §5.2: `UpdateMaterialPhaseJob.Execute`: each bucket of a known material that the surface grid tracks takes
+/// the grid's fractions (until settled); one the grid does not simulate (no `Surface`, or a material that is not
+/// `SurfaceSimulated`) gets `ComputePhases` at the surface temperature and `g = G M / R²`; any other is left alone.
+/// `surface_materials` is the body's `SurfaceMaterial` buffer, `has_surface` whether it has a `Surface`.
 pub(crate) fn update_material_phase(
     buckets: &mut [MaterialBucket],
     surface_temperature: f32,
     mass: f64,
     radius: f64,
     g: f64,
+    surface_materials: Option<&[SurfaceMaterial]>,
+    has_surface: bool,
 ) {
     let surface_gravity = g * mass / (radius * radius);
     for b in buckets.iter_mut() {
         let Some(m) = material(b.material_id) else { continue };
-        compute_phases(&m.params, surface_temperature, surface_gravity, radius, b);
+        if let Some((fractions, settled)) = surface_materials.and_then(|s| tracked_fractions(s, b.material_id)) {
+            if !settled {
+                b.phases = Vec4::new(fractions.x, fractions.y, fractions.z, 0.0);
+            }
+        } else if !has_surface || !m.surface_simulated {
+            compute_phases(&m.params, surface_temperature, surface_gravity, radius, b);
+        }
     }
+}
+
+/// mat §5.2: `UpdateMaterialPhaseJob.TryGetTrackedFractions`: the first entry of the material with `Mass > 0`, its
+/// fractions and whether it is settled (`SyncedMass == -1`).
+fn tracked_fractions(surface_materials: &[SurfaceMaterial], material_id: i32) -> Option<(Vec3, bool)> {
+    surface_materials
+        .iter()
+        .find(|s| s.material_id == material_id && s.mass > 0.0)
+        .map(|s| (s.fractions, s.synced_mass == -1.0))
 }
 
 /// mat §5.2: `MaterialBucket.SurfaceMassCap(M) = 0.1 * InvNumLayers * M`.
@@ -205,15 +225,43 @@ mod tests {
         assert_eq!(pv, 15561.998f32);
         let mut b = MaterialBucket { material_id: WATER, mass: 1.4e21, ..Default::default() };
         let (m, r, g) = (5.97219e24, 6371010.0, 6.6740831e-11);
-        update_material_phase(std::slice::from_mut(&mut b), 288.0, m, r, g);
+        update_material_phase(std::slice::from_mut(&mut b), 288.0, m, r, g, None, false);
         let sg = g * m / (r * r);
         let atm = std::f64::consts::PI * 4.0 * r * r * (pv as f64) / sg;
         let gas = (atm / 1.4e21) as f32;
         assert_eq!(b.phases, Vec4::new(0.0, 1.0 - gas, gas, 0.0));
         assert!((gas as f64 / 0.0005773711855328497 - 1.0).abs() < 1e-6, "{gas}");
         // Above the critical point every bucket is gas.
-        update_material_phase(std::slice::from_mut(&mut b), 700.0, m, r, g);
+        update_material_phase(std::slice::from_mut(&mut b), 700.0, m, r, g, None, false);
         assert_eq!(b.phases, Vec4::new(0.0, 0.0, 1.0, 0.0));
+    }
+
+    #[test]
+    fn surface_grid_branches_of_the_phase_job() {
+        // mat §5.2: a material the grid tracks takes the grid's fractions while not settled and is left alone once
+        // settled; a SurfaceSimulated material on a body with a Surface but not tracked is left alone; a material
+        // that is not SurfaceSimulated (Iron) still gets ComputePhases.
+        let (m, r, g) = (5.97219e24, 6371010.0, 6.6740831e-11);
+        let old = Vec4::new(0.25, 0.25, 0.5, 0.0);
+        let bucket = |id| MaterialBucket { material_id: id, mass: 1.4e21, phases: old, ..Default::default() };
+        let tracked = |synced_mass| SurfaceMaterial {
+            material_id: WATER,
+            mass: 1e18,
+            synced_mass,
+            fractions: Vec3::new(0.1, 0.7, 0.2),
+            ..Default::default()
+        };
+        let mut b = [bucket(WATER), bucket(IRON)];
+        update_material_phase(&mut b, 288.0, m, r, g, Some(&[tracked(0.0)]), true);
+        assert_eq!(b[0].phases, Vec4::new(0.1, 0.7, 0.2, 0.0), "tracked: the grid's fractions");
+        assert_eq!(b[1].phases, Vec4::new(1.0, 0.0, 0.0, 0.0), "Iron is not SurfaceSimulated: solid at 288 K");
+        let mut b = [bucket(WATER)];
+        update_material_phase(&mut b, 288.0, m, r, g, Some(&[tracked(-1.0)]), true);
+        assert_eq!(b[0].phases, old, "settled: left alone");
+        update_material_phase(&mut b, 288.0, m, r, g, Some(&[]), true);
+        assert_eq!(b[0].phases, old, "surface-simulated, not tracked: left alone");
+        update_material_phase(&mut b, 288.0, m, r, g, Some(&[]), false);
+        assert_ne!(b[0].phases, old, "no Surface: ComputePhases");
     }
 
     #[test]

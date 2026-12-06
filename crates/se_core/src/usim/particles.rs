@@ -1,5 +1,5 @@
 //! Particles: gas expansion state, the managed particle component, particle decay (expl §3, §5.10). Gas expansion
-//! itself (`ExpansionSystem`, mat §5.10) is `materials::expansion`; particle transitions (expl §5.11) are P4.
+//! itself (`ExpansionSystem`, mat §5.10) is `materials::expansion`; a particle made a body (expl §5.11) is `explosion`'s.
 
 use crate::usim::body::{BudgetContext, ParticleType};
 use crate::usim::ids::{BodyId, KillReason};

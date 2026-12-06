@@ -124,6 +124,10 @@ pub struct Settings {
     pub gas_drag_heating: bool,
     pub ram_pressure_heating: bool,
     pub cmb_heating: bool,
+    /// `ApplyUniversalDrag` (expl §5.12; off), `DensityOfSpace` (kg/m³) and `DragCoefficient`: `GlobalDragSystem`.
+    pub apply_universal_drag: bool,
+    pub density_of_space: f64,
+    pub drag_coefficient: f64,
     /// K (`_cmbTemperature`).
     pub cmb_temperature: f64,
     /// US's `ThreadSafeRandom.Seed` (`ThreadSafeRandom.cs:22-39`), which seeds the world's `ThreadSafeRandom` stream
@@ -136,10 +140,13 @@ pub struct Settings {
     // ---- The surface grid (SI §6, STF §6; `usim::surface`) -----------------------------------------------------
     /// Runs the surface grid's systems (this port's switch, B5). Off (the default): no body gets a `Surface`, the GPU
     /// job list stays empty and every body takes the single-point temperature step, as US does with the surface
-    /// simulation unavailable. The game turns it on for a world whose atlas it could make.
+    /// simulation unavailable. The game turns it on for a world whose atlas it could make. It cannot be turned off
+    /// once a body has a `Surface` (`UsWorld::set_surface_grid`).
     pub surface_grid: bool,
-    /// `AutomataResolution`: the atlas height in texels (256, 512, 1024 or 2048; the atlas is twice as wide). The game
-    /// picks it by US's rule (`surface::determine_best_atlas_size`); read when the world is made.
+    /// `AutomataResolution`: the atlas height in texels, one of `surface::ATLAS_RESOLUTIONS` (256, 512, 1024 or 2048;
+    /// the atlas is twice as wide). The game picks it by US's rule (`surface::determine_best_atlas_size`). Read when
+    /// the world is made (another value is US's default, 2048, with a warning); changed with
+    /// `UsWorld::set_surface_resolution` until a body has a tile.
     pub surface_resolution: i32,
     /// `Preferences.MaterialSlots` (4; not above 0 means 4); read when the world is made.
     pub surface_material_slots: i32,
@@ -211,6 +218,10 @@ impl Default for Settings {
             gas_drag_heating: true,
             ram_pressure_heating: true,
             cmb_heating: true,
+            // `SimulationSettings.cs:929-931, 974-986`.
+            apply_universal_drag: false,
+            density_of_space: 0.1,
+            drag_coefficient: 0.47,
             cmb_temperature: 2.72548,
             random_seed: 12345,
             surface_grid: false,

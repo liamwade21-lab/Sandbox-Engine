@@ -15,6 +15,7 @@ use crate::usim::materials::{MaterialBucket, SILICATE};
 use crate::usim::quirks::Quirks;
 use crate::usim::world::{Command, CommandBuffer, PairEntity, UsWorld};
 
+mod edges;
 mod scene;
 
 const G: f64 = 6.6740831E-11;
@@ -38,7 +39,7 @@ pub(super) fn step(w: &mut UsWorld, speed: f64) {
     });
 }
 
-fn planet(mass: f64, radius: f64, at: DVec3) -> Body {
+pub(super) fn planet(mass: f64, radius: f64, at: DVec3) -> Body {
     let mut b = Body::new(BodyKind::Celestial);
     b.mass.value = mass;
     b.radius.value = radius;
@@ -448,14 +449,14 @@ fn resolve_temperature_both_ways() {
     // STF §5.3: accepted when the captured ScaleEpoch matches, or the index is past the factors; sea level or surface.
     let mut s = Surface { atlas_index: 1, scale_epoch: 3, ..Surface::granted() };
     let resolved = [[0.0; 4], [301.0, 199.0, 288.5, 0.0]];
-    resolve_temperature(&mut s, &resolved, &[[0.0; 4], [0.0, 0.0, 0.0, 2.0]], false);
+    resolve_temperature(&mut s, &resolved, &[[0.0; 4], [0.0, 0.0, 0.0, 2.0]], false, &Quirks::universe_sandbox());
     assert!(!s.readback_received, "stale: captured epoch 2");
-    resolve_temperature(&mut s, &resolved, &[[0.0; 4], [0.0, 0.0, 0.0, 3.0]], false);
+    resolve_temperature(&mut s, &resolved, &[[0.0; 4], [0.0, 0.0, 0.0, 3.0]], false, &Quirks::universe_sandbox());
     assert_eq!((s.temperature_surface, s.readback_received), (Vec3::new(301.0, 199.0, 288.5), true));
-    resolve_temperature(&mut s, &resolved, &[], true);
+    resolve_temperature(&mut s, &resolved, &[], true, &Quirks::universe_sandbox());
     assert_eq!(s.temperature_sea_level, Vec3::new(301.0, 199.0, 288.5));
     let mut far = Surface { atlas_index: 5, ..Surface::granted() };
-    resolve_temperature(&mut far, &resolved, &[], true);
+    resolve_temperature(&mut far, &resolved, &[], true, &Quirks::universe_sandbox());
     assert!(!far.readback_received, "index past the buffer");
     resolve_sea_level(&mut s, &resolved, &[]);
     assert_eq!(s.sea_level_volume_curve, Vec4::new(301.0, 199.0, 288.5, 0.0));
@@ -550,9 +551,10 @@ fn readback_latency_and_epochs() {
     w.give_surface_readback(first.id, &temperature_data(&first, 280.0)).unwrap();
     step(&mut w, 0.0);
     assert!(temperature_request(&w.take_surface_frame()).is_none(), "resolved this frame, the next request follows");
-    // Stale: the tile was seeded (InitializeElevation bumps ScaleEpoch) after the request was made.
+    // Stale: the tile was seeded (InitializeElevation bumps ScaleEpoch) after the request was made. What the tile
+    // holds is the `Atmosphere` branch's seed, the body's own 288 K (SurfaceSharedDataSystem).
     let s = w.body(id).unwrap().surface.unwrap();
-    assert_eq!((s.temperature_sea_level.z, s.readback_received), (0.0, false));
+    assert_eq!((s.temperature_sea_level.z, s.readback_received), (288.0, true));
     // 1 frame late: the surface request.
     step(&mut w, 0.0);
     let (second, lapse) = temperature_request(&w.take_surface_frame()).unwrap();
@@ -569,7 +571,7 @@ fn readback_latency_and_epochs() {
     w.body_mut(id).unwrap().surface.as_mut().unwrap().scale_epoch += 1;
     w.give_surface_readback(third.id, &temperature_data(&third, 999.0)).unwrap();
     step(&mut w, 0.0);
-    assert_eq!(w.body(id).unwrap().surface.unwrap().temperature_sea_level.z, 0.0, "stale: dropped");
+    assert_eq!(w.body(id).unwrap().surface.unwrap().temperature_sea_level.z, 288.0, "stale: dropped");
     // A failed readback (empty data): dropped, a new request the next frame.
     step(&mut w, 0.0);
     let (fourth, _) = temperature_request(&w.take_surface_frame()).unwrap();
@@ -649,12 +651,15 @@ fn seeding_earth_worked_values() {
     w.take_surface_frame();
     let er = w.body(id).unwrap().surface.unwrap().elevation_range;
     assert!((er - 21000.033).abs() < 1e-3, "{er}");
-    let seed = SurfaceSeed { width: 4, height: 1, heights_m: vec![-11000.0, 0.0, 8848.0, -4000.0], base_m: -11000.0, sea_level_m: Some(0.0) };
+    // The tile at 256 and G = 2: 256 × 128; the four heights are its first texels, the rest at the datum.
+    let mut heights = vec![-11000.0; 256 * 128];
+    heights[..4].copy_from_slice(&[-11000.0, 0.0, 8848.0, -4000.0]);
+    let seed = SurfaceSeed { width: 256, height: 128, heights_m: heights, base_m: -11000.0, sea_level_m: Some(0.0) };
     assert!(w.seed_surface(id, SurfaceSeed { heights_m: vec![0.0], ..seed.clone() }).is_err());
     w.seed_surface(id, seed).unwrap();
     let (_, texels, size) = w.surface.saved_data[0].clone();
-    assert_eq!(size, [4, 1]);
-    let y: Vec<f32> = texels.iter().map(|t| t[1]).collect();
+    assert_eq!(size, [256, 128]);
+    let y: Vec<f32> = texels[..4].iter().map(|t| t[1]).collect();
     for (got, want) in y.iter().zip([0.0, 0.5238087, 0.9451414, 0.3333328]) {
         assert!((got - want).abs() < 2e-7, "{y:?}");
     }

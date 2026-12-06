@@ -128,3 +128,66 @@ fn saturn_j2_test() {
     eprintln!("Saturn's J2 after 12 frames: {j2}");
     assert!((j2 - 0.0163).abs() <= 0.0025, "{j2}");
 }
+
+/// US's catalog Earth (`Simulation.MakeBody("Earth")`) at rest, with `velocity`, in a world at `speed`, armed with
+/// `SetBodyToExplode()` (the auto speed, no delay) as the game's explosion self-tests arm it.
+fn exploding_earth(settings: Settings, speed: f64, velocity: DVec3) -> (UsWorld, BodyId) {
+    let k = crate::usim::create::known_body("Earth").unwrap();
+    let mut earth = from_mass_and_radius("Earth", k.mass, k.radius, None, Some(288.0), &mut CreationRandom::new(12345)).unwrap();
+    earth.velocity.value = velocity;
+    let mut w = UsWorld::new(settings, Quirks::universe_sandbox(), speed);
+    let id = w.add_body(earth).unwrap();
+    frame(&mut w, speed);
+    let arm = crate::usim::world::BodyEdit::SetBodyToExplode { explode_after_seconds: 0.0, explosion_velocity: -1.0 };
+    w.edit(id, arm).unwrap();
+    (w, id)
+}
+
+/// The mass-weighted mean surface temperature (K) and the total mass (kg) of the managed bodies that are not ghosts
+/// (the self-tests' loop over `Simulation.Bodies`, `!IsGhost`).
+fn not_ghosts(w: &UsWorld) -> (f64, f64) {
+    let (mut tm, mut m) = (0.0, 0.0);
+    for (_, b) in w.bodies().filter(|(_, b)| b.managed.as_ref().is_some_and(|g| !g.is_ghost)) {
+        tm += b.temperature.map_or(0.0, |t| t.surface as f64) * b.mass.value;
+        m += b.mass.value;
+    }
+    (tm / m, m)
+}
+
+#[test]
+fn explosion_fragments_test() {
+    // `ExplosionFragmentsTest` (`selftests.csv` R7_2, `ExplosionFragmentsTest.cs`): the Earth explodes with budget
+    // reduction off; two seconds of real time later (120 frames) the bodies that are not ghosts (the Earth's
+    // instantiated fragments) hold its mass within rel 0.01. The game: `WithinRelativeError(a=5.9722751292319539E+24,
+    // b=5.97219E+24, tol=0.01)`. `TestSimulations4.JustEarth`'s speed is not in the capture; the sum does not read it.
+    let settings = Settings { enable_budget_reduction: false, ..Settings::default() };
+    let (mut w, earth) = exploding_earth(settings, 120.0, DVec3::ZERO);
+    for _ in 0..120 {
+        frame(&mut w, 120.0);
+    }
+    let (_, mass) = not_ghosts(&w);
+    assert!(w.body(earth).is_none(), "the Earth broke up");
+    eprintln!("ExplosionFragmentsTest: the fragments' mass {mass:e} (the game 5.9722751292319539e24)");
+    assert!((mass - 5.97219E+24).abs() <= 0.01 * 5.97219E+24, "{mass:e}");
+    // The port's sum is the game's to the last digits: every fragment's mass came out of the Earth's buckets.
+    assert!((mass - 5.9722751292319539E+24).abs() <= 1e-12 * 5.9722751292319539E+24);
+}
+
+#[test]
+fn explosion_heating_test() {
+    // `ExplosionHeatingTest` (`selftests.csv` R7_2, `ExplosionHeatingTest.cs`): a still Earth and one moving at 100 km/s
+    // explode at 120 s/s; at `TimePassed` 300 s the not-ghost bodies' mass-weighted mean surface temperature is the
+    // same within rel 0.1 (the game: still 2934.2159548081522 K, moving 2917.1854766173242 K). The port has no drag
+    // heating yet (P7, therm §5.4), which the test is about: its two means are checked against each other as the game
+    // checks them; their 3308.0 K against the game's is an open row of `mod.rs`.
+    let mean = |velocity: DVec3| {
+        let (mut w, _) = exploding_earth(Settings::default(), 120.0, velocity);
+        while w.simulation().time_passed < 300.0 {
+            frame(&mut w, 120.0);
+        }
+        not_ghosts(&w).0
+    };
+    let (still, moving) = (mean(DVec3::ZERO), mean(DVec3::new(0.0, 0.0, 100000.0)));
+    eprintln!("ExplosionHeatingTest: still {still} K, moving {moving} K (the game 2934.216, 2917.185)");
+    assert!((still - moving).abs() <= 0.1 * moving.abs(), "{still} {moving}");
+}

@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 
 use glam::DVec3;
 
+use super::compare::spin_rel;
 use super::trace::{
     self, col, int, num, rel, vec3, FragmentEvents, FragmentKind, FragmentSample, FragmentStats, MassChange,
     FRAGMENT_STATS_EVERY, HEADER,
@@ -356,7 +357,7 @@ fn trim_scene(source: &Path, out: &Path, trim: &Trim) -> u64 {
 }
 
 /// The starting bodies' values a §4 comparison reads, by (name, frame), from one R5 run (alive rows only).
-type Values = BTreeMap<(String, i64), [f64; 11]>;
+type Values = BTreeMap<(String, i64), [f64; 14]>;
 
 fn r5_values(source: &Path) -> (Values, usize) {
     let trim = Trim { scene_json: source.to_path_buf(), first: 0, starting: None };
@@ -371,6 +372,7 @@ fn r5_values(source: &Path) -> (Values, usize) {
             let f32_or_nan = |s: &str| if s.is_empty() { f64::NAN } else { s.parse::<f32>().expect("f32") as f64 };
             let p = vec3(&c, col::P);
             let v = vec3(&c, col::V);
+            let w = vec3(&c, col::W);
             values.insert(
                 (c[col::NAME].to_string(), rows.frame),
                 [
@@ -385,6 +387,9 @@ fn r5_values(source: &Path) -> (Values, usize) {
                     v.x,
                     v.y,
                     v.z,
+                    w.x,
+                    w.y,
+                    w.z,
                 ],
             );
         }
@@ -394,14 +399,15 @@ fn r5_values(source: &Path) -> (Values, usize) {
 }
 
 /// `repeat.csv`: each other R5 run against the kept one, per quantity of golden-traces §4 and frame range: the largest
-/// difference over the starting bodies (position and velocity in m and m/s, the rest "Rel"), and the births.
+/// difference over the starting bodies (position and velocity in m and m/s, spin |Δω| over the kept run's |ω| that
+/// frame, the rest "Rel"), and the births.
 fn r5_repeat(root: &Path, out: &Path) -> u64 {
     let (kept, kept_births) = r5_values(&root.join(R5_KEPT));
     let mut rows = Vec::new();
     for (run, path) in R5_OTHERS {
         let (other, births) = r5_values(&root.join(path));
         for (first, last) in RANGES {
-            let mut worst = [0.0f64; 7];
+            let mut worst = [0.0f64; 8];
             for ((name, frame), a) in kept.range((String::new(), first)..) {
                 let Some(b) = other.get(&(name.clone(), *frame)) else { continue };
                 if *frame < first || *frame > last {
@@ -415,12 +421,13 @@ fn r5_repeat(root: &Path, out: &Path) -> u64 {
                     if a[4].is_nan() { 0.0 } else { rel(a[4], b[4]) },
                     (DVec3::new(a[5], a[6], a[7]) - DVec3::new(b[5], b[6], b[7])).length(),
                     (DVec3::new(a[8], a[9], a[10]) - DVec3::new(b[8], b[9], b[10])).length(),
+                    spin_rel(DVec3::new(b[11], b[12], b[13]), DVec3::new(a[11], a[12], a[13])),
                 ];
                 for (w, x) in worst.iter_mut().zip(d) {
                     *w = w.max(x);
                 }
             }
-            for (q, w) in ["mass", "radius", "density", "tcore", "tsurf", "position", "velocity"].iter().zip(worst) {
+            for (q, w) in ["mass", "radius", "density", "tcore", "tsurf", "position", "velocity", "spin"].iter().zip(worst) {
                 rows.push(format!("{run},{q},{first}-{last},{w:e}"));
             }
         }

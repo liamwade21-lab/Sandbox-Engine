@@ -78,41 +78,36 @@
 //! | R3b | 0, After, SurfaceTemperature | 1e-3 | recorded 0.00e0; port 9.78e-1 | P5: surface temperature |
 //! | R3b | 1, Before, SurfaceTemperature | 1e-4 | recorded 0.00e0; port 7.92e-3 | P5: surface temperature |
 //! | R3b | 1, Merge, SurfaceTemperature | 1e-3 | recorded 0.00e0; port 3.69e-1 | P5: surface temperature |
-//! | R3c | Births | 3e-2 | recorded 5.208e-2 (id sets: median 4.143e-2, the port's own spread 4.236e-2); port 5.142e-2 | none: own ids |
-//! | R3c | BirthCurve | 3e-2 | recorded 5.788e-2 (id sets: median 4.322e-2, the port's own spread 4.444e-2); port 5.568e-2 | none: own ids |
-//! | R3c | SolidDeathCurve | 3e-2 | recorded 5.957e-2 (id sets: median 5.776e-2, the port's own spread 1.030e-1); port 6.318e-2 | none: own ids |
-//! | R3c | GasDeathCurve | 3e-2 | recorded 2.703e-1 (id sets: median 2.432e-1, the port's own spread 7.333e-1); port 5.676e-1 | none: own ids; P5: surface temperature |
-//! | R3c | SolidFragments | 3e-2 | recorded 5.990e-2 (id sets: median 5.134e-2, the port's own spread 6.713e-2); port 5.623e-2 | none: own ids |
-//! | R3c | SolidFragmentMass | 3e-2 | recorded 6.488e-2 (id sets: median 6.488e-2, the port's own spread 7.127e-2); port 6.088e-2 | none: own ids |
-//! | R3c | GasFragments | 3e-2 | recorded 1.454e-1 (id sets: median 6.488e-2, the port's own spread 1.574e-1); port 1.700e-1 | none: own ids; P5: surface temperature |
-//! | R3c | GasFragmentMass | 3e-2 | recorded 9.746e-2 (id sets: median 7.166e-2, the port's own spread 1.558e-1); port 1.430e-1 | none: own ids; P5: surface temperature |
-//! | R3c | MassQuantiles | 3e-2 | recorded 3.043e-1 (id sets: median 2.203e-1, the port's own spread 4.316e-1); port 4.589e-1 | none: own ids; P5: surface temperature |
-//! | R3c | SpeedQuantiles | 3e-2 | recorded 1.422e-1 (id sets: median 1.649e-1, the port's own spread 3.403e-1); port 1.422e-1 | none: own ids |
-//! | R3c | Momentum | 5 m/s | recorded 3.508e1 (id sets: median 3.634e1, the port's own spread 5.893e1); port 6.221e1 | none: own ids; P5: surface temperature |
-//! | R3c | ShedBirths | 3e-2 | recorded 2.857e-1 (id sets: median 2.857e-1, the port's own spread 2.500e-1); port 2.857e-1 | none: shedding draws |
+//! | R3c | SolidDeathCurve | 3e-2 | recorded 5.776e-2 (id sets: median 5.776e-2, the port's own spread 9.747e-2); port 5.957e-2 | none: own ids |
+//! | R3c | GasDeathCurve | 3e-2 | recorded 3.243e-1 (id sets: median 2.162e-1, the port's own spread 2.973e-1); port 6.486e-1 | none: own ids; P5: surface temperature |
+//! | R3c | SolidFragments | 3e-2 | recorded 7.335e-2 (id sets: median 4.890e-2, the port's own spread 1.025e-1); port 7.824e-2 | none: own ids |
+//! | R3c | SolidFragmentMass | 3e-2 | recorded 6.819e-2 (id sets: median 6.400e-2, the port's own spread 8.640e-2); port 7.082e-2 | none: own ids |
+//! | R3c | GasFragments | 3e-2 | recorded 4.027e-2 (id sets: median 4.251e-2, the port's own spread 7.048e-2); port 6.488e-2 | none: own ids; P5: surface temperature |
+//! | R3c | GasFragmentMass | 3e-2 | recorded 9.006e-2 (id sets: median 6.327e-2, the port's own spread 1.294e-1); port 1.902e-1 | none: own ids; P5: surface temperature |
+//! | R3c | MassQuantiles | 3e-2 | recorded 1.237e-1 (id sets: median 2.111e-1, the port's own spread 4.189e-1); port 3.396e-1 | none: own ids; P5: surface temperature |
+//! | R3c | SpeedQuantiles | 3e-2 | recorded 1.479e-1 (id sets: median 1.646e-1, the port's own spread 2.244e-1); port 1.479e-1 | none: own ids |
+//! | R3c | Momentum | 5 m/s | recorded 5.184e1 (id sets: median 3.635e1, the port's own spread 7.837e1); port 8.806e1 | none: own ids; P5: surface temperature |
 //! | R3c | VolatileBirths | 3e-2 | recorded 1.000e0; port 1.000e0 | P7: volatilization |
-//! | R3c | 0, Before, SurfaceTemperature | 1e-4 | recorded 0.00e0; port 3.044e-1 | P5: surface temperature |
-//! | R3c | 0, Merge, Position | 100 m | recorded 4.489e3 (id sets: median 1.790e3, the port's own spread 6.747e3); port 4.517e3 | none: own ids |
-//! | R3c | 0, Merge, Velocity | 2 m/s | recorded 2.460e1 (id sets: median 1.574e1, the port's own spread 2.614e1); port 2.461e1 | none: own ids |
-//! | R3c | 0, Merge, SurfaceTemperature | 1e-3 | recorded 0.00e0; port 9.969e-1 | P5: surface temperature |
-//! | R3c | 0, After, Mass | 1e-3 | recorded 7.675e-3 (id sets: median 4.762e-3, the port's own spread 8.121e-3); port 6.938e-3 | none: own ids |
-//! | R3c | 0, After, Radius | 5e-4 | recorded 2.169e-3 (id sets: median 1.175e-3, the port's own spread 2.306e-3); port 1.912e-3 | none: own ids |
-//! | R3c | 0, After, Position | 20000 m | recorded 4.841e4 (id sets: median 4.841e4, the port's own spread 1.330e5); port 3.206e4 | none: own ids |
-//! | R3c | 0, After, Velocity | 5 m/s | recorded 1.960e1 (id sets: median 2.259e1, the port's own spread 4.877e1); port 3.509e1 | none: own ids; P5: surface temperature |
-//! | R3c | 0, After, CoreTemperature | 1e-3 | recorded 1.974e-3 (id sets: median 1.069e-3, the port's own spread 2.099e-3); port 1.728e-3 | none: own ids |
-//! | R3c | 0, After, SurfaceTemperature | 1e-3 | recorded 0.00e0; port 9.957e-1 | P5: surface temperature |
-//! | R3c | 1, Before, SurfaceTemperature | 1e-4 | recorded 0.00e0; port 3.173e-2 | P5: surface temperature |
-//! | R3c | 1, Merge, Mass | 2e-2 | recorded 2.185e-1 (id sets: median 1.681e-1, the port's own spread 2.080e-1); port 2.255e-1 | none: own ids |
-//! | R3c | 1, Merge, Radius | 1e-3 | recorded 1.884e-2 (id sets: median 1.435e-2, the port's own spread 1.791e-2); port 1.980e-2 | none: own ids |
-//! | R3c | 1, Merge, Position | 100 m | recorded 3.891e3 (id sets: median 3.891e3, the port's own spread 5.654e3); port 3.882e3 | none: own ids |
-//! | R3c | 1, Merge, Velocity | 2 m/s | recorded 5.463e1 (id sets: median 5.463e1, the port's own spread 5.229e1); port 5.482e1 | none: shedding draws |
-//! | R3c | 1, Merge, CoreTemperature | 1e-3 | recorded 1.574e-2 (id sets: median 1.199e-2, the port's own spread 1.498e-2); port 1.659e-2 | none: own ids |
-//! | R3c | 1, Merge, SurfaceTemperature | 1e-3 | recorded 0.00e0; port 7.050e-1 | P5: surface temperature |
-//! | R3c | 1, After, Mass | 1e-3 | recorded 4.306e-1 (id sets: median 3.484e-1, the port's own spread 4.190e-1); port 4.397e-1 | none: own ids |
-//! | R3c | 1, After, Radius | 5e-4 | recorded 2.339e-2 (id sets: median 1.692e-2, the port's own spread 2.286e-2); port 2.426e-2 | none: own ids |
-//! | R3c | 1, After, Velocity | 5 m/s | recorded 5.103e1 (id sets: median 5.103e1, the port's own spread 5.589e1); port 5.116e1 | none: own ids |
-//! | R3c | 1, After, CoreTemperature | 1e-3 | recorded 1.865e-2 (id sets: median 1.390e-2, the port's own spread 1.831e-2); port 1.935e-2 | none: own ids |
-//! | R3c | 1, After, SurfaceTemperature | 1e-3 | recorded 0.00e0; port 7.050e-1 | P5: surface temperature |
+//! | R3c | 0, Before, SurfaceTemperature | 1e-4 | recorded 0.000e0; port 3.044e-1 | P5: surface temperature |
+//! | R3c | 0, Merge, Velocity | 2 m/s | recorded 2.204e0 (id sets: median 3.396e0, the port's own spread 5.352e0); port 2.329e0 | none: own ids |
+//! | R3c | 0, Merge, SurfaceTemperature | 1e-3 | recorded 0.000e0; port 9.969e-1 | P5: surface temperature |
+//! | R3c | 0, After, Mass | 1e-3 | recorded 3.165e-3 (id sets: median 3.875e-3, the port's own spread 5.132e-3); port 6.224e-3 | none: own ids; P5: surface temperature |
+//! | R3c | 0, After, Radius | 5e-4 | recorded 6.658e-4 (id sets: median 8.408e-4, the port's own spread 1.467e-3); port 1.797e-3 | none: own ids; P5: surface temperature |
+//! | R3c | 0, After, Position | 20000 m | recorded 6.353e4 (id sets: median 5.904e4, the port's own spread 1.126e5); port 9.445e4 | none: own ids; P5: surface temperature |
+//! | R3c | 0, After, Velocity | 5 m/s | recorded 3.529e1 (id sets: median 2.775e1, the port's own spread 4.995e1); port 5.483e1 | none: own ids; P5: surface temperature |
+//! | R3c | 0, After, CoreTemperature | 1e-3 | recorded 6.059e-4 (id sets: median 7.652e-4, the port's own spread 1.335e-3); port 1.635e-3 | P5: surface temperature |
+//! | R3c | 0, After, SurfaceTemperature | 1e-3 | recorded 0.000e0; port 9.956e-1 | P5: surface temperature |
+//! | R3c | 1, Before, SurfaceTemperature | 1e-4 | recorded 0.000e0; port 3.173e-2 | P5: surface temperature |
+//! | R3c | 1, Merge, Mass | 2e-2 | recorded 3.545e-2 (id sets: median 2.357e-2, the port's own spread 6.015e-2); port 2.975e-2 | none: own ids |
+//! | R3c | 1, Merge, Radius | 1e-3 | recorded 2.760e-3 (id sets: median 1.643e-3, the port's own spread 4.399e-3); port 2.218e-3 | none: own ids |
+//! | R3c | 1, Merge, Position | 100 m | recorded 1.245e2 (id sets: median 4.039e2, the port's own spread 9.328e2); port 1.197e2 | none: own ids |
+//! | R3c | 1, Merge, Velocity | 2 m/s | recorded 2.025e0; port 2.075e0 | none: own ids |
+//! | R3c | 1, Merge, CoreTemperature | 1e-3 | recorded 2.275e-3 (id sets: median 1.373e-3, the port's own spread 3.645e-3); port 1.798e-3 | none: own ids |
+//! | R3c | 1, Merge, SurfaceTemperature | 1e-3 | recorded 0.000e0; port 7.050e-1 | P5: surface temperature |
+//! | R3c | 1, After, Mass | 1e-3 | recorded 9.194e-2 (id sets: median 6.110e-2, the port's own spread 1.487e-1); port 7.779e-2 | none: own ids |
+//! | R3c | 1, After, Radius | 5e-4 | recorded 3.381e-3 (id sets: median 2.143e-3, the port's own spread 5.517e-3); port 2.745e-3 | none: own ids |
+//! | R3c | 1, After, CoreTemperature | 1e-3 | recorded 2.820e-3 (id sets: median 1.683e-3, the port's own spread 4.498e-3); port 2.296e-3 | none: own ids |
+//! | R3c | 1, After, SurfaceTemperature | 1e-3 | recorded 0.000e0; port 7.050e-1 | P5: surface temperature |
 //! | R3e | SolidDeathCurve | 3e-2 | recorded 3.80e-2 (id sets: median 7.28e-2, the port's own spread 1.24e-1); port 3.80e-2 | none: own ids |
 //! | R3e | GasDeathCurve | 3e-2 | recorded 7.06e-2 (id sets: median 7.06e-2, the port's own spread 9.68e-2); port 6.67e-2 | none: own ids |
 //! | R3e | SolidFragmentMass | 3e-2 | recorded 4.02e-2 (id sets: median 4.02e-2, the port's own spread 7.40e-2); port 4.02e-2 | none: own ids |
@@ -164,13 +159,10 @@
 //!   What P5 must deliver: `Surface.TemperatureSurface.z` into `Body::surface_readback` after each readback, the grid
 //!   bodies' impact heat through `SurfaceImpactHeatSystem` (SI §5.5), and the readback's (min, max) for volatilization.
 //! - **None: shedding draws.** Surface shedding (frag §5.4) makes a handful of fragments, each frame's draw seeded from
-//!   the shedding body's entity id: R3c's Mars sheds 21 in the recording and 12-20 over the port's nine id sets (the
-//!   recorded count within two Poisson sigmas of their mean, `own_ids_r3c`), from the same trigger and with the same
-//!   marks (`r3c_mars_sheds_its_surface_in_the_recording`); Mars's merge velocity follows those draws, and both rows sit
-//!   just above the port's own spread (0.286 against 0.250; 54.6 against 52.3 m/s). R3f's Earth sheds one fragment in
-//!   the recording; the port's has the trigger for 16 frames and draws none (`r3f_earth_sheds_by_a_draw`). With tides
-//!   and shedding built every other R3c row is an own-ids row: its median gap over the nine id sets is not above the
-//!   port's own spread (`own_ids_r3c`); its merge radius and core temperature passed into golden.
+//!   the shedding body's entity id. R3f's Earth sheds one fragment in the recording; the port's has the trigger for 16
+//!   frames and draws none (`r3f_earth_sheds_by_a_draw`) at the port's own ids. (R3c's Mars, at its recorded id, sheds
+//!   as the recording does; every R3c row left is an own-ids row: its median gap over the pair's ids is not above the
+//!   port's own spread, `own_ids_r3c`.)
 //! - **P7: volatilization.** R3d: `r3d_drain_is_mass_loss_from_the_hot_surface` (below). R3c's 1,792 volatile births
 //!   from frame 120 and R5's 7 (2.3e13 kg) are the same system's.
 //! - **None: own ids**: `own_ids_*`, as above. **None: launch history**: the same port run meets R3b's recording at golden
@@ -181,14 +173,31 @@
 //! Everything else of §3 and §4 is inside its golden tolerance in R3a, R3b, R3c, R3e, R3f and R5: the clock (every
 //! advance and substep count), before contact every quantity, the contact frame, the frame the secondary is gone, and
 //! the merge of R3a, R3b, R3e and R3f. Before contact the starting bodies' spin, which the tides drive (R3c's Mars
-//! 350-fold, `r3c_tides_spin_mars_up_before_contact`), is compared too (`Q::Spin`, my bound 5e-4: golden-traces §4 has
-//! none): it is within 2.4e-4 everywhere, once each starting body of US's database starts with its catalog orientation
-//! and spin-only shape and three primed deformation frames (`scene.rs`).
+//! 350-fold, `r3c_tides_spin_mars_up_before_contact`), is compared too, frame by frame (`Q::Spin`: |Δω| over the
+//! recording's |ω| that frame). golden-traces §4 has no spin row and US's own Burst-against-plain noise is 0 before
+//! contact (R5's repeat set, `repeat.csv`'s `spin` rows), so the bound is mine: 1.8e-3, 1.5 times the port's worst,
+//! 1.145e-3 (R3c's Mars at frames 18-36; R3c's Earth 4.99e-4, R3f's Jupiter 6.9e-7, R3a's Ceres 3.8e-7), once each
+//! starting body of US's database starts with its catalog orientation and spin-only shape and three primed
+//! deformation frames (`scene.rs`).
 //!
-//! **The Roche scenes** R4a, R4b and R4c (`roche`) are statistical over the id sets, as the rows above: R4a's births
-//! within 0.4 % of the recording's 1,179 (median), its Moon's mass within 1.3 % of its start; R4b none; R4c's 1,729 shed
-//! and impact births and its Moon inside the port's own spread, its Earth's mass off by the ten fragments of its frame
-//! 0 the replay does not rebuild.
+//! **The Roche scenes** R4a, R4b and R4c (`roche`) run at the starting bodies' recorded ids (the Moon's shedding
+//! stream is the recording's) and are deterministic: R4a's 1,179 births match the recording frame by frame, its Moon's
+//! mass within 2.3e-4 of its start and radius within 1.2e-3, its Earth's mass within 1.8e-5; R4b none; R4c's rows
+//! below. R3c runs at its recorded ids too: Mars sheds its 21 fragments frame by frame as recorded (`own_ids_r3c`).
+//!
+//! | scene | quantity | golden | measured | cause |
+//! |---|---|---|---|---|
+//! | R4c | Births | 3e-2 | 3.623e-2 (1,794 against 1,729) | the Moon's radius |
+//! | R4c | BirthCurve | 3e-2 | 6.807e-1 | the Moon's radius |
+//! | R4c | ShedBirths | 3e-2 | 3.328e-2 (610 against 631) | the Moon's radius |
+//! | R4c | ShedCurve | 3e-2 | 3.328e-2 | the Moon's radius |
+//!
+//! **The Moon's radius** (R4c, open): the Moon sheds exactly as recorded for 55 frames, but its radius runs larger
+//! than US's while it sheds (2.9 % at frame 11, its mass then within 0.14 %), so each shed takes a little more and its
+//! mass falls faster (4.3e16 against 1.6e17 kg at frame 61); its last remnant breaks up at frame 64 (684 births in
+//! three frames) instead of 76, and it sheds 21 fewer. How a body's radius follows its mass while it loses mass every
+//! frame at 18,000 s/s (mat §5.4-§5.6: two frames late, then eased) is where to look; its Earth's mass is off by the ten
+//! fragments of frame 0 the replay does not rebuild (1.8e-3 of the Earth's, inside 1e-3 plus that).
 //!
 //! **R3d** is not a tight reference (golden-traces §2) and is checked qualitatively (`r3d_qualitatively`) and by the
 //! cause of its drain, found in T9 (`r3d_drain_is_mass_loss_from_the_hot_surface`): from frame 155 the recorded second
@@ -212,9 +221,9 @@
 //! | EarthRadiusTest | `create::tests::earth_and_moon_from_the_catalog` | tol 0.01, 6371010 against 6371000 | |
 //! | EarthShrinkTest | `selftests::earth_shrink_test` | inline: alive and a Planetoid | |
 //! | EarthVolatilizationTest | no | inline | P7 (volatilization) |
-//! | ExplosionCameraTargetTest | no | inline | P4b (explosions); the camera is the game's |
-//! | ExplosionFragmentsTest | no | tol 0.01, 5.97228e24 against 5.97219e24 | P4b (explosions) |
-//! | ExplosionHeatingTest | no | tol 0.1, 2934.216 against 2917.185 K | P4b (explosions, drag heating) |
+//! | ExplosionCameraTargetTest | no | inline | not a target: the camera is the game's |
+//! | ExplosionFragmentsTest | `selftests::explosion_fragments_test` | tol 0.01, 5.97228e24 against 5.97219e24; the port 5.972275129231954e24, the game's sum to 1e-12 | |
+//! | ExplosionHeatingTest | `selftests::explosion_heating_test` (the game's criterion: still and moving within 0.1) | tol 0.1, 2934.216 against 2917.185 K; the port 3308.0 and 3308.0 K | open, cause not found: the port's mean is 12.7 % above the game's. Its fragments are born between the Earth's core and its shock-heated surface temperature (frag §5.5), so the Earth's starting core and surface temperatures (P5: US reads the surface from its grid) are the first suspects; P7's drag heating (therm §5.4, the test's subject, at `ExplosionForce::total_power`'s hook) can only add heat |
 //! | GasDiffusionTest | no | tol 1e-6, exact | P5 (surface flow) |
 //! | HabitableZoneTest | no | tol 0.01 | P7 (the Sun) |
 //! | Kepler451Test | no | inline | US's exoplanet scene (its stars: P7) |

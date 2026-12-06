@@ -15,24 +15,11 @@ use crate::usim::collide::{ImpactEvent, ImpactState};
 use crate::usim::config::{math_max, math_min, FragmentationFlags};
 use crate::usim::ids::{BodyId, PairId};
 use crate::usim::materials::{math_clamp, sphere_radius};
-use crate::usim::maths::sphere_volume;
+use crate::usim::maths::{normalize_safe, sphere_volume};
 use crate::usim::quirks::Quirks;
 use crate::usim::rng::{job_rng, maxwell_boltzmann_distribution, random_orthogonal, random_spin_rate, Random};
 use crate::usim::spin::{math_s_rotate, rotate_f32};
 use crate::usim::world::UsWorld;
-
-/// `Unity.Mathematics.math.FLT_MIN_NORMAL` as `normalizesafe(double3)` compares with it.
-const FLT_MIN_NORMAL: f64 = 1.1754943508222875E-38;
-
-/// `math.normalizesafe(double3)`: `x · rsqrt(dot(x, x))` when `dot > FLT_MIN_NORMAL`, else 0.
-fn normalize_safe(v: DVec3) -> DVec3 {
-    let len = v.dot(v);
-    if len > FLT_MIN_NORMAL {
-        v * (1.0 / len.sqrt())
-    } else {
-        DVec3::ZERO
-    }
-}
 
 /// `Utilities.Volume(r)` = `4.1887902047863905 · r³`.
 fn utilities_volume(radius: f64) -> f64 {

@@ -475,9 +475,17 @@ pub(crate) fn composition_system(w: &mut UsWorld) {
     let mut destroyed = Vec::new();
     for id in w.live_ids() {
         let Some(b) = w.body_mut(id) else { continue };
-        // `UpdateMaterialPhaseJob` (mat §5.2). Tier 2 (P5): the `SurfaceMaterial`/`Surface` branches go here.
+        // `UpdateMaterialPhaseJob` (mat §5.2).
         if let Some(t) = b.temperature {
-            phases::update_material_phase(&mut b.material_buckets, t.surface, b.mass.value, b.radius.value, g);
+            phases::update_material_phase(
+                &mut b.material_buckets,
+                t.surface,
+                b.mass.value,
+                b.radius.value,
+                g,
+                b.surface_materials.as_deref(),
+                b.surface.is_some(),
+            );
         }
         // `AtmosphereFromCompositionJob` (therm §5.10): tier 3 (P7), its slot.
         hydrostatic::radius_from_composition(b, g);

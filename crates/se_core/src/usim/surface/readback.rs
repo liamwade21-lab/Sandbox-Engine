@@ -11,6 +11,7 @@ use super::{
     Surface, SurfaceMaterial, SurfaceMaterialFlags,
 };
 use crate::usim::materials::{material, MaterialBucket};
+use crate::usim::quirks::Quirks;
 use crate::usim::world::{UsWorld, UsimError};
 
 /// A request in flight.
@@ -66,7 +67,10 @@ impl Readbacks {
 }
 
 /// SI §4: `SurfaceSimulationDispatchSystem.OnUpdate` (first in the Readback group): `Playback()`, then `Clear()`.
+/// Before it, the port's rule (B5): a world holds only the newest frame's jobs, so the last frame's, if the game did
+/// not take them, are dropped; their readbacks stay in flight, never answered.
 pub(crate) fn surface_simulation_dispatch_system(w: &mut UsWorld) {
+    w.surface.frame.clear();
     playback(w);
 }
 
@@ -269,7 +273,13 @@ pub(crate) fn resolve_pairs(buffer: &[[f32; 4]], all_sums: bool) -> Vec<[f32; 4]
 }
 
 /// STF §5.3: `ResolveTemperatureReadbackJob.Execute`.
-pub(crate) fn resolve_temperature(s: &mut Surface, resolved: &[[f32; 4]], factors: &[[f32; 4]], sea_level: bool) {
+pub(crate) fn resolve_temperature(
+    s: &mut Surface,
+    resolved: &[[f32; 4]],
+    factors: &[[f32; 4]],
+    sea_level: bool,
+    quirks: &Quirks,
+) {
     let a = s.atlas_index;
     if a < 0 || a as usize >= resolved.len() {
         return;
@@ -284,7 +294,17 @@ pub(crate) fn resolve_temperature(s: &mut Surface, resolved: &[[f32; 4]], factor
     } else {
         s.temperature_surface = xyz;
     }
-    s.readback_received = true;
+    if quirks.p1_sea_level_readback_zero_kelvin && sea_level {
+        // P1's fix: only a surface answer sets `ReadbackReceived`, so the temperature system goes on keeping the
+        // body's seeded temperature (or the `Atmosphere` branch's seed of it) until the first one.
+    } else {
+        // quirk kept (P1; `ResolveTemperatureReadbackJob.cs:132`, `TemperatureSystem.cs:1893`): a sea-level answer
+        // also sets `ReadbackReceived`. A body whose tile is handed out in a frame whose readback group resolves a
+        // sea-level answer (the tile's epoch is still 0, so the stale data is accepted) has it set before
+        // `SurfaceSharedDataSystem` ever seeds `TemperatureSurface` (it skips a body without a tile, and runs before
+        // the indexer); the next frames' temperature system copies the unset 0 K until a surface answer arrives.
+        s.readback_received = true;
+    }
 }
 
 /// STF §5.6.2: `ResolveSeaLevelReadbackJob.Execute`.
@@ -467,6 +487,7 @@ fn readback_system(w: &mut UsWorld, kind: ReadbackKind) {
     let Some((f, data, slot)) = poll(w, kind) else { return };
     let slots = w.surface.config.material_slots;
     let gravity = w.config.g;
+    let quirks = w.quirks;
     let resolved = match kind {
         ReadbackKind::Temperature | ReadbackKind::Elevation => resolve_pairs(&data, false),
         ReadbackKind::SeaLevel | ReadbackKind::MaterialSums => resolve_pairs(&data, true),
@@ -476,7 +497,7 @@ fn readback_system(w: &mut UsWorld, kind: ReadbackKind) {
         let (mass, radius) = (b.mass.value, b.radius.value);
         let Some(s) = b.surface.as_mut() else { continue };
         match kind {
-            ReadbackKind::Temperature => resolve_temperature(s, &resolved, &slot.factors, f.sea_level),
+            ReadbackKind::Temperature => resolve_temperature(s, &resolved, &slot.factors, f.sea_level, &quirks),
             ReadbackKind::SeaLevel => resolve_sea_level(s, &resolved, &slot.factors),
             ReadbackKind::Elevation => {
                 if let Some(materials) = b.surface_materials.as_ref() {

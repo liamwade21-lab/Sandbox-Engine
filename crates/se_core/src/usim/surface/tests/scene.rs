@@ -112,6 +112,74 @@ fn answer(r: &ReadbackRequest, surface_temperature: f32) -> Vec<f32> {
     (0..n).flat_map(|_| texel).collect()
 }
 
+/// An airless Moon joining an Earth whose grid is running, with a fake game answering every readback `lag` frames
+/// late: the Moon's surface temperature, frame by frame from its joining until `frames`.
+fn moon_joining_a_running_grid(quirks: Quirks, join: u32, lag: u32, frames: u32) -> Vec<f32> {
+    let mut w = UsWorld::new(grid_settings(256), quirks, 60.0);
+    let earth = from_mass_and_radius("Earth", 5.97219e24, 6.371e6, None, Some(288.0), &mut CreationRandom::new(12345)).unwrap();
+    w.add_body(earth).unwrap();
+    let mut pending: Vec<(u32, ReadbackRequest)> = Vec::new();
+    let mut moon_id = None;
+    let mut seen = Vec::new();
+    for frame in 1..=frames {
+        if frame == join {
+            let mut moon = from_mass_and_radius("Moon", 7.342e22, 1.7374e6, None, Some(250.0), &mut CreationRandom::new(7)).unwrap();
+            moon.position.value = DVec3::new(3.84e8, 0.0, 0.0);
+            moon_id = Some(w.add_body(moon).unwrap());
+        }
+        step(&mut w, 60.0);
+        for job in w.take_surface_frame().jobs {
+            if let Some(req) = job.readback {
+                pending.push((frame + lag, req));
+            }
+        }
+        let (due, later): (Vec<_>, Vec<_>) = pending.into_iter().partition(|p| p.0 <= frame);
+        pending = later;
+        for (_, req) in due {
+            w.give_surface_readback(req.id, &answer(&req, 290.0)).unwrap();
+        }
+        if let Some(t) = moon_id.and_then(|id| w.body(id)).and_then(|b| b.temperature) {
+            seen.push(t.surface);
+        }
+    }
+    seen
+}
+
+/// Every (join frame, lag) of the review's case and the Moon's temperatures from joining on.
+fn joins(quirks: Quirks) -> Vec<(u32, u32, Vec<f32>)> {
+    let mut out = Vec::new();
+    for lag in 1..=3 {
+        for join in 8..=13 {
+            out.push((join, lag, moon_joining_a_running_grid(quirks, join, lag, join + 24)));
+        }
+    }
+    out
+}
+
+#[test]
+fn p1_a_body_joining_a_running_grid_reads_zero_kelvin_as_in_us() {
+    // The review's case, US's behaviour (P1 kept): a sea-level answer resolved in the frame the Moon's tile is handed
+    // out sets `ReadbackReceived` before `TemperatureSurface` is seeded, and the Moon reads 0 K until its first
+    // surface answer. Where the first answer comes later, the `Atmosphere` branch's seed keeps its 250 K.
+    let runs = joins(Quirks::universe_sandbox());
+    assert!(runs.iter().any(|(_, _, seen)| seen.contains(&0.0)), "US shows 0 K in some joins");
+    assert!(runs.iter().any(|(_, _, seen)| !seen.contains(&0.0)), "and not in others");
+    for (join, lag, seen) in &runs {
+        assert_eq!(seen[0], 250.0, "join {join}, lag {lag}");
+        assert_eq!(*seen.last().unwrap(), 290.0, "join {join}, lag {lag}: the fake surface answer in the end");
+    }
+}
+
+#[test]
+fn p1_fix_keeps_the_seeded_temperature_until_the_first_surface_answer() {
+    let quirks = Quirks { p1_sea_level_readback_zero_kelvin: true, ..Quirks::universe_sandbox() };
+    for (join, lag, seen) in joins(quirks) {
+        let first_answer = seen.iter().position(|&t| t == 290.0).unwrap_or_else(|| panic!("join {join}, lag {lag}: {seen:?}"));
+        assert!(seen[..first_answer].iter().all(|&t| t == 250.0), "join {join}, lag {lag}: {seen:?}");
+        assert!(seen[first_answer..].iter().all(|&t| t == 290.0), "join {join}, lag {lag}: {seen:?}");
+    }
+}
+
 #[test]
 fn earth_hit_by_a_rock_with_a_fake_game() {
     let mut w = UsWorld::new(grid_settings(256), Quirks::universe_sandbox(), 60.0);

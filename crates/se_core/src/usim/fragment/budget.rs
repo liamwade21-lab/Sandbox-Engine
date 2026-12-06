@@ -57,6 +57,12 @@ impl Budget {
         let to = self.counts[ctx as usize] as f32 / max;
         lerp_clamped_f32(s, to, clamp_f32(s, 0.0, 1.0))
     }
+
+    /// `Budget.BudgetNonAttracting` (`Budget.cs:83`), f32: the non-attracting bodies over `MaxNonAttracting` as the
+    /// last `UpdateBudgetSystem` counted them (expl §5.7 reads it).
+    pub fn budget_non_attracting(&self) -> f32 {
+        self.non_attracting as f32 / self.max_non_attracting as f32
+    }
 }
 
 /// frag §5.11: `UpdateBudgetSystem` (game ECS update, after `Simulation.Update`): `Budget.Update(FPSCounter.FPS)`.
@@ -101,11 +107,10 @@ pub(crate) fn update_budget_system(w: &mut UsWorld) {
     b.max_non_attracting = max_non_attracting as f64 * reduction;
     b.counts = counts;
     b.non_attracting = non_attracting;
-    // `BudgetNonAttracting` (`Budget.cs:83`), f32.
     // quirk kept (port guide §6.1): with `MaxNonAttracting` 0 this is inf, or NaN with no non-attracting body, and
     // the smoothed value keeps it for good. While the maximum stays 0, `GetMax` returns 0 before reading it; a budget
     // raised again later reads the NaN, as US's would.
-    let fill = non_attracting as f32 / b.max_non_attracting as f32;
+    let fill = b.budget_non_attracting();
     b.smooth_budget_non_attracting = if b.smooth_budget_non_attracting != 0.0 {
         lerp_clamped_f32(b.smooth_budget_non_attracting, fill, b.budget_smoothing_param)
     } else {

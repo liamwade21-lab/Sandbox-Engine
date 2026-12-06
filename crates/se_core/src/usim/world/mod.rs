@@ -12,20 +12,22 @@
 //! - managed readers of the mirror (particle decay, expl §5.10) read the ECS value through the setter it came by:
 //!   `physics_mass_setter` (the mirror flips `0 < m < m_e` negative and keeps its last value for NaN, FR T1.3).
 
-use glam::{DVec3, Quat};
-
 use crate::usim::body::{Body, Tags};
 use crate::usim::collide::{CollisionPair, ImpactEvent};
-use crate::usim::config::{
-    HermiteIntegration, Settings, Simulation, SimulationConfig, SimulationState, TimeStepPerformance,
-    VALIDATE_MASS_RADIUS_DENSITY,
-};
+use crate::usim::config::{HermiteIntegration, Settings, Simulation, SimulationConfig, SimulationState, TimeStepPerformance};
+use crate::usim::explosion::{self, ExplosionShell, ExplosionWorld, ShellId};
 use crate::usim::fragment::{Budget, ImpactFragmentationEvent};
 use crate::usim::frame::FrameClock;
 use crate::usim::ids::{Arena, BodyId, EntityIndices, KillReason, PairId};
 use crate::usim::quirks::Quirks;
 use crate::usim::report::{FrameReport, ReportEvent};
 use crate::usim::surface::{self, SurfaceWorld, TransferredSurfaceMaterial};
+
+mod edit;
+
+use edit::{apply_edit, finite, finite3, utilities_density};
+pub use edit::BodyEdit;
+pub(crate) use edit::{density_setter, physics_mass_setter, radius_setter};
 
 /// Bad input at the public edge.
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
@@ -81,156 +83,8 @@ pub(crate) enum Command {
     CreatePair(Box<PairEntity>),
     DestroyPair(PairId),
     EditPair(PairId, Box<dyn FnOnce(&mut PairEntity) + Send + Sync>),
-}
-
-/// A user edit: the managed `Body` property setters `WriteECSDataSystem` copies into the ECS (arch §5.7).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum BodyEdit {
-    Position(DVec3),
-    Velocity(DVec3),
-    /// `UnityOrientation`, f32.
-    Rotation(Quat),
-    AngularVelocity(DVec3),
-    /// `PhysicsMass`. For a body with a managed composition (`Composition::managed_total_mass`) US writes that total,
-    /// not the edited value, and the buckets are untouched (arch §5.7): use `TargetMass` to change such a body's mass.
-    PhysicsMass(f64),
-    /// `CompositionComponent.TargetMass` (mat §5.6), the UI's mass edit of a composed body: `MassRadiusDensityTarget.
-    /// SetMass` and enabled, so the next `MassRadiusDensityTargetSystem` scales every bucket at once. A body without
-    /// that component takes it as `PhysicsMass`.
-    TargetMass(f64),
-    Radius(f64),
-    Density(f64),
-    SurfaceSoftness(f64),
-    /// Celestials only (`Constitution`).
-    Viscosity(f64),
-    /// Celestials only (`Constitution`).
-    Cohesion(f64),
-}
-
-/// The electron mass: the `PhysicsMass` setter's threshold (arch §5.7).
-const ELECTRON_MASS: f64 = 9.10938291E-31;
-
-/// arch §5.7: the `Body.PhysicsMass` setter (`Body.cs:1160-1199`), with `ValidateMassRadiusDensity` on. `None`: the
-/// value is dropped (NaN or ±inf; the old mass stays).
-pub(crate) fn physics_mass_setter(value: f64, quirks: &Quirks) -> Option<f64> {
-    if !value.is_finite() {
-        return None;
-    }
-    if quirks.t1_3_mass_setter_floor {
-        // FR T1.3 fix: abs, then the catch branch's floor (exact 0 stays massless), then the cap.
-        let mut v = value.abs();
-        if VALIDATE_MASS_RADIUS_DENSITY && v > 0.0 && v < ELECTRON_MASS {
-            v = ELECTRON_MASS;
-        }
-        if VALIDATE_MASS_RADIUS_DENSITY && v > 3E+52 {
-            v = 3E+52;
-        }
-        return Some(v);
-    }
-    // arch §5.7 (US): strict `<`, so positive masses below the electron mass turn negative and 0 becomes -0.0.
-    let mut v = value;
-    if v < ELECTRON_MASS {
-        v *= -1.0;
-    }
-    if VALIDATE_MASS_RADIUS_DENSITY && v > 3E+52 {
-        return Some(3E+52);
-    }
-    Some(v)
-}
-
-/// arch §5.7: the `Body.Radius` setter (`Body.cs:1005-1040`). `mass` is the managed `Mass`. `None`: dropped
-/// (NaN, ±inf or ≤ 0).
-pub(crate) fn radius_setter(value: f64, mass: f64) -> Option<f64> {
-    if !VALIDATE_MASS_RADIUS_DENSITY {
-        return Some(value);
-    }
-    if !value.is_finite() || value <= 0.0 {
-        return None;
-    }
-    // A body with `Mass <= 0` skips the upper clamp.
-    if mass <= 0.0 {
-        return Some(value.max(1.61619926E-35));
-    }
-    Some(value.clamp(1.61619926E-35, 8.70368613E+26))
-}
-
-/// arch §5.7: the `Body.Density` setter (`Body.cs:890-920`). `None`: dropped (NaN, ±inf or ≤ 0).
-pub(crate) fn density_setter(value: f64) -> Option<f64> {
-    if !VALIDATE_MASS_RADIUS_DENSITY {
-        return Some(value);
-    }
-    if !value.is_finite() || value <= 0.0 {
-        return None;
-    }
-    Some(value.clamp(3.03E-111, 1.7E+156))
-}
-
-/// arch §3.1: `Utilities.Density(mass, radius)` = `mass / (4.1887902047863905 * Math.Pow(radius, 3.0))`.
-fn utilities_density(mass: f64, radius: f64) -> f64 {
-    mass / (4.1887902047863905 * radius.powf(3.0))
-}
-
-fn finite3(v: DVec3, what: &'static str) -> Result<DVec3, UsimError> {
-    if v.is_finite() {
-        Ok(v)
-    } else {
-        Err(UsimError::NotFinite(what))
-    }
-}
-
-fn finite(v: f64, what: &'static str) -> Result<f64, UsimError> {
-    if v.is_finite() {
-        Ok(v)
-    } else {
-        Err(UsimError::NotFinite(what))
-    }
-}
-
-/// `WriteECSDataJob`'s copy of one dirty property (arch §5.7). Values have been through their setters already.
-fn apply_edit(b: &mut Body, edit: BodyEdit) {
-    match edit {
-        BodyEdit::Position(p) => {
-            b.position.value = p;
-            b.position.previous_value = p;
-        }
-        BodyEdit::Velocity(v) => {
-            b.velocity.value = v;
-            b.velocity.previous_value = v;
-        }
-        BodyEdit::Rotation(q) => b.rotation.value = q,
-        BodyEdit::AngularVelocity(w) => b.angular_velocity.value = w,
-        BodyEdit::SurfaceSoftness(s) => b.composition.softness = s,
-        // arch §5.7: `mass = (Composition != null && !IsGalaxyBlackHole) ? Composition.TotalMass : PhysicsMass`. The
-        // managed total is the depots' sum from creation or the last save, so it can be stale; the next
-        // `CompositionSystem` puts the bucket sum back (mat §5.7).
-        // quirk kept (port guide §6.1): a `PhysicsMass` edit of a composed body writes the managed total for a frame.
-        BodyEdit::PhysicsMass(m) => {
-            b.mass.value = match b.composition.managed_total_mass {
-                Some(total) if !b.tags.contains(Tags::GALAXY_BLACK_HOLE) => total,
-                _ => m,
-            }
-        }
-        // mat §5.6: `CompositionComponent.TargetMass` setter (the DOTS branch).
-        BodyEdit::TargetMass(m) => {
-            let current = b.mass.value;
-            if let Some(t) = b.mass_radius_density_target.as_mut() {
-                t.set_mass(current, m);
-                t.enabled = true;
-            }
-        }
-        BodyEdit::Radius(r) => b.radius.value = r,
-        BodyEdit::Density(d) => b.density.value = d,
-        BodyEdit::Viscosity(v) => {
-            if let Some(c) = b.constitution.as_mut() {
-                c.viscosity = v;
-            }
-        }
-        BodyEdit::Cohesion(v) => {
-            if let Some(c) = b.constitution.as_mut() {
-                c.cohesion = v;
-            }
-        }
-    }
+    /// `DestroyEntity` of an explosion shell (expl §5.5).
+    DestroyShell(ShellId),
 }
 
 /// One Universe Sandbox simulation. `Send` and `Sync` (the queued edits are `Send + Sync` closures); no shared state,
@@ -251,6 +105,8 @@ pub struct UsWorld {
     pub(crate) report: FrameReport,
     /// The surface grid's state and the frame's GPU job list (`usim::surface`).
     pub(crate) surface: SurfaceWorld,
+    /// The armed explosions and the shells (`usim::explosion`).
+    pub(crate) explosions: ExplosionWorld,
     command_buffers: [Vec<Command>; COMMAND_BUFFERS],
     /// User edits waiting for `WriteECSDataSystem`, in the order they were made.
     pending_edits: Vec<(BodyId, BodyEdit)>,
@@ -262,8 +118,10 @@ impl UsWorld {
     /// A world as US is right after a scene load (arch §3.3 "Sim-load hooks"): `SimulationState` and the budget's
     /// `Performance` reset to zero (so the real-time budget starts at one substep), `GravityEnabled` on. `speed` is
     /// `TargetTimeStepPerRealSec` for the first frame (a non-finite or negative one is 0: paused).
-    pub fn new(settings: Settings, quirks: Quirks, speed: f64) -> UsWorld {
+    /// A `Settings::surface_resolution` US cannot have is US's default, said once through the log.
+    pub fn new(mut settings: Settings, quirks: Quirks, speed: f64) -> UsWorld {
         let config = SimulationConfig { performance: TimeStepPerformance::default(), ..SimulationConfig::default() };
+        settings.surface_resolution = surface::checked_resolution(settings.surface_resolution);
         let surface = SurfaceWorld::new(settings.surface_resolution, settings.surface_material_slots);
         UsWorld {
             entities: EntityIndices::default(),
@@ -279,6 +137,7 @@ impl UsWorld {
             frame: FrameClock::default(),
             report: FrameReport::default(),
             surface,
+            explosions: ExplosionWorld::default(),
             command_buffers: Default::default(),
             pending_edits: Vec::new(),
             pending_bodies: Vec::new(),
@@ -380,6 +239,9 @@ impl UsWorld {
             BodyEdit::SurfaceSoftness(s) => BodyEdit::SurfaceSoftness(finite(s, "surface softness")?),
             BodyEdit::Viscosity(v) => BodyEdit::Viscosity(finite(v, "viscosity")?),
             BodyEdit::Cohesion(v) => BodyEdit::Cohesion(finite(v, "cohesion")?),
+            BodyEdit::SetBodyToExplode { explode_after_seconds, explosion_velocity } => {
+                return explosion::set_body_to_explode(self, id, explode_after_seconds, explosion_velocity);
+            }
         };
         if body.pending {
             if let Some(b) = self.bodies.get_mut(id) {
@@ -492,6 +354,9 @@ impl UsWorld {
                         f(p);
                     }
                 }
+                Command::DestroyShell(id) => {
+                    self.explosions.shells.remove(&mut self.entities, id);
+                }
             }
         }
     }
@@ -500,23 +365,41 @@ impl UsWorld {
     /// density still 0 becomes `Utilities.Density(Mass, Radius)` through the setter (`Body.cs:3058-3061`); a dropped
     /// value leaves it at 0, as US's setter does.
     pub(crate) fn try_init_bodies(&mut self) {
+        for id in std::mem::take(&mut self.pending_bodies) {
+            self.init_body(id);
+        }
+    }
+
+    /// `Body.Initialize` for one added body now (`ConvertParticleToBody`, expl §5.11): it joins at once, not at the next
+    /// `TryInitBodies`.
+    pub(crate) fn init_body_now(&mut self, id: BodyId) {
+        self.pending_bodies.retain(|&p| p != id);
+        self.init_body(id);
+    }
+
+    /// `Body.InitializeDOTS` of one added body.
+    fn init_body(&mut self, id: BodyId) {
         let surface_grid = self.settings.surface_grid;
         let g = self.settings.gravity();
-        for id in std::mem::take(&mut self.pending_bodies) {
-            if let Some(b) = self.bodies.get_mut(id) {
-                if b.density.value == 0.0
-                    && let Some(d) = density_setter(utilities_density(b.mass.value, b.radius.value))
-                {
-                    b.density.value = d;
-                }
-                // `Body.cs:3258`: the ECS entity is made here, with its `Surface` when the grid runs (SI §5.1).
-                if surface_grid {
-                    surface::on_entity_created(b, g);
-                }
-                b.pending = false;
-                self.report.push(ReportEvent::BodyAdded { id });
+        if let Some(b) = self.bodies.get_mut(id) {
+            if b.density.value == 0.0
+                && let Some(d) = density_setter(utilities_density(b.mass.value, b.radius.value))
+            {
+                b.density.value = d;
             }
+            // `Body.cs:3258`: the ECS entity is made here, with its `Surface` when the grid runs (SI §5.1).
+            if surface_grid {
+                surface::on_entity_created(b, g);
+            }
+            b.pending = false;
+            self.report.push(ReportEvent::BodyAdded { id });
         }
+    }
+
+    /// `EntityManager.CreateEntity` of an explosion shell, at once (`TimedExplosionSystem`, expl §5.2): it takes an
+    /// index from the one index space bodies and pairs share.
+    pub(crate) fn create_shell(&mut self, shell: ExplosionShell) -> ShellId {
+        self.explosions.shells.insert(&mut self.entities, shell)
     }
 }
 
@@ -586,6 +469,8 @@ pub(crate) fn signal_removal_system(w: &mut UsWorld) {
 
 #[cfg(test)]
 mod tests {
+    use glam::DVec3;
+
     use super::*;
     use crate::usim::body::BodyKind;
 

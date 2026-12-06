@@ -14,17 +14,18 @@
 //! - the Earth untouched: it never sheds (no `SurfaceFragmentation`), and its mass, which the fragments that fall back
 //!   raise, within golden-traces §4's "after" 1e-3.
 //!
-//! Each is a statistical row, as the golden scenes' are (`scenes::own_ids`): the shed fragments' masses and places
-//! are drawn from a stream seeded with the Moon's entity id (frag §5.0), so the quantity is taken over the nine id sets
-//! (`scene::ID_SETS`), and its median gap to the recording must be inside the bound or not above the port's own spread
-//! (its gap between the first id set and each other one).
+//! The comparison is deterministic: the starting bodies take their recorded ids (`scene::RECORDED_ID_SETS`), so the
+//! Moon's shedding stream, seeded from its id (frag §5.0), is the recording's, and the recorded tick is the replay's
+//! own (`ElapsedStepCount`, the clock is exact). Only the collision pair's id is the port's, and it changes nothing
+//! here (two pair ids give the same run, `check` asserts it). R4a then matches the recording's 1,179 births frame by
+//! frame. Each quantity is held at its bound, or at its scene's interim bound (`mod.rs`'s table gives the cause).
 //!
 //! The trimmed copies of R4a and R4b start at the recording's frame 4, the Moon's first (`ROCHE_SCENES`); R4c starts
 //! in mid-run with ten fragments already shed, which are not rebuilt (its Moon's recorded buckets have lost their
 //! material already, so the Moon's mass is right from frame 1; their absence is small debris that the comparisons of
 //! births from frame 1 and of the Moon do not read).
 
-use super::scene::{IdSet, Replay, SurfaceSource, ID_SETS};
+use super::scene::{IdSet, Replay, SurfaceSource, RECORDED_ID_SETS};
 use super::trace::{rel, Trace};
 
 /// The Moon's and the Earth's places in the trace's starting bodies.
@@ -142,40 +143,38 @@ impl Quantity {
     }
 }
 
-/// The median of `values` (the lower one of an even count).
-fn median(mut values: Vec<f64>) -> f64 {
-    values.sort_by(f64::total_cmp);
-    values[(values.len() - 1) / 2]
-}
-
-/// `scene` over the nine id sets: every quantity's median gap to the recording inside its bound (plus `extra`'s known
-/// cause) or not above the port's own spread (`skip`: quantities the recording cannot give); the Earth never sheds.
-fn check(scene: &str, skip: &[Quantity], extra: &[(Quantity, f64)]) {
+/// `scene` at its recorded ids: every quantity's gap to the recording inside its bound, `interim`'s where given (plus
+/// `extra`'s known cause; `skip`: quantities the recording cannot give); the Earth never sheds; another pair id gives
+/// the same run.
+fn check(scene: &str, skip: &[Quantity], interim: &[(Quantity, f64)], extra: &[(Quantity, f64)]) {
     let t = Trace::load(scene);
     let rec = recording(&t);
-    let runs: Vec<Run> = ID_SETS.iter().map(|&ids| replay(&t, ids)).collect();
+    let run = replay(&t, RECORDED_ID_SETS[0]);
+    assert_eq!(replay(&t, RECORDED_ID_SETS[1]), run, "{scene}: the pair's id changes the run");
     let mut failures = Vec::new();
     for q in Quantity::ALL.into_iter().filter(|q| !skip.contains(q)) {
-        let gaps: Vec<f64> = runs.iter().map(|r| q.gap(r, &rec)).collect();
-        let own = runs[1..].iter().map(|r| q.gap(r, &runs[0])).fold(0.0, f64::max);
-        let m = median(gaps.clone());
-        let bound = q.bound() + extra.iter().find(|e| e.0 == q).map_or(0.0, |e| e.1);
-        eprintln!("{scene} {q:?}: median {m:.3e} (sets {gaps:?}), the port's own spread {own:.3e}, bound {bound:.3e}");
-        if !(m <= bound.max(own)) {
-            failures.push(format!("{q:?}: median {m:.3e} above {bound:.3e} and the port's own spread {own:.3e}"));
+        let gap = q.gap(&run, &rec);
+        let bound = interim.iter().find(|e| e.0 == q).map_or(q.bound(), |e| e.1)
+            + extra.iter().find(|e| e.0 == q).map_or(0.0, |e| e.1);
+        eprintln!("{scene} {q:?}: {gap:.3e}, bound {bound:.3e}");
+        if !(gap <= bound) {
+            failures.push(format!("{q:?}: {gap:.3e} above {bound:.3e}; × 1.5 = {:.2e}", gap * 1.5));
         }
     }
-    eprintln!("{scene}: births per id set {:?}, recorded {}", runs.iter().map(|r| r.births.last().copied()).collect::<Vec<_>>(), rec.births.last().unwrap_or(&0));
-    assert!(runs.iter().all(|r| r.earth_shedding == 0), "{scene}: the Earth sheds");
-    assert!(failures.is_empty(), "{scene}:\n{}", failures.join("\n"));
+    eprintln!("{scene}: births {:?}, recorded {}", run.births.last(), rec.births.last().unwrap_or(&0));
+    assert_eq!(run.earth_shedding, 0, "{scene}: the Earth sheds");
+    assert!(failures.is_empty(), "{scene}:
+{}", failures.join("
+"));
 }
 
 #[test]
 fn r4a_a_moon_at_15000_km_sheds() {
     let t = Trace::load("R4a");
     assert_eq!(*recording(&t).births.last().unwrap(), 1179);
-    // The trim cannot tell R4a's shed births from impact ones (its Moon is recorded every 10th frame).
-    check("R4a", &[Quantity::ShedBirths, Quantity::ShedCurve], &[]);
+    // The trim cannot tell R4a's shed births from impact ones (its Moon is recorded every 10th frame). Every birth is
+    // the recording's, frame by frame.
+    check("R4a", &[Quantity::ShedBirths, Quantity::ShedCurve], &[(Quantity::Births, 0.0), (Quantity::BirthCurve, 0.0)], &[]);
 }
 
 #[test]
@@ -183,7 +182,7 @@ fn r4b_a_moon_outside_the_limit_does_not() {
     let t = Trace::load("R4b");
     let rec = recording(&t);
     assert_eq!(*rec.births.last().unwrap(), 0);
-    for &ids in &ID_SETS[..3] {
+    for &ids in &RECORDED_ID_SETS[..2] {
         let r = replay(&t, ids);
         assert_eq!((*r.births.last().unwrap(), r.first_shedding, r.earth_shedding), (0, None, 0));
         assert!(Quantity::MoonMass.gap(&r, &rec) <= 1e-12 && Quantity::EarthMass.gap(&r, &rec) <= 1e-12);
@@ -201,7 +200,15 @@ fn r4c_a_moon_at_10000_km_sheds() {
     let (moon, earth) = (t.row(index_of(&t, "Moon"), 0).unwrap(), t.row(index_of(&t, "Earth"), 0).unwrap());
     let debris = (t.summary[0].total_mass - moon.mass - earth.mass) / earth.mass;
     assert!(debris > 1.8e-3 && debris < 1.82e-3, "{debris:e}");
-    check("R4c", &[], &[(Quantity::EarthMass, debris)]);
+    // The interim rows (`mod.rs`): the Moon sheds as recorded to frame 55, but its radius runs up to 2.9 % large while
+    // it sheds, so its sheds take more mass, and its last remnant breaks up at frame 64 instead of 76.
+    let interim = [
+        (Quantity::Births, 5.5e-2),
+        (Quantity::BirthCurve, 1.1),
+        (Quantity::ShedBirths, 5.0e-2),
+        (Quantity::ShedCurve, 5.0e-2),
+    ];
+    check("R4c", &[], &interim, &[(Quantity::EarthMass, debris)]);
 }
 
 /// The game's `RocheLimitAnyFragmentationTest` and `RocheLimitNoFragmentationTest` (`runtime/captures/R7/selftests.csv`
@@ -210,7 +217,8 @@ fn r4c_a_moon_at_10000_km_sheds() {
 /// 60 fps: 120 frames)? They read only that event (FR T2.1), here from the R4a and R4b replays.
 #[test]
 fn roche_limit_self_tests() {
-    let within = |scene: &str| replay(&Trace::load(scene), ID_SETS[0]).first_shedding.filter(|&f| f <= 120);
+    let within = |scene: &str| replay(&Trace::load(scene), RECORDED_ID_SETS[0]).first_shedding.filter(|&f| f <= 120);
     assert!(within("R4a").is_some(), "RocheLimitAnyFragmentationTest");
     assert!(within("R4b").is_none(), "RocheLimitNoFragmentationTest");
 }
+

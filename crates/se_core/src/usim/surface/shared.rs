@@ -158,10 +158,19 @@ pub(crate) fn surface_shared_data_system(w: &mut UsWorld) {
                 }
             }
         }
-        // P7 (therm §3.2): the `Atmosphere` branch (water phase temperatures, the lapse rate and its cap, the first
-        // `TemperatureSeaLevel`/`TemperatureSurface` seed), then `lapse = 0` unless `DetermineCelestialType(M, R,
-        // GasThickness, G)` is a terrestrial planet or planetoid. No body has an `Atmosphere` component yet: phase
-        // temps 0, lapse rate 0.
+        // P7 (therm §3.2): the `Atmosphere` branch (water phase temperatures, the lapse rate and its cap), then
+        // `lapse = 0` unless `DetermineCelestialType(M, R, GasThickness, G)` is a terrestrial planet or planetoid. No
+        // body has an `Atmosphere` component yet: phase temps 0, lapse rate 0.
+        // The branch's first seed is ported now: in US every body with a `Surface` has an `Atmosphere` (`Body.cs:3248`
+        // gives one, with `Textures`, to every celestial that is not a prefab or a black hole; the `Surface` grant and
+        // the eligibility grant both need that), so until a readback arrives the tile's temperatures are the body's
+        // own, and a sea-level answer arriving first never hands `Temperature.Surface` the unset 0 K.
+        if !surface.readback_received {
+            let t = glam::Vec3::splat(temperature.surface);
+            surface.temperature_sea_level = t;
+            surface.temperature_surface = t;
+            surface.readback_received = true;
+        }
         let phase_temps = glam::Vec4::ZERO;
         let lapse = 0.0f64;
         // The geostrophic wind: a custom speed when enabled; else computed, which needs an `Atmosphere` (P7) and so

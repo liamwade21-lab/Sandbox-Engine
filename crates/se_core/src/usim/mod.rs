@@ -6,7 +6,10 @@
 //! names its spec section. With `Quirks::universe_sandbox()` the port does what US does, slips included.
 //!
 //! `frame` is the only caller of the systems and its header lists every live system in order. Each area's module
-//! holds that area's data types and systems.
+//! holds that area's data types and systems: `gravity`, `orbit`, `hermite`, `spin` (the integrator); `materials`;
+//! `collide`; `thermal`; `fragment` and `particles`; `tides` and `shedding`; `explosion` (armed through
+//! `UsWorld::edit` with `BodyEdit::SetBodyToExplode`, as US's tool arms one); `surface` (the surface grid's CPU side;
+//! the game runs its GPU jobs). `create` makes bodies; `world` holds them; `report` says what a frame did.
 
 #[cfg(test)]
 mod acceptance;
@@ -14,6 +17,7 @@ pub mod body;
 pub mod collide;
 pub mod config;
 pub mod create;
+pub mod explosion;
 pub mod fragment;
 pub mod frame;
 pub mod gravity;

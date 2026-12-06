@@ -86,6 +86,7 @@ fn instantiate(w: &mut UsWorld, id: BodyId, request: InstantiateFragment) -> boo
         budget_type: request.budget,
         particle: Some(particle),
         surface_grid: Default::default(),
+        is_ghost: false,
     }));
     b.lifetime = Some(Lifetime { energy: start_energy, start_energy, budget: request.budget });
     true

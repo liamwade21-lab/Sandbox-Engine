@@ -222,9 +222,23 @@ pub(crate) fn starting_temperature(t: f32, lj: u32, rows: u32) -> f32 {
 
 /// seeding.md §4.3-§4.5: `UsWorld::seed_surface`.
 pub(crate) fn seed_surface(w: &mut UsWorld, id: BodyId, seed: SurfaceSeed) -> Result<(), UsimError> {
-    let b = w.bodies.get(id).ok_or(UsimError::NoSuchBody(id))?;
-    let Some(s) = b.surface else { return Err(UsimError::Rejected("seed", "the body has no surface")) };
-    if seed.width == 0 || seed.height == 0 || seed.heights_m.len() != (seed.width * seed.height) as usize {
+    let b = w.live_body(id).ok_or(UsimError::NoSuchBody(id))?;
+    if b.destroy_entity.is_some() {
+        return Err(UsimError::Rejected("seed", "the body is being removed"));
+    }
+    let Some(s) = b.surface.filter(|s| s.atlas_index >= 0) else {
+        return Err(UsimError::Rejected("seed", "the body has no surface tile"));
+    };
+    // The tile is seeded by the next frame's `SurfaceInitCustomDataSystem`, which reads the `InitializeSurface` signal
+    // the indexer gave with the tile; once that frame has run the copy would never happen.
+    if !b.surface_requests.initialize_surface {
+        return Err(UsimError::Rejected("seed", "the tile's seeding frame has passed"));
+    }
+    let tile = w.surface.config.tile_size();
+    if [seed.width as i64, seed.height as i64] != [tile[0] as i64, tile[1] as i64] {
+        return Err(UsimError::Rejected("seed", "its size is not the tile's (AtlasInfo::tile_size)"));
+    }
+    if seed.heights_m.len() as u64 != seed.width as u64 * seed.height as u64 {
         return Err(UsimError::Rejected("seed", "heights do not fill width × height"));
     }
     if !seed.base_m.is_finite() || seed.heights_m.iter().any(|h| !h.is_finite()) {
@@ -239,7 +253,7 @@ pub(crate) fn seed_surface(w: &mut UsWorld, id: BodyId, seed: SurfaceSeed) -> Re
     for j in 0..seed.height {
         let x = starting_temperature(t, j, seed.height);
         for i in 0..seed.width {
-            let h = seed.heights_m[(j * seed.width + i) as usize] as f64;
+            let h = seed.heights_m[j as usize * seed.width as usize + i as usize] as f64;
             texels.push([x, ((h - seed.base_m) / er) as f32, 0.0, 0.0]);
         }
     }

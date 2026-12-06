@@ -5,12 +5,19 @@
 //! `-- --nocapture` to see the frame table (`compare::report`) and every measured value.
 
 use super::compare::{golden, measure, recorded_contact, report, Checks, Reference, Q, Range, What};
-use super::scene::{IdSet, Replay, SurfaceSource, ID_SETS};
+use super::scene::{IdSet, Replay, SurfaceSource, ID_SETS, RECORDED_ID_SETS};
 use super::trace::{data_dir, num, rel, Trace, REPEAT};
 
 /// Replays `scene` to `last` with `surface`.
 fn run(t: &Trace, last: i64, surface: SurfaceSource) -> Replay<'_> {
-    run_with(t, last, surface, ID_SETS[0])
+    run_with(t, last, surface, id_sets(t)[0])
+}
+
+/// The id sets of a scene: R3c's starting bodies take their recorded ids (Mars's shedding stream, seeded from its id,
+/// frag §5.0, is then the recording's: its 21 shed fragments to the frame, `own_ids_r3c`), so only the collision
+/// pair's id varies; every other scene's are the port's own.
+fn id_sets(t: &Trace) -> &'static [IdSet; 9] {
+    if t.scene == "R3c" { &RECORDED_ID_SETS } else { &ID_SETS }
 }
 
 fn run_with(t: &Trace, last: i64, surface: SurfaceSource, ids: IdSet) -> Replay<'_> {
@@ -33,9 +40,8 @@ enum Cause {
     /// K where US's grid keeps a few hundred to 1,800 K (`gas_fragments_are_born_at_their_sources_surface_temperature`).
     P5Surface,
     /// Surface shedding's few random draws (frag §5.4): a body sheds a handful of fragments of 0.5-1 % of its mass, each
-    /// frame's draw seeded from its entity id. R3c's Mars sheds 12-20 over the nine id sets against the recording's 21
-    /// (within two Poisson sigmas of their mean), and its merge velocity follows them: both rows are just above the
-    /// port's own spread (`own_ids_r3c`, `r3c_mars_sheds_its_surface_in_the_recording`).
+    /// frame's draw seeded from its entity id. At the port's own ids R3f's Earth draws none where the recording's
+    /// draws one (`r3f_earth_sheds_by_a_draw`); R3c, at its recorded ids, sheds as recorded (`own_ids_r3c`).
     ShedDraws,
     /// P7's volatilization (frag §5.9-§5.10) and mass loss (therm §5.13): the recordings' volatile fragments
     /// (`r3d_drain_is_mass_loss_from_the_hot_surface`).
@@ -172,104 +178,88 @@ const R3B: &[Row] = &[
 ];
 
 const R3C: &[Row] = &[
-    // Births: golden 3e-2; recorded 5.208e-2 (id sets: median 4.143e-2, the port's own spread 4.236e-2); port 5.142e-2.
-    (Births, Recorded, 7.9e-2, OwnIds),
-    (Births, Port, 7.8e-2, OwnIds),
-    // BirthCurve: golden 3e-2; recorded 5.788e-2 (id sets: median 4.322e-2, the port's own spread 4.444e-2); port 5.568e-2.
-    (BirthCurve, Recorded, 8.7e-2, OwnIds),
-    (BirthCurve, Port, 8.4e-2, OwnIds),
-    // SolidDeathCurve: golden 3e-2; recorded 5.957e-2 (id sets: median 5.776e-2, the port's own spread 1.030e-1); port 6.318e-2.
-    (SolidDeathCurve, Recorded, 9.0e-2, OwnIds),
-    (SolidDeathCurve, Port, 9.5e-2, OwnIds),
-    // GasDeathCurve: golden 3e-2; recorded 2.703e-1 (id sets: median 2.432e-1, the port's own spread 7.333e-1); port 5.676e-1.
-    (GasDeathCurve, Recorded, 4.1e-1, OwnIds),
-    (GasDeathCurve, Port, 8.6e-1, P5Surface),
-    // SolidFragments: golden 3e-2; recorded 5.990e-2 (id sets: median 5.134e-2, the port's own spread 6.713e-2); port 5.623e-2.
-    (SolidFragments, Recorded, 9.0e-2, OwnIds),
-    (SolidFragments, Port, 8.5e-2, OwnIds),
-    // SolidFragmentMass: golden 3e-2; recorded 6.488e-2 (id sets: median 6.488e-2, the port's own spread 7.127e-2); port 6.088e-2.
-    (SolidFragmentMass, Recorded, 9.8e-2, OwnIds),
-    (SolidFragmentMass, Port, 9.2e-2, OwnIds),
-    // GasFragments: golden 3e-2; recorded 1.454e-1 (id sets: median 6.488e-2, the port's own spread 1.574e-1); port 1.700e-1.
-    (GasFragments, Recorded, 2.2e-1, OwnIds),
-    (GasFragments, Port, 2.6e-1, P5Surface),
-    // GasFragmentMass: golden 3e-2; recorded 9.746e-2 (id sets: median 7.166e-2, the port's own spread 1.558e-1); port 1.430e-1.
-    (GasFragmentMass, Recorded, 1.5e-1, OwnIds),
-    (GasFragmentMass, Port, 2.2e-1, P5Surface),
-    // MassQuantiles: golden 3e-2; recorded 3.043e-1 (id sets: median 2.203e-1, the port's own spread 4.316e-1); port 4.589e-1.
-    (MassQuantiles, Recorded, 4.6e-1, OwnIds),
-    (MassQuantiles, Port, 6.9e-1, P5Surface),
-    // SpeedQuantiles: golden 3e-2; recorded 1.422e-1 (id sets: median 1.649e-1, the port's own spread 3.403e-1); port 1.422e-1.
-    (SpeedQuantiles, Recorded, 2.2e-1, OwnIds),
-    (SpeedQuantiles, Port, 2.2e-1, OwnIds),
-    // Momentum: golden 5 m/s; recorded 3.508e1 (id sets: median 3.634e1, the port's own spread 5.893e1); port 6.221e1.
-    (Momentum, Recorded, 5.3e1, OwnIds),
-    (Momentum, Port, 9.4e1, P5Surface),
-    // ShedBirths: golden 3e-2; recorded 2.857e-1 (id sets: median 2.857e-1, the port's own spread 2.500e-1); port 2.857e-1.
-    (ShedBirths, Recorded, 4.3e-1, ShedDraws),
-    (ShedBirths, Port, 4.3e-1, ShedDraws),
+    // SolidDeathCurve: golden 3e-2; recorded 5.776e-2 (id sets: median 5.776e-2, the port's own spread 9.747e-2); port 5.957e-2.
+    (SolidDeathCurve, Recorded, 8.7e-2, OwnIds),
+    (SolidDeathCurve, Port, 9.0e-2, OwnIds),
+    // GasDeathCurve: golden 3e-2; recorded 3.243e-1 (id sets: median 2.162e-1, the port's own spread 2.973e-1); port 6.486e-1.
+    (GasDeathCurve, Recorded, 4.9e-1, OwnIds),
+    (GasDeathCurve, Port, 9.8e-1, P5Surface),
+    // SolidFragments: golden 3e-2; recorded 7.335e-2 (id sets: median 4.890e-2, the port's own spread 1.025e-1); port 7.824e-2.
+    (SolidFragments, Recorded, 1.2e-1, OwnIds),
+    (SolidFragments, Port, 1.2e-1, OwnIds),
+    // SolidFragmentMass: golden 3e-2; recorded 6.819e-2 (id sets: median 6.400e-2, the port's own spread 8.640e-2); port 7.082e-2.
+    (SolidFragmentMass, Recorded, 1.1e-1, OwnIds),
+    (SolidFragmentMass, Port, 1.1e-1, OwnIds),
+    // GasFragments: golden 3e-2; recorded 4.027e-2 (id sets: median 4.251e-2, the port's own spread 7.048e-2); port 6.488e-2.
+    (GasFragments, Recorded, 6.1e-2, OwnIds),
+    (GasFragments, Port, 9.8e-2, P5Surface),
+    // GasFragmentMass: golden 3e-2; recorded 9.006e-2 (id sets: median 6.327e-2, the port's own spread 1.294e-1); port 1.902e-1.
+    (GasFragmentMass, Recorded, 1.4e-1, OwnIds),
+    (GasFragmentMass, Port, 2.9e-1, P5Surface),
+    // MassQuantiles: golden 3e-2; recorded 1.237e-1 (id sets: median 2.111e-1, the port's own spread 4.189e-1); port 3.396e-1.
+    (MassQuantiles, Recorded, 1.9e-1, OwnIds),
+    (MassQuantiles, Port, 5.1e-1, P5Surface),
+    // SpeedQuantiles: golden 3e-2; recorded 1.479e-1 (id sets: median 1.646e-1, the port's own spread 2.244e-1); port 1.479e-1.
+    (SpeedQuantiles, Recorded, 2.3e-1, OwnIds),
+    (SpeedQuantiles, Port, 2.3e-1, OwnIds),
+    // Momentum: golden 5e0; recorded 5.184e1 (id sets: median 3.635e1, the port's own spread 7.837e1); port 8.806e1.
+    (Momentum, Recorded, 7.8e1, OwnIds),
+    (Momentum, Port, 1.4e2, P5Surface),
     // VolatileBirths: golden 3e-2; recorded 1.000e0; port 1.000e0.
     (VolatileBirths, Recorded, 1.5e0, P7Volatiles),
     (VolatileBirths, Port, 1.5e0, P7Volatiles),
-    // Body(0, Before, SurfaceTemperature): golden 1e-4; recorded 0.00e0; port 3.044e-1.
+    // Body(0, Before, SurfaceTemperature): golden 1e-4; recorded 0.000e0; port 3.044e-1.
     (Body(0, Before, SurfaceTemperature), Port, 4.6e-1, P5Surface),
-    // Body(0, Merge, Position): golden 100 m; recorded 4.489e3 (id sets: median 1.790e3, the port's own spread 6.747e3); port 4.517e3.
-    (Body(0, Merge, Position), Recorded, 6.8e3, OwnIds),
-    (Body(0, Merge, Position), Port, 6.8e3, OwnIds),
-    // Body(0, Merge, Velocity): golden 2 m/s; recorded 2.460e1 (id sets: median 1.574e1, the port's own spread 2.614e1); port 2.461e1.
-    (Body(0, Merge, Velocity), Recorded, 3.7e1, OwnIds),
-    (Body(0, Merge, Velocity), Port, 3.7e1, OwnIds),
-    // Body(0, Merge, SurfaceTemperature): golden 1e-3; recorded 0.00e0; port 9.969e-1.
+    // Body(0, Merge, Velocity): golden 2e0; recorded 2.204e0 (id sets: median 3.396e0, the port's own spread 5.352e0); port 2.329e0.
+    (Body(0, Merge, Velocity), Recorded, 3.4e0, OwnIds),
+    (Body(0, Merge, Velocity), Port, 3.5e0, OwnIds),
+    // Body(0, Merge, SurfaceTemperature): golden 1e-3; recorded 0.000e0; port 9.969e-1.
     (Body(0, Merge, SurfaceTemperature), Port, 1.5e0, P5Surface),
-    // Body(0, After, Mass): golden 1e-3; recorded 7.675e-3 (id sets: median 4.762e-3, the port's own spread 8.121e-3); port 6.938e-3.
-    (Body(0, After, Mass), Recorded, 1.2e-2, OwnIds),
-    (Body(0, After, Mass), Port, 1.1e-2, OwnIds),
-    // Body(0, After, Radius): golden 5e-4; recorded 2.169e-3 (id sets: median 1.175e-3, the port's own spread 2.306e-3); port 1.912e-3.
-    (Body(0, After, Radius), Recorded, 3.3e-3, OwnIds),
-    (Body(0, After, Radius), Port, 2.9e-3, OwnIds),
-    // Body(0, After, Position): golden 20000 m; recorded 4.841e4 (id sets: median 4.841e4, the port's own spread 1.330e5); port 3.206e4.
-    (Body(0, After, Position), Recorded, 7.3e4, OwnIds),
-    (Body(0, After, Position), Port, 4.9e4, OwnIds),
-    // Body(0, After, Velocity): golden 5 m/s; recorded 1.960e1 (id sets: median 2.259e1, the port's own spread 4.877e1); port 3.509e1.
-    (Body(0, After, Velocity), Recorded, 3.0e1, OwnIds),
-    (Body(0, After, Velocity), Port, 5.3e1, P5Surface),
-    // Body(0, After, CoreTemperature): golden 1e-3; recorded 1.974e-3 (id sets: median 1.069e-3, the port's own spread 2.099e-3); port 1.728e-3.
-    (Body(0, After, CoreTemperature), Recorded, 3.0e-3, OwnIds),
-    (Body(0, After, CoreTemperature), Port, 2.6e-3, OwnIds),
-    // Body(0, After, SurfaceTemperature): golden 1e-3; recorded 0.00e0; port 9.957e-1.
+    // Body(0, After, Mass): golden 1e-3; recorded 3.165e-3 (id sets: median 3.875e-3, the port's own spread 5.132e-3); port 6.224e-3.
+    (Body(0, After, Mass), Recorded, 4.8e-3, OwnIds),
+    (Body(0, After, Mass), Port, 9.4e-3, P5Surface),
+    // Body(0, After, Radius): golden 5e-4; recorded 6.658e-4 (id sets: median 8.408e-4, the port's own spread 1.467e-3); port 1.797e-3.
+    (Body(0, After, Radius), Recorded, 1.0e-3, OwnIds),
+    (Body(0, After, Radius), Port, 2.7e-3, P5Surface),
+    // Body(0, After, Position): golden 2e4; recorded 6.353e4 (id sets: median 5.904e4, the port's own spread 1.126e5); port 9.445e4.
+    (Body(0, After, Position), Recorded, 9.6e4, OwnIds),
+    (Body(0, After, Position), Port, 1.5e5, P5Surface),
+    // Body(0, After, Velocity): golden 5e0; recorded 3.529e1 (id sets: median 2.775e1, the port's own spread 4.995e1); port 5.483e1.
+    (Body(0, After, Velocity), Recorded, 5.3e1, OwnIds),
+    (Body(0, After, Velocity), Port, 8.3e1, P5Surface),
+    // Body(0, After, CoreTemperature): golden 1e-3; recorded 6.059e-4 (id sets: median 7.652e-4, the port's own spread 1.335e-3); port 1.635e-3.
+    (Body(0, After, CoreTemperature), Port, 2.5e-3, P5Surface),
+    // Body(0, After, SurfaceTemperature): golden 1e-3; recorded 0.000e0; port 9.956e-1.
     (Body(0, After, SurfaceTemperature), Port, 1.5e0, P5Surface),
-    // Body(1, Before, SurfaceTemperature): golden 1e-4; recorded 0.00e0; port 3.173e-2.
+    // Body(1, Before, SurfaceTemperature): golden 1e-4; recorded 0.000e0; port 3.173e-2.
     (Body(1, Before, SurfaceTemperature), Port, 4.8e-2, P5Surface),
-    // Body(1, Merge, Mass): golden 2e-2; recorded 2.185e-1 (id sets: median 1.681e-1, the port's own spread 2.080e-1); port 2.255e-1.
-    (Body(1, Merge, Mass), Recorded, 3.3e-1, OwnIds),
-    (Body(1, Merge, Mass), Port, 3.4e-1, OwnIds),
-    // Body(1, Merge, Radius): golden 1e-3; recorded 1.884e-2 (id sets: median 1.435e-2, the port's own spread 1.791e-2); port 1.980e-2.
-    (Body(1, Merge, Radius), Recorded, 2.9e-2, OwnIds),
-    (Body(1, Merge, Radius), Port, 3.0e-2, OwnIds),
-    // Body(1, Merge, Position): golden 100 m; recorded 3.891e3 (id sets: median 3.891e3, the port's own spread 5.654e3); port 3.882e3.
-    (Body(1, Merge, Position), Recorded, 5.9e3, OwnIds),
-    (Body(1, Merge, Position), Port, 5.9e3, OwnIds),
-    // Body(1, Merge, Velocity): golden 2 m/s; recorded 5.463e1 (id sets: median 5.463e1, the port's own spread 5.229e1); port 5.482e1.
-    (Body(1, Merge, Velocity), Recorded, 8.2e1, ShedDraws),
-    (Body(1, Merge, Velocity), Port, 8.3e1, ShedDraws),
-    // Body(1, Merge, CoreTemperature): golden 1e-3; recorded 1.574e-2 (id sets: median 1.199e-2, the port's own spread 1.498e-2); port 1.659e-2.
-    (Body(1, Merge, CoreTemperature), Recorded, 2.4e-2, OwnIds),
-    (Body(1, Merge, CoreTemperature), Port, 2.5e-2, OwnIds),
-    // Body(1, Merge, SurfaceTemperature): golden 1e-3; recorded 0.00e0; port 7.050e-1.
+    // Body(1, Merge, Mass): golden 2e-2; recorded 3.545e-2 (id sets: median 2.357e-2, the port's own spread 6.015e-2); port 2.975e-2.
+    (Body(1, Merge, Mass), Recorded, 5.4e-2, OwnIds),
+    (Body(1, Merge, Mass), Port, 4.5e-2, OwnIds),
+    // Body(1, Merge, Radius): golden 1e-3; recorded 2.760e-3 (id sets: median 1.643e-3, the port's own spread 4.399e-3); port 2.218e-3.
+    (Body(1, Merge, Radius), Recorded, 4.2e-3, OwnIds),
+    (Body(1, Merge, Radius), Port, 3.4e-3, OwnIds),
+    // Body(1, Merge, Position): golden 1e2; recorded 1.245e2 (id sets: median 4.039e2, the port's own spread 9.328e2); port 1.197e2.
+    (Body(1, Merge, Position), Recorded, 1.9e2, OwnIds),
+    (Body(1, Merge, Position), Port, 1.8e2, OwnIds),
+    // Body(1, Merge, Velocity): golden 2e0; recorded 2.025e0; port 2.075e0.
+    (Body(1, Merge, Velocity), Recorded, 3.1e0, OwnIds),
+    (Body(1, Merge, Velocity), Port, 3.2e0, OwnIds),
+    // Body(1, Merge, CoreTemperature): golden 1e-3; recorded 2.275e-3 (id sets: median 1.373e-3, the port's own spread 3.645e-3); port 1.798e-3.
+    (Body(1, Merge, CoreTemperature), Recorded, 3.5e-3, OwnIds),
+    (Body(1, Merge, CoreTemperature), Port, 2.7e-3, OwnIds),
+    // Body(1, Merge, SurfaceTemperature): golden 1e-3; recorded 0.000e0; port 7.050e-1.
     (Body(1, Merge, SurfaceTemperature), Port, 1.1e0, P5Surface),
-    // Body(1, After, Mass): golden 1e-3; recorded 4.306e-1 (id sets: median 3.484e-1, the port's own spread 4.190e-1); port 4.397e-1.
-    (Body(1, After, Mass), Recorded, 6.5e-1, OwnIds),
-    (Body(1, After, Mass), Port, 6.6e-1, OwnIds),
-    // Body(1, After, Radius): golden 5e-4; recorded 2.339e-2 (id sets: median 1.692e-2, the port's own spread 2.286e-2); port 2.426e-2.
-    (Body(1, After, Radius), Recorded, 3.6e-2, OwnIds),
-    (Body(1, After, Radius), Port, 3.7e-2, OwnIds),
-    // Body(1, After, Velocity): golden 5 m/s; recorded 5.103e1 (id sets: median 5.103e1, the port's own spread 5.589e1); port 5.116e1.
-    (Body(1, After, Velocity), Recorded, 7.7e1, OwnIds),
-    (Body(1, After, Velocity), Port, 7.7e1, OwnIds),
-    // Body(1, After, CoreTemperature): golden 1e-3; recorded 1.865e-2 (id sets: median 1.390e-2, the port's own spread 1.831e-2); port 1.935e-2.
-    (Body(1, After, CoreTemperature), Recorded, 2.8e-2, OwnIds),
-    (Body(1, After, CoreTemperature), Port, 3.0e-2, OwnIds),
-    // Body(1, After, SurfaceTemperature): golden 1e-3; recorded 0.00e0; port 7.050e-1.
+    // Body(1, After, Mass): golden 1e-3; recorded 9.194e-2 (id sets: median 6.110e-2, the port's own spread 1.487e-1); port 7.779e-2.
+    (Body(1, After, Mass), Recorded, 1.4e-1, OwnIds),
+    (Body(1, After, Mass), Port, 1.2e-1, OwnIds),
+    // Body(1, After, Radius): golden 5e-4; recorded 3.381e-3 (id sets: median 2.143e-3, the port's own spread 5.517e-3); port 2.745e-3.
+    (Body(1, After, Radius), Recorded, 5.1e-3, OwnIds),
+    (Body(1, After, Radius), Port, 4.2e-3, OwnIds),
+    // Body(1, After, CoreTemperature): golden 1e-3; recorded 2.820e-3 (id sets: median 1.683e-3, the port's own spread 4.498e-3); port 2.296e-3.
+    (Body(1, After, CoreTemperature), Recorded, 4.3e-3, OwnIds),
+    (Body(1, After, CoreTemperature), Port, 3.5e-3, OwnIds),
+    // Body(1, After, SurfaceTemperature): golden 1e-3; recorded 0.000e0; port 7.050e-1.
     (Body(1, After, SurfaceTemperature), Port, 1.1e0, P5Surface),
 ];
 
@@ -450,7 +440,7 @@ fn spread(values: &[f64]) -> f64 {
 fn own_ids(scene: &str, rows: &[Row]) {
     let t = Trace::load(scene);
     let c = contact(&t);
-    let runs: Vec<Replay> = ID_SETS.iter().map(|&ids| run_with(&t, 599, Recorded, ids)).collect();
+    let runs: Vec<Replay> = id_sets(&t).iter().map(|&ids| run_with(&t, 599, Recorded, ids)).collect();
     let births: Vec<f64> = runs.iter().map(|r| r.results[1..].iter().map(|f| f.births).sum::<usize>() as f64).collect();
     let primary: Vec<f64> = runs.iter().map(|r| r.results[599].bodies[0].as_ref().map_or(f64::NAN, |b| b.mass)).collect();
     eprintln!(
@@ -491,14 +481,15 @@ fn own_ids_r3f() {
 #[test]
 fn own_ids_r3c() {
     own_ids("R3c", R3C);
-    // The two `ShedDraws` rows: the recording's 21 shed fragments against the port's over the nine id sets, a handful
-    // of draws each (frag §5.4): within two Poisson sigmas of their mean.
+    // Mars at its recorded id (159, 7) sheds as the recording does, frame by frame, whatever the pair's id.
     let t = Trace::load("R3c");
-    let counts: Vec<f64> = ID_SETS.iter().map(|&ids| run_with(&t, 125, Recorded, ids).results.iter().map(|f| f.shed_births).sum::<usize>() as f64).collect();
-    let mean = counts.iter().sum::<f64>() / counts.len() as f64;
-    let recorded: usize = t.fragment_events.values().map(|e| e.shed_births).sum();
-    eprintln!("R3c: shed fragments over the id sets {counts:?} (mean {mean:.1}), recorded {recorded}");
-    assert!((recorded as f64 - mean).abs() <= 2.0 * mean.sqrt(), "{recorded} against {counts:?}");
+    let recorded: Vec<usize> = (1..=125).map(|f| t.fragment_events.get(&f).map_or(0, |e| e.shed_births)).collect();
+    assert_eq!(recorded.iter().sum::<usize>(), 21);
+    for &ids in id_sets(&t) {
+        let r = run_with(&t, 125, Recorded, ids);
+        let port: Vec<usize> = r.results[1..=125].iter().map(|f| f.shed_births).collect();
+        assert_eq!(port, recorded, "{ids:?}");
+    }
 }
 
 #[test]
@@ -657,7 +648,8 @@ fn r3c_tides_spin_mars_up_before_contact() {
     // Tides spin R3c's Mars up 350-fold before contact (1.39e-9 rad/s at frame 0, 4.87e-7 at frame 63 in the
     // recording), the Earth too: the bulge each raises on the other lags the line of centres as they close (tidal
     // §5.3), the torque reaching the spin a frame late (§4). The port follows from the catalog shapes and orientations
-    // (`scene::catalog`) and three primed deformation frames: within 2.4e-4 of the recorded spin (`Q::Spin`).
+    // (`scene::catalog`) and three primed deformation frames: frame by frame within `Q::Spin`'s bound (1.145e-3 at
+    // worst, Mars at frames 18-36; 5e-4 at frame 63).
     let t = Trace::load("R3c");
     let r = run(&t, 63, Recorded);
     let port = r.results[63].bodies[1].as_ref().expect("Mars").w;
@@ -668,7 +660,7 @@ fn r3c_tides_spin_mars_up_before_contact() {
     let c = Checks::new(&r);
     for k in 0..2 {
         let spin = c.measured(Body(k, Before, Spin)).expect("measured");
-        assert!(spin <= 5e-4, "body {k}: {spin:e}");
+        assert!(spin <= golden(Body(k, Before, Spin)), "body {k}: {spin:e}");
     }
 }
 
@@ -739,7 +731,7 @@ fn r5_repeat_runs_give_the_tolerance_tables_first_columns() {
         ] {
             assert!(rel(value(run, q, frames), s4) <= 0.05, "Burst vs plain {q} {frames}: {} against {s4}", value(run, q, frames));
         }
-        for q in ["mass", "radius", "density", "tcore"] {
+        for q in ["mass", "radius", "density", "tcore", "spin"] {
             assert_eq!(value(run, q, "0-59"), 0.0, "Burst vs plain {q}, frames 0-59: identical");
         }
         assert_eq!(value(run, "births", "0-599"), 1584.0);

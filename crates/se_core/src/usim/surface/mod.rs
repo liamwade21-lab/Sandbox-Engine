@@ -310,7 +310,7 @@ pub struct AtlasInfo {
 /// body's +Z direction and `v` growing to +Y (SI §3.1 `LocalToSurface`; sample the terrain with that same mapping).
 #[derive(Clone, Debug, PartialEq)]
 pub struct SurfaceSeed {
-    /// Texels per row; give the tile's size (`AtlasInfo::tile_size`) for an exact copy.
+    /// Texels per row. `width × height` must be the tile's size (`AtlasInfo::tile_size`).
     pub width: u32,
     pub height: u32,
     /// Ground height above the game's datum (m), `width × height`, row-major from row 0.
@@ -600,11 +600,91 @@ pub(crate) fn on_entity_created(b: &mut Body, g: f64) {
     }
 }
 
+/// The atlas heights US can have: every value `SurfaceSimulationConfig.DetermineBestAtlasSize` returns (SI §3.1, all
+/// its rows). The only ones a world takes.
+pub const ATLAS_RESOLUTIONS: [i32; 4] = [256, 512, 1024, 2048];
+
+/// SI §3.1: `SurfaceSimulationConfig.DetermineBestAtlasSize`, its row for a desktop card (not Apple silicon, not an
+/// Intel HD class, not mobile): the atlas height for `video_memory_bytes` of video memory. US compares Unity's
+/// `SystemInfo.graphicsMemorySize`, whole MB.
+pub fn determine_best_atlas_size(video_memory_bytes: u64) -> i32 {
+    let mb = video_memory_bytes / (1024 * 1024);
+    if mb > 6051 {
+        2048
+    } else if mb > 4000 {
+        1024
+    } else if mb > 1536 {
+        512
+    } else {
+        256
+    }
+}
+
+/// `Settings::surface_resolution` as a world takes it: a value US cannot have (`ATLAS_RESOLUTIONS`) is US's default
+/// (`Settings::default`), said once through the log.
+pub(crate) fn checked_resolution(resolution: i32) -> i32 {
+    if ATLAS_RESOLUTIONS.contains(&resolution) {
+        return resolution;
+    }
+    let default = crate::usim::config::Settings::default().surface_resolution;
+    log::warn!("usim: surface resolution {resolution} is not one US can have ({ATLAS_RESOLUTIONS:?}); {default} is used");
+    default
+}
+
+/// Whether the surface group runs this frame: `Settings::surface_grid`, which cannot be turned off once a body has a
+/// `Surface` (such a body takes its temperature only from the grid's readbacks, and would freeze). `set_surface_grid`
+/// refuses that; a change made through `settings_mut` is put back here, with one line in the log.
+pub(crate) fn surface_grid_on(w: &mut UsWorld) -> bool {
+    if !w.settings.surface_grid && w.has_surfaces() {
+        log::warn!("usim: the surface grid cannot be turned off while a body has a surface; it stays on");
+        w.settings.surface_grid = true;
+    }
+    w.settings.surface_grid
+}
+
 impl UsWorld {
-    /// The GPU work of the frames stepped since the last call, in US's playback order (empty with
-    /// `Settings::surface_grid` off). Call it after each `step_frame` and run the jobs before the next step's jobs.
+    /// The GPU work of the newest frame, in US's playback order (empty with `Settings::surface_grid` off). Call it
+    /// after each `step_frame` and run the jobs before the next step's jobs. A frame's jobs not taken before the next
+    /// step are dropped, and their readbacks are never answered (B5: a world whose jobs nobody runs behaves as US
+    /// does for a gridless body).
     pub fn take_surface_frame(&mut self) -> SurfaceFrame {
         SurfaceFrame { jobs: std::mem::take(&mut self.surface.frame) }
+    }
+
+    /// Sets the atlas height (`Settings::surface_resolution`). `Err` for a value US cannot have (`ATLAS_RESOLUTIONS`,
+    /// what `determine_best_atlas_size` and US's other rows give) and once a body has a surface tile (the atlas is
+    /// laid out at its size).
+    pub fn set_surface_resolution(&mut self, resolution: i32) -> Result<(), UsimError> {
+        if !ATLAS_RESOLUTIONS.contains(&resolution) {
+            return Err(UsimError::Rejected("surface resolution", "US's rule gives only 256, 512, 1024 or 2048"));
+        }
+        if self.has_surface_tiles() {
+            return Err(UsimError::Rejected("surface resolution", "a body already has a surface tile"));
+        }
+        self.surface.config.resolution = resolution;
+        self.settings.surface_resolution = resolution;
+        Ok(())
+    }
+
+    /// Turns the surface grid on or off (`Settings::surface_grid`). `Err` for turning it off once a body has a
+    /// `Surface`: that body takes its temperature only from the grid's readbacks.
+    pub fn set_surface_grid(&mut self, on: bool) -> Result<(), UsimError> {
+        if !on && self.has_surfaces() {
+            return Err(UsimError::Rejected("surface grid", "a body has a surface"));
+        }
+        self.settings.surface_grid = on;
+        Ok(())
+    }
+
+    /// Whether any body has a `Surface`.
+    fn has_surfaces(&self) -> bool {
+        self.bodies.iter().any(|(_, b)| b.surface.is_some())
+    }
+
+    /// Whether any tile is handed out: a body's, or a destroyed body's not yet given back.
+    fn has_surface_tiles(&self) -> bool {
+        !self.surface.known_cleanups.is_empty()
+            || self.bodies.iter().any(|(_, b)| b.surface.is_some_and(|s| s.atlas_index >= 0))
     }
 
     /// Hands back a readback's data: every source texel of the request, x, y, z, w each (`ReadbackRequest`'s layout),
@@ -645,8 +725,10 @@ impl UsWorld {
     /// (STF §5.6.1); `Surface.SeaLevel = L·ER` at once (seeding.md §5 item 10; the elevation readback later replaces it
     /// with its curve estimate, as in US).
     ///
-    /// Call it after the frame the body joined (it then has its `Surface`, and its tile from the next frame on; seed
-    /// at `surface_atlas().tile_size` for an exact copy) and before the next `step_frame`. **Nothing moves on the
+    /// Call it after the frame in which the body got its tile (the frame it joined) and before the next `step_frame`,
+    /// with a seed of the tile's size (`surface_atlas().tile_size`). `Err` for a body that is gone or being removed,
+    /// one with no tile, a seed after that next frame (its seeding has happened), a seed of another size, and
+    /// non-finite heights or sea level; nothing is changed then. **Nothing moves on the
     /// first frame** (seeding.md §5) when also: the body's temperature is initialised (`NeedsInitialization` false:
     /// make it with a starting temperature), so no later `StartingTemperature` overwrites x; `0 <= y <= 1`; the radius
     /// does not change (ER stays `(f32)max(ratio·R, 1)`: a body made with `keep_radius`, or a catalog planet above the

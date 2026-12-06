@@ -1,6 +1,7 @@
 //! What happened this frame, for the game to show and sound (architecture-throw.md, "Interfaces"). Cleared at the
 //! start of each frame; each system appends what it did.
 
+use crate::usim::explosion::ShellId;
 use crate::usim::ids::{BodyId, KillReason};
 
 /// One thing that happened.
@@ -45,6 +46,13 @@ pub enum ReportEvent {
     /// frame; only with `Settings::surface_grid`): where (the tile's (u, v), SI §3.1) and the final crater radius as
     /// a fraction of the body's radius (radians).
     CraterStarted { body: BodyId, position: [f32; 2], max_crater_radius: f32 },
+    /// `TimedExplosionSystem` blew a body up (expl §5.2): it is ghosted and heated by `shock_heating` K at once; with an
+    /// ECS entity it also has `TotalFragmentation` (its fragments and `BreakUp` follow this frame) and `shell`, the
+    /// shell carrying its mass outward at `explosion_velocity` m/s (`UsWorld::explosion_shells`).
+    Exploded { id: BodyId, shell: Option<ShellId>, explosion_velocity: f64, shock_heating: f64 },
+    /// A shell thinned below its dissipation limit (expl §5.5): it is destroyed at the end of this frame's
+    /// `CollisionGroup`.
+    ShellDissipated { shell: ShellId },
     /// A star went supernova.
     Supernova { id: BodyId },
     /// A body turned into a black hole.

@@ -2,6 +2,8 @@
 //! `svdcmp` (`dsvd`), ported line for line with Unity's indexer: `m[i][j]` is column i, row j (tidal §3; frag §5.4).
 //! Both work on `[[f64; 3]; 3]` in that indexing, `[i][j]` = Unity's `m[i][j]`.
 
+use std::ops::{Index, IndexMut};
+
 use glam::{DMat3, DVec3};
 
 use crate::usim::config::math_max;
@@ -16,15 +18,89 @@ fn from_array(m: &M) -> DMat3 {
     DMat3::from_cols(DVec3::from_array(m[0]), DVec3::from_array(m[1]), DVec3::from_array(m[2]))
 }
 
+/// The slot of index `i` in a store that keeps one unknown word before index 0. Only the words beside a vector or a
+/// matrix can be reached (the indices stay within -1 and its length); the clamp only keeps a slip from panicking.
+fn slot(i: isize, len: usize) -> usize {
+    (i + 1).clamp(0, len as isize - 1) as usize
+}
+
+/// A `double3` as Unity's indexer reaches it in US's build: no bounds check (US's `Assert` is empty,
+/// `DOTS/Assert.cs`). Only a non-finite input (or an overflow to infinity) brings an index to -1 or 3 in `tql2` and
+/// `dsvd`; US then reads and writes the stack word beside the vector, whose contents nobody can know. The port keeps
+/// one such word on each side, starting as NaN, so the routines run exactly as written and invent no finite number.
+struct Raw3([f64; 5]);
+
+impl Raw3 {
+    fn new(a: [f64; 3]) -> Self {
+        Raw3([f64::NAN, a[0], a[1], a[2], f64::NAN])
+    }
+
+    fn vec(&self) -> [f64; 3] {
+        [self.0[1], self.0[2], self.0[3]]
+    }
+}
+
+impl Index<isize> for Raw3 {
+    type Output = f64;
+    fn index(&self, i: isize) -> &f64 {
+        &self.0[slot(i, 5)]
+    }
+}
+
+impl IndexMut<isize> for Raw3 {
+    fn index_mut(&mut self, i: isize) -> &mut f64 {
+        &mut self.0[slot(i, 5)]
+    }
+}
+
+/// A `double3x3` the same way: `m[(c, r)]` is Unity's `m[c][r]`, the flat value `3c + r` (the columns lie one after
+/// another, so a row past a column's end is the next column's first), with one unknown word before and after the nine.
+struct Raw3x3([f64; 11]);
+
+impl Raw3x3 {
+    fn new(m: &M) -> Self {
+        let mut raw = [f64::NAN; 11];
+        for c in 0..3 {
+            raw[1 + 3 * c..4 + 3 * c].copy_from_slice(&m[c]);
+        }
+        Raw3x3(raw)
+    }
+
+    fn matrix(&self) -> M {
+        let mut m = [[0.0; 3]; 3];
+        for (c, col) in m.iter_mut().enumerate() {
+            col.copy_from_slice(&self.0[1 + 3 * c..4 + 3 * c]);
+        }
+        m
+    }
+}
+
+impl Index<(isize, isize)> for Raw3x3 {
+    type Output = f64;
+    fn index(&self, (c, r): (isize, isize)) -> &f64 {
+        &self.0[slot(3 * c + r, 11)]
+    }
+}
+
+impl IndexMut<(isize, isize)> for Raw3x3 {
+    fn index_mut(&mut self, (c, r): (isize, isize)) -> &mut f64 {
+        &mut self.0[slot(3 * c + r, 11)]
+    }
+}
+
 /// tidal §3: `Factorization.EigenDecomposition(A, out Q, out D)` (`Factorization.cs:6-16`) for a symmetric `A`:
 /// `D` ascending and row k of `Q` the unit eigenvector of `D[k]`, so `A = Qᵀ diag(D) Q`.
+///
+/// A non-finite `A` is not refused (US's `Assert.IsFinite` is empty): `tql2` then runs past the vectors' ends as
+/// US's does (`Raw3`), and US ends with a non-finite `D` and `Q`, which its callers carry on with. So does the port.
 pub(crate) fn eigen_decomposition(a: &DMat3) -> (DMat3, DVec3) {
     let mut v = to_array(a);
     let mut d = [0.0; 3];
     let mut e = [0.0; 3];
     tred2(&mut v, &mut d, &mut e);
+    let (mut v, mut d, mut e) = (Raw3x3::new(&v), Raw3::new(d), Raw3::new(e));
     tql2(&mut v, &mut d, &mut e);
-    (from_array(&v), DVec3::from_array(d))
+    (from_array(&v.matrix()), DVec3::from_array(d.vec()))
 }
 
 /// `Factorization.hypot2(x, y)` = `sqrt(x² + y²)`.
@@ -129,7 +205,11 @@ fn tred2(v: &mut M, d: &mut [f64; 3], e: &mut [f64; 3]) {
 
 /// JAMA `tql2` (`Factorization.cs:154-256`): implicit QL on the tridiagonal form, no iteration cap, then the
 /// eigenvalues sorted ascending with their vectors.
-fn tql2(v: &mut M, d: &mut [f64; 3], e: &mut [f64; 3]) {
+///
+/// With a finite input `e[m]` (m = 2) is always 0, so the search stops by m = 2. A NaN (or an infinity: 0·∞) makes
+/// every test fail and m reaches 3; the C# then reads and writes index 3 of `d`, `e` and `V`'s columns (`Raw3`).
+/// The do-while ends after that pass: `|e[l]| > eps·tst1` is false for a NaN.
+fn tql2(v: &mut Raw3x3, d: &mut Raw3, e: &mut Raw3) {
     for i in 1..3 {
         e[i - 1] = e[i];
     }
@@ -180,9 +260,9 @@ fn tql2(v: &mut M, d: &mut [f64; 3], e: &mut [f64; 3]) {
                     p = c * d[i] - s * g;
                     d[i + 1] = h + s * (c * g + s * d[i]);
                     for k in 0..3 {
-                        h = v[k][i + 1];
-                        v[k][i + 1] = s * v[k][i] + c * h;
-                        v[k][i] = c * v[k][i] - s * h;
+                        h = v[(k, i + 1)];
+                        v[(k, i + 1)] = s * v[(k, i)] + c * h;
+                        v[(k, i)] = c * v[(k, i)] - s * h;
                     }
                 }
                 p = (0.0 - s) * s2 * c3 * el1 * e[l] / dl1;
@@ -209,9 +289,9 @@ fn tql2(v: &mut M, d: &mut [f64; 3], e: &mut [f64; 3]) {
             d[k] = d[i];
             d[i] = p;
             for j in 0..3 {
-                p = v[j][i];
-                v[j][i] = v[j][k];
-                v[j][k] = p;
+                p = v[(j, i)];
+                v[(j, i)] = v[(j, k)];
+                v[(j, k)] = p;
             }
         }
     }
@@ -219,12 +299,16 @@ fn tql2(v: &mut M, d: &mut [f64; 3], e: &mut [f64; 3]) {
 
 /// frag §5.4: `Factorization.SingularValueDecomposition(A, out U, out S, out V)` (`Factorization.cs:18-25`): `dsvd`
 /// written against Unity's column-major indexer, so it decomposes `Aᵀ`; `U.Row(k)` is a singular vector of `A`.
+///
+/// A non-finite `A` is not refused (US's `Assert.IsFinite` is empty): `dsvd`'s search for a split then finds none,
+/// runs `l` down to -1 and reads and writes index -1 as US's does (`Raw3`), and US ends with non-finite `U`, `S` and
+/// `V`. So does the port.
 pub(crate) fn singular_value_decomposition(a: &DMat3) -> (DMat3, DVec3, DMat3) {
-    let mut u = to_array(a);
-    let mut w = [0.0; 3];
-    let mut v = [[0.0; 3]; 3];
+    let mut u = Raw3x3::new(&to_array(a));
+    let mut w = Raw3::new([0.0; 3]);
+    let mut v = Raw3x3::new(&[[0.0; 3]; 3]);
     dsvd(&mut u, &mut w, &mut v);
-    (from_array(&u), DVec3::from_array(w), from_array(&v))
+    (from_array(&u.matrix()), DVec3::from_array(w.vec()), from_array(&v.matrix()))
 }
 
 /// `Factorization.sign(a, b)`: `-|a|` unless `b >= 0` (so a NaN `b` gives `-|a|`).
@@ -248,14 +332,13 @@ fn pythag(a: f64, b: f64) -> f64 {
 
 /// `Factorization.dsvd` (`Factorization.cs:284-579`), Numerical Recipes' `svdcmp` for n = 3 with the C#'s variables
 /// carried across its loops as it carries them. `rv1` is the C#'s `zero`, `anorm` its `num3`.
-#[allow(clippy::needless_range_loop)]
-fn dsvd(a: &mut M, w: &mut [f64; 3], v: &mut M) {
-    let mut l: usize = 0;
-    let mut nm: usize = 0;
+fn dsvd(a: &mut Raw3x3, w: &mut Raw3, v: &mut Raw3x3) {
+    let mut l: isize = 0;
+    let mut nm: isize = 0;
     let mut anorm = 0.0;
     let mut g = 0.0;
     let mut scale = 0.0;
-    let mut rv1 = [0.0; 3];
+    let mut rv1 = Raw3::new([0.0; 3]);
     for i in 0..3 {
         l = i + 1;
         rv1[i] = scale * g;
@@ -263,31 +346,31 @@ fn dsvd(a: &mut M, w: &mut [f64; 3], v: &mut M) {
         let mut s = 0.0;
         scale = 0.0;
         for k in i..3 {
-            scale += a[k][i].abs();
+            scale += a[(k, i)].abs();
         }
         if scale != 0.0 {
             for k in i..3 {
-                a[k][i] /= scale;
-                s += a[k][i] * a[k][i];
+                a[(k, i)] /= scale;
+                s += a[(k, i)] * a[(k, i)];
             }
-            let f = a[i][i];
+            let f = a[(i, i)];
             g = 0.0 - sign(s.sqrt(), f);
             let h = f * g - s;
-            a[i][i] = f - g;
+            a[(i, i)] = f - g;
             if i != 2 {
                 for j in l..3 {
                     s = 0.0;
                     for k in i..3 {
-                        s += a[k][i] * a[k][j];
+                        s += a[(k, i)] * a[(k, j)];
                     }
                     let f = s / h;
                     for k in i..3 {
-                        a[k][j] += f * a[k][i];
+                        a[(k, j)] += f * a[(k, i)];
                     }
                 }
             }
             for k in i..3 {
-                a[k][i] *= scale;
+                a[(k, i)] *= scale;
             }
         }
         w[i] = scale * g;
@@ -296,31 +379,31 @@ fn dsvd(a: &mut M, w: &mut [f64; 3], v: &mut M) {
         scale = 0.0;
         if i != 2 {
             for k in l..3 {
-                scale += a[i][k].abs();
+                scale += a[(i, k)].abs();
             }
             if scale != 0.0 {
                 for k in l..3 {
-                    a[i][k] /= scale;
-                    s += a[i][k] * a[i][k];
+                    a[(i, k)] /= scale;
+                    s += a[(i, k)] * a[(i, k)];
                 }
-                let f = a[i][l];
+                let f = a[(i, l)];
                 g = 0.0 - sign(s.sqrt(), f);
                 let h = f * g - s;
-                a[i][l] = f - g;
+                a[(i, l)] = f - g;
                 for k in l..3 {
-                    rv1[k] = a[i][k] / h;
+                    rv1[k] = a[(i, k)] / h;
                 }
                 for j in l..3 {
                     s = 0.0;
                     for k in l..3 {
-                        s += a[j][k] * a[i][k];
+                        s += a[(j, k)] * a[(i, k)];
                     }
                     for k in l..3 {
-                        a[j][k] += s * rv1[k];
+                        a[(j, k)] += s * rv1[k];
                     }
                 }
                 for k in l..3 {
-                    a[i][k] *= scale;
+                    a[(i, k)] *= scale;
                 }
             }
         }
@@ -331,24 +414,24 @@ fn dsvd(a: &mut M, w: &mut [f64; 3], v: &mut M) {
         if i < 2 {
             if g != 0.0 {
                 for j in l..3 {
-                    v[j][i] = a[i][j] / a[i][l] / g;
+                    v[(j, i)] = a[(i, j)] / a[(i, l)] / g;
                 }
                 for j in l..3 {
                     let mut s = 0.0;
                     for k in l..3 {
-                        s += a[i][k] * v[k][j];
+                        s += a[(i, k)] * v[(k, j)];
                     }
                     for k in l..3 {
-                        v[k][j] += s * v[k][i];
+                        v[(k, j)] += s * v[(k, i)];
                     }
                 }
             }
             for j in l..3 {
-                v[j][i] = 0.0;
-                v[i][j] = 0.0;
+                v[(j, i)] = 0.0;
+                v[(i, j)] = 0.0;
             }
         }
-        v[i][i] = 1.0;
+        v[(i, i)] = 1.0;
         g = rv1[i];
         l = i;
     }
@@ -358,7 +441,7 @@ fn dsvd(a: &mut M, w: &mut [f64; 3], v: &mut M) {
         g = w[i];
         if i < 2 {
             for j in l..3 {
-                a[i][j] = 0.0;
+                a[(i, j)] = 0.0;
             }
         }
         if g != 0.0 {
@@ -367,44 +450,42 @@ fn dsvd(a: &mut M, w: &mut [f64; 3], v: &mut M) {
                 for j in l..3 {
                     let mut s = 0.0;
                     for k in l..3 {
-                        s += a[k][i] * a[k][j];
+                        s += a[(k, i)] * a[(k, j)];
                     }
-                    let f = s / a[i][i] * g;
+                    let f = s / a[(i, i)] * g;
                     for k in i..3 {
-                        a[k][j] += f * a[k][i];
+                        a[(k, j)] += f * a[(k, i)];
                     }
                 }
             }
             for j in i..3 {
-                a[j][i] *= g;
+                a[(j, i)] *= g;
             }
         } else {
             for j in i..3 {
-                a[j][i] = 0.0;
+                a[(j, i)] = 0.0;
             }
         }
-        a[i][i] += 1.0;
+        a[(i, i)] += 1.0;
     }
     // Diagonalisation of the bidiagonal form: at most 30 iterations per singular value. `l` and `nm` are signed in
-    // the C#: `l` runs down to -1 when no break is found (never with the k = 0 test), `nm = l - 1` is then read only
-    // after a break, when `l >= 1`.
+    // the C#. With a finite input the test at l = 0 always breaks (`rv1[0]` is 0), so `w[nm]` is read with nm >= 0;
+    // a NaN `anorm` fails every test, and `l` runs down to -1 with nm = -1 (`Raw3`).
     for k in (0..3).rev() {
         for _its in 0..30 {
             let mut flag = true;
-            let mut ll = k as isize;
-            while ll >= 0 {
-                let lu = ll as usize;
-                nm = lu.wrapping_sub(1);
-                if rv1[lu].abs() + anorm == anorm {
+            l = k;
+            while l >= 0 {
+                nm = l - 1;
+                if rv1[l].abs() + anorm == anorm {
                     flag = false;
                     break;
                 }
                 if w[nm].abs() + anorm == anorm {
                     break;
                 }
-                ll -= 1;
+                l -= 1;
             }
-            l = ll as usize;
             let mut c;
             let mut s;
             let mut f;
@@ -424,10 +505,10 @@ fn dsvd(a: &mut M, w: &mut [f64; 3], v: &mut M) {
                         c = g * h;
                         s = (0.0 - f) * h;
                         for j in 0..3 {
-                            y = a[j][nm];
-                            z = a[j][i];
-                            a[j][nm] = y * c + z * s;
-                            a[j][i] = z * c - y * s;
+                            y = a[(j, nm)];
+                            z = a[(j, i)];
+                            a[(j, nm)] = y * c + z * s;
+                            a[(j, i)] = z * c - y * s;
                         }
                     }
                 }
@@ -437,7 +518,7 @@ fn dsvd(a: &mut M, w: &mut [f64; 3], v: &mut M) {
                 if z < 0.0 {
                     w[k] = 0.0 - z;
                     for j in 0..3 {
-                        v[j][k] = 0.0 - v[j][k];
+                        v[(j, k)] = 0.0 - v[(j, k)];
                     }
                 }
                 break;
@@ -467,10 +548,10 @@ fn dsvd(a: &mut M, w: &mut [f64; 3], v: &mut M) {
                 h = y * s;
                 y *= c;
                 for jj in 0..3 {
-                    x = v[jj][j];
-                    z = v[jj][i];
-                    v[jj][j] = x * c + z * s;
-                    v[jj][i] = z * c - x * s;
+                    x = v[(jj, j)];
+                    z = v[(jj, i)];
+                    v[(jj, j)] = x * c + z * s;
+                    v[(jj, i)] = z * c - x * s;
                 }
                 z = pythag(f, h);
                 w[j] = z;
@@ -482,10 +563,10 @@ fn dsvd(a: &mut M, w: &mut [f64; 3], v: &mut M) {
                 f = c * g + s * y;
                 x = c * y - s * g;
                 for jj in 0..3 {
-                    y = a[jj][j];
-                    z = a[jj][i];
-                    a[jj][j] = y * c + z * s;
-                    a[jj][i] = z * c - y * s;
+                    y = a[(jj, j)];
+                    z = a[(jj, i)];
+                    a[(jj, j)] = y * c + z * s;
+                    a[(jj, i)] = z * c - y * s;
                 }
             }
             rv1[l] = 0.0;
@@ -566,5 +647,22 @@ mod tests {
             back += crate::usim::maths::outer_product(row(&v, i), row(&u, i)) * s[i];
         }
         assert!((back - a).abs_diff_eq(DMat3::ZERO, 1e-13), "{back} vs {a}");
+    }
+
+    /// A NaN or an infinity in the matrix: no panic (US's indexers do not check), and US's non-finite result.
+    #[test]
+    fn non_finite_matrices_give_a_non_finite_result_without_a_panic() {
+        let not_finite = |q: &DMat3, d: DVec3| !(q.is_finite() && d.is_finite());
+        let nan_on = rows(f64::NAN, 0.1, 0.0, 0.1, 1.0, 0.2, 0.0, 0.2, 2.0);
+        let nan_off = rows(1.0, f64::NAN, 0.0, f64::NAN, 1.0, 0.2, 0.0, 0.2, 2.0);
+        let inf_on = rows(f64::INFINITY, 0.1, 0.0, 0.1, 1.0, 0.2, 0.0, 0.2, 2.0);
+        for a in [nan_on, nan_off, inf_on] {
+            let (q, d) = eigen_decomposition(&a);
+            assert!(not_finite(&q, d), "{a}: {q} {d}");
+            let (u, s, v) = singular_value_decomposition(&a);
+            assert!(not_finite(&u, s) || !v.is_finite(), "{a}: {u} {s} {v}");
+        }
+        // Huge but finite: hypot2 can overflow to infinity and 0·∞ is NaN, which takes the same path; it must return.
+        eigen_decomposition(&rows(1e200, 3e199, 0.0, 3e199, 2e200, 1e199, 0.0, 1e199, -1e200));
     }
 }

@@ -145,10 +145,8 @@ pub(super) struct BodyErrors {
     pub density: Worst,
     pub position: Worst,
     pub velocity: Worst,
-    /// |Δω|, rad/s.
+    /// |Δω| over the reference's |ω| of the same frame (`spin_rel`).
     pub spin: Worst,
-    /// The reference's largest |ω| over the range, rad/s (`Q::Spin` is relative to it).
-    pub spin_scale: f64,
     pub tcore: Worst,
     pub tsurf: Worst,
 }
@@ -165,8 +163,7 @@ pub(super) fn body_errors(r: &Replay, reference: Reference, k: usize, first: i64
         e.density.add(rel(p.density, q.density), frame);
         e.position.add((p.p - q.p).length(), frame);
         e.velocity.add((p.v - q.v).length(), frame);
-        e.spin.add((p.w - q.w).length(), frame);
-        e.spin_scale = e.spin_scale.max(q.w.length());
+        e.spin.add(spin_rel(p.w, q.w), frame);
         if !q.tcore.is_nan() {
             e.tcore.add(rel(p.tcore as f64, q.tcore as f64), frame);
         }
@@ -175,6 +172,13 @@ pub(super) fn body_errors(r: &Replay, reference: Reference, k: usize, first: i64
         }
     }
     e
+}
+
+/// A spin's gap, frame by frame: |Δω| over the reference's |ω| (|Δω| itself when the reference does not spin).
+pub(super) fn spin_rel(port: DVec3, reference: DVec3) -> f64 {
+    let s = reference.length();
+    let d = (port - reference).length();
+    if s > 0.0 { d / s } else { d }
 }
 
 /// The first frame a starting body's mass differs from its frame-0 mass: contact (the first transfer).
@@ -377,12 +381,13 @@ pub(super) fn golden(what: What) -> f64 {
         What::Body(_, Range::Before, Q::Position) => 1e-6,
         What::Body(_, Range::Before, Q::Velocity) => 1e-9,
         What::Body(_, Range::Before, Q::SurfaceTemperature) => 1e-4,
-        // My reading: golden-traces §4 has no spin row. Two ports of the same tides on the same start agree far better
-        // than this (Burst against plain C#: 2.3e-12 rad/s through the merge, §9.3 of tidal); the port's own start
-        // misses what the recordings do not hold (the bodies' places in the two load frames, the catalog shape's
-        // last bits: R3c's Mars's load eigenvalues differ by up to 5.5e-7), which leaves it at most 2.4e-4 (R3c's
-        // Earth; Mars 2.3e-4, R3a's Ceres 2.3e-7, R3f's Jupiter 4.7e-7) before contact. Twice that.
-        What::Body(_, Range::Before, Q::Spin) => 5e-4,
+        // My reading: golden-traces §4 has no spin row, and US's own Burst-against-plain noise gives none either: R5's
+        // repeat set has the starting bodies' spins identical before contact (`repeat.csv`'s `spin` rows, 0 for frames
+        // 0-59; 1.3e-2 through the merge). Measured frame by frame (`spin_rel`), the port is at most 1.145e-3 off
+        // (R3c's Mars at frames 18-36; R3c's Earth 4.99e-4, R3f's Jupiter 6.9e-7, R3a's Ceres 3.8e-7, the rest 0):
+        // the port's start misses what the recordings do not hold (the bodies' places in the two load frames, the
+        // catalog shape's last bits). 1.5 times that, rounded up.
+        What::Body(_, Range::Before, Q::Spin) => 1.8e-3,
         What::Body(_, _, Q::Spin) => unreachable!("spin is compared before contact only"),
         What::Body(_, _, Q::SurfaceTemperature) => 1e-3,
         What::Body(_, Range::Before, _) => 1e-12,
@@ -494,7 +499,6 @@ pub(super) fn measure(r: &Replay, reference: Reference, contact: i64, what: What
                 Q::Velocity => e.velocity.value,
                 Q::CoreTemperature => e.tcore.value,
                 Q::SurfaceTemperature => e.tsurf.value,
-                Q::Spin if e.spin_scale > 0.0 => e.spin.value / e.spin_scale,
                 Q::Spin => e.spin.value,
             }
         }

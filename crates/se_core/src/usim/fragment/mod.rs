@@ -11,9 +11,9 @@
 //! the random streams (frag §5.0). Every fragment is the archetype of frag §3: 4th-order Hermite, `Attracted` and
 //! `CanCollide` only (it feels gravity, never pulls, and only merges into major bodies, coll §5.1).
 //!
-//! Tier boundaries (marked where they meet this code): surface shedding (`SurfaceFragmentationSystem`, frag §5.4) and
-//! explosion fragmentation (expl §5.7) are P4; volatilization and stellar collisions (frag §5.9-§5.10, stars §5.5) are
-//! P7; particle transitions (expl §5.11) are P4.
+//! Tier boundaries (marked where they meet this code): surface shedding (`SurfaceFragmentationSystem`, frag §5.4) is
+//! `shedding`'s and explosion fragmentation (expl §5.7) `explosion`'s, both through `fragment_body`; volatilization and
+//! stellar collisions (frag §5.9-§5.10, stars §5.5) are P7.
 
 mod budget;
 mod impact;

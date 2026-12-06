@@ -13,6 +13,7 @@ use glam::{DVec3, Quat};
 
 use crate::usim::collide::MajorCollider;
 use crate::usim::create::SurfaceGridSettings;
+use crate::usim::explosion::ExplosionFragmentation;
 use crate::usim::fragment::{FragmentInfo, InstantiateFragment, Lifetime, TotalFragmentation};
 use crate::usim::gravity::Attractor;
 use crate::usim::hermite::{NBodyMember, SubstepState};
@@ -252,6 +253,8 @@ pub struct ManagedBody {
     pub particle: Option<ParticleComponent>,
     /// `SurfaceGridComponent`'s creation fields (BC §3), read when the body gets its `Surface` (SI §5.1).
     pub surface_grid: SurfaceGridSettings,
+    /// `Body.IsGhost`: set when the body explodes (expl §5.2); a ghost is not exploded again.
+    pub is_ghost: bool,
 }
 
 /// One body: every tier-1 row of port guide §3.2, with US's types.
@@ -318,6 +321,8 @@ pub struct Body {
     /// `CollisionMask` buffer: entities this fragment must not collide with.
     pub collision_mask: Option<Vec<BodyId>>,
     pub total_fragmentation: Option<TotalFragmentation>,
+    /// `ExplosionFragmentation` (expl §3.1, §5.7): while the body sheds in an explosion shell.
+    pub explosion_fragmentation: Option<ExplosionFragmentation>,
     pub lifetime: Option<Lifetime>,
     /// `DestroyEntity { KillReason }` (arch §5.8).
     pub destroy_entity: Option<KillReason>,
@@ -374,12 +379,14 @@ impl Body {
                 budget_type: BudgetContext::RingsAndBelts,
                 particle: Some(ParticleComponent { ty, ..Default::default() }),
                 surface_grid: SurfaceGridSettings::default(),
+                is_ghost: false,
             })),
             _ => Some(Box::new(ManagedBody {
                 time_step_scalar,
                 budget_type: BudgetContext::RingsAndBelts,
                 particle: None,
                 surface_grid: SurfaceGridSettings::default(),
+                is_ghost: false,
             })),
         };
         Body {
@@ -432,6 +439,7 @@ impl Body {
             instantiate_fragment: fragment.then(InstantiateFragment::default),
             collision_mask: fragment.then(Vec::new),
             total_fragmentation: None,
+            explosion_fragmentation: None,
             lifetime: fragment.then(Lifetime::default),
             destroy_entity: None,
             pending_destruction: None,

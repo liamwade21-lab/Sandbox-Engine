@@ -102,8 +102,6 @@ pub(crate) fn transfer_material_to_fragment(
 
 /// mat §5.8: `SurfaceReplaceMaterialSystem`'s bucket part: bucket `from` is renamed `to`; an existing `to` bucket is
 /// merged into it (masses added, phases and interior phases averaged) and removed.
-// Called by the surface task (P5) only.
-#[allow(dead_code)]
 pub(crate) fn replace_material(buckets: &mut Vec<MaterialBucket>, from: i32, to: i32) {
     if from == to {
         return;

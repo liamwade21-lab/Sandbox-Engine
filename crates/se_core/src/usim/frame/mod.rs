@@ -17,12 +17,12 @@
 //! | 2 | `FrameStartSystemTimer` | frame | 1 | built |
 //! | 3 | `ReadECSDataSystem` | — | 1 | not needed: no managed mirror (world.rs) |
 //! | 4 | `StellarDeathSystem` | stars | 3 | slot (P7) |
-//! | 5 | `TimedExplosionSystem` | explosion | 2 | slot (P4b) |
+//! | 5 | `TimedExplosionSystem` | explosion | 2 | built (expl §5.2, §5.11) |
 //! | | **game ECS `Update`** (arch §4.5) | | | |
 //! | 6 | `ReadNBodySystem` → `Simulation.Update` | frame | 1 | built |
 //! | 7 | `AutoSpeedSystem` | frame | 1 | stub (the game sets the speed) |
 //! | 8 | `UpdateBudgetSystem` | fragment | 1 | built |
-//! | 9 | `ParticleTransitionSystem` | particles | 2 | slot (P4b) |
+//! | 9 | `ParticleTransitionSystem` | particles | 2 | no work: it needs `AllowTransition`, which only a loaded save sets (expl §5.11); the port loads no saves |
 //! | 10 | `ParticleLifetimeSystem` | particles | 1 | built |
 //! | 11 | `TriggerNovaSystem` | stars | 3 | slot (P7) |
 //! | 12 | `SmoothObliquitySystem` | tides | 2 | no work: it acts only on the UI's smoothed spin and obliquity edits (tidal §5.10), which the port has none of |
@@ -48,9 +48,9 @@
 //! | 30 | `PostIntegratorSubstepSystemTimer` | frame | 1 | built |
 //! | | **PostIntegratorGroup** | | | |
 //! | 31 | `SimulationPropertiesSystem` | frame | 1 | built (state and radius swap; the system totals are not ported) |
-//! | 32 | `ExplosionDragSystem` | explosion | 2 | slot (P4b) |
+//! | 32 | `ExplosionDragSystem` | explosion | 2 | built (the supernova flux: P7) |
 //! | 33 | `BlackHoleSystem` | blackhole | 3 | slot (P7) |
-//! | 34 | `GlobalDragSystem` | explosion | 2 | slot (P4b) |
+//! | 34 | `GlobalDragSystem` | explosion | 2 | built (`FixedGrid` frame only) |
 //! | 35 | `DeformationHeatingSystem` | tides | 2 | built |
 //! | 36 | `RadiationSystem` | radiation | 3 | slot (P7) |
 //! | 37 | `TidalLockingSystem` | tides | 2 | built |
@@ -59,7 +59,7 @@
 //! | 40 | `LuminosityTargetSystem` | stars | 3 | slot (P7) |
 //! | 41 | `TidalEffectSystem` | tides | 2 | built |
 //! | 42 | `DeformationSystem` | tides | 2 | built |
-//! | 43 | `ExpandExplosionSystem` | explosion | 2 | slot (P4b) |
+//! | 43 | `ExpandExplosionSystem` | explosion | 2 | built (the supernova light curve: P7b) |
 //! | 44 | `TemperatureSystem` | thermal | 1 | built |
 //! | 45 | `BarycenterMaintenanceSystem` | orbit | 1 | not built: never created here |
 //! | 46 | `DOTS.AgeSystem` | frame | 1 | built |
@@ -86,7 +86,7 @@
 //! | | **FragmentationGroup** | | | |
 //! | 65 | `StellarCollisionSystem` | stars | 3 | slot (P7) |
 //! | 66 | `VolatilizationSystem` | atmosphere | 3 | slot (P7) |
-//! | 67 | `ExplosionFragmentationSystem` | explosion | 2 | slot (P4b) |
+//! | 67 | `ExplosionFragmentationSystem` | explosion | 2 | built |
 //! | 68 | `TotalFragmentationSystem` | fragment | 1 | built |
 //! | 69 | `ImpactEventFragmentationSystem` | fragment | 1 | built |
 //! | 70 | `SurfaceFragmentationSystem` | shedding | 2 | built |
@@ -139,7 +139,8 @@
 use crate::usim::config::MAXIMUM_DELTA_TIME;
 use crate::usim::world::{sanitize_speed, CommandBuffer, UsWorld};
 use crate::usim::{
-    collide, fragment, gravity, hermite, materials, orbit, particles, shedding, spin, surface, thermal, tides, world,
+    collide, explosion, fragment, gravity, hermite, materials, orbit, particles, shedding, spin, surface, thermal, tides,
+    world,
 };
 
 mod clock;
@@ -224,7 +225,7 @@ impl UsWorld {
         configuration_system(self);
         frame_start_system_timer(self, now());
         // stellar_death_system(self);                    // stars §5.6 (P7)
-        // timed_explosion_system(self);                  // expl §5.2 (P4b)
+        explosion::timed_explosion_system(self);
 
         // Game ECS `Update` (arch §4.5)
         read_n_body_system(self);
@@ -232,7 +233,7 @@ impl UsWorld {
         self.simulation.target_time_step_per_real_sec = sanitize_speed(speed);
         auto_speed_system(self);
         fragment::update_budget_system(self);
-        // particle_transition_system(self);              // expl §5.11 (P4b)
+        // `ParticleTransitionSystem`: no work (expl §5.11: only a loaded save sets `AllowTransition`).
         particles::particle_lifetime_system(self);
         // trigger_nova_system(self);                     // stars §5.6 (P7)
         // `SmoothObliquitySystem`: no work (tidal §5.10: only the UI's smoothed spin and obliquity edits).
@@ -266,9 +267,9 @@ impl UsWorld {
 
         // PostIntegratorGroup
         simulation_properties_system(self);
-        // explosion_drag_system(self);                   // expl §5.6, therm §5.9 (P4b)
+        explosion::explosion_drag_system(self);
         // black_hole_system(self);                       // stars §5.7 (P7)
-        // global_drag_system(self);                      // therm §5.14, expl §5.12 (P4b)
+        explosion::global_drag_system(self);
         tides::deformation_heating_system(self);
         // radiation_system(self);                        // therm §5.2 (P7)
         tides::tidal_locking_system(self);
@@ -277,7 +278,7 @@ impl UsWorld {
         // luminosity_target_system(self);                // stars §5.8, therm §5.8 (P7)
         tides::tidal_effect_system(self);
         tides::deformation_system(self);
-        // expand_explosion_system(self);                 // expl §5.5 (P4b)
+        explosion::expand_explosion_system(self);
         thermal::temperature_system(self);
         orbit::barycenter_maintenance_system(self);
         age_system(self);
@@ -307,7 +308,7 @@ impl UsWorld {
         // FragmentationGroup
         // stellar_collision_system(self);                // stars §5.5 (P7)
         // volatilization_system(self);                   // frag §5.9, §5.10 (P7)
-        // explosion_fragmentation_system(self);          // expl §5.7 (P4b)
+        explosion::explosion_fragmentation_system(self);
         fragment::total_fragmentation_system(self);
         fragment::impact_event_fragmentation_system(self);
         shedding::surface_fragmentation_system(self);
@@ -317,7 +318,7 @@ impl UsWorld {
         fragment::instantiate_fragment_system(self);
 
         // SurfaceSystemGroup (SI §4, STF §4): only with the surface grid on (`Settings::surface_grid`).
-        let surface_grid = self.settings.surface_grid;
+        let surface_grid = surface::surface_grid_on(self);
         if surface_grid {
             // SurfaceInitGroup
             surface::surface_init_elevation_system(self);

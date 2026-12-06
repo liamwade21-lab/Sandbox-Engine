@@ -1,6 +1,7 @@
 //! The switches for the bug fixes FR reviewed (fix-review §3's two tables). `false` everywhere is US's behaviour.
 //!
-//! One field per row of FR §3; a row FR splits into parts has one field per part. Never built (architecture-throw.md,
+//! One field per row of FR §3; a row FR splits into parts has one field per part; a quirk the port itself found
+//! (US does it, FR never looked) is `p<N>_...`. Never built (architecture-throw.md,
 //! "Quirks"): T1.7 (the parent's recoil) and T1.5's hard cap. Each system's task writes its switches' branches beside
 //! the original, each with a test showing the fix does what FR says.
 
@@ -72,6 +73,10 @@ pub struct Quirks {
     pub n2_merge_spin_inertia: bool,
     /// N4 (coll §5.2, frag §5.5): a black hole inside a planet sets `BudgetFactor`, so it breaks into more than 10.
     pub n4_black_hole_budget_factor: bool,
+    /// P1, the port's own find (STF §5.3, `ResolveTemperatureReadbackJob`): a sea-level temperature answer does not
+    /// set `ReadbackReceived`, so a body that joins a running grid keeps its seeded temperature until its first
+    /// surface-temperature answer instead of reading the unset 0 K.
+    pub p1_sea_level_readback_zero_kelvin: bool,
 }
 
 impl Quirks {
@@ -127,6 +132,7 @@ mod tests {
             n1_primary_by_mass,
             n2_merge_spin_inertia,
             n4_black_hole_budget_factor,
+            p1_sea_level_readback_zero_kelvin,
         } = q;
         let all = [
             t1_1_zero_radius_nan,
@@ -161,6 +167,7 @@ mod tests {
             n1_primary_by_mass,
             n2_merge_spin_inertia,
             n4_black_hole_budget_factor,
+            p1_sea_level_readback_zero_kelvin,
         ];
         assert!(all.iter().all(|&on| !on));
         assert_eq!(Quirks::game(), q, "game() is all off until the spec's Bugs table is applied");
