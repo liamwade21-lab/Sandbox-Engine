@@ -161,6 +161,10 @@ is added to `se_core` without the orchestrator's yes (it has glam, libm, serde, 
   does what FR says. `Quirks::game()` is the set the spec's "Bugs" table lists as on. Never built: T1.7 (FR: recoil
   alone makes momentum worse) and T1.5's hard cap. **Every other quirk of port guide §6 is simply ported as it is**,
   with a `// quirk kept (port guide §6.x): ...` comment so nobody "repairs" it later.
+- **A quirk the port itself finds** (US really does it, and FR never looked at it) gets a switch only with the
+  orchestrator's yes. It is named `p<N>_<what it is>`, the comment at its place names the spec section or the
+  decompiled function that proves US does it, both branches get a test, and its row goes into the spec's "Bugs"
+  table. A slip of the port's own is not a quirk: it is simply repaired.
 - **Tests.** Each worked example of port guide §4 is a unit test beside the code it checks, with the digits the guide
   or its oracle file prints (relative 1e-6 on printed digits; bit for bit where the oracle gives all 17). A test that
   takes over about 10 s in a debug build is `#[ignore]`d with the reason and run with
@@ -269,6 +273,28 @@ is added to `se_core` without the orchestrator's yes (it has glam, libm, serde, 
     needs (clear, elevation seeding, starting and surface temperature, impact area and influence, ejecta heat, the
     reductions), with the tile seeded from SE's own terrain and sea level so that starting a collision changes
     nothing visible. P5c: the rest (material transfer and tracking, flows, phases, sea level, ram pressure).
+- **B6 Explosions (P4b; port guide step 17).** `usim::explosion` (a folder once it passes 800 lines): expl §5.1 to
+  §5.9, §5.11 and §5.12, one function for each live US system, called from `frame` at its place in
+  `data/t01/order.txt`. Its components are declared in the module. An explosion is started the way US's own tool
+  starts one (the same component or command, through `UsWorld::edit` with a `BodyEdit` arm named after US's),
+  because P7b's supernovae come in through the same door; the game gets no button for it (the spec's non-goals).
+  What a frame's explosions did goes into `report`. The tier-3 parts (drag heating therm §5.4, nova flux therm
+  §5.9) wait for P7 behind a marked hook.
+- **B7 The look, second part (P8c): thrown rocks, and the fragment look's review.**
+  - *Thrown bodies* that are not stars or black holes are drawn as US draws a rock (port guide §9.2 row 8;
+    `rendering-surface.md`): US's lumpy mesh when small and a sphere when big, by US's own size rule, coloured by the
+    outer solid material over two of US's 16 height maps. `throw/draw.rs` stops being a stand-in and becomes this
+    (a folder `draw/` with `gpu.rs` if it grows, as `fragments/` is); the shader is `assets/shaders/usim/rock.wesl`.
+    One instanced draw from one pooled buffer, true depth against the scene, lit by the system's stars as fragments
+    are. Heat glow from a body's own surface tile is P6's (the atlas is not drawn from yet): leave one marked hook.
+  - *Gas is drawn at half resolution* into one pooled target (made once, remade only when the window's size
+    changes), then laid over the scene with `LoadOp::Load`, depth-tested against the scene's depth. This is ours
+    (US draws it at full size): US's puffs cover the whole screen from inside the cloud, and at 3440x1440 that
+    cost 9 ms. The look from outside the cloud must not change.
+  - *Glow.* The emission scale that stood in for US's bloom threshold goes: gas uses US's emission as it is
+    (factor 1); solids add extra light only above US's bloom threshold (linear 0.6038, port guide §9.4), so a cool
+    rock does not glow and a hot one keeps its hotter-cracks detail up close. The numbers live in `tune.rs`.
+  - Nothing is made per frame: the gas pass's bind groups and views are kept. The pipelines are in `WARM_ORDER`.
 - **B3 The bridge (P2b): collisions that run and ride their target.**
   - **Files, one job each** (`crates/se_engine/src/throw/`): `worlds.rs` (the resource `ThrowWorlds`: up to four
     `Collision`s, starting one, adding a thrown body, ending one), `bridge.rs` (the system that steps every world

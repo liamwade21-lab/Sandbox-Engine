@@ -1,10 +1,20 @@
 # Progress
 
-## Now (2026-12-05, PAUSED): Throw is about half built (Universe Sandbox's physics; a `/project-coordinator` run)
+## Now (2026-12-06, RUNNING again): Throw is about half built (Universe Sandbox's physics; a `/project-coordinator` run)
 
 Your goal: a "throw a body at a planet" tab in free flight, run by Universe Sandbox's physics. You said "do not stop
 until the feature is fully complete", then asked for a pause once the running agents had finished (you were running out
-of Claude usage) and a shutdown; you will say when to resume.
+of Claude usage) and a shutdown. On 2026-12-06 you said "Resume": the run is going again, and it does not stop
+until the feature is complete unless you say so.
+
+- **Running since the resume (wave 1; nothing of it is committed yet):**
+  - A builder: the core chores, then explosions (step 1 of "Next").
+  - A builder: the fragment look's fixes and thrown rocks drawn as Universe Sandbox draws them (from step 6).
+  - A reviewer: the surface map on the graphics card, with its unfinished checks (step 2).
+  - A tester: the panel's fixes, which nobody but their builder had tested.
+  - If a session ends mid-wave: `git status` shows a builder's unfinished files. Do not throw them away; start a
+    fresh builder on the same step and tell it to carry on from what is there.
+  - The earlier reviews' reports are kept as files in `.optimize\scratch\throw_briefs` (builders are pointed at them).
 
 - **To resume:** open this project, type `/project-coordinator`, keep the session on Fable. Everything is committed
   (nothing pushed) and no agent is running. Carry on at "Next" below. The builders are Opus "executor" agents, the
