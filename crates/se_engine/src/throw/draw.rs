@@ -1,111 +1,614 @@
-//! The stand-in drawing of thrown bodies (their real look is a later task; fragments are drawn as Universe Sandbox
-//! draws them, `fragments.rs`): ONE sphere mesh and ONE unlit grey material on a fixed pool of entities made once on the
-//! first throw and reused, hidden when unused. Nothing is made or destroyed per body or per frame, and no asset is
-//! written after the pool is made (the GPU object rule, `docs/notes/rendering.md`). It reads only [`ThrownBodies`].
+//! Thrown bodies as Universe Sandbox draws a fresh rock (port guide §9.2 row 8; the decompile's
+//! `docs/systems/rendering-surface.md` §5.1, §5.2, §5.5-§5.7, §5.14, §5.18 and `rendering-surface/fresh-rock.md`, "FR"):
+//! US's quad-sphere (`QuadSphere_N2`..`N128`, picked by its size on screen), pushed in by two of US's 16 height maps
+//! while it is light (lumpy below 1e17 kg, round from 1e19 kg: `Roughness`), coloured by its outer material's solid
+//! colour as a ramp over the height maps (`SRP/Planet` with `CUSTOM_COLOR_ON`), lit by its collision's sun as the
+//! fragments are. Every thrown body but a black hole (stars come with P7). The shader is `assets/shaders/usim/rock.wesl`;
+//! the render world's half is `draw/gpu.rs`.
 //!
-//! Placed as `universe.rs` `apply_floating_origin` places a body: camera-relative, with the scaled space's far
-//! compression, but by the factor of the body's collision's centre (`ThrownBody::centre`), as a planet's parts share their
-//! centre's (`ScaleAnchor`): so a thrown body sits among its collision's fragments and its target with true depth. The
-//! transform is written here, after the camera has moved, and only for the slots in use: hidden slots carry no
-//! `UPosition`, so the floating origin never touches them. A body under [`tune::MIN_PX_RADIUS`] pixels of radius is drawn
-//! that large, so it stays visible from afar.
+//! This half runs in the main world after the camera has moved: it turns this frame's thrown bodies of
+//! [`ThrownBodies`] into [`RockInstance`] records grouped by mesh, in one [`RockFrame`] the render world copies. With no
+//! thrown body it writes nothing (so nothing is extracted, written to the GPU or drawn), but the one frame that empties
+//! it. US's files (the seven meshes, the 16 height maps and their normal maps, the materials' colours) are read on a
+//! thread at start: the maps become two texture arrays, level 0 only (US's shader reads level 0 alone).
+//!
+//! Ours, not US's: a body's look (its two maps, their mixes, offsets and flips, the contrast) is drawn from its id
+//! (`fragments::id_hash`) through .NET's generator in US's order (US draws it from one unseeded generator shared by
+//! every body: FR §2.1, port guide §9.2 row 8: seeded so runs repeat); the light and ambient as the fragments'; the pool
+//! `tune::ROCK_POOL`. US applies `Roughness` only to a body with a surface tile (every body in US has one); here it applies
+//! with or without (`SE_THROW_SURFACE`), so the look does not depend on that switch.
+//!
+//! Places as the fragments': camera-relative in f64, reduced to f32, by the far-space factor of the collision's centre,
+//! so a rock has true depth among its fragments and its target. Meshes are converted once at load as the fragments' are
+//! (`fragments::convert_mesh`). US's `N8` has no tangents: they are made as the other levels have them
+//! ([`quad_sphere_tangents`]).
 
+pub(super) mod gpu;
+
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+
+use bevy::asset::RenderAssetUsages;
 use bevy::prelude::*;
-use se_core::catalog::ObjectRef;
+use bevy::render::RenderApp;
+use bevy::render::extract_resource::ExtractResource;
+use bevy::render::render_resource::{Extent3d, TextureViewDescriptor, TextureViewDimension};
+use bytemuck::{Pod, Zeroable};
+use se_core::upos::UPos;
+use se_core::usim::BodyId;
+use se_core::usim::rng::DotNetRandom;
 
-use super::bridge::ThrownBodies;
+use super::assets::{TextureFile, USIM_MESHES, USIM_TEXTURES, UsmMesh, load_usim_mesh, load_usim_texture, read_usim};
+use super::bridge::{ThrownBodies, ThrownBody};
+use super::fragments::{Collisions, MeshRange, Vertex, convert_mesh, id_hash, inverse_screen_height};
 use super::tune;
 use super::worlds::Kind;
 use crate::camera::{FlyCamera, MainCamera};
+use crate::system::{AmbientLighting, BodyLighting, SystemBody};
 use crate::universe::ScaledSpace;
 
-/// A slot of the pool.
-#[derive(Component)]
-pub(super) struct StandIn;
+pub(super) use gpu::build as build_render;
 
-/// The pool, made on the first frame with a thrown body: slots in use come first.
-#[derive(Resource, Default)]
-pub(super) struct StandIns {
-    pool: Option<Pool>,
+/// US's quad-sphere levels (`SphereLoD`, FR §5), coarsest first: one draw each.
+const SPHERES: [&str; 7] = [
+    "QuadSphere_N2_eqNZ_pad50",
+    "QuadSphere_N4_eqNZ_pad50",
+    "QuadSphere_N8_eqNZ_pad50",
+    "QuadSphere_N16_eqNZ_pad50",
+    "QuadSphere_N32_eqNZ_pad50",
+    "QuadSphere_N64_eqNZ_pad50",
+    "QuadSphere_N128_eqNZ_pad50",
+];
+pub(super) const LEVELS: usize = SPHERES.len();
+/// `LoDHelper.cs:64-124`: a level up to each size (`ClampedPixelSize`), the finest past the last.
+const LEVEL_UP_TO_PX: [f64; LEVELS - 1] = [10.0, 32.0, 64.0, 128.0, 512.0, 2048.0];
+/// The height maps (`planet1_height`..`planet16_height`) and their normal maps: one array layer each, map N at N - 1.
+const MAPS: usize = 16;
+
+// US's own numbers (SpaceGoggles, port guide §9.4; FR §6).
+/// `VisualBodyScaleMultiplier`: Exaggerated, 4 (`TransformToRenderSpaceSystem.cs:101-115`).
+const BODY_SCALE_MULTIPLIER: f64 = 4.0;
+/// `Roughness` is 1 below this mass and 0 from the next (kg), linear between (`DetermineStateSystem.cs:99-123`).
+const LUMPY_BELOW_KG: f64 = 1.0e17;
+const ROUND_FROM_KG: f64 = 1.0e19;
+/// The palette from a solid colour c: High = c^0.6, Low = c^1.5 (`AppearanceComponent.cs:1323-1352`).
+const HIGH_POW: f32 = 0.6;
+const LOW_POW: f32 = 1.5;
+
+/// One thrown body as `rock.wesl` reads it (`RockInstance` there; a test reads both files): 128 bytes.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
+pub struct RockInstance {
+    /// Camera-relative render-space place.
+    pub position: [f32; 3],
+    /// US's `TransformedRadius` (render units): its radius, or 4 px's worth when that is more.
+    pub scale: f32,
+    /// Its turn (x, y, z, w), body to render space.
+    pub rotation: [f32; 4],
+    /// `_HighColor`, `_MidColor`, `_LowColor` (linear rgb); w: `_Contrast`, `_Roughness`, 0.
+    pub high: [f32; 4],
+    pub mid: [f32; 4],
+    pub low: [f32; 4],
+    /// `_HeightMapMix` (x, y) and `_HeightMapOffsets`' two longitudes (offset / 360): (mix A, mix B, offset A, offset B).
+    pub mix_offsets: [f32; 4],
+    /// `_HeightMapFlips`: (flip H A, flip V A, flip H B, flip V B), 0 or 1.
+    pub flips: [f32; 4],
+    /// The two maps' layers (0..15), the collision's light (an index into the frame's lights), 0.
+    pub maps: [u32; 4],
 }
 
-struct Pool {
-    slots: Vec<Entity>,
-    /// How many slots were shown last frame.
-    shown: usize,
-    /// The collisions (by target) already warned about a full pool.
-    full_warned: Vec<ObjectRef>,
+/// US's files the rocks use, read on a thread at start (their buffers are made in the render world on the first frame
+/// with a thrown body).
+#[derive(Resource, Clone, ExtractResource)]
+#[extract_app(RenderApp)]
+pub(super) struct RockAssets {
+    pub vertices: Arc<Vec<Vertex>>,
+    pub indices: Arc<Vec<u32>>,
+    /// Per level, coarsest first.
+    pub meshes: [MeshRange; LEVELS],
+    /// The 16 height maps (R8: US's `.a` is `.r`) and their normal maps (xyz the normal, a the shape's height), as
+    /// texture arrays.
+    pub heights: Handle<Image>,
+    pub normals: Handle<Image>,
+    /// Each material's solid colour as stored (`MaterialData.Hashcode`, `GPUColorParams.solidColor`).
+    pub colors: Arc<Vec<(i32, [f32; 3])>>,
 }
 
-impl Pool {
-    fn make(commands: &mut Commands, meshes: &mut Assets<Mesh>, materials: &mut Assets<StandardMaterial>) -> Pool {
-        let mesh = meshes.add(Sphere::new(1.0).mesh().ico(3).expect("a level-3 icosphere is within its vertex limit"));
-        let [r, g, b] = tune::THROWN_RGB;
-        let material = materials.add(StandardMaterial { base_color: Color::linear_rgb(r, g, b), unlit: true, ..default() });
-        let slots = (0..tune::THROWN_POOL)
-            .map(|_| commands.spawn((StandIn, Mesh3d(mesh.clone()), MeshMaterial3d(material.clone()), Transform::IDENTITY, Visibility::Hidden)).id())
-            .collect();
-        info!("throw: the thrown bodies' stand-ins' pool is made ({} slots)", tune::THROWN_POOL);
-        Pool { slots, shown: 0, full_warned: Vec::new() }
+/// This frame's thrown bodies, as the render world copies them.
+#[derive(Resource, Clone, Default, ExtractResource)]
+#[extract_app(RenderApp)]
+pub(super) struct RockFrame {
+    /// The records, by level (coarsest first).
+    pub instances: Arc<Vec<RockInstance>>,
+    /// Per level, its first record and how many.
+    pub draws: [[u32; 2]; LEVELS],
+    pub lights: [[Vec4; 2]; tune::MAX_COLLISIONS],
+    pub ambient: f32,
+}
+
+impl RockFrame {
+    pub fn is_empty(&self) -> bool {
+        self.instances.is_empty()
     }
 }
 
-/// Puts this frame's thrown bodies on the pool's slots and hides the slots left over.
+/// A body's look, drawn once from its id in the order of US's `PlanetAppearance.Randomize` (FR §2.1: draws 1-10 and
+/// 12; draw 11, the sub-type, is not made, as on US's plain path, and has no visual effect).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Appearance {
+    /// The two maps, 1..16 (`planet<N>_height`).
+    pub maps: [u32; 2],
+    /// `_HeightMapMix`: (Mix0, Mix1 · UseHeightMap1), each in [-0.8, 0.8] (negative inverts the map).
+    pub mix: [f32; 2],
+    /// `_HeightMapOffsets`' longitudes (offset / 360).
+    pub offsets: [f32; 2],
+    /// `_HeightMapFlips`.
+    pub flips: [f32; 4],
+    /// `Contrast` = u³.
+    pub contrast: f32,
+}
+
+/// .NET's `Random.Next(min, max)`: `(int)(Sample() · (max - min)) + min`.
+fn next_in(r: &mut DotNetRandom, min: i32, max: i32) -> i32 {
+    (r.next_double() * (max - min) as f64) as i32 + min
+}
+
+/// US's `RandomExtension.Float()`: `(float)NextDouble()`.
+fn float(r: &mut DotNetRandom) -> f32 {
+    r.next_double() as f32
+}
+
+pub fn appearance(id: BodyId) -> Appearance {
+    let mut r = DotNetRandom::new(id_hash(id) as i32);
+    let a = next_in(&mut r, 1, 17);
+    let b = next_in(&mut r, 1, 17);
+    let mut layer = || {
+        let mix = -0.8 + float(&mut r) * 1.6;
+        let offset = float(&mut r) * 360.0;
+        let flip_h = float(&mut r) > 0.5;
+        let flip_v = float(&mut r) > 0.5;
+        (mix, offset / 360.0, f32::from(u8::from(flip_h)), f32::from(u8::from(flip_v)))
+    };
+    let (mix0, off0, h0, v0) = layer();
+    let (mix1, off1, h1, v1) = layer();
+    // `UseHeightMap1 = (num2 != num)`.
+    let use1 = if b != a { 1.0 } else { 0.0 };
+    let u = 0.0 + float(&mut r) * (1.0 - 0.0);
+    Appearance { maps: [a as u32, b as u32], mix: [mix0, mix1 * use1], offsets: [off0, off1], flips: [h0, v0, h1, v1], contrast: u * u * u }
+}
+
+/// `Roughness` (`DetermineStateSystem.cs:99-123`): `InverseLerp(1e19, 1e17, M)`, by the CURRENT mass (FR §6.1).
+pub fn roughness(mass_kg: f64) -> f32 {
+    ((mass_kg - ROUND_FROM_KG) / (LUMPY_BELOW_KG - ROUND_FROM_KG)).clamp(0.0, 1.0) as f32
+}
+
+/// The quad-sphere level for a size on screen (`ClampedPixelSize`, `LoDHelper.cs:64-124`).
+pub fn level(clamped_px: f64) -> usize {
+    LEVEL_UP_TO_PX.iter().position(|&up_to| clamped_px <= up_to).unwrap_or(LEVELS - 1)
+}
+
+/// Unity's `GammaToLinearSpace`: what `Material.SetColor` does to a colour in a linear project (rendering-surface.md
+/// §5.18: the shader sees the colours decoded).
+fn to_linear(c: f32) -> f32 {
+    if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+}
+
+/// `_HighColor`, `_MidColor`, `_LowColor` from a material's solid colour (as stored): c^0.6, c, c^1.5 per channel, then
+/// decoded to linear.
+pub fn palette(solid: [f32; 3]) -> [[f32; 3]; 3] {
+    let ramp = |p: f32| solid.map(|c| to_linear(c.powf(p)));
+    [ramp(HIGH_POW), ramp(1.0), ramp(LOW_POW)]
+}
+
+/// The tangents US's other quad-sphere levels carry (`N8` has none): along the longitude, `normalize(-n.z, 0, n.x)` in
+/// Unity's space, w -1; +x on the poles.
+fn quad_sphere_tangents(normals: &[[f32; 3]]) -> Vec<[f32; 4]> {
+    normals
+        .iter()
+        .map(|&[x, _, z]| {
+            let t = Vec3::new(-z, 0.0, x).try_normalize().unwrap_or(Vec3::X);
+            [t.x, t.y, t.z, -1.0]
+        })
+        .collect()
+}
+
+/// The view's numbers a record needs.
+#[derive(Clone, Copy, Debug)]
+struct View {
+    cam: UPos,
+    /// US's `HFoV / Screen.height` (`fragments::inverse_screen_height`).
+    inverse_height: f64,
+}
+
+/// A thrown body's record, its level and how big it is on screen (true radius over distance: the pool keeps the
+/// biggest). Its size (`TransformToRenderSpaceSystem.cs:101-115`, rendering-stars.md §5.1): `px = H / (HFoV d) · R`,
+/// and under 4 a 4 px sphere.
+fn record(b: &ThrownBody, view: View, k: f64, light: u32, colors: &[(i32, [f32; 3])]) -> (RockInstance, usize, f64) {
+    let delta = b.pos.delta_m(view.cam) * k;
+    let d = delta.length();
+    let r = b.radius_m * k;
+    let px = r / (view.inverse_height * d);
+    let (scale, clamped_px) = if px < BODY_SCALE_MULTIPLIER { (BODY_SCALE_MULTIPLIER * view.inverse_height * d, BODY_SCALE_MULTIPLIER) } else { (r, px) };
+    let look = appearance(b.id);
+    // A material missing from the table (none of US's 13 is): white, US's third way of filling the palette.
+    let solid = b.outer_material.and_then(|m| colors.iter().find(|c| c.0 == m)).map_or([1.0; 3], |c| c.1);
+    let [high, mid, low] = palette(solid);
+    let rec = RockInstance {
+        position: delta.as_vec3().to_array(),
+        scale: scale as f32,
+        rotation: b.orient.as_quat().normalize().to_array(),
+        high: [high[0], high[1], high[2], look.contrast],
+        mid: [mid[0], mid[1], mid[2], roughness(b.mass_kg)],
+        low: [low[0], low[1], low[2], 0.0],
+        mix_offsets: [look.mix[0], look.mix[1], look.offsets[0], look.offsets[1]],
+        flips: look.flips,
+        maps: [look.maps[0] - 1, look.maps[1] - 1, light, 0],
+    };
+    (rec, level(clamped_px), r / d.max(f64::MIN_POSITIVE))
+}
+
+/// Whether a body is drawn as a rock: thrown (a main body after a takeover too), not a black hole (P7: nor a star).
+fn drawn(b: &ThrownBody) -> bool {
+    b.kind == Kind::Thrown && !b.black_hole
+}
+
+/// The frame's records: at most `cap` (the biggest on screen kept; `true` when some were left out), grouped by level.
+fn arrange(mut recs: Vec<(RockInstance, usize, f64)>, cap: usize) -> (Vec<RockInstance>, [[u32; 2]; LEVELS], bool) {
+    let over = recs.len() > cap;
+    if over {
+        recs.sort_by(|a, b| b.2.total_cmp(&a.2));
+        recs.truncate(cap);
+    }
+    // Stable: equal levels keep their order.
+    recs.sort_by_key(|r| r.1);
+    let mut draws = [[0u32; 2]; LEVELS];
+    for (i, r) in recs.iter().enumerate() {
+        let d = &mut draws[r.1];
+        if d[1] == 0 {
+            d[0] = i as u32;
+        }
+        d[1] += 1;
+    }
+    (recs.into_iter().map(|r| r.0).collect(), draws, over)
+}
+
+/// Builds this frame's [`RockFrame`] from [`ThrownBodies`]; writes nothing while there is no thrown body (only the frame
+/// that empties it). Before US's files are read, nothing is drawn.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn draw_stand_ins(
-    mut commands: Commands,
+pub(super) fn build_frame(
     bodies: Res<ThrownBodies>,
-    mut stand_ins: ResMut<StandIns>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut frame: ResMut<RockFrame>,
+    assets: Option<Res<RockAssets>>,
     cam: Res<FlyCamera>,
     space: Res<ScaledSpace>,
+    ambient: Res<AmbientLighting>,
     windows: Query<&Window>,
     projections: Query<&Projection, With<MainCamera>>,
-    mut slots: Query<(&mut Transform, &mut Visibility), With<StandIn>>,
+    lit: Query<(&SystemBody, &BodyLighting)>,
+    mut warned: Local<bool>,
 ) {
-    let any = bodies.0.iter().any(|b| b.kind == Kind::Thrown);
-    if !any && stand_ins.pool.as_ref().is_none_or(|p| p.shown == 0) {
-        return;
-    }
-    let Some(pool) = stand_ins.pool.as_mut() else {
-        // (Made this frame, there from the next.)
-        stand_ins.pool = Some(Pool::make(&mut commands, &mut meshes, &mut materials));
+    let (true, Some(assets)) = (bodies.0.iter().any(drawn), assets) else {
+        if !frame.is_empty() {
+            *frame = RockFrame::default();
+            *warned = false;
+        }
         return;
     };
-    // Pixels per radian at the screen's centre (`system.rs` `update_projected_size`).
-    let h = windows.iter().next().map_or(900.0, |w| w.height() as f64);
-    let fov = projections.iter().next().map_or(1.0, |p| match p {
-        Projection::Perspective(p) => p.fov as f64,
-        _ => 1.0,
-    });
-    let px = h * 0.5 / (fov * 0.5).tan();
-    let mut used = 0usize;
-    for b in bodies.0.iter().filter(|b| b.kind == Kind::Thrown) {
-        let Some(&e) = pool.slots.get(used) else {
-            if !pool.full_warned.contains(&b.collision) {
-                warn!("throw: the thrown bodies' stand-ins' pool is full ({} slots): the rest are not drawn", pool.slots.len());
-                pool.full_warned.push(b.collision);
-            }
-            continue;
-        };
-        used += 1;
-        let Ok((mut tf, mut vis)) = slots.get_mut(e) else { continue };
-        let delta = b.pos.delta_m(cam.pos);
-        let k = space.factor(b.centre.delta_m(cam.pos).length());
-        // Metres per pixel at its distance: at least MIN_PX_RADIUS wide.
-        let radius = b.radius_m.max(delta.length() / px * tune::MIN_PX_RADIUS);
-        *tf = Transform { translation: (delta * k).as_vec3(), rotation: b.orient.as_quat(), scale: Vec3::splat((radius * k) as f32) };
-        vis.set_if_neq(Visibility::Visible);
+    let view = View { cam: cam.pos, inverse_height: inverse_screen_height(&windows, &projections) };
+    let mut collisions = Collisions::default();
+    let mut recs = Vec::new();
+    for b in bodies.0.iter().filter(|b| drawn(b)) {
+        let Some((light, k)) = collisions.slot(b, &cam, &space, &lit) else { continue };
+        recs.push(record(b, view, k, light, &assets.colors));
     }
-    for &e in pool.slots.get(used..pool.shown).unwrap_or_default() {
-        if let Ok((_, mut vis)) = slots.get_mut(e) {
-            vis.set_if_neq(Visibility::Hidden);
+    let n = recs.len();
+    let (instances, draws, over) = arrange(recs, tune::ROCK_POOL);
+    if over && !*warned {
+        warn!("throw: {n} thrown bodies to draw, more than the pool's {}: the largest on screen are drawn", tune::ROCK_POOL);
+        *warned = true;
+    }
+    *frame = RockFrame { instances: Arc::new(instances), draws, lights: collisions.lights, ambient: ambient.0 };
+}
+
+/// What the loading thread hands over: the meshes, the two arrays' images and the colours.
+struct Loaded {
+    vertices: Vec<Vertex>,
+    indices: Vec<u32>,
+    meshes: [MeshRange; LEVELS],
+    heights: Image,
+    normals: Image,
+    colors: Vec<(i32, [f32; 3])>,
+}
+
+/// The thread reading US's files for the rocks (until it is done).
+#[derive(Resource)]
+pub(super) struct RockLoading(Mutex<Option<JoinHandle<Result<Loaded, String>>>>);
+
+/// The 16 maps of one kind (`planet<N>_height` or `..._normals`) as one texture array, level 0 of each (all 2048 x
+/// 1024, one format: anything else is an `Err`).
+fn map_array(suffix: &str) -> Result<Image, String> {
+    let files: Vec<&TextureFile> = (1..=MAPS)
+        .map(|n| {
+            let name = format!("planet{n}_height{suffix}");
+            USIM_TEXTURES.iter().find(|t| t.name == name).ok_or(format!("{name}: not in the asset list"))
+        })
+        .collect::<Result<_, _>>()?;
+    let mut data = Vec::new();
+    let mut first: Option<Image> = None;
+    for t in files {
+        let img = load_usim_texture(t)?;
+        let td = &img.texture_descriptor;
+        let (bw, bh) = td.format.block_dimensions();
+        let bytes = td.format.block_copy_size(None).ok_or(format!("{}: a format without a block size", t.file))?;
+        let level0 = (td.size.width.div_ceil(bw) * td.size.height.div_ceil(bh) * bytes) as usize;
+        let pixels = img.data.as_deref().filter(|d| d.len() >= level0).ok_or(format!("{}: shorter than its first level", t.file))?;
+        if let Some(f) = &first
+            && (f.texture_descriptor.size != td.size || f.texture_descriptor.format != td.format)
+        {
+            return Err(format!("{}: not the size and format of the first map", t.file));
+        }
+        data.extend_from_slice(&pixels[..level0]);
+        first.get_or_insert(img);
+    }
+    let first = first.ok_or("no maps")?;
+    let mut td = first.texture_descriptor.clone();
+    td.size = Extent3d { depth_or_array_layers: MAPS as u32, ..td.size };
+    td.mip_level_count = 1;
+    let view = TextureViewDescriptor { dimension: Some(TextureViewDimension::D2Array), ..default() };
+    Ok(Image { data: Some(data), texture_descriptor: td, texture_view_descriptor: Some(view), asset_usage: RenderAssetUsages::RENDER_WORLD, ..first })
+}
+
+/// The materials' solid colours from the shipped table (`tables/material_colors.json`, AL's data table 11).
+fn material_colors() -> Result<Vec<(i32, [f32; 3])>, String> {
+    const FILE: &str = "tables/material_colors.json";
+    let json: serde_json::Value = serde_json::from_slice(&read_usim(FILE)?).map_err(|e| format!("{FILE}: {e}"))?;
+    let rows = json.as_array().ok_or(format!("{FILE}: not a list"))?;
+    rows.iter()
+        .map(|m| {
+            let id = m["Hashcode"].as_i64().and_then(|h| i32::try_from(h).ok());
+            let c = m["GPUColorParams"]["solidColor"].as_array().filter(|c| c.len() >= 3);
+            match (id, c) {
+                (Some(id), Some(c)) => Ok((id, [0, 1, 2].map(|i| c[i].as_f64().unwrap_or(1.0) as f32))),
+                _ => Err(format!("{FILE}: a material without a Hashcode or a solidColor")),
+            }
+        })
+        .collect()
+}
+
+/// Reads everything (on the loading thread).
+fn load() -> Result<Loaded, String> {
+    let (mut vertices, mut indices, mut meshes) = (Vec::new(), Vec::new(), [MeshRange::default(); LEVELS]);
+    for (l, name) in SPHERES.iter().enumerate() {
+        let f = USIM_MESHES.iter().find(|m| m.name == *name).ok_or(format!("{name}: not in the asset list"))?;
+        let mut m: UsmMesh = load_usim_mesh(f)?;
+        if m.tangents.is_none() {
+            m.tangents = m.normals.as_deref().map(quad_sphere_tangents);
+        }
+        let (v, i) = convert_mesh(&m);
+        meshes[l] = MeshRange { first_index: indices.len() as u32, index_count: i.len() as u32, base_vertex: vertices.len() as i32 };
+        vertices.extend(v);
+        indices.extend(i);
+    }
+    Ok(Loaded { vertices, indices, meshes, heights: map_array("")?, normals: map_array("_normals")?, colors: material_colors()? })
+}
+
+/// Starts reading US's files for the rocks on a thread (about 100 MB: the start does not wait for it).
+pub(super) fn start_loading(mut commands: Commands) {
+    commands.insert_resource(RockLoading(Mutex::new(Some(std::thread::spawn(load)))));
+}
+
+/// Takes the files once the thread is done (runs only while [`RockLoading`] exists); without them thrown bodies are
+/// not drawn (one warning).
+pub(super) fn finish_loading(mut commands: Commands, loading: Res<RockLoading>, mut images: ResMut<Assets<Image>>) {
+    let Ok(mut slot) = loading.0.lock() else { return };
+    if !slot.as_ref().is_some_and(JoinHandle::is_finished) {
+        return;
+    }
+    let done = slot.take().map(JoinHandle::join);
+    commands.remove_resource::<RockLoading>();
+    match done {
+        Some(Ok(Ok(l))) => {
+            info!("throw: Universe Sandbox's rock files are read ({} vertices in {LEVELS} levels, {MAPS} maps)", l.vertices.len());
+            commands.insert_resource(RockAssets {
+                vertices: Arc::new(l.vertices),
+                indices: Arc::new(l.indices),
+                meshes: l.meshes,
+                heights: images.add(l.heights),
+                normals: images.add(l.normals),
+                colors: Arc::new(l.colors),
+            });
+        }
+        Some(Ok(Err(e))) => warn!("throw: Universe Sandbox's rock files did not load ({e}): thrown bodies are not drawn"),
+        _ => warn!("throw: the thread reading Universe Sandbox's rock files failed: thrown bodies are not drawn"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bevy::ecs::system::RunSystemOnce;
+    use bevy::math::{DQuat, DVec3};
+    use se_core::catalog::ObjectRef;
+
+    use super::*;
+    use crate::shader_text::{assert_same_bytes, shader, source};
+
+    /// The record is the shader's, byte for byte.
+    #[test]
+    fn the_rock_record_is_the_shaders() {
+        let size = assert_same_bytes(&source("throw/draw.rs"), "RockInstance", &shader("usim/rock.wesl"), "RockInstance", &[]);
+        assert_eq!(size, 128);
+        assert_eq!(size, std::mem::size_of::<RockInstance>());
+    }
+
+    /// US's size rules: lumpy below 1e17 kg, round from 1e19 kg, linear between in mass (FR §8: a 50 km rock of 2.25e18
+    /// kg is 0.782); the levels by size on screen (`LoDHelper`).
+    #[test]
+    fn us_size_rules() {
+        assert_eq!(roughness(1.8e16), 1.0);
+        assert_eq!(roughness(4.87e20), 0.0);
+        assert!((roughness(2.25e18) - 0.782).abs() < 1e-3);
+        assert!((roughness(5.05e18) - 0.5).abs() < 1e-3);
+        assert_eq!([4.0, 10.0, 10.5, 32.0, 64.0, 100.0, 512.0, 2048.0, 2049.0].map(level), [0, 0, 1, 1, 2, 3, 4, 5, 6]);
+    }
+
+    /// The palette as US's shader sees it (rendering-surface.md §5.18's table: silicate, iron, water).
+    #[test]
+    fn the_palette_is_us_linear_one() {
+        let close = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 2e-4);
+        let [high, mid, low] = palette([0.76078, 0.66275, 0.57647]);
+        assert!(close(mid, [0.5395, 0.3968, 0.2918]) && close(high, [0.6897, 0.5726, 0.4749]) && close(low, [0.3979, 0.2525, 0.1608]), "{high:?} {mid:?} {low:?}");
+        let [high, mid, low] = palette([0.86667, 0.89804, 0.91373]);
+        assert!(close(mid, [0.7231, 0.7835, 0.8149]) && close(high, [0.8229, 0.8637, 0.8843]) && close(low, [0.6155, 0.6940, 0.7358]));
+    }
+
+    /// The shipped colour table holds every material a thrown rock, iron or ice body is made of (the ids are the core's).
+    #[test]
+    fn every_thrown_material_has_a_colour() {
+        let colors = material_colors().unwrap();
+        assert_eq!(colors.len(), 13);
+        for mix in [se_core::usim::RockMix::Rock, se_core::usim::RockMix::Iron, se_core::usim::RockMix::Ice] {
+            let b = se_core::usim::rock(10_000.0, mix, true, Some(280.0)).unwrap();
+            assert!(!b.material_buckets.is_empty());
+            for bucket in &b.material_buckets {
+                assert!(colors.iter().any(|c| c.0 == bucket.material_id), "{mix:?}: material {} has no colour", bucket.material_id);
+            }
+        }
+        // Silicate's, as stored.
+        let silicate = colors.iter().find(|c| c.0 == -215752588).unwrap();
+        assert!((silicate.1[0] - 0.76078).abs() < 1e-5);
+    }
+
+    /// A body keeps its look; the looks are spread as US's draws are (both maps over 1..16, the mixes over [-0.8, 0.8],
+    /// the offsets over [0, 1), the flips half the time, the contrast u³); one in 16 has one map only.
+    #[test]
+    fn the_appearance_is_stable_and_spread() {
+        let id = |index: i32| BodyId { index, version: 1 };
+        assert_eq!(appearance(id(3)), appearance(id(3)));
+        let looks: Vec<Appearance> = (0..4000).map(|i| appearance(id(i))).collect();
+        for m in 1..=16 {
+            let share = looks.iter().filter(|l| l.maps[0] == m).count() as f64 / 4000.0;
+            assert!((share - 1.0 / 16.0).abs() < 0.02, "map {m}: {share}");
+        }
+        assert!(looks.iter().all(|l| l.maps.iter().all(|&m| (1..=16).contains(&m))));
+        assert!(looks.iter().all(|l| l.mix[0].abs() <= 0.8 && l.offsets.iter().all(|o| (0.0..1.0).contains(o)) && (0.0..1.0).contains(&l.contrast)));
+        let one_map = looks.iter().filter(|l| l.maps[0] == l.maps[1]).count() as f64 / 4000.0;
+        assert!((one_map - 1.0 / 16.0).abs() < 0.02, "{one_map}");
+        assert!(looks.iter().filter(|l| l.maps[0] == l.maps[1]).all(|l| l.mix[1] == 0.0));
+        let flipped = looks.iter().filter(|l| l.flips[0] == 1.0).count() as f64 / 4000.0;
+        assert!((flipped - 0.5).abs() < 0.03, "{flipped}");
+        let mean_contrast = looks.iter().map(|l| l.contrast as f64).sum::<f64>() / 4000.0;
+        assert!((mean_contrast - 0.25).abs() < 0.02, "{mean_contrast}");
+    }
+
+    /// The made tangents are those US's other levels carry (N16's, the poles aside).
+    #[test]
+    fn made_tangents_match_us_levels() {
+        let m = load_usim_mesh(USIM_MESHES.iter().find(|f| f.name == SPHERES[3]).unwrap()).unwrap();
+        let (n, t) = (m.normals.as_ref().unwrap(), m.tangents.as_ref().unwrap());
+        let made = quad_sphere_tangents(n);
+        let mut checked = 0;
+        for i in (0..n.len()).filter(|&i| n[i][1].abs() < 0.99) {
+            let d = (0..4).map(|k| (made[i][k] - t[i][k]).abs()).fold(0.0f32, f32::max);
+            assert!(d < 2e-3, "vertex {i}: {:?} against {:?}", made[i], t[i]);
+            checked += 1;
+        }
+        assert!(checked > 1500);
+    }
+
+    fn body(kind: Kind, radius_m: f64, mass_kg: f64, z: f64) -> ThrownBody {
+        ThrownBody {
+            pos: UPos::from_meters(DVec3::new(0.0, 0.0, z)),
+            radius_m,
+            mass_kg,
+            orient: DQuat::IDENTITY,
+            temperature_k: 280.0,
+            kind,
+            collision: ObjectRef::Body(3),
+            id: BodyId { index: 9, version: 1 },
+            centre: UPos::ZERO,
+            density_kg_m3: 3000.0,
+            radiated_power_w: 0.0,
+            energy: 0.0,
+            start_energy: 0.0,
+            inverse_start_energy: 0.0,
+            black_hole: false,
+            outer_material: Some(-215752588),
         }
     }
-    pool.shown = used;
-    // A collision is warned about once: forgotten when it has nothing drawn any more (it ended).
-    if !pool.full_warned.is_empty() {
-        pool.full_warned.retain(|c| bodies.0.iter().any(|b| b.collision == *c));
+
+    /// A small far rock is a 4 px lumpy sphere of the coarsest level; a big near one its true size, round and fine.
+    #[test]
+    fn a_record_follows_us_size_rules() {
+        let view = View { cam: UPos::ZERO, inverse_height: (22.5f64.to_radians()).tan() / 1080.0 };
+        let colors = [(-215752588, [0.76078, 0.66275, 0.57647])];
+        let (far, lvl, _) = record(&body(Kind::Thrown, 5_000.0, 1.8e16, -1.0e9), view, 1.0, 2, &colors);
+        assert_eq!(lvl, 0);
+        assert!(((far.scale as f64) - 4.0 * view.inverse_height * 1.0e9).abs() < 1.0);
+        assert_eq!((far.mid[3], far.maps[2]), (1.0, 2));
+        assert!((far.mid[0] - 0.5395).abs() < 2e-4);
+        // US's px = H / (HFoV d) R = 782 here: N64.
+        let (near, lvl, _) = record(&body(Kind::Thrown, 1.5e6, 3.0e22, -5.0e6), view, 1.0, 0, &colors);
+        assert_eq!(lvl, 5);
+        assert_eq!((near.scale, near.mid[3]), (1.5e6, 0.0));
+        assert_eq!(near.position, [0.0, 0.0, -5.0e6]);
+    }
+
+    fn world(bodies: Vec<ThrownBody>) -> World {
+        let mut w = World::new();
+        w.insert_resource(ThrownBodies(bodies));
+        w.init_resource::<RockFrame>();
+        w.init_resource::<FlyCamera>();
+        w.init_resource::<ScaledSpace>();
+        w.init_resource::<AmbientLighting>();
+        let image = Handle::<Image>::default();
+        w.insert_resource(RockAssets {
+            vertices: Arc::default(),
+            indices: Arc::default(),
+            meshes: [MeshRange::default(); LEVELS],
+            heights: image.clone(),
+            normals: image,
+            colors: Arc::new(vec![(-215752588, [0.76078, 0.66275, 0.57647])]),
+        });
+        w
+    }
+
+    /// With no thrown body nothing is written (so nothing is extracted or drawn); fragments and black holes are not
+    /// rocks; the frame that loses the last rock empties it once.
+    #[test]
+    fn no_thrown_body_writes_nothing() {
+        let mut w = world(vec![body(Kind::SolidFragment, 1.0e3, 1.0e13, -1.0e7), body(Kind::GasFragment, 1.0e3, 1.0e13, -1.0e7)]);
+        let changed = |w: &mut World| {
+            let tick = w.change_tick();
+            w.increment_change_tick();
+            w.run_system_once(build_frame).unwrap();
+            w.get_resource_change_ticks::<RockFrame>().unwrap().is_changed(tick, w.change_tick())
+        };
+        assert!(!changed(&mut w));
+        let hole = ThrownBody { black_hole: true, ..body(Kind::Thrown, 1.0e3, 1.0e13, -1.0e7) };
+        w.resource_mut::<ThrownBodies>().0 = vec![hole, body(Kind::Thrown, 5.0e3, 1.8e16, -1.0e7)];
+        assert!(changed(&mut w));
+        assert_eq!(w.resource::<RockFrame>().instances.len(), 1);
+        assert_eq!(w.resource::<RockFrame>().draws.iter().map(|d| d[1]).sum::<u32>(), 1);
+        w.resource_mut::<ThrownBodies>().0.clear();
+        assert!(changed(&mut w));
+        assert!(w.resource::<RockFrame>().is_empty());
+        assert!(!changed(&mut w));
+    }
+
+    /// More bodies than the pool: the biggest on screen are kept, the draws are in bounds and by level.
+    #[test]
+    fn the_pool_keeps_the_biggest() {
+        let recs: Vec<(RockInstance, usize, f64)> =
+            (0..300).map(|i| (RockInstance { scale: i as f32, ..Default::default() }, (i * 7) % LEVELS, i as f64)).collect();
+        let (instances, draws, over) = arrange(recs, 256);
+        assert!(over);
+        assert_eq!(instances.len(), 256);
+        assert!(instances.iter().all(|r| r.scale >= 44.0));
+        assert_eq!(draws.iter().map(|d| d[1]).sum::<u32>(), 256);
+        let mut at = 0;
+        for d in draws.iter().filter(|d| d[1] > 0) {
+            assert_eq!(d[0], at);
+            at += d[1];
+        }
     }
 }

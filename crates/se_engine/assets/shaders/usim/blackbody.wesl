@@ -60,6 +60,16 @@ fn blackbody_emission(ramp: vec3<f32>, custom: vec4<f32>, custom_intensity: f32,
     return brightness_filter(blackbody_intensity(custom_intensity, t_eff)) * blackbody_color(ramp, custom);
 }
 
+// US's bloom prefilter (URP's Gaussian bloom, pass 0; the decompile's `rendering-stars/post-processing.md` §2): the
+// light of `c` above the threshold `t` with the soft knee `knee`, by its brightest channel, its colour kept. The solids
+// add a share of it to their emission (`tune::SOLID_GLOW_EXTRA`), standing in for US's bloom over this engine's.
+fn bloom_prefilter(c: vec3<f32>, t: f32, knee: f32) -> vec3<f32> {
+    let b = max(c.r, max(c.g, c.b));
+    let s = clamp(b - t + knee, 0.0, 2.0 * knee);
+    let soft = s * s / (4.0 * knee + 1e-4);
+    return max(c * (max(b - t, soft) / max(b, 1e-4)), vec3<f32>(0.0));
+}
+
 // "Colour by data" (`_ColorBodyByData`, shader_solid_gas.md §3.3; asm l.211-257): off in US's default Realistic body
 // colours, so 0 here; kept so the maths is whole.
 const COLOR_BODY_BY_DATA: f32 = 0.0;

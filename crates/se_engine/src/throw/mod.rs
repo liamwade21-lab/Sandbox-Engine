@@ -2,7 +2,8 @@
 //! not a mod. [`BodyOverrides`], through which a simulation moves, resizes, reshapes and destroys catalog bodies for a
 //! while; up to four collisions, each a `se_core::usim` world run round its target (`worlds.rs`), stepped every frame by
 //! the bridge (`bridge.rs`, its clock `clock.rs`, the conversions in `frames.rs`), its fragments drawn as Universe Sandbox
-//! draws them (`fragments.rs`, `fragments/gpu.rs`) and its thrown bodies with stand-ins (`draw.rs`), its surface grid's
+//! draws them (`fragments.rs`, `fragments/gpu.rs`) and its thrown bodies as it draws a fresh rock (`draw.rs`,
+//! `draw/gpu.rs`), its surface grid's
 //! kernels run on the GPU (`surface/`); the
 //! Throw panel (`panel.rs`), aiming and the click (`aim.rs`, `click.rs`), the path preview (`preview.rs`) and the one way a
 //! throw from the camera is made (`launch.rs`); the `throw` dev command (`dev.rs`); Universe Sandbox's own files for the
@@ -55,10 +56,11 @@ impl Plugin for ThrowPlugin {
             .init_resource::<ThrowWorlds>()
             .init_resource::<ThrownBodies>()
             .init_resource::<bridge::ThrowTrace>()
-            .init_resource::<draw::StandIns>()
+            .init_resource::<draw::RockFrame>()
             .init_resource::<fragments::FragmentFrame>()
             .init_resource::<fragments::FragTemperature>()
-            .add_systems(Startup, fragments::load_assets)
+            .add_systems(Startup, (fragments::load_assets, draw::start_loading))
+            .add_systems(Update, draw::finish_loading.run_if(resource_exists::<draw::RockLoading>))
             .init_resource::<ThrowUi>()
             .add_systems(
                 PostUpdate,
@@ -69,11 +71,12 @@ impl Plugin for ThrowPlugin {
                     .before(SystemSteps::Bodies)
                     .in_set(UniverseSet::Simulate),
             )
-            .add_systems(PostUpdate, (draw::draw_stand_ins, fragments::build_frame).in_set(UniverseSet::FloatingOrigin))
+            .add_systems(PostUpdate, (draw::build_frame, fragments::build_frame).in_set(UniverseSet::FloatingOrigin))
             // After the overlay's click hand-over (`overlay.rs` `pick_on_click`, in `Update`).
             .add_systems(PostUpdate, click::take_click)
             .add_systems(EguiPrimaryContextPass, (click::track_aim, panel::draw_panel).chain().in_set(crate::skin::UiSet::Draw));
         fragments::build_render(app);
+        draw::build_render(app);
         surface::build(app);
     }
 }

@@ -1,12 +1,14 @@
 // Gas fragments and puffs as Universe Sandbox draws them: `SRP/Transparent Particles`, pass ForwardLit (RF §5.10.1, §5.7,
 // §5.9; the decompile's `shaders/render/SRP_Transparent_Particles/p0_vs_dx_e2.asm` and `p0_ps_dx_e2.asm`; notes
 // `data/t16/shader_solid_gas.md` §2, §5, §6). `cross.obj`'s three crossed diamonds per puff, instanced from
-// `throw/fragments.rs`'s pooled buffer (sorted back to front there), blended over the scene in a pass of their own after
-// the main pass (`fragments/gpu.rs` `gas_pass`): Blend SrcAlpha / OneMinusSrcAlpha, no depth write, no culling.
+// `throw/fragments.rs`'s pooled buffer (sorted back to front there), blended in a pass of their own after the main pass
+// (`fragments/gpu.rs` `gas_pass`): Blend SrcAlpha / OneMinusSrcAlpha, no depth write, no culling. Ours: they are drawn
+// at 1 / `GAS_DIVISOR` of the solids' size into a target cleared to nothing, which `composite` then lays over the scene
+// (One / OneMinusSrcAlpha: the same as blending each puff over the scene in turn).
 //
-// The scene's depth is read for the soft edge (US's `_CameraDepthTexture`); with no depth attachment the soft factor
-// is also what hides a puff behind something (it is 0 there). Left out: US's additional lights (asm l.388-471: its
-// star point lights, none in a world yet).
+// The scene's depth is read for the soft edge (US's `_CameraDepthTexture`), at the full-size pixel under the reduced
+// one; with no depth attachment the soft factor is also what hides a puff behind something (it is 0 there). Left out:
+// US's additional lights (asm l.388-471: its star point lights, none in a world yet).
 
 import super::particle::{InstanceData, instances, pframe, instance_rows, world_of, normal_of, scale, data_a, data_b, color,
     custom_blackbody_color, main_light_dir, main_light_color, ramp_map, noise_map, glow_map, clamp_sampler, repeat_sampler,
@@ -15,6 +17,12 @@ import super::blackbody::{ramp_uv, blackbody_emission, data_color, data_emission
 
 @if(MSAA) @group(1) @binding(0) var scene_depth: texture_depth_multisampled_2d;
 @if(NO_MSAA) @group(1) @binding(0) var scene_depth: texture_depth_2d;
+// The composite's: the puffs' target, read with linear clamp.
+@group(1) @binding(1) var gas_target: texture_2d<f32>;
+@group(1) @binding(2) var gas_sampler: sampler;
+
+// The puffs are drawn at 1 / this of the solids' size each way (ours, `tune::GAS_DIVISOR`; a test reads both).
+const GAS_DIVISOR: f32 = 2.0;
 
 // The view preset's and the renderer's values (SpaceGoggles; RF §5.10.1, §6): `_ParticleOpacityClampLower` =
 // `MinimumParticleOpacity`, `_SimpleParticleOpacityCoeff`, `_ParticleOpacityMultiplier`.
@@ -90,8 +98,9 @@ fn fragment(in: GasOut) -> @location(0) vec4<f32> {
     let base = saturate(mix(c, data_color(c, c), COLOR_BODY_BY_DATA));
     let emission = data_emission(blackbody_emission(ramp, in.custom_color, in.world.w, t_eff), c);
     let glow = textureSample(glow_map, repeat_sampler, in.uv).r;
-    // The soft edge over half the radius (l.182-193): the scene's view depth at this pixel.
-    let pix = clamp(vec2<i32>(in.clip.xy), vec2<i32>(0), vec2<i32>(textureDimensions(scene_depth)) - 1);
+    // The soft edge over half the radius (l.182-193): the scene's view depth at this pixel (the full-size pixel under
+    // this reduced one).
+    let pix = clamp(vec2<i32>(in.clip.xy * GAS_DIVISOR), vec2<i32>(0), vec2<i32>(textureDimensions(scene_depth)) - 1);
     let scene_eye = view_depth(textureLoad(scene_depth, pix, 0));
     let soft = saturate((scene_eye - frag_eye) / (in.normal.w * 0.5));
     // The opacity (l.194-214): planes edge-on to the camera vanish, the puff's shape, the noise, the life left
@@ -122,7 +131,14 @@ fn fragment(in: GasOut) -> @location(0) vec4<f32> {
     let loh = saturate(dot(l, h));
     let spec = 1.0 / (max(loh * loh, 0.1) * 6.00012) - 0.000061;
     let direct = (spec * 0.04 + diffuse) * radiance;
-    // (l.472-476; the emission times our one scale, `tune::GLOW_SCALE`.)
-    let rgb = min(gi + direct + emission * pframe.glow.x, vec3<f32>(65504.0));
+    // (l.472-476: the emission as US's.)
+    let rgb = min(gi + direct + emission, vec3<f32>(65504.0));
     return vec4<f32>(rgb, min(alpha, 65504.0));
+}
+
+// The puffs' target over the scene (ours): a full-size pixel reads the reduced target where it lies on it, filtered.
+@fragment
+fn composite(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
+    let uv = p.xy / (GAS_DIVISOR * vec2<f32>(textureDimensions(gas_target)));
+    return textureSampleLevel(gas_target, gas_sampler, uv, 0.0);
 }

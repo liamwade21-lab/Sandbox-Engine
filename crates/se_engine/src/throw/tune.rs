@@ -35,9 +35,9 @@ pub const FIXED_TICKS_PER_FRAME: i32 = 16;
 /// A fragment at or below this density (kg/m³) is drawn as gas (the brief's split; US's own `IsGas` is below 2,000).
 pub const GAS_DENSITY: f64 = 2000.0;
 
-/// The thrown bodies' stand-ins' fixed pool (`draw.rs`): made once on the first throw, never grown (a collision's
-/// thrown bodies and big fragments, `max_attracting`, are 64).
-pub const THROWN_POOL: usize = MAX_COLLISIONS * 64;
+/// The thrown bodies' instance buffer (`draw.rs`), made once at start, never grown (a collision's thrown bodies and big
+/// fragments, `max_attracting`, are 64). More than this in a frame: the largest on screen are drawn (one warning).
+pub const ROCK_POOL: usize = MAX_COLLISIONS * 64;
 
 /// The fragments' instance buffer (`fragments.rs`), made once at start, never grown: four full collisions, US's
 /// fragment budget being 2,048 non-attracting bodies each (`Settings::max_non_attracting`), with room for the
@@ -45,24 +45,31 @@ pub const THROWN_POOL: usize = MAX_COLLISIONS * 64;
 /// on screen are drawn, the rest not (one warning).
 pub const FRAGMENT_POOL: usize = MAX_COLLISIONS * (2048 + 64);
 
-/// A stand-in smaller than this many pixels of radius is drawn this large, so a thrown body stays visible (2 px wide).
-pub const MIN_PX_RADIUS: f64 = 1.0;
-
-/// The thrown bodies' stand-in colour (linear, unlit: the port draws no Bevy lights, so a lit material would be black).
-pub const THROWN_RGB: [f32; 3] = [0.08, 0.08, 0.08];
-
 /// Gas puffs are drawn back to front (the fix of port guide §9.4's first row: US sorts them and throws the sort away,
 /// RF §4, so they blend in insertion order). `false` is US's own order.
 pub const SORT_GAS: bool = true;
 
-/// Our one scale on US's fragment glow (its emission, `σT⁴/1000` through the SpaceGoggles brightness curve times the
-/// blackbody ramp, ported exactly), for this engine's own bloom, exposure and tone mapping, which stay (one frame has one
-/// such chain). US blooms what passes a threshold of 0.6 (linear) with intensity 2.5 (port guide §9.4); this engine's
-/// bloom (`bloom.rs`) has no threshold and adds 0.5 of the blurred frame. A hot fragment's emission is about 3.5 (ln 33
-/// times the ramp), so US's halo is 2.5 (3.5 - 0.6) against our 0.5 x 3.5: about 4 times ours. Set to that, and checked
-/// against US's pictures of the R3b scene at 3,000 K (the throw's CLAUDE.md): at 1 the hot rocks read as dull beige
-/// specks with no halo where US's glow white-yellow; at 16 the whole cloud burns out.
-pub const GLOW_SCALE: f32 = 4.0;
+/// The glow of solid fragments (`fragments.wesl`): US's emission is ported exactly and drawn as it is; this engine's
+/// bloom (`bloom.rs`) has no threshold and adds 0.5 of the blurred frame, where US's (port guide §9.4; the decompile's
+/// `rendering-stars/post-processing.md` §2) blooms only what passes its threshold, 2.5 times. So a solid adds, on top of
+/// its emission E, this many times US's bloom prefilter of it, `Pf(E)` (the light above [`BLOOM_THRESHOLD`], with
+/// [`BLOOM_KNEE`]): nothing below the knee (a 1,000 K rock, E ≈ 0.11, glows no more than in US), and the colour kept, so
+/// the hotter cracks keep their detail. The number makes a hot surface filling the screen as bright as US's: US shows
+/// E + 2.5 Pf(E), we show 1.5 (E + k Pf(E)), so k = (2.5 Pf - 0.5 E) / (1.5 Pf), 1.26 at E = 3.5 (any fragment above
+/// about 870 K: ln 33 times the ramp's brightest channel) and 1.33 for E far above. A small rock's halo stays about half
+/// of US's (our bloom spreads 0.5 (E + k Pf) round it where US's spreads 2.5 Pf). Gas takes US's emission as it is
+/// (factor 0): puffs are big, so bloom is not what makes them bright, and layered puffs blend towards the emission.
+pub const SOLID_GLOW_EXTRA: f32 = 1.26;
+/// US's bloom threshold, linear (sRGB 0.8 decoded: SpaceGoggles, port guide §9.4), and its soft knee (half of it).
+/// Universe Sandbox's numbers, kept here beside the one of ours that uses them.
+pub const BLOOM_THRESHOLD: f32 = 0.603_827_3;
+pub const BLOOM_KNEE: f32 = 0.301_913_7;
+
+/// Gas puffs are drawn at this fraction of the solids' resolution (each way) into one target, then laid over the scene
+/// (`fragments/gpu.rs`; architecture-throw.md B7, ours: US draws them at full size). From inside the cloud every puff's
+/// three planes fill the screen, which cost 9 ms at 3440x1440 at full size; the puffs are soft, so half is not seen.
+/// `gas.wesl`'s `GAS_DIVISOR` is the same number (a test reads both).
+pub const GAS_DIVISOR: u32 = 2;
 
 /// The frame rate passed to the worlds until the game has measured one (US's own `FPSCounter` starts at 60; a 0 or NaN
 /// breaks the fragment budget's `FPS / 60`, frag §5.11).

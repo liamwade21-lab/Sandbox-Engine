@@ -15,7 +15,7 @@ use bevy::prelude::*;
 use se_core::catalog::ObjectRef;
 use se_core::ephemeris::Ephemeris;
 use se_core::upos::UPos;
-use se_core::usim::{Body, BodyId, FrameOutput, SubstepBudget};
+use se_core::usim::{Body, BodyId, FrameOutput, SubstepBudget, Tags};
 
 use super::surface::SurfaceHook;
 use super::worlds::{Collision, End, GameFrame, Kind, ThrowWorlds};
@@ -49,6 +49,12 @@ pub struct ThrownBody {
     pub energy: f64,
     pub start_energy: f64,
     pub inverse_start_energy: f64,
+    /// It is a black hole (US's `BlackHole` tag): not drawn as a rock.
+    pub black_hole: bool,
+    /// For a thrown body, the material whose colour US draws it in (`MaterialData.Hashcode`, rendering-surface.md
+    /// §5.18): its radial profile's outermost layer, else its most prevalent material; `None` for a fragment or a body
+    /// with no material.
+    pub outer_material: Option<i32>,
 }
 
 /// This frame's thrown bodies and fragments of every collision.
@@ -231,6 +237,8 @@ pub(super) fn step_worlds(
                 energy: particle.map_or(0.0, |p| p.energy),
                 start_energy: particle.map_or(0.0, |p| p.start_energy),
                 inverse_start_energy: particle.map_or(0.0, |p| p.inverse_start_energy),
+                black_hole: b.tags.contains(Tags::BLACK_HOLE),
+                outer_material: if kind == Kind::Thrown { outer_material(b) } else { None },
             }
         }));
     }
@@ -245,6 +253,22 @@ pub(super) fn step_worlds(
         }
     }
     trace.flush();
+}
+
+/// The material a body is drawn in (`AppearanceComponent.cs:1323-1352`): the outermost point of its radial profile
+/// when it has one, else the material with the most mass (`GetMostPrevalentMaterial`).
+fn outer_material(b: &Body) -> Option<i32> {
+    if let Some(p) = b.profile_points.last() {
+        return Some(p.material_id);
+    }
+    let mut sums: Vec<(i32, f64)> = Vec::new();
+    for bucket in &b.material_buckets {
+        match sums.iter_mut().find(|s| s.0 == bucket.material_id) {
+            Some(s) => s.1 += bucket.mass,
+            None => sums.push((bucket.material_id, bucket.mass)),
+        }
+    }
+    sums.into_iter().reduce(|a, s| if s.1 > a.1 { s } else { a }).map(|s| s.0)
 }
 
 /// A one-line summary of a collision for `throw state`; `catalog_turn` is its target's turn in the catalog for the date

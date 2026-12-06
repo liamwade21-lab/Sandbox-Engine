@@ -45,7 +45,9 @@ struct FrameGpu {
     camera: vec4<f32>,
     // The view's projection as view depth from the depth buffer: d = y / (raw + x) (`fragments/gpu.rs`); zw unused.
     depth: vec4<f32>,
-    // x our glow scale (`tune::GLOW_SCALE`), y the ambient light (SE's `AmbientLighting`: US's SH ambient), zw unused.
+    // x how much of US's bloom prefilter of a solid's emission it adds (ours, `tune::SOLID_GLOW_EXTRA`), y the ambient
+    // light (SE's `AmbientLighting`: US's SH ambient), z US's bloom threshold, w its soft knee (`tune::BLOOM_THRESHOLD`,
+    // `tune::BLOOM_KNEE`).
     glow: vec4<f32>,
     // Per collision: towards its target's sun (w 1 when lit) and the sun's colour times its intensity: US's main light
     // (`_MainLightPosition`, `_MainLightColor`).

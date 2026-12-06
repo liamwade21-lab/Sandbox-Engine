@@ -8,7 +8,7 @@
 
 import super::particle::{InstanceData, instances, pframe, instance_rows, world_of, tangent_of, normal_of, data_a, color,
     custom_blackbody_color, main_light_dir, main_light_color, diffuse_map, normal_map, ramp_map, clamp_sampler, ENVIRONMENT};
-import super::blackbody::{ramp_uv, blackbody_emission, data_color, data_emission, COLOR_BODY_BY_DATA};
+import super::blackbody::{ramp_uv, blackbody_emission, bloom_prefilter, data_color, data_emission, COLOR_BODY_BY_DATA};
 
 struct Vertex {
     @location(0) position: vec3<f32>,
@@ -108,7 +108,9 @@ fn fragment(in: SolidOut) -> @location(0) vec4<f32> {
     let dterm = (noh * noh) * -0.039404 + 1.00001;
     let spec = 0.960596 / (dterm * dterm * max(loh * loh, 0.1) * 5.9204) - 0.000061;
     let direct = (spec * 0.04 + diffuse) * radiance;
-    // (l.642-647; the emission times our one scale, `tune::GLOW_SCALE`.)
-    let rgb = min(gi * occlusion + direct + emission * pframe.glow.x, vec3<f32>(65504.0));
+    // (l.642-647; the emission as US's, plus ours: a share of the light US's bloom would take from it,
+    // `tune::SOLID_GLOW_EXTRA`.)
+    let glow = emission + pframe.glow.x * bloom_prefilter(emission, pframe.glow.z, pframe.glow.w);
+    let rgb = min(gi * occlusion + direct + glow, vec3<f32>(65504.0));
     return vec4<f32>(rgb, 1.0);
 }

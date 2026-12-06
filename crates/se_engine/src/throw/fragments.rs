@@ -11,18 +11,21 @@
 //! it writes nothing (so nothing is extracted, written to the GPU or drawn), but the one frame that empties it.
 //!
 //! Ours, not US's (each in `tune.rs` or said here): the light is the collision's target's `BodyLighting` (US's main
-//! light), the ambient SE's `AmbientLighting` (US's SH ambient), the glow scale `tune::GLOW_SCALE`, the gas sort's fix
-//! `tune::SORT_GAS`, the pool's size `tune::FRAGMENT_POOL`, and each fragment's birth look drawn from its id
+//! light), the ambient SE's `AmbientLighting` (US's SH ambient), the solids' extra light above US's bloom threshold
+//! `tune::SOLID_GLOW_EXTRA` (this engine's bloom has none), the gas drawn at `1 / tune::GAS_DIVISOR` resolution, the gas
+//! sort's fix `tune::SORT_GAS`, the pool's size `tune::FRAGMENT_POOL`, and each fragment's birth look drawn from its id
 //! ([`birth_look`]; US draws it from `UnityEngine.Random`).
+//!
+//! The thrown bodies' drawing (`draw.rs`) shares this module's mesh conversion, view scale, collision lights and id hash.
 //!
 //! Frames: US's meshes are in Unity's left-handed object space; they are converted ONCE, when loaded ([`convert_mesh`]:
 //! z negated with the normals' and tangents' z, the tangents' w negated, every triangle reversed), so in this engine's
 //! right-handed render space they show as in US, counter-clockwise outside, and the ported shaders run unchanged. Places
 //! are camera-relative (the floating origin) in f64, reduced to f32 here, with the far space's compression of the
 //! collision's centre (`ThrownBody::centre`), as a planet's parts share their centre's factor: so the depth of a fragment
-//! agrees with its planet's, the scatter's and the thrown bodies' stand-ins.
+//! agrees with its planet's, the scatter's and the thrown bodies'.
 
-mod gpu;
+pub(super) mod gpu;
 
 use std::sync::Arc;
 
@@ -162,16 +165,22 @@ pub struct BirthLook {
     pub double_y: f32,
 }
 
-/// SplitMix64's finaliser (Steele, Lea and Flood 2014) on the id's index and version: well spread for neighbouring
-/// ids; each look takes its own 16 bits.
+/// Each look takes its own 16 bits of [`id_hash`].
 pub fn birth_look(id: BodyId) -> BirthLook {
-    let mut z = ((id.version as u32 as u64) << 32 | id.index as u32 as u64).wrapping_add(0x9E37_79B9_7F4A_7C15);
-    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    z ^= z >> 31;
+    let z = id_hash(id);
     let unit = |shift: u32| ((z >> shift) & 0xFFFF) as f32 / 65536.0;
     let (h, s) = (unit(16) * 0.14, unit(32) * 0.4);
     BirthLook { mesh: (z & 3) as usize, rgb: hsl_to_rgb(h, s, 0.35), double_y: unit(48) * 0.1 - 0.05 }
+}
+
+/// SplitMix64's finaliser (Steele, Lea and Flood 2014) on a body's id, index and version: well spread for neighbouring
+/// ids. What the drawing draws from an id where US draws from an unseeded generator, so a body keeps its look for life
+/// and test runs repeat.
+pub fn id_hash(id: BodyId) -> u64 {
+    let mut z = ((id.version as u32 as u64) << 32 | id.index as u32 as u64).wrapping_add(0x9E37_79B9_7F4A_7C15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
 }
 
 /// HSL to RGB, as US's `ColorHSL` does (the standard conversion, RF §5.5).
@@ -198,6 +207,53 @@ pub fn hsl_to_rgb(h: f32, s: f32, l: f32) -> [f32; 3] {
 struct ViewScale {
     /// US's `HFoV / Screen.height * mult`: a fragment's `PixelScale` is this times its render-space distance.
     pixel_per_distance: f64,
+}
+
+/// US's `ScaledInverseScreenHeight`, `HFoV / Screen.height` with `HFoV = tan(fov / 2)` (`Camera6DOF.cs:737-743`): times a
+/// render-space distance, the size there of one pixel of US's pixel rules (RF §5.2; `TransformToRenderSpaceSystem`).
+pub(super) fn inverse_screen_height(windows: &Query<&Window>, projections: &Query<&Projection, With<MainCamera>>) -> f64 {
+    let h = windows.iter().next().map_or(900.0, |w| w.physical_height().max(1) as f64);
+    let fov = projections.iter().next().map_or(1.0, |p| match p {
+        Projection::Perspective(p) => p.fov as f64,
+        _ => 1.0,
+    });
+    (fov * 0.5).tan() / h
+}
+
+/// The collisions met in a frame's [`ThrownBodies`], in order of first appearance (at most four): each one's light
+/// (towards its target's sun, w 1 when lit, and the sun's colour times its intensity: US's main light, ours the target's
+/// `BodyLighting`) and its far-space factor (`ScaledSpace` at its centre, `ThrownBody::centre`: a collision is scaled
+/// into the far space as a whole, as a planet's parts share their centre's factor).
+pub(super) struct Collisions {
+    targets: Vec<ObjectRef>,
+    factors: [f64; tune::MAX_COLLISIONS],
+    pub lights: [[Vec4; 2]; tune::MAX_COLLISIONS],
+}
+
+impl Default for Collisions {
+    fn default() -> Self {
+        Collisions { targets: Vec::new(), factors: [1.0; tune::MAX_COLLISIONS], lights: [[Vec4::Y, Vec4::ZERO]; tune::MAX_COLLISIONS] }
+    }
+}
+
+impl Collisions {
+    /// The slot of `b`'s collision and its far-space factor; `None` past the fourth collision.
+    pub fn slot(&mut self, b: &ThrownBody, cam: &FlyCamera, space: &ScaledSpace, lit: &Query<(&SystemBody, &BodyLighting)>) -> Option<(u32, f64)> {
+        if let Some(s) = self.targets.iter().position(|c| *c == b.collision) {
+            return Some((s as u32, self.factors[s]));
+        }
+        let s = self.targets.len();
+        if s >= tune::MAX_COLLISIONS {
+            return None;
+        }
+        if let Some((_, l)) = lit.iter().find(|(sb, _)| sb.obj == b.collision) {
+            let on = if l.sun_intensity > 0.0 { 1.0 } else { 0.0 };
+            self.lights[s] = [l.sun_dir.extend(on), (l.sun_color * l.sun_intensity).extend(0.0)];
+        }
+        self.factors[s] = space.factor(b.centre.delta_m(cam.pos).length());
+        self.targets.push(b.collision);
+        Some((s as u32, self.factors[s]))
+    }
 }
 
 /// One fragment, ready to place in the frame.
@@ -309,32 +365,15 @@ pub(super) fn build_frame(
         }
         return;
     }
-    // US's `HFoV / Screen.height * mult` (`Camera6DOF.cs:737-743`, `VirtualSpace.cs:410`).
-    let h = windows.iter().next().map_or(900.0, |w| w.physical_height().max(1) as f64);
-    let fov = projections.iter().next().map_or(1.0, |p| match p {
-        Projection::Perspective(p) => p.fov as f64,
-        _ => 1.0,
-    });
-    let view = ViewScale { pixel_per_distance: (fov * 0.5).tan() / h * PARTICLE_SCALE_MULTIPLIER };
-    let mut collisions: Vec<ObjectRef> = Vec::new();
-    let mut lights = [[Vec4::Y, Vec4::ZERO]; tune::MAX_COLLISIONS];
+    // US's `HFoV / Screen.height * mult` (`VirtualSpace.cs:410`).
+    let view = ViewScale { pixel_per_distance: inverse_screen_height(&windows, &projections) * PARTICLE_SCALE_MULTIPLIER };
+    let mut collisions = Collisions::default();
     let mut cands = Vec::new();
     for b in bodies.0.iter().filter(|b| b.kind != Kind::Thrown) {
-        let slot = match collisions.iter().position(|c| *c == b.collision) {
-            Some(s) => s,
-            None if collisions.len() < tune::MAX_COLLISIONS => {
-                if let Some((_, l)) = lit.iter().find(|(s, _)| s.obj == b.collision) {
-                    let on = if l.sun_intensity > 0.0 { 1.0 } else { 0.0 };
-                    lights[collisions.len()] = [l.sun_dir.extend(on), (l.sun_color * l.sun_intensity).extend(0.0)];
-                }
-                collisions.push(b.collision);
-                collisions.len() - 1
-            }
-            None => continue,
-        };
-        let k = space.factor(b.centre.delta_m(cam.pos).length());
-        cands.extend(candidate(b, cam.pos, k, view, slot as u32, forced.0));
+        let Some((slot, k)) = collisions.slot(b, &cam, &space, &lit) else { continue };
+        cands.extend(candidate(b, cam.pos, k, view, slot, forced.0));
     }
+    let lights = collisions.lights;
     let n = cands.len();
     let (instances, light_index, draws, over) = arrange(cands, tune::FRAGMENT_POOL, tune::SORT_GAS);
     if over && !*warned {
@@ -514,6 +553,8 @@ mod tests {
             energy: 1800.0,
             start_energy: 3600.0,
             inverse_start_energy: 1.0 / 3600.0,
+            black_hole: false,
+            outer_material: None,
         }
     }
 
