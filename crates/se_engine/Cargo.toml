@@ -55,9 +55,6 @@ bevy = { version = "0.20", default-features = false, features = [
 bevy_egui = { version = "0.43", default-features = false, features = ["render", "default_fonts", "manage_clipboard", "open_url"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 bytemuck = { version = "1", features = ["derive"] }
-# wgpu's error scopes (`ErrorFilter`), which Bevy does not re-export: the surface grid makes its atlas sets inside
-# them (throw/surface/atlas.rs). The version Bevy already uses, no feature of its own: nothing new is compiled.
-wgpu = { version = "=30.0.1", default-features = false }
 # Rigid bodies for the sandbox mode's props (sandbox/physics.rs): its own world in a local frame on the
 # planet, stepped by the port, no Bevy plugin.
 rapier3d = "0.36"

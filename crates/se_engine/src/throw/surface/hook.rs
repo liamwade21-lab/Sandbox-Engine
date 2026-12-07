@@ -12,11 +12,14 @@ use se_core::usim::BodyId;
 use se_core::usim::surface::GpuJob;
 
 use super::atlas::{self, Roles};
+use super::draw::{self, DrawOrder, DrawState, SurfaceDraw};
+use super::draw_gpu::DrawConstants;
 use super::kernels;
 use super::seed::SeedJob;
 use super::{CollisionSurface, Grid, KernelState, Message, SeedState, SurfaceGpu, Work};
 use crate::system::SystemBody;
 use crate::terrain::Terrain;
+use crate::throw::tune;
 use crate::throw::worlds::{Collision, End, ThrowWorlds};
 
 /// The render-only jobs (normals, phase colours: SI §3.2) skipped while nothing draws the surface (the core: the game
@@ -54,14 +57,25 @@ pub(in crate::throw) struct SurfaceHook<'w, 's> {
     device: Option<Res<'w, RenderDevice>>,
     queue: Option<Res<'w, RenderQueue>>,
     terrains: Query<'w, 's, (&'static SystemBody, &'static Terrain)>,
+    images: ResMut<'w, Assets<Image>>,
+    draw: ResMut<'w, SurfaceDraw>,
 }
 
 impl SurfaceHook<'_, '_> {
     /// Gives back the sets of collisions that ended (every frame, also with no collision left).
     pub(in crate::throw) fn begin(&mut self, worlds: &ThrowWorlds) {
         while let Some(i) = self.gpu.collisions.iter().position(|c| !worlds.contains(c.target)) {
-            self.gpu.release(i);
+            self.gpu.release(i, &mut self.draw);
         }
+        // The render-only maps (phase colours, normals) are made only while a target with a surface set is drawn.
+        let targets: Vec<_> = self.gpu.collisions.iter().filter(|c| c.set.is_some()).map(|c| c.target).collect();
+        let drawn = targets.into_iter().any(|t| self.ground_drawn(t));
+        self.gpu.draw_surface_maps(drawn);
+    }
+
+    /// Whether `target`'s ground is drawn now (resolved on screen, not gone, with a terrain).
+    fn ground_drawn(&self, target: se_core::catalog::ObjectRef) -> bool {
+        self.terrains.iter().any(|(b, _)| b.obj == target && b.px_radius > 0.5 && !b.gone)
     }
 
     /// Before a collision's step: a new collision gets its set (before its world's first step); a job of it the render
@@ -72,7 +86,7 @@ impl SurfaceHook<'_, '_> {
             && fresh
             && self.gpu.collisions[i].frames > 0
         {
-            self.gpu.release(i);
+            self.gpu.release(i, &mut self.draw);
         }
         if !self.gpu.collisions.iter().any(|s| s.target == c.target) {
             self.start(c, fresh);
@@ -110,6 +124,11 @@ impl SurfaceHook<'_, '_> {
         if c.stats.frames == 1 && matches!(self.gpu.collisions[i].seed, SeedState::Sampling(_)) {
             self.try_seed(i, c, fixed);
         }
+        let s = &mut self.gpu.collisions[i];
+        if s.draw.start_after.is_none() && matches!(s.seed, SeedState::Idle) {
+            // (Not seeded from SE's terrain: the start is the core's own seeding.)
+            s.draw.start_after = Some(c.stats.frames);
+        }
         let dump = self.dump_request(i, c);
         let slots = self.gpu.pool.get(set).map_or(4, |p| p.item.slots);
         let mut jobs = frame.jobs;
@@ -124,11 +143,12 @@ impl SurfaceHook<'_, '_> {
                 s.roles.swap(a, b, slots);
             }
         }
-        if jobs.is_empty() && dump.is_none() {
+        let draw = self.draw_order(i, c, set, generation, !jobs.is_empty());
+        if jobs.is_empty() && dump.is_none() && draw.is_none() {
             return;
         }
         let Some(atlas) = self.gpu.pool.get(set).map(|p| p.item.clone()) else { return };
-        let work = Work { target: c.target, set, generation, atlas, roles, jobs, dump };
+        let work = Work { target: c.target, set, generation, atlas, roles, jobs, dump, draw };
         if let Ok(mut o) = self.gpu.outbox.0.lock() {
             o.push(Message::Work(Box::new(work)));
         }
@@ -153,6 +173,7 @@ impl SurfaceHook<'_, '_> {
             answers: 0,
             failed_answers: 0,
             held_frames: 0,
+            draw: DrawState::default(),
         };
         let got = if fresh { self.grid_for(c, user) } else { Err("the collision started before the surface could run".to_string()) };
         match got {
@@ -204,18 +225,26 @@ impl SurfaceHook<'_, '_> {
         if slots != 4 {
             return Err(format!("{slots} material slots (this game makes 4)"));
         }
-        let (set, generation, made) = self.gpu.pool.acquire(user, |i| {
+        let images = &mut self.images;
+        let gpu = &mut *self.gpu;
+        let draw_maps = &mut gpu.draw_maps;
+        let (set, generation, made) = gpu.pool.acquire(user, |i| {
             let mut res = atlas::set_resolution(i, first);
             loop {
                 let t0 = std::time::Instant::now();
                 match atlas::make_set(device, queue, res, slots) {
                     Ok(made) => {
+                        // Its draw maps, made with it (`draw.rs`), at the same index.
+                        let maps = draw::make_draw_maps(images, res);
                         info!(
-                            "throw: surface: set {i} made: {}×{res}, {:.0} MB of video memory, in {:.1} ms",
+                            "throw: surface: set {i} made: {}×{res}, {:.0} MB of video memory ({:.0} of it the draw maps), in {:.1} ms",
                             res * 2,
-                            made.bytes as f64 / 1048576.0,
+                            (made.bytes + maps.bytes) as f64 / 1048576.0,
+                            maps.bytes as f64 / 1048576.0,
                             t0.elapsed().as_secs_f64() * 1000.0
                         );
+                        debug_assert_eq!(draw_maps.len(), i);
+                        draw_maps.push(maps);
                         return Ok((Arc::new(made), res));
                     }
                     Err(e) if res > atlas::SMALLEST => {
@@ -273,7 +302,9 @@ impl SurfaceHook<'_, '_> {
                 let (base, sea) = (seed.base_m, seed.sea_level_m);
                 let t1 = std::time::Instant::now();
                 match c.world().seed_surface(id, seed) {
-                    Ok(()) => format!(
+                    Ok(()) => {
+                        s.draw.start_after = Some(c.stats.frames);
+                        format!(
                         "seeded from the terrain at {:?}: ground {:.0}..{:.0} m, datum {base:.0} m, sea {}, elevation range {er:.0} m, \
                          {} texels unloaded, {} clamped, {:.1} ms on the main thread ({:.1} of it in the core's seed_surface)",
                         atlas.tile_size,
@@ -284,13 +315,58 @@ impl SurfaceHook<'_, '_> {
                         r.clamped,
                         t0.elapsed().as_secs_f64() * 1000.0,
                         t1.elapsed().as_secs_f64() * 1000.0
-                    ),
+                        )
+                    }
                     Err(e) => format!("not seeded from the terrain ({e}): {OWN_SEED}"),
                 }
             }
             Err(e) => format!("not seeded from the terrain ({e}): {OWN_SEED}"),
         };
         info!("throw: surface: {}: {}", c.name, s.seed_line);
+    }
+
+    /// What the render world does with this collision's draw maps after its jobs (`draw.rs`): the start copy is ordered
+    /// once the seeding has finished (and taken by the render world the first time it can); then, while the target's
+    /// ground is drawn and its jobs ran, a fill every `tune::DRAW_FILL_EVERY` frames. The ground is given the maps
+    /// (`SurfaceDraw`) once the render world says the start copy was taken, so it never shows another collision's maps.
+    fn draw_order(&mut self, i: usize, c: &mut Collision, set: usize, generation: u32, changed: bool) -> Option<DrawOrder> {
+        let maps = self.gpu.draw_maps.get(set)?.clone();
+        let target = self.gpu.collisions[i].target;
+        let drawn = self.ground_drawn(target);
+        let started = self.gpu.draw_started.is(set, generation);
+        let frames = c.stats.frames;
+        let id = self.gpu.collisions[i].target_body?;
+        let atlas = c.world().surface_atlas();
+        let &(_, a) = atlas.tiles.iter().find(|t| t.0 == id)?;
+        let surface = c.world().body(id).and_then(|b| b.surface)?;
+        let s = &mut self.gpu.collisions[i].draw;
+        if frames < s.start_after? + tune::DRAW_START_AFTER {
+            return None;
+        }
+        if started && !s.bound {
+            self.draw.bind(target, &maps, surface.elevation_range);
+            s.bound = true;
+            let er = self.draw.ground(target).map_or(0.0, |g| g.elevation_range_m);
+            info!("throw: surface: {}'s ground draws its collision's surface (set {set}, elevation range {er:.0} m)", c.name);
+        }
+        let first = s.started.is_none();
+        if !first && !(drawn && changed && frames >= s.last_fill + tune::DRAW_FILL_EVERY) {
+            return None;
+        }
+        s.started.get_or_insert(frames);
+        s.last_fill = frames;
+        s.fills += 1;
+        let (g, ts) = (atlas.grid_size as i32, atlas.tile_size);
+        let constants = DrawConstants {
+            tile: UVec4::new((a % g) as u32 * ts[0], (a / g) as u32 * ts[1], ts[0], ts[1]),
+            map: UVec4::new(maps.size[0], maps.size[1], 0, 0),
+            surface: Vec4::new(surface.elevation_range, surface.sea_level, surface.lapse_rate, 0.0),
+            phase_temps: surface.phase_temps,
+            weight: Vec4::new(tune::DRAW_CRATER_M.0, tune::DRAW_CRATER_M.1, tune::DRAW_HEAT_K.0, tune::DRAW_HEAT_K.1),
+            glow: Vec4::new(tune::SOLID_GLOW_EXTRA, tune::BLOOM_THRESHOLD, tune::BLOOM_KNEE, if self.gpu.glow_off { 0.0 } else { 1.0 }),
+            snow: draw::snow_linear(),
+        };
+        Some(DrawOrder { maps, constants })
     }
 
     /// `throw surface dump`'s copy of the target's datamap tile, for this collision if it is the one asked for.

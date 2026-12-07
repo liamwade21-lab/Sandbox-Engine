@@ -7,11 +7,14 @@ use std::sync::atomic::Ordering;
 use bevy::prelude::*;
 use bevy::render::Extract;
 use bevy::render::diagnostic::RecordDiagnostics;
+use bevy::render::render_asset::RenderAssets;
 use bevy::render::render_resource::*;
 use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue};
+use bevy::render::texture::GpuImage;
 use bevy::shader::ShaderCacheError;
 use se_core::usim::surface::Kernel;
 
+use super::draw_gpu::{self, DrawAssets, DrawPass, DrawPipes, DrawStarted};
 use super::executor::{Executor, Run};
 use super::readback::{self, Pending};
 use super::{atlas, kernels};
@@ -26,6 +29,47 @@ pub(super) struct RenderSurface {
     kernels: Option<kernels::Kernels>,
     queued: Vec<(Option<Kernel>, CachedComputePipelineId, BindGroupLayoutDescriptor)>,
     done: bool,
+    /// The draw maps' pass (`draw_gpu.rs`): its two pipelines once queued, and whether they failed.
+    pub(super) draw: DrawPass,
+    draw_queued: Option<(CachedComputePipelineId, CachedComputePipelineId, BindGroupLayoutDescriptor)>,
+    draw_failed: bool,
+}
+
+/// Queues the draw maps' two pipelines once their shader is here (with the kernels', at start: the first throw
+/// compiles nothing); when both are built the pass gets them.
+pub(super) fn prepare_draw(assets: Option<Res<DrawAssets>>, cache: Res<PipelineCache>, device: Res<RenderDevice>, mut rs: ResMut<RenderSurface>) {
+    if rs.draw.pipes.is_some() || rs.draw_failed {
+        return;
+    }
+    let Some(shader) = assets.and_then(|a| a.shader.clone()) else { return };
+    let Some((fill, poles, layout)) = rs.draw_queued.clone() else {
+        let layout = draw_gpu::layout();
+        let queue = |entry: &'static str| {
+            cache.queue_compute_pipeline(ComputePipelineDescriptor {
+                label: Some(entry.into()),
+                layout: vec![layout.clone()],
+                shader: shader.clone(),
+                entry_point: Some(entry.into()),
+                ..default()
+            })
+        };
+        rs.draw_queued = Some((queue("fill"), queue("poles"), layout));
+        return;
+    };
+    for id in [fill, poles] {
+        match cache.get_compute_pipeline_state(id) {
+            CachedPipelineState::Err(ShaderCacheError::ShaderNotLoaded(_) | ShaderCacheError::ShaderImportNotYetAvailable) => return,
+            CachedPipelineState::Err(e) => {
+                error!("throw: surface: the draw maps' pipeline failed: {e}");
+                rs.draw_failed = true;
+                return;
+            }
+            _ => {}
+        }
+    }
+    let (Some(f), Some(p)) = (cache.get_compute_pipeline(fill), cache.get_compute_pipeline(poles)) else { return };
+    rs.draw.pipes = Some(DrawPipes::new(&device, f.clone(), p.clone(), cache.get_bind_group_layout(&layout)));
+    info!("throw: surface: the draw maps' pass is built");
 }
 
 /// Queues the pipelines once the shaders are here (only when the grid is on); when every one is built, the executor
@@ -107,11 +151,12 @@ pub(super) fn run_jobs(
     mut atlases: ResMut<SurfaceAtlases>,
     failures: Res<Failures>,
     groups: Res<GroupCount>,
+    (images, draw_assets, started): (Res<RenderAssets<GpuImage>>, Option<Res<DrawAssets>>, Res<DrawStarted>),
 ) {
     if rs.works.is_empty() {
         return;
     }
-    let RenderSurface { exec, works, pending, kernels, .. } = &mut *rs;
+    let RenderSurface { exec, works, pending, kernels, draw, .. } = &mut *rs;
     let Some(kernels) = kernels.as_ref() else {
         works.clear();
         return;
@@ -133,7 +178,7 @@ pub(super) fn run_jobs(
             .collect();
         exec.run(&device, &queue, encoder, kernels, &mut runs, pending, &mut failed);
     }
-    groups.0.store(exec.cached_groups(), Ordering::Relaxed);
+    groups.0.store(exec.cached_groups() + draw.groups(), Ordering::Relaxed);
     for f in &failed {
         error!("throw: surface: set {}: {}", f.set, f.why);
     }
@@ -142,8 +187,8 @@ pub(super) fn run_jobs(
     {
         all.extend(failed);
     }
-    for w in works {
-        if let Some((path, origin, size)) = w.dump {
+    for w in works.iter_mut() {
+        if let Some((path, origin, size)) = w.dump.take() {
             exec.dump(&device, encoder, &w.atlas, &w.roles, origin, size, path, pending);
         }
         let view = |role: usize| w.roles.0.get(role).map(|&t| w.atlas.maps[t].view.clone());
@@ -154,6 +199,19 @@ pub(super) fn run_jobs(
         }
     }
     span.end(ctx.command_encoder());
+    // The draw maps of the collisions that asked (`SE_PERF` lists them as `throw_draw_maps`).
+    if let Some(assets) = draw_assets.as_deref()
+        && works.iter().any(|w| w.draw.is_some())
+    {
+        let span = diagnostics.time_span(ctx.command_encoder(), "throw_draw_maps");
+        let encoder = ctx.command_encoder();
+        for w in works.iter().filter(|w| w.draw.is_some()) {
+            if let Some(order) = &w.draw {
+                draw.run(&device, &queue, encoder, &images, assets, &w.atlas, &w.roles, w.set, w.generation, order, &started);
+            }
+        }
+        span.end(ctx.command_encoder());
+    }
 }
 
 pub(super) fn map_readbacks(mut rs: ResMut<RenderSurface>, inbox: Res<InboxRes>) {

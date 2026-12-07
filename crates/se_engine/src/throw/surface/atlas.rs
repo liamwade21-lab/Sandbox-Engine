@@ -4,15 +4,13 @@
 //! `DetermineBestAtlasSize`, by our rule in `tune.rs`), the others one step smaller. A set holds the simulated maps at
 //! the domain size (RGBA32F but the R32F influence map), the render-only normal map and the two phase-colour arrays
 //! (RGBA8, SI §3.2's ARGB32), eight reduction temporaries that also carry seed uploads, and Unity's small black and
-//! grey textures. A set is made inside wgpu error scopes (out of memory, validation): a set that cannot be made is an
-//! `Err`, never a lost device.
+//! grey textures. A set wider than the GPU allows is an `Err`; no wgpu error scope is used (`make_set` says why).
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use bevy::render::render_resource::*;
 use bevy::render::renderer::{RenderDevice, RenderQueue};
 use se_core::usim::surface::{ATLAS_RESOLUTIONS, Map};
-use wgpu::ErrorFilter;
 
 use super::super::tune;
 
@@ -133,8 +131,11 @@ pub(super) fn set_resolution(index: usize, first: u32) -> u32 {
 /// US's smallest atlas height (`surface::ATLAS_RESOLUTIONS`).
 pub(super) const SMALLEST: u32 = ATLAS_RESOLUTIONS[0] as u32;
 
-/// Makes a set of `res` (its height) inside wgpu's out-of-memory and validation error scopes: `Err` when the GPU's
-/// limits do not allow it or wgpu reports an error while making it (the textures made are dropped again).
+/// Makes a set of `res` (its height): `Err` when it is not a size US can have or the GPU's limits do not allow it.
+/// No wgpu error scope is used: wgpu keeps one scope stack per thread, Bevy's pipeline cache pushes and pops its own
+/// around every shader it compiles in the background, and the two were seen to interleave on one stack, which wgpu
+/// answers with a panic (three times in about a dozen test runs, 2026-12-07). The set's size already follows US's rule
+/// on the card's real video memory (`tune::surface_resolution`), so running out of memory here is not expected.
 pub(super) fn make_set(device: &RenderDevice, queue: &RenderQueue, res: u32, slots: u32) -> Result<AtlasSet, String> {
     if !ATLAS_RESOLUTIONS.contains(&(res as i32)) {
         return Err(format!("resolution {res} is not one US can have ({ATLAS_RESOLUTIONS:?})"));
@@ -143,16 +144,7 @@ pub(super) fn make_set(device: &RenderDevice, queue: &RenderQueue, res: u32, slo
     if res * 2 > limits.max_texture_dimension_2d {
         return Err(format!("{}×{res} is wider than the GPU's largest texture ({})", res * 2, limits.max_texture_dimension_2d));
     }
-    let wgpu = device.wgpu_device();
-    let out_of_memory = wgpu.push_error_scope(ErrorFilter::OutOfMemory);
-    let validation = wgpu.push_error_scope(ErrorFilter::Validation);
-    let set = build_set(device, queue, res, slots);
-    let invalid = bevy::tasks::block_on(validation.pop());
-    let no_memory = bevy::tasks::block_on(out_of_memory.pop());
-    match (no_memory, invalid) {
-        (Some(e), _) | (None, Some(e)) => Err(format!("{}×{res} could not be made: {e}", res * 2)),
-        (None, None) => Ok(set),
-    }
+    Ok(build_set(device, queue, res, slots))
 }
 
 fn build_set(device: &RenderDevice, queue: &RenderQueue, res: u32, slots: u32) -> AtlasSet {

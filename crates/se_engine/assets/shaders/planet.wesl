@@ -82,6 +82,11 @@ struct Planet {
     city_frame: vec4<f32>,
     // x the ground's lowest point (m above the radius), y its height range (m)
     city_land: vec4<f32>,
+    // Throw's draw maps (terrain.rs `PlanetUniform::surface`): x 1 while a collision's are bound (2 on a giant: its
+    // heat only), y, z their size (texels); 0 on every other body, which never reads them.
+    surface: vec4<f32>,
+    // The turn from the body frame to the surface tile's, as rows.
+    surface_turn: array<vec4<f32>, 3>,
     // The node's record in `lit`.
     slot: u32,
     // The body's biome tints, sample layers and soils (`terrain.rs` `PlanetUniform::biome`).
@@ -166,6 +171,11 @@ struct Biomes {
 // A ship's shadow maps (the outside set's moments, volumetric_clouds.rs `SHIP_SHADE_IMAGE`), read through
 // `cloud_map_smp` (ground_light.wesl `ship_shade_at` only gathers) and only while `cloud_sh.shade.live.x` is 1.
 @group(constants::MATERIAL_BIND_GROUP) @binding(34) var ship_moments: texture_2d<f32>;
+// Throw's draw maps (throw/surface/draw.rs), read only while `planet.surface.x` is set: x the displacement from the
+// tile's start (m, up), yzw US's glow, the last row the poles' means (x 0 south, 1 north); and the look: layer 0 the
+// liquid's transmittance and wet mask, 1 the liquid's light and the weight, 2 ice and snow's colour and cover.
+@group(constants::MATERIAL_BIND_GROUP) @binding(35) var surf_state: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(36) var surf_look: texture_2d_array<f32>;
 
 // The light left by the volumetric clouds over the body-frame direction `bdir` at `height` m: near
 // the camera their shadow map (traced through the clouds themselves), farther out each layer's cover
@@ -187,6 +197,152 @@ fn beam_profile(x: f32) -> f32 {
 }
 
 const PI: f32 = 3.14159265359;
+
+// ---- Throw: what a collision did to this ground (architecture-throw.md B9; throw/surface/draw.rs) ----
+
+// The draw maps' texel coordinates of a body-frame direction (the tile mapping, throw/surface/mapping.rs): x in
+// [0, w), y in [0, h], texel (i, j) at (i, j), row 0 the south pole.
+fn surf_coord(b: vec3<f32>) -> vec2<f32> {
+    let t = planet.surface_turn;
+    let p = vec3<f32>(dot(t[0].xyz, b), dot(t[1].xyz, b), dot(t[2].xyz, b));
+    let u = 0.5 + atan2(-p.x, p.z) / (2.0 * PI);
+    let v = 0.5 + asin(clamp(p.y, -1.0, 1.0)) / PI;
+    return vec2<f32>(fract(u) * planet.surface.y, v * planet.surface.z);
+}
+
+// A state texel by its (column, row), wrapping round the body; past a pole the far side's, half a turn round; on
+// either pole its mean (one value for every vertex that meets there).
+fn surf_state_at(x: i32, j: i32) -> vec4<f32> {
+    let w = i32(planet.surface.y);
+    let h = i32(planet.surface.z);
+    var xx = x;
+    var jj = j;
+    if jj < 0 {
+        jj = -jj;
+        xx += w / 2;
+    }
+    if jj > h {
+        jj = 2 * h - jj;
+        xx += w / 2;
+    }
+    if jj == 0 {
+        return textureLoad(surf_state, vec2<i32>(0, h), 0);
+    }
+    if jj == h {
+        return textureLoad(surf_state, vec2<i32>(1, h), 0);
+    }
+    return textureLoad(surf_state, vec2<i32>(((xx % w) + w) % w, jj), 0);
+}
+
+// Catmull-Rom's weights at `t` (an interpolating cubic: the dent passes through every texel, and on a pole it is the
+// pole's one value) and their slopes.
+fn surf_cr(t: f32) -> vec4<f32> {
+    let t2 = t * t;
+    let t3 = t2 * t;
+    return 0.5 * vec4<f32>(-t3 + 2.0 * t2 - t, 3.0 * t3 - 5.0 * t2 + 2.0, -3.0 * t3 + 4.0 * t2 + t, t3 - t2);
+}
+
+fn surf_cr_slope(t: f32) -> vec4<f32> {
+    let t2 = t * t;
+    return 0.5 * vec4<f32>(-3.0 * t2 + 4.0 * t - 1.0, 9.0 * t2 - 10.0 * t, -9.0 * t2 + 8.0 * t + 1.0, 3.0 * t2 - 2.0 * t);
+}
+
+// The displacement (m) at texel coordinate `c`, bicubic (Catmull-Rom: smooth across texels, a texel being 20 to 40
+// km on Earth), and its slope per texel along x (east) and y (north). Every pass that places the ground's vertices
+// uses this, as must the scatter's `drawn_vertex` (scatter.wesl) once it can read the maps.
+fn surf_displacement(c: vec2<f32>) -> vec3<f32> {
+    let f = floor(c);
+    let t = c - f;
+    let i = vec2<i32>(f);
+    let wx = surf_cr(t.x);
+    let sx = surf_cr_slope(t.x);
+    let wy = surf_cr(t.y);
+    let sy = surf_cr_slope(t.y);
+    var out = vec3<f32>(0.0);
+    for (var r = 0; r < 4; r++) {
+        let row = vec4<f32>(surf_state_at(i.x - 1, i.y - 1 + r).x, surf_state_at(i.x, i.y - 1 + r).x, surf_state_at(i.x + 1, i.y - 1 + r).x, surf_state_at(i.x + 2, i.y - 1 + r).x);
+        let v = dot(row, wx);
+        out += vec3<f32>(v * wy[r], dot(row, sx) * wy[r], v * sy[r]);
+    }
+    return out;
+}
+
+// A vertex's dent (m along the radial up) at its node-local place `local`: 0 on every body without a collision's
+// maps, on a giant and on the sea surface.
+fn surf_vertex_dent(local: vec3<f32>) -> f32 {
+    if planet.surface.x < 0.5 || planet.surface.x > 1.5 || planet.water.w > 0.5 {
+        return 0.0;
+    }
+    return surf_displacement(surf_coord(normalize(local - planet.planet.xyz))).x;
+}
+
+fn surf_look_at(x: i32, j: i32, layer: i32) -> vec4<f32> {
+    let w = i32(planet.surface.y);
+    let h = i32(planet.surface.z);
+    return textureLoad(surf_look, vec2<i32>(((x % w) + w) % w, clamp(j, 0, h - 1)), layer, 0);
+}
+
+// US's look over the ground at a pixel (rendering-surface.md §5.5-§5.11, worked out per texel by the draw maps'
+// pass): `n` tilted by the dent's slope; the weight (0: the pixel is SE's own, nothing else is read), the wet mask,
+// the liquid's transmittance and light, ice and snow as one cover, the glow.
+struct SurfGround {
+    n: vec3<f32>,
+    weight: f32,
+    wet: f32,
+    e1: vec3<f32>,
+    m: vec3<f32>,
+    cover: vec4<f32>,
+    glow: vec3<f32>,
+}
+
+fn surf_ground(in: VertexOut, n: vec3<f32>) -> SurfGround {
+    var o: SurfGround;
+    o.n = n;
+    o.weight = 0.0;
+    if planet.surface.x < 0.5 {
+        return o;
+    }
+    let bdir = normalize(in.body_dir);
+    let c = surf_coord(bdir);
+    // The normal takes the dent's true slope (the vertices really moved), not on the sea surface or a giant.
+    if planet.surface.x < 1.5 && planet.water.w < 0.5 {
+        let d = surf_displacement(c);
+        if d.y != 0.0 || d.z != 0.0 {
+            let t = planet.surface_turn;
+            let p = vec3<f32>(dot(t[0].xyz, bdir), dot(t[1].xyz, bdir), dot(t[2].xyz, bdir));
+            let lat = asin(clamp(p.y, -1.0, 1.0));
+            let lon = atan2(-p.x, p.z);
+            let east = vec3<f32>(-cos(lon), 0.0, -sin(lon));
+            let north = vec3<f32>(sin(lat) * sin(lon), cos(lat), -sin(lat) * cos(lon));
+            let r = planet.planet.w;
+            let per_x = r * max(cos(lat), 1e-3) * 2.0 * PI / planet.surface.y;
+            let per_y = r * PI / planet.surface.z;
+            let s = east * (d.y / per_x) + north * (d.z / per_y);
+            let sb = t[0].xyz * s.x + t[1].xyz * s.y + t[2].xyz * s.z;
+            let g = in.axis_x * sb.x + in.axis_y * sb.y + in.axis_z * sb.z;
+            o.n = normalize(n - (g - n * dot(g, n)));
+        }
+    }
+    let f = floor(c);
+    let ft = c - f;
+    let i = vec2<i32>(f);
+    let k = vec4<f32>((1.0 - ft.x) * (1.0 - ft.y), ft.x * (1.0 - ft.y), (1.0 - ft.x) * ft.y, ft.x * ft.y);
+    let l1 = array<vec4<f32>, 4>(surf_look_at(i.x, i.y, 1), surf_look_at(i.x + 1, i.y, 1), surf_look_at(i.x, i.y + 1, 1), surf_look_at(i.x + 1, i.y + 1, 1));
+    o.weight = dot(vec4<f32>(l1[0].a, l1[1].a, l1[2].a, l1[3].a), k);
+    if o.weight <= 0.0 {
+        o.weight = 0.0;
+        return o;
+    }
+    let l0 = surf_look_at(i.x, i.y, 0) * k.x + surf_look_at(i.x + 1, i.y, 0) * k.y + surf_look_at(i.x, i.y + 1, 0) * k.z + surf_look_at(i.x + 1, i.y + 1, 0) * k.w;
+    let l2 = surf_look_at(i.x, i.y, 2) * k.x + surf_look_at(i.x + 1, i.y, 2) * k.y + surf_look_at(i.x, i.y + 1, 2) * k.z + surf_look_at(i.x + 1, i.y + 1, 2) * k.w;
+    let st = surf_state_at(i.x, i.y) * k.x + surf_state_at(i.x + 1, i.y) * k.y + surf_state_at(i.x, i.y + 1) * k.z + surf_state_at(i.x + 1, i.y + 1) * k.w;
+    o.e1 = l0.rgb;
+    o.wet = l0.a;
+    o.m = l1[0].rgb * k.x + l1[1].rgb * k.y + l1[2].rgb * k.z + l1[3].rgb * k.w;
+    o.cover = l2;
+    o.glow = st.yzw;
+    return o;
+}
 
 struct Vertex {
     @builtin(instance_index) instance_index: u32,
@@ -296,6 +452,12 @@ fn vertex(v: Vertex) -> VertexOut {
             local += up_l * d;
             height += d;
         }
+    }
+    // Throw: a collision's dent, along the radial up (shared edges move alike: no cracks between nodes).
+    let dent = surf_vertex_dent(local);
+    if dent != 0.0 {
+        local += normalize(local - planet.planet.xyz) * dent;
+        height += dent;
     }
     let world = mesh_position_local_to_world(world_from_local, vec4<f32>(local, 1.0));
     var o: VertexOut;
@@ -2048,7 +2210,10 @@ fn street_near(in: VertexOut) -> f32 {
     return 1.0 - smoothstep(0.85 * r, r, d);
 }
 
-fn lit_ground(in: VertexOut, n: vec3<f32>, up: vec3<f32>, l: vec3<f32>, pos_km: vec3<f32>) -> Surf {
+fn lit_ground(in: VertexOut, n_se: vec3<f32>, up: vec3<f32>, l: vec3<f32>, pos_km: vec3<f32>) -> Surf {
+    // Throw: what a collision did here (the same `n` everywhere it did nothing).
+    let sg = surf_ground(in, n_se);
+    let n = sg.n;
     let has_atm = lit[planet.slot].flags.x > 0.5;
     let p_rel = (in.world_pos - in.centre.xyz) / max(in.centre.w, 1e-30);
     let bdir = normalize(in.body_dir);
@@ -2258,6 +2423,14 @@ fn lit_ground(in: VertexOut, n: vec3<f32>, up: vec3<f32>, l: vec3<f32>, pos_km: 
         let st = clamp(cos_phi / sqrt(1.0 - cos_phi * cos_phi) * planet.ring_normal.w, 0.0, 1.0);
         albedo *= 1.0 - lt * st;
     }
+    // Throw: US's phases over SE's ground where the collision changed it (rendering-surface.md §5.9-§5.11): the
+    // liquid, then ice and snow, then the glow, each by the weight. P6b: the vegetation's and the city lights' fades
+    // (§5.8, §5.12) attach here.
+    if sg.weight > 0.0 {
+        albedo = mix(albedo, albedo * sg.e1 + sg.m, sg.wet * sg.weight);
+        albedo = mix(albedo, sg.cover.rgb, sg.cover.a * sg.weight);
+        emission += sg.glow * sg.weight;
+    }
 
     // Sun light reaching the surface (reddened through the atmosphere) and sky light.
     let terminator = horizon_shadow(in.height, dot(up, l));
@@ -2418,6 +2591,11 @@ fn lit_ground(in: VertexOut, n: vec3<f32>, up: vec3<f32>, l: vec3<f32>, pos_km: 
         if planet.rect_water.w > 0.5 {
             s.water = textureSample(water_tex, water_smp, tile_uv(planet.rect_water, in.uv)).r;
         }
+    }
+    // Throw: where the collision changed the ground, its tile's phases win over SE's sea (a dry molten crater shows
+    // no sea; its own liquid is drawn above).
+    if sg.weight > 0.0 {
+        s.water *= 1.0 - sg.weight;
     }
     return s;
 }

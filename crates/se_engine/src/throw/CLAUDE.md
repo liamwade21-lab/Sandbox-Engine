@@ -308,8 +308,12 @@ first part). This file: what is here, who must honour it, and the gotchas.
   (`graphics::video_memory_mb`, read once at start): over 6 GB the first collision's set is 4096×2048 (1.6 GB), over 4
   GB 2048×1024, over 1.5 GB 1024×512, else 512×256 (~30 MB); the other three sets one step smaller. Unknown video memory:
   8 GB on a discrete card, US's smallest on any other: a small or integrated card runs the same physics on a coarser
-  map. `SE_THROW_SURFACE_RES=N` (a US size) overrides. A set that cannot be made (out of memory: it is made inside wgpu
-  error scopes) is tried one size smaller down to 256; failing that the collision runs without a grid. The set is made,
+  map. `SE_THROW_SURFACE_RES=N` (a US size) overrides. A set wider than the GPU's largest texture is tried one size
+  smaller down to 256; failing that the collision runs without a grid. No wgpu error scope is used (removed 2026-12-07):
+  wgpu keeps one scope stack per thread, Bevy's pipeline cache pushes and pops its own around every shader it compiles
+  in the background, and the two interleaved on one stack, which wgpu answers with a panic (3 of ~12 test runs that
+  threw right after start). What guards the set now: the adapter check (read-write float storage) and the size from
+  the card's real video memory; a set the card truly cannot hold would be wgpu's uncaptured error. The set is made,
   and the world's grid switched on at its size (`set_surface_resolution`, `set_surface_grid`), before the world's first
   step.
 - Runs: the bridge's hook (`surface/hook.rs` `SurfaceHook`; the switch and size in `setting.rs`, the render world's
@@ -356,6 +360,37 @@ first part). This file: what is here, who must honour it, and the gotchas.
 - Gotchas: the `.asm` text can misprint a swizzle (check the `.dxbc` or naga); `target`, `common`, `filter`, `out` are
   reserved in WGSL; Vulkan may round 0.5 to 127 or 128 in an RGBA8 write; area sums move ~1e-4 relative with the GPU's
   sine (as on D3D).
+
+## The hit planet's ground (`surface/draw.rs`, `draw_gpu.rs`, `mapping.rs`; P6a)
+
+- The surface maps swap roles every job, so the ground never binds them. Each pool set gets three Bevy images made with
+  it (counted in its MB in `throw state`, never freed): `state` RGBA16F (x the dent from the start in m, yzw US's glow;
+  one extra row with each pole's mean), `look` RGBA8 array of 3 (liquid transmittance + wet mask, liquid light + the
+  weight, ice and snow as one cover), `start` RGBA32F (the start's sea-level temperature, crater depth in m, the weight
+  so far). 72 MB for the 4096×2048 set. The tile is resampled to the largest tile's size, so a grid-size change never
+  moves them.
+- Our pass (`draw_maps.wesl`, not US's) runs after a collision's jobs: the start copy once (`tune::DRAW_START_AFTER`
+  frames after the seed's jobs, or after the tile is made when not seeded), then a fill every `tune::DRAW_FILL_EVERY`
+  frames only while the target's ground is drawn (`px_radius > 0.5`, not gone) and its jobs ran. US's per-pixel maths
+  (rendering-surface.md §5.6, §5.9-§5.11) is done per texel there; the glow adds the fragments' bloom share
+  (`tune::SOLID_GLOW_EXTRA`). The weight counts only what a collision does (a crater past `tune::DRAW_CRATER_M`, heat past
+  `tune::DRAW_HEAT_K` over the start) and never falls. `draw_surface_maps` is on only while such a ground is drawn.
+- `SurfaceDraw` (main world) tells the ground per target: the images, their size, the elevation range, the turn from
+  SE's body frame to the tile's (`mapping.rs`: ONE mapping, seeding uses it too). An entry comes once the render world
+  says the start copy was taken (`DrawStarted`), so a reused set never shows its last collision; it goes when the
+  collision ends. `terrain.rs` `apply_surface_draw` rewrites the target's node materials then (64 nodes a frame), never
+  per frame; every other body binds 1x1 black stand-ins, so the ground's pipelines are the same always (no compile at a
+  throw). `planet.wesl`: `surf_vertex_dent` (Catmull-Rom over 16 texels, along the radial up, not the sea surface or a
+  giant), `surf_ground` (the normal tilted by the dent's true slope, then the weight; nothing more is read where it is
+  0), the overlay in `lit_ground` (liquid, cover, glow by the weight) and SE's sea fading by it.
+- `throw surface glow off|on` (a test aid): the draw maps carry no glow, so the ground under a hot crater can be seen
+  (fills after the command; the glow otherwise outshines it for weeks of game time).
+- Not built here (reported): `scatter.wesl` `drawn_vertex` cannot read the maps without bindings in `scatter.rs`, so
+  trees and buildings do not follow a dent yet; `terrain::node_vertices` (the scatter's CPU copy) likewise. P6b hooks:
+  `planet.wesl` "P6b:" (vegetation and city lights' fades), `DrawOrder` (the CPU copy for walking).
+- Measured (2026-12-07): a 100 km rock at 20 km/s into Earth leaves a 1,100 km-wide, 1.26 km deep floor at once
+  (jagged texel to texel, as the physics digs it), relaxing to ~200 m over 12 days; ground above US's glow threshold
+  (~800 K) covers ~2,000 km for days and outshines sunlit ground several times over (US's emission, as the fragments').
 
 ## Who honours it (keep this list current)
 

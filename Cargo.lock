@@ -5549,7 +5549,6 @@ dependencies = [
  "skate-core",
  "skate-data",
  "skate-sim",
- "wgpu",
  "windows-sys 0.61.2",
 ]
 

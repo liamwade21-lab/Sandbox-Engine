@@ -81,3 +81,12 @@ out of it on 2026-11-29, word for word. Read it before working in this area; kee
   GPU 0.00 mean the window was minimised. A test's `agl M` stays on until `agl off`. A per-system timeline: build
   `CARGO_TARGET_DIR=target-trace cargo build --release -p se_engine --features bevy/trace_chrome` and run
   that exe with `TRACE_CHROME=FILE` (about 2 GB a minute; `perf NAME` marks a `perf_mark` span).
+- Throw's changed ground (P6a; `throw/CLAUDE.md` "The hit planet's ground"): `PlanetMaterial` binds two more textures
+  (35 `surface_state`, 36 `surface_look`, read only with `textureLoad`) and `PlanetUniform` has `surface` and
+  `surface_turn`. On every body but a collision's target they are 1x1 black stand-ins (`DefaultTextures::black`,
+  `black_array`) and `surface.x` is 0, so the layout and pipelines never change and the ground reads nothing (one uniform
+  branch). A target's node materials are rewritten when its collision's maps come and go (`apply_surface_draw`, 64 nodes a
+  frame). The vertex stage adds `surf_vertex_dent` (metres along the radial up, Catmull-Rom: no facets at 20-40 km
+  texels; the poles read one mean value, so the vertices meeting there agree); a dent of exactly 0 leaves the vertex as it
+  was, and a pixel whose weight is 0 is SE's own bit for bit. Anything else that places the ground's vertices must add the
+  same dent (the scatter's `drawn_vertex` does not yet: it needs the maps bound in `scatter.rs`).

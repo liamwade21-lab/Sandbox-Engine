@@ -9,7 +9,9 @@ use bevy::render::renderer::{RenderAdapter, RenderAdapterInfo, RenderDevice};
 use bevy::shader::Shader;
 use se_core::usim::surface::ATLAS_RESOLUTIONS;
 
+use super::draw_gpu::DrawAssets;
 use super::{Grid, KernelShaders, KernelState, KernelStatus, SurfaceGpu, atlas, kernels};
+use crate::throw::assets::{USIM_TEXTURES, load_usim_texture};
 use crate::throw::tune;
 
 /// `settings.cfg`'s `ThrowSurfaceGrid`: `auto` (the size rule in `tune.rs`), `off`, or one of US's atlas heights.
@@ -77,6 +79,7 @@ pub(super) fn decide_grid(
     device: Option<Res<RenderDevice>>,
     mut shaders: ResMut<Assets<Shader>>,
     mut out: ResMut<KernelShaders>,
+    (mut draw, mut images): (ResMut<DrawAssets>, ResMut<Assets<Image>>),
 ) {
     let read_write = |f| adapter.as_ref().is_some_and(|a| a.get_texture_format_features(f).flags.contains(TextureFormatFeatureFlags::STORAGE_READ_WRITE));
     let rw = read_write(TextureFormat::Rgba32Float) && read_write(TextureFormat::R32Float);
@@ -100,6 +103,7 @@ pub(super) fn decide_grid(
                 atlas::set_resolution(1, *res)
             );
             load_shaders(&mut shaders, &mut out, &gpu.status);
+            load_draw(&mut shaders, &mut images, &mut draw);
         }
         Grid::Off(why) => info!("throw: surface: the surface grid is {why}: no kernel or surface texture is made"),
         Grid::Undecided => {}
@@ -127,6 +131,23 @@ fn load_shaders(shaders: &mut Assets<Shader>, out: &mut KernelShaders, status: &
             },
         };
         out.0.push((kernel, handle));
+    }
+}
+
+/// The draw maps' pass (`draw_gpu.rs`): its shader, composed with US's glow (`usim/blackbody.wesl`), and the two US
+/// textures it reads. A file that cannot be had leaves the pass unmade (one error line): the physics runs, the ground
+/// shows nothing of it.
+fn load_draw(shaders: &mut Assets<Shader>, images: &mut Assets<Image>, draw: &mut DrawAssets) {
+    let read = |file: &str| kernels::read_asset(if file == "blackbody.wesl" { "../blackbody.wesl" } else { file });
+    let texture = |name: &str| USIM_TEXTURES.iter().find(|t| t.name == name).ok_or_else(|| format!("{name} is not in the list")).and_then(load_usim_texture);
+    let made = kernels::compose(&read, "draw_maps.wesl").and_then(|source| Ok((source, texture("LDR_Blackbody_Temperature_Ramp")?, texture("molten_01")?)));
+    match made {
+        Ok((source, ramp, molten)) => {
+            draw.shader = Some(shaders.add(Shader::from_wgsl(source, format!("{}/draw_maps.wesl", kernels::SHADER_DIR))));
+            draw.ramp = images.add(ramp);
+            draw.molten = images.add(molten);
+        }
+        Err(e) => error!("throw: surface: the draw maps cannot be made: {e}"),
     }
 }
 

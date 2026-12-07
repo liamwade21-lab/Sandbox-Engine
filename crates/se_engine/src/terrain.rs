@@ -142,6 +142,12 @@ pub struct PlanetUniform {
     pub city_frame: Vec4,
     /// x the ground's lowest point (m above the radius), y its height range (m): `Terrain::ground_range_m`.
     pub city_land: Vec4,
+    /// Throw's draw maps of a collision on this body (`throw::SurfaceDraw`, `GroundMaps::uniform`): x 1 while they are
+    /// bound (2 on a giant: its heat only, no displacement), y, z their size (texels); all 0 on every other body, whose
+    /// ground then never reads them (`surface_state`, `surface_look` are 1x1 stand-ins).
+    pub surface: Vec4,
+    /// The turn from the body frame to the surface tile's frame, as rows.
+    pub surface_turn: [Vec4; 3],
     /// The node's record in the material's light page (`PlanetMaterial::light_page`).
     pub slot: u32,
     /// Biome tints, sample layers and soils of the body (`surface_tex.rs`). In this uniform, not a
@@ -579,6 +585,13 @@ pub struct PlanetMaterial {
     /// start-up), read with the shadow map's sampler (31) only while a ship casts (`ShipShade::live`).
     #[texture(34)]
     pub ship_shade: Handle<Image>,
+    /// Throw's draw maps (`throw::GroundMaps`, read with `textureLoad` only while `u.surface.x` is set): the
+    /// displacement and glow, and the look's three layers. On every other body [`DefaultTextures`]' black stand-ins,
+    /// so the layout (and the pipeline) is always the same: no pipeline is built when a collision starts.
+    #[texture(35)]
+    pub surface_state: Handle<Image>,
+    #[texture(36, dimension = "2d_array")]
+    pub surface_look: Handle<Image>,
     /// A node's skirts (the walls hung under its edges that close the cracks to coarser
     /// neighbours), drawn after every node's ground ([`Material::alpha_mode`]). Not a binding.
     pub skirt: bool,
@@ -616,6 +629,10 @@ pub(crate) struct NodeNoise {
     pub(crate) sea: bool,
     ground: Handle<PlanetMaterial>,
     skirt: Handle<PlanetMaterial>,
+    /// The node's sea surface material, if it has one (it takes the draw maps with the ground).
+    water: Option<Handle<PlanetMaterial>>,
+    /// The `throw::GroundMaps::id` its materials are bound to (0: the stand-ins).
+    surface: u64,
 }
 
 /// Nodes switched to their variant a frame at most: each switch re-prepares two materials (a new
@@ -655,6 +672,55 @@ fn upgrade_node_noise(
             }
             n.used = want;
         }
+    }
+}
+
+/// Nodes whose materials take or give back a collision's draw maps a frame at most (each rewrites up to three
+/// materials: ground, skirt, sea). As [`NOISE_UPGRADES_PER_FRAME`]: all at once, thousands of nodes would hold twice
+/// their materials for a moment, a new peak of GPU objects that slows every later frame.
+const SURFACE_REBINDS_PER_FRAME: usize = 64;
+
+/// Binds a collision's draw maps (`throw::SurfaceDraw`) on its target's built nodes when the collision's entry comes,
+/// and the stand-ins back when it goes: a material change only then, never per frame, [`SURFACE_REBINDS_PER_FRAME`]
+/// nodes at a time. Nodes built meanwhile take the maps when built (`update_terrain`).
+fn apply_surface_draw(
+    draw: Res<crate::throw::SurfaceDraw>,
+    defaults: Option<Res<DefaultTextures>>,
+    mut seen: Local<(u64, bool)>,
+    bodies: Query<(Entity, &SystemBody, &Terrain)>,
+    mut nodes: Query<(&mut NodeNoise, &BodyAttached), Allow<Disabled>>,
+    mut materials: ResMut<Assets<PlanetMaterial>>,
+) {
+    if draw.revision() == seen.0 && !seen.1 {
+        return;
+    }
+    let Some(defaults) = defaults else { return };
+    seen.0 = draw.revision();
+    seen.1 = false;
+    let owners: Vec<(Entity, Option<&crate::throw::GroundMaps>, bool)> = bodies.iter().map(|(e, b, t)| (e, draw.ground(b.obj), t.giant())).collect();
+    let mut budget = SURFACE_REBINDS_PER_FRAME;
+    for (mut n, attached) in &mut nodes {
+        let Some(&(_, maps, giant)) = owners.iter().find(|o| o.0 == attached.body) else { continue };
+        if n.surface == maps.map_or(0, |g| g.id) {
+            continue;
+        }
+        if budget == 0 {
+            // (More next frame.)
+            seen.1 = true;
+            break;
+        }
+        budget -= 1;
+        let (state, look) = maps.map_or_else(|| (defaults.black.clone(), defaults.black_array.clone()), |g| (g.state.clone(), g.look.clone()));
+        let (flags, turn) = maps.map_or((Vec4::ZERO, [Vec4::ZERO; 3]), |g| g.uniform(giant));
+        for h in [Some(n.ground.clone()), Some(n.skirt.clone()), n.water.clone()].into_iter().flatten() {
+            if let Some(mut m) = materials.get_mut(&h) {
+                m.surface_state = state.clone();
+                m.surface_look = look.clone();
+                m.u.surface = flags;
+                m.u.surface_turn = turn;
+            }
+        }
+        n.surface = maps.map_or(0, |g| g.id);
     }
 }
 
@@ -1595,6 +1661,8 @@ pub struct DefaultTextures {
     pub black3d: Handle<Image>,
     /// SE's 64^3 noise texture ([`PlanetMaterial::noise`]).
     pub noise3d: Handle<Image>,
+    /// A 1x1 array of one black layer: [`PlanetMaterial::surface_look`] on bodies without a collision's maps.
+    pub black_array: Handle<Image>,
 }
 
 struct DecodedTexture {
@@ -1629,7 +1697,7 @@ impl Plugin for TerrainPlugin {
             .init_resource::<SelfEmission>()
             .init_resource::<WaterDisplay>()
             .add_systems(Startup, (make_default_textures, load_surface_settings))
-            .add_systems(Update, (animate_water_display, upgrade_node_noise))
+            .add_systems(Update, (animate_water_display, upgrade_node_noise, apply_surface_draw))
             .add_observer(forget_gen_jobs)
             .add_systems(
                 PostUpdate,
@@ -1689,11 +1757,15 @@ fn make_default_textures(mut commands: Commands, mut images: ResMut<Assets<Image
         TextureFormat::Rgba8Unorm,
         RenderAssetUsages::RENDER_WORLD,
     );
+    let mut black_array = solid_image([0, 0, 0, 0]);
+    black_array.texture_view_descriptor =
+        Some(bevy::render::render_resource::TextureViewDescriptor { dimension: Some(bevy::render::render_resource::TextureViewDimension::D2Array), ..default() });
     commands.insert_resource(DefaultTextures {
         white: images.add(solid_image([255, 255, 255, 255])),
         black: images.add(solid_image([0, 0, 0, 255])),
         black3d: images.add(black3d),
         noise3d: images.add(noise3d),
+        black_array: images.add(black_array),
     });
 }
 
@@ -1718,6 +1790,11 @@ impl Terrain {
     /// The body's tile layers, once discovered.
     pub fn tile_layers(&self) -> Option<&Arc<TerrainLayers>> {
         self.layers.as_ref()
+    }
+
+    /// A gas or ice giant (its biomes are the giant's clouds; a collision draws only its heat on it).
+    fn giant(&self) -> bool {
+        self.proc.kind.is_giant() || self.surf_gen.classes.bulk >= se_core::surface_gen::bulk::NEPTUNE
     }
 
     /// The cloud layers drawn as shells: (layer index, shell radius m). A layer is drawn with its
@@ -2600,7 +2677,7 @@ fn update_terrain(
     clouds_q: Query<&CloudNode, Allow<Disabled>>,
     mut vis_q: Query<(&mut Visibility, Has<Disabled>), (Or<(With<TerrainNode>, With<CloudNode>)>, Allow<Disabled>)>,
     rings: Query<&crate::rings::Rings>,
-    (ring_mats, surface_tex, quality, mut tgen, mut gen_queue, mut shader_buffers, time, memory, mut tick, children): (
+    (ring_mats, surface_tex, quality, mut tgen, mut gen_queue, mut shader_buffers, time, memory, mut tick, children, surface_draw): (
         Res<Assets<crate::rings::RingMaterial>>,
         Option<Res<SurfaceTextures>>,
         Res<crate::graphics::TerrainQuality>,
@@ -2611,6 +2688,7 @@ fn update_terrain(
         Res<crate::memory::MemoryLimits>,
         Local<u32>,
         Query<&Children, Allow<Disabled>>,
+        Res<crate::throw::SurfaceDraw>,
     ),
 ) {
     let (Some(defaults), Some(surface_tex), Some(cloud_assets)) = (defaults, surface_tex, cloud_assets) else { return };
@@ -2623,7 +2701,7 @@ fn update_terrain(
         let terrain = &mut *terrain;
         if !terrain.biome_chosen {
             terrain.biome_chosen = true;
-            let giant = terrain.proc.kind.is_giant() || terrain.surf_gen.classes.bulk >= se_core::surface_gen::bulk::NEPTUNE;
+            let giant = terrain.giant();
             if let ObjectRef::Body(i) = body.obj {
                 let cat = &data.catalog;
                 let mut info = crate::surface_tex::body_info(
@@ -2714,6 +2792,10 @@ fn update_terrain(
             let (light_page, page_slot) = terrain.lights.page(light_slot);
             let culture = terrain.civ.map(|(level, seed)| (level, seed, se_core::procgen::civilization::culture(seed, level)));
             let biome_u = terrain.biome.unwrap_or_default();
+            // A collision's draw maps on this body, if one draws on it (`throw::SurfaceDraw`; `apply_surface_draw` keeps
+            // the built nodes in step).
+            let surface_maps = surface_draw.ground(body.obj);
+            let surface_u = surface_maps.map_or((Vec4::ZERO, [Vec4::ZERO; 3]), |g| g.uniform(terrain.giant()));
             let u = PlanetUniform {
                 biome: biome_u,
                 planet: (-build.center).as_vec3().extend(terrain.radius as f32),
@@ -2818,6 +2900,8 @@ fn update_terrain(
                     let (lo, span) = ground_range(&terrain.proc, &terrain.surface);
                     Vec4::new(lo, span, if terrain.domes { 1.0 } else { 0.0 }, 0.0)
                 },
+                surface: surface_u.0,
+                surface_turn: surface_u.1,
                 slot: page_slot,
             };
             // The node's lighting now (its patches all take the same).
@@ -2863,6 +2947,8 @@ fn update_terrain(
                 cloud_weather: cloud_assets.weather.clone(),
                 cloud_pattern: cloud_assets.pattern.clone(),
                 ship_shade: crate::volumetric_clouds::SHIP_SHADE_IMAGE,
+                surface_state: surface_maps.map_or_else(|| defaults.black.clone(), |g| g.state.clone()),
+                surface_look: surface_maps.map_or_else(|| defaults.black_array.clone(), |g| g.look.clone()),
                 skirt: false,
                 variant: used_noise,
             };
@@ -2899,7 +2985,15 @@ fn update_terrain(
                 .collect();
             let mesh = meshes.add(build.mesh);
             let center_u = body.pos.offset_m(body.orient * body.to_drawn(build.center));
-            let node_noise = NodeNoise { want: want_noise, used: used_noise, sea: build.water.is_some(), ground: material.clone(), skirt: skirt_mat.clone() };
+            let node_noise = NodeNoise {
+                want: want_noise,
+                used: used_noise,
+                sea: build.water.is_some(),
+                ground: material.clone(),
+                skirt: skirt_mat.clone(),
+                water: water_mat.clone(),
+                surface: surface_maps.map_or(0, |g| g.id),
+            };
             let mut node = commands.spawn((
                     SystemMember,
                     TerrainNode,

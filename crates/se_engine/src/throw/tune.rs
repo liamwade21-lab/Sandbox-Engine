@@ -173,6 +173,23 @@ const EQUILIBRIUM_AT_1_AU: f64 = 278.6;
 /// The cosmic microwave background (US's `_cmbTemperature`, `Settings::cmb_temperature`).
 const BACKGROUND_K: f64 = 2.725;
 
+/// The hit planet's look (`surface/draw.rs`, `draw_maps.wesl`; architecture-throw.md B9) is laid over SE's ground
+/// weighted by how far each texel is from the tile's start, and that weight only counts what a collision does: a crater
+/// dug or filled by more than the first number (m) of this pair starts to count, by the second it is whole. Below a
+/// metre is the f32 noise of a crater's rescaling when the radius changes; 50 m is about where a dent shows from a
+/// few km up. A texel once touched stays touched (the weight never falls), so a cooled crater keeps US's look.
+pub const DRAW_CRATER_M: (f32, f32) = (1.0, 50.0);
+/// The same for heating (K over the start's sea-level temperature): the day's swing of a seeded tile and its first
+/// frames' settling (about 2 K, `throw/CLAUDE.md`) stay under the first number; an impact's heat passes the second
+/// at once (ejecta heat raises a texel by hundreds to thousands of K).
+pub const DRAW_HEAT_K: (f32, f32) = (60.0, 200.0);
+/// The draw maps are filled at most every this many frames while a target's ground is drawn and its tile changed
+/// (presentation, ours: at 60 fps the look lags the physics by under 1/30 s, and the pass costs half as much).
+pub const DRAW_FILL_EVERY: u64 = 2;
+/// The start copy is taken this many frames after the frame whose jobs seed the tile (or after the tile is made, for a
+/// target not seeded from SE's terrain): one frame of slack for the seed's own jobs to run, as the readbacks lag.
+pub const DRAW_START_AFTER: u64 = 2;
+
 #[cfg(test)]
 mod tests {
     use super::*;

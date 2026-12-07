@@ -5,25 +5,22 @@
 //! the walker see them, and the sea is the game's sea level (0 m on a body with an ocean). Two million texels are
 //! sampled off the main thread, in bands; the seed reaches the world through `UsWorld::seed_surface`.
 
-use std::f64::consts::{PI, TAU};
-
 use bevy::math::DVec3;
 use bevy::tasks::{AsyncComputeTaskPool, Task, block_on};
 use se_core::usim::surface::SurfaceSeed;
 
+use super::mapping::{tile_direction, tile_turn};
 use crate::terrain::GroundSampler;
 
 /// How many tasks share a seed's rows.
 const BANDS: u32 = 16;
 
-/// The body-local direction of texel (i, j) of a `size` tile: SI §3.1 `LocalToSurface` turned round
-/// (`u = 0.5 + atan2(−p.x, p.z)/2π`, `v = 0.5 + asin(p.y)/π`, texel (i, j) at `u = i/w`, `v = j/h`: row 0 the south
-/// pole, `u = 0.5` the body's +Z).
+/// The direction in SE's body frame (where the terrain is sampled) of texel (i, j) of a `size` tile: the tile mapping
+/// (`mapping.rs`, texel (i, j) at `u = i/w`, `v = j/h`: row 0 the south pole, `u = 0.5` the body's +Z) turned back from
+/// the tile's frame.
 pub(super) fn texel_direction(i: u32, j: u32, size: [u32; 2]) -> DVec3 {
-    let u = f64::from(i) / f64::from(size[0]);
-    let v = f64::from(j) / f64::from(size[1]);
-    let (lat, lon) = ((v - 0.5) * PI, (u - 0.5) * TAU);
-    DVec3::new(-lat.cos() * lon.sin(), lat.sin(), lat.cos() * lon.cos())
+    let d = tile_direction(f64::from(i) / f64::from(size[0]), f64::from(j) / f64::from(size[1]));
+    tile_turn().transpose() * d
 }
 
 /// Rows `rows` of the tile's heights (m above the terrain's datum; NaN where nothing is loaded).
@@ -130,6 +127,7 @@ impl SeedJob {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::f64::consts::{PI, TAU};
 
     /// The direction of a texel goes back to the texel by SI §3.1's `LocalToSurface` (f64 here).
     #[test]

@@ -437,6 +437,8 @@ fn warm_ground(
             cloud_weather: c.weather.clone(),
             cloud_pattern: c.pattern.clone(),
             ship_shade: crate::volumetric_clouds::SHIP_SHADE_IMAGE,
+            surface_state: d.black.clone(),
+            surface_look: d.black_array.clone(),
             skirt: kind == GroundKind::Skirt,
             variant: noise,
         });
