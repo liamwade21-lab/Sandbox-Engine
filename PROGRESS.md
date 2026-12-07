@@ -142,7 +142,16 @@ until the feature is complete unless you say so.
     its light matches the catalog's; the other five leftovers were answered with tests and needed no change
     (the one recording the port parts from, 13 frames early, cannot be matched from what was recorded).
     The physics is finished: 377 tests.
-  - RUNNING: the final pass (speed at the user's settings, the release package, the manual).
+  - The final pass is DONE (f7f211a). The release package had been leaving out Universe Sandbox's files (a
+    player's copy would have had no Throw): fixed, and an unzipped package ran a throw by itself (the zip grows
+    from 827 to 918 MB). The manual has a Throw section and the README one line. Speed on the release exe at
+    the user's settings (3440x1440, Ultra clouds): 5.8 ms a frame with no collision (Throw costs nothing
+    then), 6.7 ms around a Moon-sized impact, 12.2 ms an hour after it, 12.5 ms with four collisions: every
+    scene holds 60 fps. The very first throw takes one 29 ms frame. The goal of adding at most 3 ms a frame is
+    NOT met after an impact (about 6.4 ms, the physics on the main thread).
+  - THE RELEASE EXE (`target\release`) is from 2026-12-07 07:07 and holds everything above.
+  - RUNNING: a last speed task (only changes that leave every result bit for bit the same); the two final
+    reviews of the whole feature (the physics and the bridge; the game as played).
   - The final pass's brief: `.optimize/scratch/throw_briefs/brief_p10_final.txt`. After it: a release build,
     the scratch exes to the Recycle Bin, and both reviewers over the whole feature.
   - The ground's look (built, committed 4fdde4c, REVIEWED: passes; small repairs queued for the same builder,

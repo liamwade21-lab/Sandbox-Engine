@@ -530,6 +530,19 @@ is added to `se_core` without the orchestrator's yes (it has glam, libm, serde, 
       rings and marks whatever their depth. The object creep inside Jupiter's deck happens with no collision at
       all, so it is not Throw's. Not seen in the game: the ring on a white dwarf or neutron star (a rock into
       Sirius B leaves by MassLoss before any impact).
+  - **P10, the final pass (f7f211a, 2026-12-07).** `package_release.sh` had left out `assets/usim`; it carries
+    it now (the zip 827 to 918 MB; `PACKAGE_EXE=` packages another build for testing), and the unzipped package
+    ran a throw with nothing read from outside it. The manual has its Throw section, the README one line.
+    Measured on the release exe at 3440x1440 with Ultra clouds (`docs/notes/testing.md`;
+    `.optimize/bench/throw_scenes.sh`): 5.8 ms a frame with no collision (Throw's 48 systems 1 to 3 µs each, no
+    pass); 6.7 ms around a Moon-sized contact (the surface map 2.9 ms of GPU, 4.3 at its peak, not the 9 ms once
+    feared: the atlas size stays US's rule); 12.2 ms an hour after (12.8 inside the gas); 12.5 ms with four
+    collisions; the first throw one 29 ms frame (the sounds' decode 5.7, the texture set 5, the seed 4.3; no
+    pipeline built). Every scene holds 60 fps; GPU objects flat from round 2. NOT met: the spec's "no more than
+    3 ms added" (about 6.4 ms an hour after a hit, all main thread: the physics step up to 6.2 ms, `marks.rs`
+    0.6 ms). Task speed-2 (`.optimize/scratch/throw_briefs/brief_speed2.txt`) cuts what can be cut bit for bit:
+    the step's redone work, the worlds of several collisions stepped in parallel, the marks' scan, the sounds
+    decoded at start-up. The texture set is NOT made early (1.6 GB of video memory).
 - **B9 The changed ground (P6): craters and heat drawn on the planet, and walked on.**
   - *What the surface module hands out* (as built by P5c): `SurfaceAtlases::maps(target)` gives a collision's
     `datamap` and `accumulated_phase` (RGBA32F), `normalmap` (RGBA8: xy the ground's normal, zw the water's) and
