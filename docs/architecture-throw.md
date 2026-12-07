@@ -299,8 +299,11 @@ is added to `se_core` without the orchestrator's yes (it has glam, libm, serde, 
     lands takes about 20 ms more (6.5 ms of it in the core's `seed_surface`: being cut). Decided: a seeded Earth's
     water is what SE's relief holds (6.8 % under the composition's; US's rule, left alone); its 2 K cool start and
     25 m low sea are US's own behaviour and get the port's switches P2 and P3; a body without SE's relief (a
-    thrown rock, a target whose ground is not loaded) is to be seeded from US's own height maps once the core
-    carries a body's `Textures` (until then its tile is flat).
+    thrown rock, a target whose ground is not loaded) is seeded from US's own height maps, which the core gives a
+    made body (`Body::height_maps`, filled by `create::initialize_appearance` from the collision's one creation
+    random stream) and the game binds from the 16 shipped maps. The 13 named maps of US's Solar System bodies
+    (`earth_height` and the rest) are not shipped: such a body thrown at from afar binds grey and keeps a flat
+    tile, with a line in the log (decided 2026-12-06; shipping them is a possible later step).
   - **Tasks.** P5a: the core's side. P5b: the game's atlas, the executor, the readbacks and the kernels a crater
     needs (clear, elevation seeding, starting and surface temperature, impact area and influence, ejecta heat, the
     reductions), with the tile seeded from SE's own terrain and sea level so that starting a collision changes
