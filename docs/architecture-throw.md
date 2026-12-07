@@ -754,6 +754,24 @@ is added to `se_core` without the orchestrator's yes (it has glam, libm, serde, 
       5-solar-mass black hole at only 20x (frames of 1.67 s) the fastest body reached 7.2e11 m/s, a fragment
       taking its one prediction step right beside the hole (US's own single fragment step). The endings in logs
       of 2026-12-05 (before the T3.3 fix existed) stay unexplained and do not reproduce.
+    - *The last core task (core-L, dd16f09; decided with it).* (1) `usim::fit_compact_star_age(kind, mass,
+      luminosity, quirks) -> Result<f64, UsimError>` (`create/stellar.rs`; US's own fit,
+      `StellarFundamentalProperties.cs:918-920`) is public and `worlds/target.rs` uses the catalog age, else the
+      fitted age, else the default; a white dwarf of 1.3 solar masses or more cannot be fitted and keeps the
+      default; the neutron-star fit always reads the game's fix set. (2) Fragments beside a black hole: the
+      integrator gives a fragment the pull at the END of its one step for the whole frame, so 193 of 1,536 pass
+      the speed of light under the game's set and 175 under US's (`blackhole/scenes.rs`, an ignored test); a
+      flung one flies straight off until its lifetime ends it. Bounding a fragment's step as a body's hits the
+      500-substep cap and costs 48 ms a frame against 1.2: NO switch; kept as US's own, and said in the manual.
+      (3) R4c parts from the recording by the Moon's spin after frame 1's substeps (US's Moon was spinning at
+      -5.1e-6 rad/s when it shed, the port's at -2.05e-6): the tidal torque of a shape the recording's frame 0
+      does not hold, so the recording cannot pin it and the bounds stay
+      (`roche::r4c_parts_by_the_moons_spin_in_frame_1`). (4) The five bounds at 1 are honest and now must measure
+      exactly 1. (5) R8's rows were already at the before-contact limits and the age fit already pinned to the
+      bit. (6) A Sun thrown into the Sun dims only AFTER contact: `StellarEvolutionSystem` reads its light off
+      the table at the falling mass, under both sets (US's own rule); under the game's set it starts at first
+      contact because fix N1 makes the thrown star the primary. A test-only checkpoint hook lives in
+      `frame/watch.rs`.
     - *Aiming beside a body* (P3's addition, kept): a cursor ray that passes within 2 radii of a body aims at the
       nearest point beside it, so a miss or a capture can be thrown on purpose.
   - **Starting a collision**: the target is made with `usim::create::from_mass_and_radius` from the catalog's mass,

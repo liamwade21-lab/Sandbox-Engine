@@ -112,8 +112,10 @@ until the feature is complete unless you say so.
     the way: when the game made up lost time it handed the physics one giant step right at the impact; the
     lost time is now made up over several frames. What stays, because Universe Sandbox does the same: at
     100,000x and more a collision is coarse (Earth can be torn apart where at 1,000x it survives), and from
-    about 10,000,000x fragments fly off faster than light. One thing left for the last review to judge:
-    right beside a black hole a fragment can be flung away at an absurd speed even at 20x.
+    about 10,000,000x fragments fly off faster than light. Right beside a black hole about one fragment in
+    eight is flung away faster than light even at slow time speeds: Universe Sandbox does exactly the same
+    (measured with its own behaviour switched on), and the only repair inside its own rules costs 48 ms a
+    frame, so it stays and the manual will say so.
   - The drawn things for stars are built and committed (706c3b3), NOT reviewed yet (the review waits for the
     fault hunt, so both are checked on one build): two Suns meeting give two supernovae of 60 glowing blobs;
     a rock into the Sun leaves a ring; a black hole is a lens that bends the picture behind it, no longer a
@@ -135,10 +137,13 @@ until the feature is complete unless you say so.
     jumps; started without the sandbox, the collision sound's direction follows the view. Still open, small:
     the hero mod's own camera bindings and a script's Go To still aim at a body's catalog place.
   - The lens repairs are in (00db53a): Universe Sandbox's three lens oddities are fixed behind switches and a
-    small hole is fully black. One fault found by the review, QUEUED: very near a hole, looking sideways, a
-    straight seam crosses the screen.
-  - RUNNING: the last physics task (six leftovers of the core's reviews; brief in
-    `.optimize/scratch/throw_briefs/brief_core_leftovers.txt`).
+    small hole is fully black. One fault found by the review, being repaired: very near a hole, looking sideways,
+    a straight seam crosses the screen.
+  - The last physics task is DONE (dd16f09): a catalog white dwarf or neutron star with no age is now made so
+    its light matches the catalog's; the other five leftovers were answered with tests and needed no change
+    (the one recording the port parts from, 13 frames early, cannot be matched from what was recorded).
+    The physics is finished: 377 tests.
+  - RUNNING: the lens builder on the seam.
   - READY TO START when a builder is free: the final pass (speed at the user's settings, the release package,
     the manual): `.optimize/scratch/throw_briefs/brief_p10_final.txt`.
   - The ground's look (built, committed 4fdde4c, REVIEWED: passes; small repairs queued for the same builder,
