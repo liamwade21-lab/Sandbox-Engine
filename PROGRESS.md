@@ -160,8 +160,20 @@ until the feature is complete unless you say so.
     days behind and the planet drawn turned wrong (a date jump will simply not be simulated); the info panel
     shows the catalog's temperature and light for a body in a collision, not the simulated ones; two test
     gaps in the physics; stale notes.
-  - RUNNING: a last speed task (only changes that leave every result bit for bit the same); the second final
-    review (the game as played).
+  - THE SECOND FINAL REVIEW (the game as played) is in: the panel, Reset, four collisions, leaving the system,
+    the package and the manual all pass, but it FAILS on one check: a Moon-sized rock in a close orbit, which
+    should break up without touching (Universe Sandbox's own recording shows Earth staying at 283 K), heats
+    Earth to tens of thousands of degrees here and fills the screen with a gold haze. The same family as the
+    fault above (the surface map running hot), and it changes with the time speed: passed to the builder on
+    it. The review also showed the speed table was too kind: left running at normal time after a Moon-sized
+    hit, the gas never stops and a frame reaches 20.8 ms.
+  - Decided from it, waiting for a builder (`.optimize/scratch/throw_briefs/brief_repairs_game.txt` and
+    `brief_repairs_core.txt`): two lines of the panel are too faint to read; the log is flooded during a
+    collision; the panel changes width when a star is picked; clumsy wording; whether a rock in a close orbit
+    should break up at slow time speeds too; a black hole thrown straight at Earth swallowing it whole; a
+    leftover body after two stars meet.
+  - RUNNING: the builder on the surface running hot; a last speed task (only changes that leave every result
+    bit for bit the same).
   - The final pass's brief: `.optimize/scratch/throw_briefs/brief_p10_final.txt`. After it: a release build,
     the scratch exes to the Recycle Bin, and both reviewers over the whole feature.
   - The ground's look (built, committed 4fdde4c, REVIEWED: passes; small repairs queued for the same builder,

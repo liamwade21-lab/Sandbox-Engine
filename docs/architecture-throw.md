@@ -567,6 +567,28 @@ is added to `se_core` without the orchestrator's yes (it has glam, libm, serde, 
       and dead code the review lists. Accepted: seeding the grid moves Earth's mass by 1.6e-5 before anything
       touches it (invisible at the panel's four digits); steps 14 to 16 of Verification 1 are checked only by
       `throw selftest`; 13 of US's 28 self-tests cannot run without parts that are not ported.
+  - **The final review, part 2: the game as played (2026-12-07): FAIL on Verification 8.** Passing: the panel,
+    Reset, four collisions, leaving the system, nothing visible changing at a collision's start, the package
+    (only its own assets read), the manual (accurate but for its time-speed advice), Verification 6, 7, 10, 11.
+    - *HIGH: the Roche pair (R4a).* The recording (18,000x): Earth stays at 281 to 284 K and gains 0.04% of its
+      mass. The game: 17,000 to 30,000 K at 10,000x; 7,630 K and 3.4% of the mass LOST at 18,000x; a gold or pink
+      haze where US shows brown dust round a blue Earth. The same family as part 1's HIGH (the surface with the
+      grid on), and it differs with the time rate: passed to task surface-heat. Apart from it: at 1,000x the
+      rock did not break up in 20,200 s, so the break-up depends on the time rate under the game's set
+      (T2.1): task V-core.
+    - *The speed table understated the cost:* left at 1x after one Moon-sized hit the gas puffs climb from 1,112
+      to 5,700 and a frame reaches 20.8 ms (4.7 with no collision): the endless shedding again.
+    - *Decided, for task V-game* (`.optimize/scratch/throw_briefs/brief_repairs_game.txt`, with part 1's (c) to
+      (f)): the lag line and the surface-off line of the panel cannot be read (`.weak()`, 1.1:1): normal text;
+      the log flood (every contact of every fragment: 5,934 lines in 20 s; a star's sprite "redrawn" 146 times
+      in 2 s): a contact logged once a pair of real bodies, a star redrawn at most every `tune::STAR_REDRAW_S`;
+      the panel keeps one width; wording (separators, "an iron ball", no programmer's words).
+    - *For task V-core* (`brief_repairs_core.txt`, with part 1's (a) and (b)): the Roche break-up against the
+      time rate; a black hole thrown straight at Earth swallowing it whole (1 birth) where the spec says total
+      break-up; a star into a star leaving a body of 7.5e27 kg; US's self-tests SunMagnitude and SupernovaTypeIa.
+    - *Kept as US's own:* a star that swallows a planet reads 87,000 to 416,000 K and is drawn blue for a
+      moment (`TemperatureSystem.cs:501-517`). The supernova's pink and teal filaments are the Type Ia's; US's
+      own picture SN1 is another type.
 - **B9 The changed ground (P6): craters and heat drawn on the planet, and walked on.**
   - *What the surface module hands out* (as built by P5c): `SurfaceAtlases::maps(target)` gives a collision's
     `datamap` and `accumulated_phase` (RGBA32F), `normalmap` (RGBA8: xy the ground's normal, zw the water's) and
