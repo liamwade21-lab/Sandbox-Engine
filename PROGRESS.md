@@ -121,15 +121,26 @@ until the feature is complete unless you say so.
     (passes with notes). RUNNING: its builder on the review's repairs (a small black hole was not quite
     black) and on what was decided: three oddities of Universe Sandbox's lens are fixed (the hole vanishing when the
     camera is within 4 radii, a planet in front of it bent too, the pull toward the middle of the screen).
-  - Thrown stars, supernovae and hot bodies now LIGHT the scene (built and committed, f850c7a; NOT reviewed
-    yet, the review waits for the lens builder so both are checked on one build): a Sun thrown past Earth's
+  - Thrown stars, supernovae and hot bodies now LIGHT the scene (built and committed, f850c7a; REVIEWED: passes
+    with notes. RUNNING: its builder on the review's repairs: the game's own ships stayed dark beside a
+    thrown star; a glowing body with no sun at all lit nothing on moons and far too much on the hero): a Sun thrown past Earth's
     night side lights the ground, the sky, the clouds and the hero; a red dwarf lights it orange and dimmer;
     a glowing 3,000 K rock reddens the ground under it without dimming the daylight; Earth glowing after a
     big hit lights the Moon's facing side; a supernova lights the planets for about four weeks. With no
     collision the pictures are unchanged. Known limit, written in the spec: a catalog white dwarf takes
     Universe Sandbox's own size and temperature, so Sirius B's disc grows by half when a collision starts at
     it (its light stays the same).
-  - RUNNING: the shape builder on its review's three small repairs.
+  - The shape review's three repairs are in (e115b0b), and three small leftovers (c849c61): a script that waits
+    at a waypoint finds it where it is drawn; binding the camera to a body a collision has moved no longer
+    jumps; started without the sandbox, the collision sound's direction follows the view. Still open, small:
+    the hero mod's own camera bindings and a script's Go To still aim at a body's catalog place.
+  - The lens repairs are in (00db53a): Universe Sandbox's three lens oddities are fixed behind switches and a
+    small hole is fully black. One fault found by the review, QUEUED: very near a hole, looking sideways, a
+    straight seam crosses the screen.
+  - RUNNING: the last physics task (six leftovers of the core's reviews; brief in
+    `.optimize/scratch/throw_briefs/brief_core_leftovers.txt`).
+  - READY TO START when a builder is free: the final pass (speed at the user's settings, the release package,
+    the manual): `.optimize/scratch/throw_briefs/brief_p10_final.txt`.
   - The ground's look (built, committed 4fdde4c, REVIEWED: passes; small repairs queued for the same builder,
     listed in `.optimize/scratch/throw_briefs/review_p8db_ground_look.txt`): the camera is no longer left high
     above a crater floor after a jump; the dent is right at the poles; crater floors are much smoother (the
