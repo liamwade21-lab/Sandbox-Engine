@@ -210,7 +210,11 @@ All through US's own creation path (the decompile's `body-creation.md`, "BC", wi
   instead. The tuning factor makes the model radius equal the catalog radius, so nothing jumps at the start. Spin and
   orientation come from the catalog's rotation at that moment; from then on the sim owns them.
 - **A star as a target.** A body at or above `1.4898e29` kg is a star (stars §1), `Realistic`, with the catalog's age
-  if it has one, else US's default.
+  if it has one, else US's default. A catalog white dwarf or neutron star is made at its catalog age too; its light
+  then matches the catalog's (Sirius B: 0.0114 against 0.0115 Sun lights), but its temperature and size are US's own
+  for a white dwarf of that mass and age, which can differ from what SE's catalog draws (Sirius B: 20,759 K against
+  25,200 K, 5,740 km against 3,929 km, so its disc grows by half the moment a collision starts at it; a known limit:
+  what is drawn is what collides).
 - **A rock.** The panel's size is a diameter. Rock is US's Terrestrial mix with US's own random factors drawn once
   from a fixed seed (the name "Rock"), so it is always the same mix: 66 % silicate, 34 % iron. (The plain 0.75 /
   0.25 puts the iron core's edge exactly on a boundary of US's 100-layer model, where rounding alone moves the mass
@@ -366,7 +370,7 @@ port guide §9.2, rows 1 to 16; its values are the SpaceGoggles view of §9.4, w
 | An impact | no flash, fireball or plume exists in US. What shows is the heat glow, the fragments, and small glow marks where fragments land. A shockwave ring shows only on a star, white dwarf or neutron star that is hit | rows 11, 12 |
 | A break-up | nothing of its own: the body goes and its hot fragments show | row 13 |
 | A supernova | 20 to 60 glowing blobs flying out, and one light that follows the light curve and ends with the nova (US leaves it on: fixed) | row 14 |
-| Hot bodies | anything hotter than about 676 K lights its neighbours, in US's colours. How strong is the body's real light for its size and heat, on SE's own scale (US's strengths are in its engine's own units, which mean nothing here); a glowing rock never dims the daylight | row 10 |
+| Hot bodies | anything hotter than about 676 K lights its neighbours, coloured as a glowing body of its temperature (SE's own colour for that temperature). How strong is the body's real light for its size and heat, on SE's own scale (US's strengths are in its engine's own units, which mean nothing here); a glowing rock never dims the daylight | row 10 |
 | Clouds and atmosphere | SE's own, fading with the simulated atmosphere's mass as US's do; US's clouds never react to an impact | row 7 |
 
 Not built, because US does not have them and the user asked for US's look: an impact flash or fireball, fragment

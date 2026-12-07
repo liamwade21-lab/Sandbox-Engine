@@ -121,8 +121,15 @@ until the feature is complete unless you say so.
     (passes with notes). RUNNING: its builder on the review's repairs (a small black hole was not quite
     black) and on what was decided: three oddities of Universe Sandbox's lens are fixed (the hole vanishing when the
     camera is within 4 radii, a planet in front of it bent too, the pull toward the middle of the screen).
-  - RUNNING: a builder making thrown stars, supernovae and hot bodies light the scene, with the stars review's
-    repairs.
+  - Thrown stars, supernovae and hot bodies now LIGHT the scene (built and committed, f850c7a; NOT reviewed
+    yet, the review waits for the lens builder so both are checked on one build): a Sun thrown past Earth's
+    night side lights the ground, the sky, the clouds and the hero; a red dwarf lights it orange and dimmer;
+    a glowing 3,000 K rock reddens the ground under it without dimming the daylight; Earth glowing after a
+    big hit lights the Moon's facing side; a supernova lights the planets for about four weeks. With no
+    collision the pictures are unchanged. Known limit, written in the spec: a catalog white dwarf takes
+    Universe Sandbox's own size and temperature, so Sirius B's disc grows by half when a collision starts at
+    it (its light stays the same).
+  - RUNNING: the shape builder on its review's three small repairs.
   - The ground's look (built, committed 4fdde4c, REVIEWED: passes; small repairs queued for the same builder,
     listed in `.optimize/scratch/throw_briefs/review_p8db_ground_look.txt`): the camera is no longer left high
     above a crater floor after a jump; the dent is right at the poles; crater floors are much smoother (the

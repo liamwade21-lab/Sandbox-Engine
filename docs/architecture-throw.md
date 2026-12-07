@@ -476,6 +476,29 @@ is added to `se_core` without the orchestrator's yes (it has glam, libm, serde, 
       front of the hole is bent and blacked too), and pulls the picture toward the screen's centre, not the
       hole. Fixed here: the hole stays black inside its radius however near the camera is, the scene nearer
       than the hole is left alone, and the pull is toward the hole. With a switch off, US's own behaviour.
+    - *As built by P8d-A1 (f850c7a; not reviewed yet):* `system/suns.rs` is the ONE sun list (the system's star
+      bodies that are not gone, plus `LooseLights`), read by `update_lighting` (a new `SystemSteps::Lighting`)
+      and by `viltrumite/light.rs` `free_light`; a loose main light casts eclipses (`eclipse.rs`, two lines).
+      `throw/lights.rs` publishes thrown stars (`full`) and hot bodies (US's `LightSystem.EmitsLight` line,
+      `tune::HOT_LIGHT_K` 675.7 K; at most `HOT_LIGHTS` 8; a hot target with `on` set to itself). A hot body's
+      colour is SE's blackbody at its temperature, because the interface carries a temperature; the visible
+      Planck ratio existed only in the shader, so `lights.rs` has a CPU copy with a test that it uses the
+      shader's constants. US lights nothing from fragments (developer-only there), so neither does this.
+      Measured: a Sun-like star past Earth's night side lights the ground, sky, clouds and the hero; a red dwarf
+      lights it orange at 0.64; under a 3,000 K rock the ground turns orange and the sunlit side keeps 0.9993
+      of its brightness; Earth at 7,704 K after a big hit makes the Moon's facing side 6.5 times brighter; the
+      novas light Earth for 27.6 and 29.3 days. Repairs of the stars review: catalog age for white dwarfs and
+      neutron stars (`worlds/target.rs`), every collision gets its sun back after the Sun's reset, a spin below
+      `tune::LEAST_SPIN_RAD_S` counts as none, a refused sun is removed, a preset switch resets the number.
+      Dev: `throw rocktemp K|off`.
+    - *Decided after P8d-A1 (2026-12-07).* Sirius B made at its catalog age reads 0.0114 Sun lights (catalog
+      0.0115) but 20,759 K and 5,740 km against the catalog's 25,200 K and 3,929 km: US's white-dwarf table
+      cannot give the catalog's pair. Kept as US's model gives it (what is drawn is what collides); the spec says
+      so. A catalog white dwarf or neutron star with NO age still gets the thrown default, because the core's
+      age fit is `pub(crate)`: opening it is on the last core task's list. The "Sirius B drawn black" a reviewer
+      saw is SE's own star sphere being black for the first 300 frames of any run. Step 6 (the target's body
+      made ahead) is dropped: making the body takes 0.06 ms and the whole throw 3.1 ms of a 24 ms first frame,
+      so there is nothing to save there; the final speed pass looks at that frame again.
     - *P8d-A2's review (2026-12-07): passes with notes.* Every number checked against US; all three lens slips
       are US's own (compact-objects §5.1, lines 266-277). To repair (sent to the builder with the three
       switches): a small hole is not black (SE's bloom has no threshold and fills a 34 px disc: the lens goes
