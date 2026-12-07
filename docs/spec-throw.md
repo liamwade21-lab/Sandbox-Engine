@@ -358,7 +358,7 @@ port guide §9.2, rows 1 to 16; its values are the SpaceGoggles view of §9.4, w
 |---|---|---|
 | A thrown rock | a lumpy (small) or round (big) ball coloured by its outer solid material over two of US's 16 height maps | row 8 |
 | A thrown star, white dwarf or neutron star | SE's own star sphere and sprite and the light it casts, fed from the simulation. US has no corona or flare; SE's stay | rows 9, 10 |
-| A black hole | US's screen-space lens: black inside its radius, the picture pulled in out to 4 radii; no disc, no glow | row 15 |
+| A black hole | US's screen-space lens: black inside its radius, the picture pulled in out to 4 radii; no disc, no glow. Three slips of US's lens are fixed: the hole no longer vanishes when the camera comes within 4 radii, a planet in front of the hole is not bent or blacked, and the pull is toward the hole, not the middle of the screen | row 15 |
 | Fragments | US's rock meshes in dull browns and greys, glowing by temperature through a blackbody ramp and bloom. They do not fade: they vanish when they die. No trails | row 1 |
 | Gas | soft puffs that fade as they lose energy, drawn back to front (US forgets to sort them: fixed) | row 2 |
 | The hit planet | SE's own ground, with US's phase colours (lava, water, ice, snow), heat glow and crater shading laid over it wherever the tile differs from its start, so untouched ground is unchanged; trees and city lights fade by US's own temperature, pressure and liquid tests | row 5 |

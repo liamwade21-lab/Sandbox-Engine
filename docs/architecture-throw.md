@@ -457,8 +457,25 @@ is added to `se_core` without the orchestrator's yes (it has glam, libm, serde, 
       ring on a hit star, white dwarf or neutron star, US's black-hole lens in place of the black ball (SE has
       `blackhole_lens.wesl`), the glow marks, and fragments at 3,000 K no longer a flat cream. Every new thing is
       pooled: one buffer a kind, made once; no pipeline compiled at a throw.
-    - A1 adds `LooseLights` first thing (the signature above, exactly), so A2 can call `set` whenever it gets to
-      the nova's light; until A1's readers exist the call has no effect, which is fine.
+    - A2 ran first, so A2 added `LooseLights` (the signature above, with its test); until A1's readers exist
+      a published light has no effect.
+    - *As built by P8d-A2 (706c3b3; not reviewed yet):* `throw/nova.rs` (60 blobs a nova, US's High, moved in
+      closed form, drawn with US's `Cube` and nova-particle maths; the light published `full` at the star's place
+      and ended at `ShellDissipated`: `tune::NOVA_LIGHT_ENDS`), `throw/marks.rs` (the rings and the glow marks),
+      `throw/lens.rs` with `usim/lens.wesl` (US's screen-space lens after the upscale and SE's own lens, before
+      bloom, through the post-process copy; holes farthest first, at least 2 px), all three drawn or fed by
+      `throw/draw/effects.rs` with `usim/effects.wesl`: ONE pass after the clouds, before the upscale and bloom,
+      depth tested in the shader, one pooled buffer a kind (`tune::RING_POOL`, `MARK_POOL`, `NOVA_POOL` x 60),
+      pipelines queued at start. Hot fragments were a flat cream because the tone mapper clipped them: they go
+      through `knee_glow` (`usim/blackbody.wesl`), the same knee as the ground's glow. Dev: `throw effects`.
+      Cost at 3440x1440: 0.77 ms inside a nova's cloud, the lens 0.05 ms. Two Suns meeting give two novas whose
+      shells go after 27 and 29 days. The ring was seen only on the Sun (faint against SE's bright disc); white
+      dwarfs and neutron stars by unit test.
+    - *The lens's three slips (decided 2026-12-07, each a `tune.rs` switch, on in the game as the gas's sorting
+      is):* US's lens shows nothing of the hole once the camera is within 4 radii, ignores depth (a planet in
+      front of the hole is bent and blacked too), and pulls the picture toward the screen's centre, not the
+      hole. Fixed here: the hole stays black inside its radius however near the camera is, the scene nearer
+      than the hole is left alone, and the pull is toward the hole. With a switch off, US's own behaviour.
 - **B9 The changed ground (P6): craters and heat drawn on the planet, and walked on.**
   - *What the surface module hands out* (as built by P5c): `SurfaceAtlases::maps(target)` gives a collision's
     `datamap` and `accumulated_phase` (RGBA32F), `normalmap` (RGBA8: xy the ground's normal, zw the water's) and
