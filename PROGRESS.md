@@ -180,14 +180,17 @@ until the feature is complete unless you say so.
     that recording. The gas piling up at normal time speed (thousands of puffs, the frame rate dropping) is
     Universe Sandbox's own rule as well: the manual will say to raise the time speed or Reset.
     What IS a real difference: the rock in a close orbit at very high time speed. There a fragment skimming
-    the planet is given far more heat than it carries. Decided: a new fix (the heat an impact gives is never
-    more than the energy it brings). RUNNING: its builder.
+    the planet heats the whole surface. The fix first decided (an impact never gives more heat than the
+    energy it brings) was NOT built: the builder showed it would never act, because the heat IS within the
+    energy the fragments bring. The real difference is that here some fragments stay touching the planet
+    for several frames where in Universe Sandbox's recording each is swallowed in one. Whether that is
+    chance or a fault of the port is being found out by replaying that recording fragment by fragment.
   - The last speed task is DONE (601073e), every result unchanged: several collisions are now computed at the
     same time (four collisions' physics 5.3 ms down to about 2), and three smaller costs are gone. Nothing
     more can be cut from the physics without changing results.
-  - RUNNING: a builder on the physics' open questions and test gaps
-    (`.optimize/scratch/throw_briefs/brief_repairs_core.txt`). WAITING for a free builder: the game-side
-    repairs (`brief_repairs_game.txt`).
+  - RUNNING: a builder on the physics' open questions and test gaps, the fragment replay included
+    (`.optimize/scratch/throw_briefs/brief_repairs_core.txt`), and a builder on the game-side repairs
+    (`brief_repairs_game.txt`).
   - The final pass's brief: `.optimize/scratch/throw_briefs/brief_p10_final.txt`. After it: a release build,
     the scratch exes to the Recycle Bin, and both reviewers over the whole feature.
   - The ground's look (built, committed 4fdde4c, REVIEWED: passes; small repairs queued for the same builder,

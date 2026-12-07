@@ -583,9 +583,19 @@ is added to `se_core` without the orchestrator's yes (it has glam, libm, serde, 
       time speed, or Reset).
     - *Part 2's Roche pair is a real difference at long frames: switch P4 (decided).* At 300 s frames a fragment
       that skims Earth for several frames has US's impact heat put 20,000 to 34,000 K a frame over a hemisphere
-      (US's own code from those inputs; in US's recording no fragment happened to skim). The fix,
-      `p4_impact_heat_bounded`, on in the game's set: over its whole life one impact puts into the surface at
-      most the energy it brings; below that bound US's rule bit for bit. Being built by the same builder.
+      (US's own code from those inputs; in US's recording no fragment happened to skim). A first decision, a
+      switch `p4_impact_heat_bounded` (one impact gives the surface at most the energy it brings), was NOT
+      built: the bound would never trigger. The worst skimmer brings 2.0e28 J and US's heat term sums to 86% of
+      that over its 5 frames; lifting Earth's whole surface layer from 196 K to 5,044 K stores only 7e26 J
+      (2.9e8 J/(m2 K) over the sphere), a thirtieth of one skimmer's energy. US's rule (`ImpactEventSystem.cs:
+      162-165`, `:542`; `SurfaceImpactHeatSystem.cs:178`, `:192-206`): the heating power is the impact's running
+      energy over min(age + frame, 2 r_s / v_avg) (about 40 s here); while a contact lasts the shock cap grows
+      by shockwave speed x the frame's length each frame (2,360 km at 300 s) and the whole temperature step is
+      added again each frame over that cap. So the excess is the CONTACTS: in the recording each fragment that
+      hits is swallowed in one frame (its cap stays small; +5 K on Earth's mean) and fragment 168 passes up to
+      1,021 km inside Earth with no contact; in the port, under its own ids, some stay in contact for 5 frames.
+      OPEN, task V-core item 7: replay R4a at the RECORDED ids and compare the contacts fragment by fragment
+      (a slip of the port, or chance?), then decide between leaving it and a rule for the cap.
     - *Speed-2 as built (601073e):* `UsWorld` is `Send` and the worlds of several collisions step side by side on
       Bevy's compute pool (four collisions' physics 5.3 ms to 1.8-2.9; a test steps two collisions both ways and
       compares every body every frame); the surface hook's `before_step` now runs for every world before any
