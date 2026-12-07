@@ -8,6 +8,9 @@
 //! or what swallowed it), which is drawn at the anchor (the target's place on its catalog orbit this frame) plus the
 //! hand-over offset after a takeover (`frames::Shown`). A throw's place is an SE place, its velocity relative to the main
 //! body.
+//!
+//! Every star of the system is in every collision as a sun that only shines (`suns.rs`); a sun is no body of the
+//! collision for anything here (`Body::is_light_only_sun`).
 
 use std::time::Instant;
 
@@ -272,6 +275,9 @@ pub struct Collision {
     last_turn: DQuat,
     /// The frame the arrival guard began holding the clock back, while it does (`clock.rs`).
     guard_since: Option<u64>,
+    /// Which world bodies stand for which stars of the system, the suns that only shine (`suns.rs`); `None` until they
+    /// are added, before the world's first frame.
+    suns: Option<Vec<suns::Lit>>,
 }
 
 impl Collision {
@@ -314,6 +320,7 @@ impl Collision {
             shape: spec.shape,
             last_turn: spec.orient,
             guard_since: None,
+            suns: None,
         })
     }
 
@@ -372,7 +379,7 @@ impl Collision {
             return Phase::OnItsWay;
         }
         let main = self.main;
-        if self.world().bodies().any(|(id, _)| id != main) { Phase::Merging } else { Phase::Settled }
+        if self.world().bodies().any(|(id, b)| id != main && !b.is_light_only_sun()) { Phase::Merging } else { Phase::Settled }
     }
 
     /// Whether `id` was in the collision's first frame (the trace's `initial` column).
@@ -380,10 +387,14 @@ impl Collision {
         self.initial.contains(&id)
     }
 
-    /// What `id` is, in words: the target's name, the thrown body's mix, or `fragment` (the trace's `name` column).
+    /// What `id` is, in words: the target's name, a sun's star's name, the thrown body's mix, or `fragment` (the trace's
+    /// `name` column).
     pub fn label(&self, id: BodyId) -> String {
         if self.target_body == Some(id) {
             return self.name.clone();
+        }
+        if let Some(star) = self.sun_name(id) {
+            return star.to_string();
         }
         self.thrown.iter().find(|t| t.0 == id).map_or_else(|| "fragment".to_string(), |t| mix_name(t.1).to_string())
     }
@@ -402,12 +413,12 @@ impl Collision {
         Ok(id)
     }
 
-    /// Every body of the world but the target's, with what it is (bodies still waiting to join are left out).
+    /// Every body of the world but the target's and the suns, with what it is (bodies still waiting to join are left out).
     pub fn others(&mut self) -> impl Iterator<Item = (BodyId, &Body, Kind)> {
         let Collision { world, thrown, target_body, .. } = self;
         let (thrown, target_body) = (&*thrown, *target_body);
         let world = &*world;
-        world.bodies().filter(move |(id, b)| Some(*id) != target_body && !b.is_pending()).map(move |(id, b)| {
+        world.bodies().filter(move |(id, b)| Some(*id) != target_body && !b.is_pending() && !b.is_light_only_sun()).map(move |(id, b)| {
             let kind = if thrown.iter().any(|t| t.0 == id) {
                 Kind::Thrown
             } else if b.density.value <= tune::GAS_DENSITY {
@@ -431,10 +442,10 @@ impl Collision {
     /// Whether a world body besides the main one counts as a body of the collision (no throw may start in or behind
     /// it, the arrival guard watches it): what was thrown, and any solid body at least [`tune::BIG_FRAGMENT_RADIUS_M`]
     /// big. Gas puffs never count (they swell to tens of thousands of km and held the guard for good: measured). Bodies
-    /// still waiting to join count; bodies already being taken out do not.
+    /// still waiting to join count; bodies already being taken out do not, nor do the suns.
     fn counts_as_body(&self, id: BodyId, b: &Body) -> bool {
         let big_solid = b.radius.value >= tune::BIG_FRAGMENT_RADIUS_M && b.density.value > tune::GAS_DENSITY;
-        id != self.main && b.destroy_entity.is_none() && (big_solid || self.thrown.iter().any(|t| t.0 == id))
+        id != self.main && b.destroy_entity.is_none() && !b.is_light_only_sun() && (big_solid || self.thrown.iter().any(|t| t.0 == id))
     }
 
     /// The collision's bodies besides the main one ([`Self::counts_as_body`]): their places relative to the main body (m;
@@ -601,14 +612,14 @@ impl Collision {
         self.remove_far();
     }
 
-    /// The main body left the world: what swallowed it (else the heaviest body left) carries on as the main body, drawn
-    /// where it was drawn, so nothing jumps: the offset grows by where it was from the old main body when it swallowed
-    /// it (or, without that, from the old main body's last place).
+    /// The main body left the world: what swallowed it (else the heaviest body left, never a sun) carries on as the main
+    /// body, drawn where it was drawn, so nothing jumps: the offset grows by where it was from the old main body when it
+    /// swallowed it (or, without that, from the old main body's last place).
     fn hand_over(&mut self) {
         let (heir, last) = (self.heir.take(), self.last_main_m);
         let world = self.world();
         let next = heir.filter(|h| world.body(h.0).is_some()).or_else(|| {
-            let heaviest = world.bodies().filter(|(_, b)| !b.is_pending()).max_by(|a, b| a.1.mass.value.total_cmp(&b.1.mass.value));
+            let heaviest = world.bodies().filter(|(_, b)| !b.is_pending() && !b.is_light_only_sun()).max_by(|a, b| a.1.mass.value.total_cmp(&b.1.mass.value));
             heaviest.map(|x| (x.0, None))
         });
         let Some((n, gap)) = next else { return };
@@ -619,7 +630,7 @@ impl Collision {
         info!("throw: {name}'s collision, frame {frame}: its main body is now {n:?}, drawn {off:.1} km from the orbit's place");
     }
 
-    /// Thrown bodies and fragments gone for good ([`escapes`]) leave the world.
+    /// Thrown bodies and fragments gone for good ([`escapes`]) leave the world (never a sun, however far).
     fn remove_far(&mut self) {
         let (main, target) = (self.main, self.target_body);
         let Collision { world, thrown, stats, name, .. } = self;
@@ -631,6 +642,7 @@ impl Collision {
                 *id != main
                     && Some(*id) != target
                     && !b.is_pending()
+                    && !b.is_light_only_sun()
                     && b.destroy_entity.is_none()
                     && escapes(b.position.value - pm, b.velocity.value - vm, g * (mm + b.mass.value), rm)
             })
@@ -650,13 +662,14 @@ impl Collision {
         }
     }
 
-    /// Nothing thrown is left, no fragment, and nothing ever touched the target: nothing more can happen.
+    /// Nothing thrown is left, no fragment, and nothing ever touched the target: nothing more can happen (the suns
+    /// shining on it are no reason to go on).
     fn finished(&mut self) -> bool {
         if self.touched || !self.thrown.is_empty() {
             return false;
         }
         let Some(t) = self.target_body else { return false };
-        self.world().bodies().all(|(id, _)| id == t)
+        self.world().bodies().all(|(id, b)| id == t || b.is_light_only_sun())
     }
 }
 
@@ -698,11 +711,14 @@ pub struct ThrowWorlds {
     pub quirks: QuirkSet,
     /// The start of the clock the worlds' real-time budget and tick count read.
     origin: Instant,
+    /// Whether collisions started from now on get the system's suns (`throw suns on|off`; on unless switched off, to
+    /// see what the suns do).
+    pub suns: bool,
 }
 
 impl Default for ThrowWorlds {
     fn default() -> Self {
-        Self { collisions: Vec::new(), quirks: QuirkSet::default(), origin: Instant::now() }
+        Self { collisions: Vec::new(), quirks: QuirkSet::default(), origin: Instant::now(), suns: true }
     }
 }
 
@@ -871,6 +887,8 @@ pub fn mix_name(mix: RockMix) -> &'static str {
         RockMix::Ice => "ice",
     }
 }
+
+mod suns;
 
 #[cfg(test)]
 mod tests;

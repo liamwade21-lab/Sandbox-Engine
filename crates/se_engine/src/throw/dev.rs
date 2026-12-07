@@ -21,6 +21,8 @@
 //!   throw state                          logs every collision
 //!   throw trace FILE | off               appends one row per world body per frame (the recordings' `frames.csv`)
 //!   throw quirks us|game                 the fixes collisions started afterwards use
+//!   throw suns on|off                    whether collisions started afterwards get the system's suns (on; off shows
+//!                                        what they do: a planet then slowly cools)
 //!   throw poison [TARGET]                the safety net's test: the collision's main body is given a velocity no world
 //!                                        can hold, and the bridge must end the collision with one line
 //! P3's arms test the panel without a mouse (`panel.rs`, `click.rs`):
@@ -168,6 +170,10 @@ pub fn dev_command(world: &mut World, arg: &str) {
                 Err(e) => warn!("throw: trace: cannot write {path}: {e}"),
             }
         }
+        ["suns", on @ ("on" | "off")] => {
+            world.resource_mut::<ThrowWorlds>().suns = *on == "on";
+            info!("throw: collisions started from now on get {} (suns {on})", if *on == "on" { "the system's suns" } else { "no sun" });
+        }
         ["quirks", q @ ("us" | "game")] => {
             let set = if *q == "us" { QuirkSet::Us } else { QuirkSet::Game };
             world.resource_mut::<ThrowWorlds>().quirks = set;
@@ -175,7 +181,7 @@ pub fn dev_command(world: &mut World, arg: &str) {
         }
         _ => warn!(
             "throw: unknown command '{arg}' (rock|iron|ice DIAM_KM SPEED_KMS [TARGET [LAT LON]] | place KIND DIAM_KM X Y Z VX VY VZ [TARGET] | \
-             reset [TARGET] | state | panel on|off | ui KIND DIAM_KM SPEED_KMS | aim X Y|off | click [MOVED_PX] | trace FILE|off | quirks us|game | poison [TARGET] | override NAME scale S | ramp S0 S1 SECS | offset X Y Z | gone | \
+             reset [TARGET] | state | panel on|off | ui KIND DIAM_KM SPEED_KMS | aim X Y|off | click [MOVED_PX] | trace FILE|off | quirks us|game | suns on|off | poison [TARGET] | override NAME scale S | ramp S0 S1 SECS | offset X Y Z | gone | \
              star LUM TEMP | override off | camera)"
         ),
     }
@@ -298,8 +304,8 @@ fn set_choices(world: &mut World, kind: &str, diam: &str, speed: &str) {
     }
 }
 
-/// `throw state`: the panel, then every collision, one line each, with how far its target's turn is from the catalog's
-/// for the date.
+/// `throw state`: the panel, then every collision, with how far its target's turn is from the catalog's for the date,
+/// and a line of the suns lighting it.
 fn log_state(world: &mut World) {
     let jd = world.resource::<SimTime>().jd;
     let open = world.resource::<crate::hud::HudState>().show_throw;
@@ -313,6 +319,7 @@ fn log_state(world: &mut World) {
         for c in worlds.iter_mut() {
             let turn = eph.orientation(c.target, jd);
             info!("throw: state: {}", state_line(c, turn));
+            info!("throw: state: {}", c.sun_line());
         }
     });
 }

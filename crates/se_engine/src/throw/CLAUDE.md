@@ -81,6 +81,19 @@ first part). This file: what is here, who must honour it, and the gotchas.
   A collision any of whose bodies turns non-finite is ended at once, its target restored, with one error line naming it
   and its last throw (the safety net: nothing non-finite ever reaches an override or `ThrownBodies`; `throw poison`
   tests it).
+- Suns that only shine (P7a-game, `worlds/suns.rs`; B8): before a collision's first frame the bridge (`ThrowWorlds::light`)
+  adds one `usim::light_only_sun` for each star (not barycentre) of its target's system, from the catalog's mass,
+  radius, luminosity (`lum_bol` x SE's solar luminosity) and temperature, or a star's `BodyOverride.star` light while one
+  is set (read when the sun is made: the core has no edit for a sun's light); a gone star, a brown dwarf (at or below
+  US's star line: the core refuses it) and a star that is the collision's own target are left out. One log line says
+  which suns light it. After every frame `Collision::place_suns` puts each where its star is at the game's date, through
+  the collision's `Shown` (so a sun is as far from the main body as drawn), with `BodyEdit::LightOnlySunPosition`.
+  `Collision::suns` says which world body stands for which star (the trace labels a sun by its star's name). A sun is no
+  body of the collision (`Body::is_light_only_sun`): never in `others()` (so not drawn, nor in `ThrownBodies`, the panel or
+  `throw state`'s counts), the arrival guard, `others_round`, the removal of far bodies, the takeover's heir, the phase or
+  `finished`; the NaN safety net still checks it. `throw state` adds a line per collision: how many suns light it and
+  the main body's surface temperature. `throw suns off|on` (collisions started afterwards) shows what they do (Earth, the
+  surface map on, over 5 days at 100,000x: lit 288.36 to 287.98 K, unlit 288.35 to 287.67 K and still falling).
 - Frames and the pole (`frames.rs`): no mirror flip, a world's vectors are SE's universe vectors. SE's and US's body
   frames both have the pole on +Y (`Ephemeris::orientation * Y`; US's `orientation_from_axis`), so the fixed turn
   `BODY_TURN` is the identity. A target starts with the catalog's exact turn and its spin taken from the turn over 60 s;
@@ -167,7 +180,7 @@ first part). This file: what is here, who must honour it, and the gotchas.
 - Collision dev commands: `throw rock|iron|ice DIAM_KM SPEED_KMS [TARGET [LAT LON]]` (from 3 of its radii ahead of the
   camera, at the target's centre or a surface spot; `launch.rs`, shared with the panel's click), `throw place KIND DIAM_KM X Y Z VX VY VZ [TARGET]` (relative to the
   main body, m and m/s), `throw reset [TARGET]`, `throw state`, `throw trace FILE|off` (the recordings' `frames.csv`
-  columns), `throw quirks us|game`, `throw poison [TARGET]` (the safety net's test: the main body gets a velocity no world
+  columns), `throw quirks us|game`, `throw suns on|off`, `throw poison [TARGET]` (the safety net's test: the main body gets a velocity no world
   can hold). Refused, with the reason in the log and nothing changed: a fifth target; a star ("Stars can't be thrown at
   yet."); a throw from the camera whose start would touch the target, lie inside it or beyond the aimed point, or touch,
   lie inside or behind (between the camera and the start) another body of its collision (a thrown body, one still waiting
@@ -415,7 +428,8 @@ first part). This file: what is here, who must honour it, and the gotchas.
   - A `UsWorld` is `Send + Sync` (since 2026-12-05): each `Collision` holds its world directly (the old `Mutex` is gone).
   - US keeps a body's turn in f32: it wanders by about 1e-7 rad a substep (1.3e-6 rad after 120 substeps), so a turn
     compared with the catalog's over many frames drifts by that much; it is not a frame error.
-  - Before P7 no sun is in a world: a target slowly cools (Earth 286.6 to 286.1 K over four days at high speed).
+  - Before P7a-game no sun was in a world: a target slowly cooled (Earth 286.6 to 286.1 K over four days at high speed);
+    now the suns hold it (above).
   - The core's tier-1 surface temperature runs far hotter than the recordings: Earth after the Moon-sized impact peaks
     near 1.1e5 K and is 1.2e4-1.6e4 K hours later, where the recording (R5, R3b) climbs to about 1,800 K by frame 600
     (the core's acceptance notes give surface temperature to P5's surface grid).

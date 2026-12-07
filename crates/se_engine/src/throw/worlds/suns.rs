@@ -1,0 +1,149 @@
+//! The suns that only shine (architecture-throw.md B8; the spec's "Suns that only shine"): every star of the active
+//! system is in every collision as a light-only body (`usim::light_only_sun`), so what a world simulates is heated by
+//! its suns as in Universe Sandbox. They are added before a collision's first frame ([`ThrowWorlds::light`]) and placed
+//! after each of its frames ([`Collision::place_suns`]). A sun is no body of the collision: nothing that is drawn,
+//! counted, removed, guarded or handed over takes one (the `Body::is_light_only_sun` checks in `worlds.rs`); only the
+//! safety net's check covers it with the rest of the world.
+
+use bevy::prelude::*;
+use se_core::catalog::{Catalog, ObjectRef};
+use se_core::climate;
+use se_core::ephemeris::Ephemeris;
+use se_core::usim::world::BodyEdit;
+use se_core::usim::{self, BodyId};
+
+use super::{Collision, ThrowWorlds};
+use crate::throw::BodyOverrides;
+
+/// A star of the system as a light-only sun is made from it.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Sun {
+    pub star: ObjectRef,
+    pub name: String,
+    pub mass_kg: f64,
+    pub radius_m: f64,
+    pub luminosity_w: f64,
+    pub temperature_k: f64,
+}
+
+/// A world body that stands for a star of the system.
+#[derive(Clone, Debug)]
+pub(super) struct Lit {
+    pub star: ObjectRef,
+    pub id: BodyId,
+    pub name: String,
+}
+
+/// The stars (not barycentres) of `target`'s system, with the catalog's mass, radius, luminosity and temperature; a
+/// star's `BodyOverride.star` light takes the place of the last two while one is set (a star changed by its own
+/// collision). A gone star is left out (it lights nothing: B2). Whether the core can make a sun of each (above US's star
+/// line, a radius) is [`Collision::add_suns`]'s to find.
+pub(super) fn system_suns(cat: &Catalog, target: ObjectRef, overrides: &BodyOverrides) -> Vec<Sun> {
+    let Some(root) = cat.system_root(target) else { return Vec::new() };
+    let stars = climate::system_stars(cat, root);
+    // (The walk is not deduplicated: a star listed twice must not shine twice.)
+    let once = stars.iter().enumerate().filter(|&(k, i)| !stars[..k].contains(i)).map(|(_, &i)| i);
+    once.filter_map(|i| {
+        let (star, st) = (ObjectRef::Star(i), &cat.stars[i as usize]);
+        let set = overrides.get(star);
+        if set.is_some_and(|o| o.gone) {
+            return None;
+        }
+        let light = set.and_then(|o| o.star);
+        Some(Sun {
+            star,
+            name: st.names.first().cloned().unwrap_or_default(),
+            mass_kg: st.mass_kg,
+            radius_m: st.radius_km * 1000.0,
+            luminosity_w: light.map_or(st.lum_bol() * se_core::units::SOLAR_LUMINOSITY_W, |l| l.luminosity_w),
+            temperature_k: light.map_or(st.teff, |l| l.temperature_k),
+        })
+    })
+    .collect()
+}
+
+impl Collision {
+    /// Adds a light-only sun for each of `suns` but the collision's own target (a star thrown at is the full body it
+    /// already is in its world), each at its place for the game's date `jd` ([`Self::place_suns`]). A star the core
+    /// cannot make a sun of (at or below US's star line: a brown dwarf; no radius: a black hole) is left out. Returns
+    /// the log line.
+    pub(super) fn add_suns(&mut self, suns: &[Sun], eph: &Ephemeris, jd: f64) -> String {
+        let shown = self.shown(eph.position(self.target, jd));
+        let (mut lit, mut said, mut left) = (Vec::new(), Vec::new(), Vec::new());
+        for s in suns.iter().filter(|s| s.star != self.target) {
+            let at = shown.to_world(eph.position(s.star, jd));
+            let made = usim::light_only_sun(s.mass_kg, s.radius_m, s.luminosity_w, s.temperature_k, at);
+            match made.and_then(|b| self.world.add_body(b)) {
+                Ok(id) => {
+                    let au = at.length() / se_core::units::METERS_PER_AU;
+                    said.push(format!("{} ({:.4e} W, {:.0} K, {au:.4} AU)", s.name, s.luminosity_w, s.temperature_k));
+                    lit.push(Lit { star: s.star, id, name: s.name.clone() });
+                }
+                Err(e) => left.push(format!("{} ({e})", s.name)),
+            }
+        }
+        let n = lit.len();
+        self.suns = Some(lit);
+        let said = if said.is_empty() { String::new() } else { format!(": {}", said.join(", ")) };
+        let left = if left.is_empty() { String::new() } else { format!("; left out: {}", left.join(", ")) };
+        format!("throw: {}'s collision is lit by {n} sun{}{said}{left}", self.name, plural(n))
+    }
+
+    /// After a frame, each sun's place: its star's place at the game's date `jd` (the frame's end) in the world's metres,
+    /// through the frame the collision is shown in (`frames::Shown`, the anchor being the target's catalog place at
+    /// `jd`), so each sun is as far from the main body as it is drawn. A sun whose place the world refuses is dropped.
+    pub(in crate::throw) fn place_suns(&mut self, eph: &Ephemeris, jd: f64) {
+        if self.suns.as_ref().is_none_or(Vec::is_empty) {
+            return;
+        }
+        let shown = self.shown(eph.position(self.target, jd));
+        let Collision { world, suns: Some(suns), name, .. } = self else { return };
+        let place = |star| BodyEdit::LightOnlySunPosition(shown.to_world(eph.position(star, jd)));
+        suns.retain(|s| match world.edit(s.id, place(s.star)) {
+            Ok(()) => true,
+            Err(e) => {
+                warn!("throw: {name}'s collision: the sun {} cannot be placed ({e}): it no longer lights it", s.name);
+                false
+            }
+        });
+    }
+
+    /// Whether its suns are added yet (they are before its world's first frame).
+    fn lit(&self) -> bool {
+        self.suns.is_some()
+    }
+
+    /// The star `id` stands for, by name; `None` for a body that is no sun.
+    pub(super) fn sun_name(&self, id: BodyId) -> Option<&str> {
+        self.suns.iter().flatten().find(|s| s.id == id).map(|s| s.name.as_str())
+    }
+
+    /// `throw state`'s line of its suns: how many light it, and its main body's surface temperature.
+    pub fn sun_line(&mut self) -> String {
+        let names: Vec<&str> = self.suns.iter().flatten().map(|s| s.name.as_str()).collect();
+        let lit = if names.is_empty() { String::new() } else { format!(" ({})", names.join(", ")) };
+        let n = names.len();
+        let (name, alive) = (self.name.clone(), self.target_alive());
+        let t = self.main_body().and_then(|b| b.temperature).map_or(f32::NAN, |t| t.surface);
+        let what = if alive { name } else { format!("{name}'s main body") };
+        format!("{what}: lit by {n} sun{}{lit}, surface {t:.3} K", plural(n))
+    }
+}
+
+impl ThrowWorlds {
+    /// Lights every collision that has no suns yet (one just started, before its world's first frame) with the stars of
+    /// its system ([`system_suns`]), placed for the game's date `jd`; one log line each. After `throw suns off` they get
+    /// none (to see what the suns do).
+    pub fn light(&mut self, cat: &Catalog, eph: &Ephemeris, overrides: &BodyOverrides, jd: f64) {
+        let with_suns = self.suns;
+        for c in self.collisions.iter_mut().filter(|c| !c.lit()) {
+            let suns = if with_suns { system_suns(cat, c.target, overrides) } else { Vec::new() };
+            let line = c.add_suns(&suns, eph, jd);
+            info!("{line}{}", if with_suns { "" } else { " (`throw suns off`)" });
+        }
+    }
+}
+
+fn plural(n: usize) -> &'static str {
+    if n == 1 { "" } else { "s" }
+}

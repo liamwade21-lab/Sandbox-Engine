@@ -1,6 +1,8 @@
 //! The tests of `worlds.rs`.
 
+use super::suns::system_suns;
 use super::*;
+use crate::throw::StarLight;
 
 const JD0: f64 = 2_461_000.5;
 
@@ -24,21 +26,38 @@ fn rock_at(place: DVec3, velocity: DVec3) -> Throw {
     Throw { mix: RockMix::Rock, radius_m: 50_000.0, place: UPos::from_meters(place), velocity_ms: velocity, surface_temperature_k: 280.0 }
 }
 
-/// The game's clock in the tests: 600 s/s at 60 frames a second, in fixed-frame timing.
+/// The game's clock in the tests: 600 s/s (or `rate`) at 60 frames a second, in fixed-frame timing.
 struct Game {
     jd: f64,
+    rate: f64,
 }
 
 impl Game {
     fn new() -> Game {
-        Game { jd: JD0 }
+        Game::at(600.0)
+    }
+
+    fn at(rate: f64) -> Game {
+        Game { jd: JD0, rate }
     }
 
     /// Every collision runs one frame; returns the ends.
     fn frame(&mut self, w: &mut ThrowWorlds) -> Vec<(ObjectRef, End)> {
-        self.jd += 10.0 / 86_400.0;
-        let g = GameFrame { jd: self.jd, rate: 600.0, frozen: false, dt: 1.0 / 60.0, real_dt: 1.0 / 60.0, fps: 60.0, wall_ms: None };
+        self.jd += self.rate / 60.0 / 86_400.0;
+        let g = GameFrame { jd: self.jd, rate: self.rate, frozen: false, dt: 1.0 / 60.0, real_dt: 1.0 / 60.0, fps: 60.0, wall_ms: None };
         w.iter_mut().filter_map(|c| c.run_frame(&g, SubstepBudget::Unbudgeted).1.map(|e| (c.target, e))).collect()
+    }
+
+    /// One frame as the bridge runs it with the catalog `cat`: a collision just started is lit first, and after the
+    /// frame the suns are put where their stars are now.
+    fn lit_frame(&mut self, w: &mut ThrowWorlds, cat: &Catalog, overrides: &BodyOverrides) -> Vec<(ObjectRef, End)> {
+        let eph = Ephemeris::new(cat);
+        w.light(cat, &eph, overrides, self.jd);
+        let ends = self.frame(w);
+        for c in w.iter_mut() {
+            c.place_suns(&eph, self.jd);
+        }
+        ends
     }
 }
 
@@ -327,5 +346,265 @@ fn a_fast_rock_hits_at_every_time_speed() {
         assert!(held || rate < 1.0e5, "{rate}: the guard never held");
         let c = &w.collisions[0];
         assert!(c.clock.lag_s().abs() < 1.0e-3 * rate, "{rate}: still {} s behind {frames_after} frames after the contact", c.clock.lag_s());
+    }
+}
+
+/// The test system: the Sun with four planets, a binary star with a planet round the pair, and a brown dwarf with a
+/// planet of its own.
+fn system() -> Catalog {
+    let mut c = Catalog::new();
+    c.load_sc(
+        "Star \"Sun\" { RA 1 Dec 2 Dist 10 Class \"G2V\" MassSol 1 }
+Planet \"Mercury\" { ParentBody \"Sun\" Radius 2440 Mass 0.055 Orbit { SemiMajorAxis 0.387 Eccentricity 0.2 } }
+Planet \"Venus\" { ParentBody \"Sun\" Radius 6052 Mass 0.815 Orbit { SemiMajorAxis 0.723 Eccentricity 0.007 } }
+Planet \"Earth\" { ParentBody \"Sun\" Radius 6371 Mass 1 Orbit { SemiMajorAxis 1 Eccentricity 0.0167 } }
+Planet \"Mars\" { ParentBody \"Sun\" Radius 3390 Mass 0.107 Orbit { SemiMajorAxis 1.524 Eccentricity 0.093 } }
+StarBarycenter \"Pair\" { RA 5 Dec -20 Dist 12 }
+Star \"Pair A\" { ParentBody \"Pair\" Class \"G2V\" MassSol 1 Orbit { SemiMajorAxis 0.1 Period 0.05 Eccentricity 0.2 } }
+Star \"Pair B\" { ParentBody \"Pair\" Class \"K5V\" MassSol 0.7 Orbit { SemiMajorAxis 0.14 Period 0.05 Eccentricity 0.2 ArgOfPericenter 180 } }
+Planet \"Tatooine\" { ParentBody \"Pair\" Radius 5000 Mass 0.5 Orbit { SemiMajorAxis 2 Eccentricity 0 } }
+Star \"Dim\" { RA 9 Dec 30 Dist 8 Class \"L5\" MassSol 0.05 }
+Planet \"Cold\" { ParentBody \"Dim\" Radius 3000 Mass 0.1 Orbit { SemiMajorAxis 0.02 Eccentricity 0 } }
+",
+        "t.sc",
+    );
+    c.finalize();
+    c
+}
+
+/// `name`'s spec in [`system`] (a planet's mass and radius for any target: the core makes no star yet).
+fn spec_in(cat: &Catalog, name: &str, mass: f64, radius: f64) -> TargetSpec {
+    TargetSpec { obj: cat.find(name).unwrap(), ..spec(0, name, mass, radius) }
+}
+
+/// A rock far off at rest, a month from falling in: the collision runs on with nothing touching its target.
+fn far_rock() -> Throw {
+    rock_at(DVec3::new(0.0, 0.0, 1.0e9), DVec3::ZERO)
+}
+
+/// Each sun of the collision with its star: the world body, how far it is from the main body (world m) and where its
+/// star is from the target's catalog place at `jd` (m), which must agree.
+fn sun_places(c: &mut Collision, cat: &Catalog, jd: f64) -> Vec<(ObjectRef, BodyId, DVec3, DVec3)> {
+    let eph = Ephemeris::new(cat);
+    let main = c.main_body().unwrap().position.value;
+    let target = c.target;
+    let lit: Vec<(ObjectRef, BodyId)> = c.suns.iter().flatten().map(|s| (s.star, s.id)).collect();
+    lit.into_iter()
+        .map(|(star, id)| {
+            let b = c.world().body(id).unwrap();
+            assert!(b.is_light_only_sun(), "{id:?}");
+            (star, id, b.position.value - main, eph.position(star, jd).delta_m(eph.position(target, jd)))
+        })
+        .collect()
+}
+
+/// The suns are there from a collision's first frame and after a reset, and after every frame each is where its star is
+/// from the main body to a metre (the world never moves one by itself), at every time speed.
+#[test]
+fn the_suns_follow_their_stars_at_every_speed() {
+    let cat = system();
+    let earth = spec_in(&cat, "Earth", 5.972e24, 6.371e6);
+    let none = BodyOverrides::default();
+    for rate in [1.0, 1.0e3, 1.0e4, 1.0e5] {
+        let mut w = ThrowWorlds::default();
+        let mut game = Game::at(rate);
+        for start in 0..2 {
+            w.throw(earth.obj, Some(&earth), &far_rock(), rate, UPos::ZERO).unwrap();
+            assert!(game.lit_frame(&mut w, &cat, &none).is_empty());
+            let eph = Ephemeris::new(&cat);
+            for frame in 0..40 {
+                let c = &mut w.collisions[0];
+                let places = sun_places(c, &cat, game.jd);
+                let [(star, id, got, want)] = places.as_slice() else { panic!("{rate}: {} suns", places.len()) };
+                assert_eq!(*star, cat.find("Sun").unwrap());
+                assert!((*got - *want).length() < 1.0, "{rate}, start {start}, frame {frame}: {} m off", (*got - *want).length());
+                assert!((want.length() / se_core::units::METERS_PER_AU - 1.0).abs() < 0.02, "{}", want.length());
+                assert_eq!(c.label(*id), "Sun");
+                // The world itself never moves a sun over a frame: it stays where it was put.
+                let (id, put) = (*id, c.world().body(*id).unwrap().position.value);
+                assert!(game.frame(&mut w).is_empty());
+                let c = &mut w.collisions[0];
+                assert_eq!(c.world().body(id).unwrap().position.value, put, "{rate}: the world moved the sun");
+                c.place_suns(&eph, game.jd);
+            }
+            // A thrown body, its target and its sun: the sun is in none of the collision's lists.
+            let c = &mut w.collisions[0];
+            assert_eq!(c.counts(), [1, 0, 0]);
+            assert_eq!(c.others_round().len(), 1);
+            assert_eq!(c.phase(), Phase::OnItsWay);
+            assert_eq!(c.world().bodies().count(), 3);
+            let mut overrides = BodyOverrides::default();
+            w.reset(None, &mut overrides);
+        }
+    }
+}
+
+/// A planet round a binary gets both stars as suns, each where its star is; one round a brown dwarf gets none (US takes
+/// a body below its star line out of the light), and its collision runs all the same.
+#[test]
+fn two_suns_in_a_binary_and_none_from_a_brown_dwarf() {
+    let cat = system();
+    let none = BodyOverrides::default();
+    let (tatooine, cold) = (spec_in(&cat, "Tatooine", 3.0e24, 5.0e6), spec_in(&cat, "Cold", 6.0e23, 3.0e6));
+    let mut w = ThrowWorlds::default();
+    let mut game = Game::at(1.0e4);
+    for s in [&tatooine, &cold] {
+        w.throw(s.obj, Some(s), &far_rock(), game.rate, UPos::ZERO).unwrap();
+    }
+    for _ in 0..30 {
+        assert!(game.lit_frame(&mut w, &cat, &none).is_empty());
+    }
+    let places = sun_places(&mut w.collisions[0], &cat, game.jd);
+    let stars: Vec<ObjectRef> = places.iter().map(|p| p.0).collect();
+    assert_eq!(stars, vec![cat.find("Pair A").unwrap(), cat.find("Pair B").unwrap()]);
+    for (_, _, got, want) in &places {
+        assert!((*got - *want).length() < 1.0, "{} m off", (*got - *want).length());
+    }
+    // Two stars, not one placed twice: they are a fifth of an AU apart.
+    assert!((places[0].3 - places[1].3).length() > 0.1 * se_core::units::METERS_PER_AU);
+    let c = &mut w.collisions[1];
+    assert_eq!(c.suns.as_ref().map(Vec::len), Some(0));
+    assert_eq!(c.world().bodies().count(), 2);
+    assert!(c.sun_line().contains("lit by 0 suns"), "{}", c.sun_line());
+    // What was asked of the catalog: the brown dwarf, a star the core then refuses.
+    let dim = system_suns(&cat, cold.obj, &none);
+    assert_eq!(dim.len(), 1);
+    assert!(dim[0].mass_kg <= usim::create::STAR_MASS_LINE);
+}
+
+/// A star that is a collision's own target is the full body it is there, never also a sun in its own world; in every
+/// other world it shines with the light its override gives it. (The core makes no star yet, P7b: the target here is a
+/// planet-sized stand-in under the star's name.) A gone star lights nothing.
+#[test]
+fn a_star_thrown_at_is_no_sun_of_its_own_world() {
+    let cat = system();
+    let none = BodyOverrides::default();
+    // (Named apart from the stars, which US's own table of bodies knows by name.)
+    let stand_in = |name: &str| TargetSpec { name: format!("{name} stand-in"), ..spec_in(&cat, name, 5.972e24, 6.371e6) };
+    let (sun, pair_a, earth) = (stand_in("Sun"), stand_in("Pair A"), spec_in(&cat, "Earth", 5.972e24, 6.371e6));
+    let mut w = ThrowWorlds::default();
+    let mut game = Game::new();
+    for s in [&sun, &pair_a] {
+        w.throw(s.obj, Some(s), &far_rock(), game.rate, UPos::ZERO).unwrap();
+    }
+    game.lit_frame(&mut w, &cat, &none);
+    let lit = |c: &Collision| c.suns.iter().flatten().map(|s| s.star).collect::<Vec<_>>();
+    assert_eq!(lit(&w.collisions[0]), vec![]);
+    assert_eq!(lit(&w.collisions[1]), vec![cat.find("Pair B").unwrap()]);
+    assert_eq!(w.collisions[0].world().bodies().filter(|(_, b)| b.is_light_only_sun()).count(), 0);
+    // The Sun changed by its own collision: Earth's world takes its light from the override.
+    let mut overrides = BodyOverrides::default();
+    let light = StarLight { luminosity_w: 7.5e26, temperature_k: 6100.0 };
+    let o = BodyOverride { pos: UPos::ZERO, orient: DQuat::IDENTITY, radius_m: 7.0e8, shape: DVec3::ONE, mass_kg: 2.0e30, gone: false, star: Some(light) };
+    overrides.set(sun.obj, o);
+    w.throw(earth.obj, Some(&earth), &far_rock(), game.rate, UPos::ZERO).unwrap();
+    game.lit_frame(&mut w, &cat, &overrides);
+    let c = &mut w.collisions[2];
+    let id = c.suns.as_ref().unwrap()[0].id;
+    assert_eq!(c.world().body(id).unwrap().luminosity.map(|l| l.value), Some(light.luminosity_w));
+    let made = system_suns(&cat, earth.obj, &overrides);
+    assert_eq!((made[0].luminosity_w, made[0].temperature_k), (light.luminosity_w, light.temperature_k));
+    // Without an override, the catalog's light; a gone star, none.
+    let plain = system_suns(&cat, earth.obj, &none);
+    assert!((plain[0].luminosity_w / se_core::units::SOLAR_LUMINOSITY_W - 1.0).abs() < 0.2, "{}", plain[0].luminosity_w);
+    overrides.set(sun.obj, BodyOverride { gone: true, star: None, ..o });
+    assert!(system_suns(&cat, earth.obj, &overrides).is_empty());
+}
+
+/// A sun is no body of the collision: when the main body leaves the world without an heir, the heaviest body left
+/// carries on, never the (far heavier) sun; a sun far beyond the removal distance with the main body moving away from
+/// it is never removed, and with only suns left besides the target the collision ends by itself.
+#[test]
+fn a_sun_is_no_body_of_the_collision() {
+    let cat = system();
+    let none = BodyOverrides::default();
+    let earth = spec_in(&cat, "Earth", 5.972e24, 6.371e6);
+    // A takeover by deletion: the heir is the rock.
+    let mut w = ThrowWorlds::default();
+    let mut game = Game::new();
+    w.throw(earth.obj, Some(&earth), &far_rock(), game.rate, UPos::ZERO).unwrap();
+    game.lit_frame(&mut w, &cat, &none);
+    let c = &mut w.collisions[0];
+    let rock = c.thrown[0].0;
+    let main = c.main;
+    c.world().remove_body(main, KillReason::Deletion).unwrap();
+    assert!(game.lit_frame(&mut w, &cat, &none).is_empty());
+    assert_eq!(w.collisions[0].main, rock, "the main body went to the sun");
+    // A miss leaving Earth, Earth moving away from the Sun faster than it holds it: the rock is removed, the sun stays,
+    // and the collision ends by itself.
+    let mut w = ThrowWorlds::default();
+    let mut game = Game::new();
+    // (It crosses 1,000 Earth radii, 6.371e9 m, in about 24 frames.)
+    w.throw(earth.obj, Some(&earth), &rock_at(DVec3::new(6.3e9, 0.0, 0.0), DVec3::new(300_000.0, 0.0, 0.0)), 600.0, UPos::ZERO).unwrap();
+    assert!(game.lit_frame(&mut w, &cat, &none).is_empty());
+    let c = &mut w.collisions[0];
+    let sun = c.suns.as_ref().unwrap()[0].id;
+    let away = -c.world().body(sun).unwrap().position.value.normalize() * 60_000.0;
+    let (main, rock) = (c.main, c.thrown[0].0);
+    let rock_velocity = c.world().body(rock).unwrap().velocity.value;
+    c.world().edit(main, BodyEdit::Velocity(away)).unwrap();
+    c.world().edit(rock, BodyEdit::Velocity(rock_velocity + away)).unwrap();
+    let mut ends = Vec::new();
+    for _ in 0..40 {
+        ends.extend(game.lit_frame(&mut w, &cat, &none));
+        if !ends.is_empty() {
+            break;
+        }
+        let c = &mut w.collisions[0];
+        assert!(c.world().body(sun).is_some(), "the sun was removed");
+        assert!(c.others().all(|(id, _, _)| id != sun) && c.others_round().len() <= 1);
+    }
+    assert_eq!(ends, vec![(earth.obj, End::Done)]);
+    assert_eq!(w.collisions[0].stats.removed_far, 1);
+    assert!(w.collisions[0].world().body(sun).is_some());
+}
+
+/// Four collisions in one system: each is lit by the system's sun, each where it is from its own target.
+#[test]
+fn four_collisions_each_lit() {
+    let cat = system();
+    let none = BodyOverrides::default();
+    let mut w = ThrowWorlds::default();
+    let mut game = Game::at(1.0e5);
+    for name in ["Mercury", "Venus", "Earth", "Mars"] {
+        let s = spec_in(&cat, name, 5.0e23, 3.0e6);
+        w.throw(s.obj, Some(&s), &far_rock(), game.rate, UPos::ZERO).unwrap();
+    }
+    for _ in 0..20 {
+        assert!(game.lit_frame(&mut w, &cat, &none).is_empty());
+    }
+    let jd = game.jd;
+    let au: Vec<f64> = w
+        .iter_mut()
+        .map(|c| {
+            let [(_, _, got, want)] = sun_places(c, &cat, jd)[..] else { panic!() };
+            assert!((got - want).length() < 1.0);
+            got.length() / se_core::units::METERS_PER_AU
+        })
+        .collect();
+    assert!(au.windows(2).all(|p| p[0] < p[1]), "{au:?}");
+}
+
+/// What the suns are for: over a simulated day Earth's world (without the surface grid here: the single-point
+/// temperature) warms a little under its sun, where without one it cools; at 1,000x neither moves (measured: the start's
+/// 288 K at 10,000x became 288.016 K lit and 287.937 K unlit).
+#[test]
+fn the_suns_keep_a_planet_warm() {
+    let cat = system();
+    let none = BodyOverrides::default();
+    let earth = spec_in(&cat, "Earth", 5.972e24, 6.371e6);
+    for rate in [1.0e4, 1.0e5] {
+        let day = |suns: bool| {
+            let mut w = ThrowWorlds { suns, ..ThrowWorlds::default() };
+            let mut game = Game::at(rate);
+            w.throw(earth.obj, Some(&earth), &far_rock(), rate, UPos::ZERO).unwrap();
+            for _ in 0..(86_400.0 / (rate / 60.0)) as usize {
+                assert!(game.lit_frame(&mut w, &cat, &none).is_empty());
+            }
+            assert_eq!(w.collisions[0].suns.as_ref().map(Vec::len), Some(usize::from(suns)));
+            w.collisions[0].main_body().unwrap().temperature.unwrap().surface
+        };
+        let (lit, unlit) = (day(true), day(false));
+        assert!(lit >= earth.surface_temperature_k && unlit < earth.surface_temperature_k - 0.05, "{rate}: lit {lit} K, unlit {unlit} K");
     }
 }

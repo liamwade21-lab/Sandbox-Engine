@@ -2,7 +2,8 @@
 //! the rest of the game reads is written, in the frame of the collision's main body (`frames::Shown`). A body that
 //! stands for a catalog body writes its `BodyOverride` (its place, the anchor while it is the main body; turn, radius,
 //! mass; gone when it died); every other body goes into [`ThrownBodies`], rebuilt each frame, which is all the drawing
-//! reads. Nothing non-finite is ever written: a collision whose world turns non-finite is ended first. Runs
+//! reads. A collision just started gets its system's suns first, and after each frame they are put where their stars are
+//! (`worlds/suns.rs`). Nothing non-finite is ever written: a collision whose world turns non-finite is ended first. Runs
 //! in `PostUpdate` after `SystemSteps::Select` and before `SystemSteps::Bodies`, so it asks the ephemeris for the
 //! anchors itself. With no collision it returns at once.
 
@@ -200,6 +201,8 @@ pub(super) fn step_worlds(
         wall_ms: mode.real_time.then(|| origin.elapsed().as_millis() as i32),
     };
     let eph = Ephemeris::new(&data.catalog);
+    // A collision just started gets its system's suns before its world's first frame.
+    worlds.light(&data.catalog, &eph, &overrides, sim.jd);
     let mut ended = Vec::new();
     thrown.0.clear();
     for c in worlds.iter_mut() {
@@ -227,6 +230,8 @@ pub(super) fn step_worlds(
         }
         let shown = c.shown(eph.position(c.target, sim.jd));
         overrides.set(c.target, c.target_override(&shown));
+        // The suns where the next frame's light comes from: their stars at this frame's end.
+        c.place_suns(&eph, sim.jd);
         let target = c.target;
         thrown.0.extend(c.others().map(|(id, b, kind)| {
             let particle = b.managed.as_ref().and_then(|m| m.particle.as_ref());
