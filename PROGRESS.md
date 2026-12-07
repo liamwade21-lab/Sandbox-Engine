@@ -22,8 +22,13 @@ until the feature is complete unless you say so.
   - Step 4, first half, built (13caf05), a reviewer is on it: radiation, atmospheres and their loss, gas boiling
     off as fragments, the suns as light-only bodies. The recorded Earth-into-Earth scene's mass loss now matches
     the real game frame by frame. Reviewed: pass with notes (sent to the core's builder). The game's side is
-    built too (8a70737, a reviewer is on it): every star of the system lights every collision, so a simulated
-    Earth holds its 288 K instead of slowly cooling.
+    built too (8a70737, reviewed: pass with notes): every star of the system lights every collision, so a
+    simulated Earth holds its 288 K instead of slowly cooling; the lit side is the right one. Left for the
+    stars' game side: black holes and rogue planets' centres must not count as suns (`worlds/suns.rs:41-62`),
+    `worlds.rs` is 894 lines. Being looked into: the planet Kepler-16 b sheds gas puffs with nothing hitting it.
+  - A CRASH found by that review, in the surface map (2 of 12 runs, as a collision's textures are made:
+    "Mismatched pop_error_scope call", `surface/atlas.rs:147`): sent to the builder who owns those files now,
+    to repair before anything else.
   - Step 4, second half, a builder is on it: stars, black holes, supernovae and making them; a rule for a
     collision that runs without the surface map (the hit planet is kept out of the mass loss, which would blow
     it away at the 100,000 K it reads there); switches P2 and P3 for two small slips of Universe Sandbox's
