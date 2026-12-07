@@ -17,6 +17,7 @@ use crate::usim::world::{Command, CommandBuffer, PairEntity, UsWorld};
 
 mod edges;
 mod scene;
+mod seeding;
 
 const G: f64 = 6.6740831E-11;
 
@@ -657,7 +658,7 @@ fn seeding_earth_worked_values() {
     let seed = SurfaceSeed { width: 256, height: 128, heights_m: heights, base_m: -11000.0, sea_level_m: Some(0.0) };
     assert!(w.seed_surface(id, SurfaceSeed { heights_m: vec![0.0], ..seed.clone() }).is_err());
     w.seed_surface(id, seed).unwrap();
-    let (_, texels, size) = w.surface.saved_data[0].clone();
+    let (texels, size) = (w.surface.saved_data[0].texels(), w.surface.saved_data[0].size);
     assert_eq!(size, [256, 128]);
     let y: Vec<f32> = texels[..4].iter().map(|t| t[1]).collect();
     for (got, want) in y.iter().zip([0.0, 0.5238087, 0.9451414, 0.3333328]) {

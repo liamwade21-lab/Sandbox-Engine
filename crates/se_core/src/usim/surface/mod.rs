@@ -15,9 +15,15 @@
 //!   answered blocks its kind (as a GPU readback that never completes does in US); an empty answer is a failed
 //!   readback (US's `hasError`): dropped, and a new request follows the next frame.
 //! - `UsWorld::seed_surface` writes a body's tile from the game's own terrain and sea level (BC §5.9, seeding.md).
+//!   Its ocean is what the game's relief holds below that level: the seeding's pending sea level makes the next
+//!   material-sums answer replace the water bucket's mass with what the map holds (US's rule, decided 2026-12-06 to be
+//!   kept), so a seeded Earth carries 6.8 % less water than its catalog composition. Two of US's slips on a fresh
+//!   seed have the port's own switches: `Quirks::p2_seed_temperature_lapse` (the first answer reads the body colder
+//!   by its land's lapse) and `Quirks::p3_seeded_sea_level_kept` (the first answer moves the seeded sea level).
 //! - With `Settings::surface_grid` off (the default) none of this runs: no body gets a `Surface`, the job list stays
 //!   empty, and every body stays on the single-point temperature path (thermal §5.6), as US does without the surface
-//!   simulation. With it on, a body with a `Surface` takes `Temperature.Surface` only from the temperature readback
+//!   simulation; `Settings::trust_untiled_surface_temperature` (off) keeps a body that should have a tile out of mass
+//!   loss and volatilization, its single-point temperature not being trusted (B8). With it on, a body with a `Surface` takes `Temperature.Surface` only from the temperature readback
 //!   (therm §5.7, STF §5.3) and keeps its temperature until the first one arrives; so a world whose jobs nobody runs
 //!   keeps its grid bodies' temperatures where they started.
 
@@ -94,6 +100,18 @@ pub struct Surface {
     pub material_indices: [f32; 16],
     /// Render only.
     pub phase_temps: Vec4,
+    /// The port's own (`Quirks::p3_seeded_sea_level_kept`): a sea level `UsWorld::seed_surface` gave, kept by the
+    /// elevation answers until the tracked liquid volume changes. Never set with the switch off.
+    pub seeded_sea_level: Option<SeededSeaLevel>,
+}
+
+/// A seeded sea level held by `Quirks::p3_seeded_sea_level_kept`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SeededSeaLevel {
+    /// m above the tile's zero elevation, as seeded.
+    pub level: f32,
+    /// The first non-zero tracked liquid volume (m³) an elevation answer saw; 0 until then.
+    pub volume: f32,
 }
 
 impl Surface {
@@ -122,6 +140,7 @@ impl Surface {
             gas_from_buckets_after_readback: false,
             material_indices: [0.0; 16],
             phase_temps: Vec4::ZERO,
+            seeded_sea_level: None,
         }
     }
 
@@ -480,8 +499,9 @@ pub(crate) struct SurfaceWorld {
     /// `SurfaceSharedDataSystem`'s and `SurfaceMaterialTrackingSystem`'s host arrays (persistent: stale entries stay).
     pub host: shared::HostArrays,
     pub readbacks: readback::Readbacks,
-    /// `SurfaceGridComponent.SavedData`: a seeded tile per body (never cleared, as US's).
-    pub saved_data: Vec<(BodyId, Vec<[f32; 4]>, [u32; 2])>,
+    /// `SurfaceGridComponent.SavedData`: a seed per body waiting for its seeding frame, kept as the game gave it and
+    /// turned into texels only when that frame's `CopyFromArray` is made (which takes it: the port saves nothing).
+    pub(crate) saved_data: Vec<init::SavedSeed>,
     /// The next `Map::Seed` number.
     pub next_seed: u32,
 }

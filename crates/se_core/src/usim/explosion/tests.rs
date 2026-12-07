@@ -64,7 +64,7 @@ fn worked_example_shell_timings() {
     // expl §8 item 3: initial density 5513.434144224216; with 60 s frames it is under 0.03 at t = 36600 s (outer
     // 413616638.3374542 m) and dissipates (< 0.001) at t = 115500 s (outer 1291531416.0649545 m).
     let mut w = UsWorld::new(Settings::default(), Quirks::universe_sandbox(), 60.0);
-    let id = w.create_shell(ExplosionShell { position: DVec3::ZERO, velocity: DVec3::ZERO, force: earth_shell() });
+    let id = w.create_shell(ExplosionShell { position: DVec3::ZERO, velocity: DVec3::ZERO, force: earth_shell(), nova: None });
     assert!(close(w.explosions.shells.get(id).unwrap().force.density(), 5513.434144224216, 1e-12));
     w.state.advance_time = 60.0;
     let (mut t, mut under_003) = (0.0, None);
@@ -106,7 +106,7 @@ fn worked_example_drag_on_the_moon() {
     moon.temperature = Some(Default::default());
     let id = w.add_body(moon).unwrap();
     w.try_init_bodies();
-    let shell = w.create_shell(ExplosionShell { position: DVec3::ZERO, velocity: DVec3::ZERO, force: earth_shell() });
+    let shell = w.create_shell(ExplosionShell { position: DVec3::ZERO, velocity: DVec3::ZERO, force: earth_shell(), nova: None });
     w.config.desired_delta = 60.0;
     w.state.advance_time = 60.0;
     w.state.step_context.advanced_time = 60.0;
@@ -275,7 +275,7 @@ fn a_body_in_a_dense_shell_sheds_from_the_frame_after() {
     // A dense, slow shell around it: 1e4 kg/m³ over the Moon's whole volume, flowing at 1 km/s.
     let force = ExplosionForce { outer_radius: 4.0 * k.radius, mass: 1e4 * sphere_volume(4.0 * k.radius), expansion_speed: 1000.0, wave_front_ratio: 0.7, dissipation_limit: 0.001, ..Default::default() };
     let centre = w.body(id).unwrap().position.value - DVec3::new(2.0 * k.radius, 0.0, 0.0);
-    let shell = w.create_shell(ExplosionShell { position: centre, velocity: w.body(id).unwrap().velocity.value, force });
+    let shell = w.create_shell(ExplosionShell { position: centre, velocity: w.body(id).unwrap().velocity.value, force, nova: None });
     step(&mut w, 60.0);
     assert_eq!(w.body(id).unwrap().explosion_fragmentation.map(|f| f.explosion_id), Some(shell), "observed");
     assert!(!w.report().events.iter().any(|e| matches!(e, ReportEvent::FragmentsBorn { .. })), "sheds from the next frame");
@@ -349,7 +349,7 @@ fn a_tiny_mass_in_a_dense_shell_does_not_hang() {
     assert!(w.body(id).unwrap().mass.value < 0.0, "US's setter: negative");
     let force = ExplosionForce { outer_radius: 1e5, mass: 1e4 * sphere_volume(1e5), expansion_speed: 1000.0, wave_front_ratio: 0.7, dissipation_limit: 0.001, ..Default::default() };
     let at = w.body(id).unwrap().position.value - DVec3::new(5e4, 0.0, 0.0);
-    w.create_shell(ExplosionShell { position: at, velocity: DVec3::ZERO, force });
+    w.create_shell(ExplosionShell { position: at, velocity: DVec3::ZERO, force, nova: None });
     for _ in 0..4 {
         step(&mut w, 60.0);
     }

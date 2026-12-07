@@ -39,6 +39,11 @@ pub enum BodyEdit {
     /// system keeps its history, so the game writes it after each step, at that frame's end time, and the next frame's
     /// radiation reads it. `Err` on any other body.
     LightOnlySunPosition(DVec3),
+    /// The light of a sun that only shines (B8; the game's: a star changed in one collision shines with its new light
+    /// in the others): its `Luminosity` (W, above 0), written at once. `temperature_k` (finite, not below 0) is
+    /// checked as `create::light_only_sun` checks it and kept by the caller: no system reads an emitter's temperature.
+    /// `Err` on any other body. A light-only sun takes no other edit (each is an `Err`).
+    LightOnlySunLight { luminosity_w: f64, temperature_k: f64 },
 }
 
 /// The electron mass: the `PhysicsMass` setter's threshold (arch §5.7).
@@ -162,6 +167,11 @@ pub(super) fn apply_edit(b: &mut Body, edit: BodyEdit) {
         BodyEdit::Cohesion(v) => {
             if let Some(c) = b.constitution.as_mut() {
                 c.cohesion = v;
+            }
+        }
+        BodyEdit::LightOnlySunLight { luminosity_w, .. } => {
+            if let Some(l) = b.luminosity.as_mut() {
+                l.value = luminosity_w;
             }
         }
         // Never queued: `UsWorld::edit` makes the `TimedExplosion` at once, as US's managed ECS does.

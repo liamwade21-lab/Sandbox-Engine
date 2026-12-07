@@ -131,7 +131,7 @@ pub(crate) fn transfer_material_system(w: &mut UsWorld) {
             quirks.t3_6_black_hole_mass_gain || w.pairs.get(id).is_some_and(|p| p.impact_event.is_some())
         })
         .collect();
-    // P7 (stars §5.7): the black-hole half of FR T3.6 joins here (the hole's buckets take the victim's materials).
+    // stars §5.7: the black-hole half of FR T3.6 is the same visit (a hole's pair has no `ImpactEvent`).
     for id in sorted_by_mass_sum(w, pairs) {
         // SI §5.7: the pair's `TransferredSurfaceMaterial` buffer is cleared here every frame and filled below.
         let Some(pair) = w.pairs.get_mut(id).map(|p| {

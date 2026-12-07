@@ -49,9 +49,26 @@ fn catalog(row: &super::trace::BodyRow, b: &mut Body) {
     let c = from_mass_and_radius(&row.name, k.mass, k.radius, None, Some(tsurf), &mut CreationRandom::new(12345))
         .unwrap_or_else(|e| panic!("{}: {e}", row.name));
     b.rotation = c.rotation;
-    b.deformation_state = c.deformation_state;
+    b.deformation_state = c.deformation_state.clone();
     for tag in [Tags::STABILIZE_DEFORMATION, Tags::DETERMINE_TUNING_FACTOR] {
         b.tags.set(tag, c.tags.contains(tag));
+    }
+    let buckets: f64 = row.comp.iter().map(|&(_, kg)| kg).sum();
+    if c.tags.contains(Tags::DETERMINE_TUNING_FACTOR) && (buckets - row.mass).abs() > 1e-12 * row.mass {
+        // A body caught by frame 0 in mid mass change (R4c's Moon: the ten fragments of frame 0 already took 1.08e22
+        // kg from its buckets, its `Mass` follows in frame 1, mat §5.7) had its tuning factor long before, from its
+        // catalog mass and radius at its load (mat §5.4). Rebuilt with the signal it would take the factor in frame 1
+        // from the lighter body and keep its radius, easing a frame after US's (the recording moves by 8.4 km in
+        // frame 2): it gets the catalog load's factor instead.
+        let mut c = c;
+        let density = crate::usim::world::utilities_density(k.mass, k.radius);
+        if let Some(t) = c.temperature.as_mut() {
+            // `HeatCapacityJob`'s core temperature of the catalog body (therm §5.3), before `CompositionSystem`.
+            t.core = crate::usim::materials::core_temperature(k.radius, density) as f32;
+        }
+        crate::usim::materials::radius_from_composition(&mut c, G_LITERAL);
+        b.composition.tuning_factor = c.composition.tuning_factor;
+        b.tags.remove(Tags::DETERMINE_TUNING_FACTOR);
     }
 }
 
@@ -439,6 +456,9 @@ impl<'t> Replay<'t> {
     /// Steps the recording's frames up to `last` (at most its last frame).
     pub(super) fn run_to(&mut self, last: i64) {
         let last = last.min(self.trace.last_frame());
+        // The fed replay's starting bodies have no tile but their recorded surface temperature (a grid's), which is
+        // trustworthy; the port-surface replay's single-point temperature is not (`trust_untiled_surface_temperature`).
+        self.w.settings_mut().trust_untiled_surface_temperature = self.surface == SurfaceSource::Recorded;
         while (self.results.len() as i64) <= last {
             let frame = self.results.len() as i64;
             if self.surface == SurfaceSource::Recorded {

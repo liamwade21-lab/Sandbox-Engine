@@ -3,12 +3,18 @@
 //! and `SinglePointTempJob`.
 //!
 //! Tier boundaries: star light arrives in `Temperature::stellar_flux` (`radiation`, therm §5.2) and nova light in
-//! `nova_flux` (P7b, therm §5.9); the atmosphere's greenhouse (`atmosphere`, therm §5.10) and an emitter's
-//! `Luminosity` (`radiation`) are read here; brown dwarfs and realistic stars (P7b) and explosion drag heating (P7b,
-//! therm §5.4) are the empty slots of `HeatingInputs` and the marked places below; tidal heating is `tides`'. Grid
-//! bodies (therm §5.7, `surface`) take the surface grid's readback instead of the single-point step.
+//! `nova_flux` (therm §5.9: `nova_flux` here, summed by `explosion`'s `ExplosionDragSystem`); the atmosphere's
+//! greenhouse (`atmosphere`, therm §5.10) and an emitter's `Luminosity` (`radiation`) are read here; brown dwarfs'
+//! fusion takes the brown-dwarf isochrone (`stars`, stars §5.8), a realistic star snaps towards its luminosity's
+//! temperature (therm §5.6), and explosion shells heat by gas drag (therm §5.4, `drag_power_job`); tidal heating is
+//! `tides`'. Grid bodies (therm §5.7, `surface`) take the surface grid's readback instead of the single-point step.
+
+use glam::DVec3;
 
 use crate::usim::config::{math_max, math_min, Settings};
+use crate::usim::explosion::ExplosionShell;
+use crate::usim::stars::lookup::{mass_age_gives_radius_temp_luminosity, BROWN_DWARFS};
+use crate::usim::stars::STAR_MASS_LINE;
 use crate::usim::ids::BodyId;
 use crate::usim::materials::{
     core_temperature, determine_celestial_type, material, math_clamp, math_max_f32, radius_from_volume, CelestialType,
@@ -100,6 +106,9 @@ pub struct Albedo {
 /// therm §5.5: `HeatingJob.STEFAN_BOLTZMANN`.
 const STEFAN_BOLTZMANN: f64 = 5.6704E-08;
 
+/// kg: `TemperatureSystem.cs:486`'s brown-dwarf window starts here (stars §5.8).
+const BROWN_DWARF_MASS: f64 = 2.46818E+28;
+
 /// therm §5.5: `HeatingJob.energyHeatingRatio`, the share of an impact's energy that heats the primary.
 const ENERGY_HEATING_RATIO: f64 = 0.1;
 
@@ -118,6 +127,7 @@ struct HeatingFlags {
     atmosphere_heating: bool,
     fusion_heating: bool,
     ram_pressure_heating: bool,
+    gas_drag_heating: bool,
     cmb_temperature_pow4: f64,
 }
 
@@ -136,8 +146,7 @@ impl HeatingFlags {
             atmosphere_heating: s.atmosphere_heating & gate,
             fusion_heating: s.fusion_heating & gate,
             ram_pressure_heating: s.ram_pressure_heating & gate,
-            // P4 (`DragPowerJob`): US's gas-drag flag is `GasDragHeating & EnableHeating & EnableSurfaceHeating` too
-            // (`TemperatureSystem.cs:~2840`): add it here as `s.gas_drag_heating & gate`.
+            gas_drag_heating: s.gas_drag_heating & gate,
             cmb_temperature_pow4: s.cmb_temperature.powf(4.0),
         }
     }
@@ -180,6 +189,8 @@ pub(crate) fn temperature_system(w: &mut UsWorld) {
     let quirks = w.quirks;
     // therm §5.1 `BuildImpactMultiHashMapJob`: every `ImpactEvent`, keyed by its primary. US's parallel multi-map has
     // no fixed order; the port sums in rising pair index order.
+    // `DragPowerJob`'s explosions: every shell (`ExplosionForce + Position + Velocity`), after this frame's growth.
+    let shells: Vec<ExplosionShell> = w.explosions.shells.iter().map(|(_, s)| *s).collect();
     let impacts: Vec<(BodyId, f64)> = w
         .pairs
         .iter()
@@ -205,13 +216,20 @@ pub(crate) fn temperature_system(w: &mut UsWorld) {
         let grid = b.surface.map(|s| {
             (b.surface_cleanup.is_some() && !emitter && s.readback_received).then_some(s.temperature_surface.z)
         });
+        // therm §5.6: `StellarState { Initialized, Realistic }` with a `Luminosity` above 0 allow the star snap.
+        let star_snap = b.stellar_state.is_some_and(|s| s.initialized && s.realistic) && b.luminosity.is_some_and(|l| l.value > 0.0);
+        // stars §5.8, therm §5.5: a brown dwarf's (`2.46818e28 <= M < 1.4898359e29`, an `Age`) isochrone temperature;
+        // the stellar blob exists from the first frame.
+        let brown_dwarf_temperature = (b.mass.value >= BROWN_DWARF_MASS && b.mass.value < STAR_MASS_LINE).then(|| {
+            mass_age_gives_radius_temp_luminosity(b.age.value, b.mass.value, &BROWN_DWARFS).temperature as f32
+        });
         let Some(t) = b.temperature.as_mut() else { continue };
         // `HeatCapacityJob` needs a `MaterialBucket` buffer. The port has no "empty buffer" apart from "no buffer":
         // a body whose buffer is empty is skipped here, where US would give it the 500 J/(kg K) and slab defaults.
         if !b.material_buckets.is_empty() {
             heat_capacity_job(t, &b.material_buckets, b.mass.value, b.radius.value, b.density.value, b.polytrope.as_deref(), g);
         }
-        drag_power_job(t);
+        drag_power_job(t, &shells, b.position.value, b.velocity.value, b.radius.value, flags.gas_drag_heating);
         let inputs = HeatingInputs {
             radius: b.radius.value,
             albedo: b.albedo.value,
@@ -224,9 +242,7 @@ pub(crate) fn temperature_system(w: &mut UsWorld) {
             luminosity: b.luminosity.map(|l| l.value),
             // `TidalEffects.Heating` (tidal §5.9, `DeformationHeatingSystem`, earlier in the frame).
             tidal_heating: b.tidal_effects.map(|t| t.heating),
-            // P7 (stars §5.1): `StellarLookup.MassAgeGivesRadiusTempLuminosity(age, mass, BrownDwarfs).Temperature` for
-            // `2.46818e28 <= mass < 1.4898358999999998e29`, once the stellar blob exists.
-            brown_dwarf_temperature: None,
+            brown_dwarf_temperature,
         };
         let energies = impacts.iter().filter(|(primary, _)| *primary == id).map(|&(_, e)| e);
         heating_job(t, &inputs, energies, &flags, delta, &quirks);
@@ -240,8 +256,7 @@ pub(crate) fn temperature_system(w: &mut UsWorld) {
                     t.surface = mean;
                 }
             }
-            // P7b (therm §5.6): `StellarState { Initialized, Realistic }` and `Luminosity > 0` allow the star snap.
-            (None, None) => single_point_temp_job(t, delta, false, &quirks),
+            (None, None) => single_point_temp_job(t, delta, star_snap, &quirks),
         }
         // `UpdateLuminosityJob` (therm §5.8) runs only on bodies with `Luminosity` and no `RadiationSource`: none.
     }
@@ -313,13 +328,30 @@ fn heat_capacity_job(
     }
 }
 
-/// therm §5.4: `DragPowerJob.Execute`: `ExplosionPower` is rebuilt every frame from the explosion shells that touch
-/// the body, `1e-6 · ½ ρ_shell π_f r² |flow|³` each, only with `GasDragHeating`.
-fn drag_power_job(t: &mut Temperature) {
+/// therm §5.4: `DragPowerJob.Execute` (`:1273`): `ExplosionPower` is rebuilt every frame from the explosion shells
+/// that touch the body, `1e-6 · ½ ρ_shell π_f r² |flow|³` each (`ExplosionForce::total_power`), only with
+/// `GasDragHeating` (and `EnableHeating`, `EnableSurfaceHeating`). Shells in rising entity order.
+fn drag_power_job(t: &mut Temperature, shells: &[ExplosionShell], pos: DVec3, vel: DVec3, radius: f64, gas_drag_heating: bool) {
     t.explosion_power = 0.0;
-    // P4 (expl §5.5; therm §5.4): with `Settings::gas_drag_heating` (ANDed with `EnableHeating` and
-    // `EnableSurfaceHeating` in US, `TemperatureSystem.cs:~2840`: see `HeatingFlags::new`), add each `ExplosionForce`
-    // shell's drag power.
+    if !gas_drag_heating {
+        return;
+    }
+    for s in shells {
+        if s.force.affects(s.position, pos, radius) {
+            t.explosion_power += s.force.total_power(s.position, s.velocity, pos, vel, radius);
+        }
+    }
+}
+
+/// therm §5.9: one supernova shell's contribution to a body's `NovaFlux` (`ExplosionDragSystem.cs:229-232`): W/m²,
+/// `(float)(L / (4π d² + 1e-6))` for a body whose centre is outside the shell centre's `r` (`d² > r²`), else 0.
+pub(crate) fn nova_flux(luminosity: f64, centre: DVec3, pos: DVec3, radius: f64) -> f32 {
+    let d2 = (pos - centre).length_squared();
+    if d2 > radius * radius {
+        (luminosity / (std::f64::consts::PI * 4.0 * d2 + 1E-06)) as f32
+    } else {
+        0.0
+    }
 }
 
 /// therm §5.5: `HeatingJob.MultiLayerEmissivityFactor`, the N-layer greenhouse factor (C#'s unchecked ints).

@@ -1,8 +1,11 @@
 //! What happened this frame, for the game to show and sound (architecture-throw.md, "Interfaces"). Cleared at the
 //! start of each frame; each system appends what it did.
 
+use glam::DVec3;
+
 use crate::usim::explosion::ShellId;
 use crate::usim::ids::{BodyId, KillReason};
+use crate::usim::stars::SupernovaType;
 
 /// One thing that happened.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -53,9 +56,25 @@ pub enum ReportEvent {
     /// A shell thinned below its dissipation limit (expl §5.5): it is destroyed at the end of this frame's
     /// `CollisionGroup`.
     ShellDissipated { shell: ShellId },
-    /// A star went supernova.
-    Supernova { id: BodyId },
-    /// A body turned into a black hole.
+    /// A star went supernova (stars §5.6, `Nova.Spawn`; US's `NovaCreated` message): `id` the star (a Type Ia's is
+    /// removed with `KillReason::Nova` this frame; a Type II's becomes its remnant once `shell` passes its old radius),
+    /// `shell` the supernova's shell (`UsWorld::explosion_shells`, its `nova` light), and what US's `Nova` group holds
+    /// for the look: the star's place (m) and velocity (m/s) at the explosion, its radius (m; US's 20 to 60 `Nova`
+    /// blobs start at twice it) and the ejected mass (kg; carried by no body). Its light curve follows as
+    /// `SupernovaLight` every running frame; it ends with the shell's `ShellDissipated`.
+    Supernova {
+        id: BodyId,
+        kind: SupernovaType,
+        shell: ShellId,
+        position: DVec3,
+        velocity: DVec3,
+        progenitor_radius: f64,
+        total_cloud_mass: f64,
+    },
+    /// A supernova shell's luminosity this frame (W; `ExpandExplosionSystem`'s light curve, expl §5.5), which lights
+    /// and heats the other bodies.
+    SupernovaLight { shell: ShellId, luminosity: f64 },
+    /// A body came within 1.0001 of its Schwarzschild radius and is a black hole from this frame's end (stars §5.7).
     BecameBlackHole { id: BodyId },
 }
 

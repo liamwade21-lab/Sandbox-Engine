@@ -3,7 +3,7 @@
 //!
 //! One struct per body. What every body has is a plain field named after US's component (`mass.value`,
 //! `n_body_member.safe_timestep`); what only some kinds have is an `Option`. Tier-2/3 components are added by their
-//! tasks: `StellarState` (P7b, stars §3) goes after `luminosity` below. Built: `Atmosphere` and `MagneticField`
+//! tasks. Built: `StellarState` (stars §3, `stars`), `Atmosphere` and `MagneticField`
 //! (therm §3.2, `atmosphere`), `Luminosity` and the `RadiationSource` tag (therm §3.2, `radiation`), `Polytrope` (mat §3.3, §5.9,
 //! `materials/polytrope.rs`), `TidalEffects` and `DeformationState` (tidal §3, `tides`), `SurfaceFragmentation` and
 //! `SurfaceFragment` (frag §3, `shedding`), `Surface`, `SurfaceMaterial`, `SurfaceCleanup`, `GeostrophicWind` and the
@@ -27,6 +27,7 @@ use crate::usim::particles::{Expansivity, ParticleComponent};
 use crate::usim::radiation::Luminosity;
 use crate::usim::shedding::SurfaceFragmentation;
 use crate::usim::spin::AngularAcceleration;
+use crate::usim::stars::{CelestialStar, StellarState};
 use crate::usim::surface::{GeostrophicWind, Surface, SurfaceCleanup, SurfaceMaterial, SurfaceRequests};
 use crate::usim::thermal::{Albedo, Temperature};
 use crate::usim::tides::{DeformationState, TidalEffects};
@@ -264,6 +265,8 @@ pub struct ManagedBody {
     pub surface_grid: SurfaceGridSettings,
     /// `Body.IsGhost`: set when the body explodes (expl §5.2); a ghost is not exploded again.
     pub is_ghost: bool,
+    /// The `Celestial`'s star fields (stars §2.2): its own `Realistic` and `StarType`, and a Type II's remnant.
+    pub celestial_star: CelestialStar,
 }
 
 /// One body: every tier-1 row of port guide §3.2, with US's types.
@@ -305,6 +308,8 @@ pub struct Body {
     pub magnetic_field: Option<MagneticField>,
     /// `Luminosity` (therm §3.2): emitters (with `Tags::RADIATION_SOURCE`).
     pub luminosity: Option<Luminosity>,
+    /// `StellarState` (stars §3): bodies past the star line (`StarSystem`, or made as stars), black holes there too.
+    pub stellar_state: Option<StellarState>,
     /// `Polytrope` and its `PolytropeLayer` buffer (mat §5.9): celestials (`Body.cs:3255`, not black holes).
     pub polytrope: Option<Box<Polytrope>>,
     /// `TidalEffects` (tidal §3): every body but a fragment (`EntityTypeFactory.nbodyComponents`).
@@ -407,6 +412,7 @@ impl Body {
                 particle: Some(ParticleComponent { ty, ..Default::default() }),
                 surface_grid: SurfaceGridSettings::default(),
                 is_ghost: false,
+                celestial_star: CelestialStar::default(),
             })),
             _ => Some(Box::new(ManagedBody {
                 time_step_scalar,
@@ -414,6 +420,7 @@ impl Body {
                 particle: None,
                 surface_grid: SurfaceGridSettings::default(),
                 is_ghost: false,
+                celestial_star: CelestialStar::default(),
             })),
         };
         Body {
@@ -457,6 +464,7 @@ impl Body {
             atmosphere: celestial.then(Atmosphere::new_celestial),
             magnetic_field: celestial.then(MagneticField::default),
             luminosity: None,
+            stellar_state: None,
             polytrope: celestial.then(Box::default),
             tidal_effects: (!fragment && !light).then(TidalEffects::default),
             deformation_state: celestial.then(Box::default),

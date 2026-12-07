@@ -28,8 +28,8 @@ const PI_F: f64 = 3.1415927410125732;
 /// The speed of light, m/s (therm §6).
 const SPEED_OF_LIGHT: f64 = 299792458.0;
 
-/// One emitter of the query `Position + Luminosity + RadiationSource` and `NBodyMember` (or `ExplosionForce`, which
-/// only P7b's nova shells will carry with a `Luminosity`), with the `Mass` and `Radius` the stellar wind reads.
+/// One emitter of the query `Position + Luminosity + RadiationSource` with `NBodyMember`, with the `Mass` and `Radius`
+/// the stellar wind reads.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Emitter {
     pub id: BodyId,
@@ -39,7 +39,29 @@ pub(crate) struct Emitter {
     pub radius: f64,
 }
 
-/// The emitters in chunk order (the port's rising index order).
+/// One light source of `RadiationSystem`'s query, `Position + Luminosity + RadiationSource` with `Any{NBodyMember,
+/// ExplosionForce}` (`DOTS/RadiationSystem.cs:399-411`): an emitting body, or a supernova's shell (`body` `None`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Light {
+    pub body: Option<BodyId>,
+    pub position: DVec3,
+    pub luminosity: f64,
+}
+
+/// The light sources in chunk order: the bodies in rising index order, then the supernova shells (their own archetype)
+/// in rising entity order.
+pub(crate) fn lights(w: &UsWorld) -> Vec<Light> {
+    let bodies = emitters(w).into_iter().map(|e| Light { body: Some(e.id), position: e.position, luminosity: e.luminosity });
+    let shells = w
+        .explosions
+        .shells
+        .iter()
+        .filter_map(|(_, s)| s.nova.map(|n| Light { body: None, position: s.position, luminosity: n.luminosity }));
+    bodies.chain(shells).collect()
+}
+
+/// The emitting bodies in chunk order (the port's rising index order): the stellar wind's star query (`NBodyMember`;
+/// no shell).
 pub(crate) fn emitters(w: &UsWorld) -> Vec<Emitter> {
     w.live_ids()
         .into_iter()
@@ -57,9 +79,10 @@ pub(crate) fn emitters(w: &UsWorld) -> Vec<Emitter> {
 /// (an `NBodyMember` with `Temperature`, without `RadiationSource`) gets the emitters' flux at its centre as
 /// `StellarFlux` and their radiation pressure added to its `Force`.
 pub(crate) fn radiation_system(w: &mut UsWorld) {
-    let emitters = emitters(w);
+    let emitters = lights(w);
     let fix_pi = w.quirks.t3_1_radiation_pressure_pi;
     let fix_paused = w.quirks.t3_4_radiation_paused;
+    let nova_once = w.quirks.t3_2_nova_flux_reset;
     if emitters.is_empty() && !fix_paused {
         // therm §7 (US): `RequireForUpdate(emitters)`: with no emitter the system does not run, and every receiver
         // keeps its last `StellarFlux`.
@@ -78,10 +101,14 @@ pub(crate) fn radiation_system(w: &mut UsWorld) {
         let area = if b.composition.opacity > 0.0 { b.composition.opacity * mass } else { PI_F * r * r };
         let mut flux = 0.0;
         let mut f = DVec3::ZERO;
-        for e in emitters.iter().filter(|e| e.id != id) {
+        for e in emitters.iter().filter(|e| e.body != Some(id)) {
             let x = b.position.value - e.position;
             let d2 = x.length_squared();
-            flux += e.luminosity / (FOUR_PI_F * d2);
+            if !(nova_once && e.body.is_none()) {
+                flux += e.luminosity / (FOUR_PI_F * d2);
+            }
+            // FR T3.2 fix: a supernova shell's light is counted once, in `NovaFlux`; it still pushes.
+            // quirk kept (port guide §6.3) with the switch off: the shell's light is in `StellarFlux` too.
             let spread = if fix_pi {
                 // FR T3.1 fix: the full sphere, `F = StellarFlux · area / c`.
                 FOUR_PI_F * d2 + 0.01
@@ -102,13 +129,13 @@ pub(crate) fn radiation_system(w: &mut UsWorld) {
 }
 
 /// STF §5.1: `UpdateRadiationSourcesJob` (`SurfaceSharedDataSystem.cs:1049-1080`) with its fallback (`:1427-1431`):
-/// every emitter whose luminosity beats `cutoff · d²` at some surface body's centre, as (position, luminosity), in
+/// every light source (supernova shells too, `:1316-1326`) whose luminosity beats `cutoff · d²` at some surface body's centre, as (position, luminosity), in
 /// emitter order; if none does, the one nearest to any surface body. `surfaces`: the centres of every body with a
 /// `Surface`.
 pub(crate) fn radiation_sources(w: &UsWorld, surfaces: &[DVec3], cutoff: f64) -> Vec<(DVec3, f64)> {
     let mut list = Vec::new();
     let mut closest: Option<((DVec3, f64), f64)> = None;
-    'emitter: for e in emitters(w) {
+    'emitter: for e in lights(w) {
         let mut nearest = f64::MAX;
         for p in surfaces {
             let d2 = e.position.distance_squared(*p);

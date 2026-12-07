@@ -95,12 +95,37 @@ fn columns(m: &DMat3) -> [f32; 9] {
 }
 
 /// `math.clamp(x, -float.MaxValue, float.MaxValue)` then `(float)`.
-fn clamp_f32(x: f64) -> f32 {
+pub(super) fn clamp_f32(x: f64) -> f32 {
     x.clamp(-3.4028234663852886E+38, 3.4028234663852886E+38) as f32
 }
 
 /// STF §5.1: `SurfaceSharedDataSystem.OnUpdate` with `UpdateSharedDataJob`, `GatherSurfacePositionsJob`,
 /// `UpdateRadiationSourcesJob`, `UpdateMaterialParamsJob` and its upload closure.
+/// STF §5.1 (`SurfaceSharedDataSystem.cs:288-317`): the lapse rate `g / cp` of a body with an atmosphere, capped so
+/// the top of the relief is not colder than the background, 0 for anything but a terrestrial planet or planetoid.
+/// `gravity` is the f32 surface gravity; the cap reads the tile's `temperature_sea_level.z`.
+pub(crate) fn lapse_rate(
+    atmosphere: Option<&crate::usim::atmosphere::Atmosphere>,
+    gravity: f32,
+    surface: &super::Surface,
+    ty: CelestialType,
+    background_temp: f64,
+) -> f64 {
+    let mut lapse = 0.0f64;
+    if let Some(atm) = atmosphere {
+        lapse = if atm.mass > 0.0 { gravity as f64 / atm.specific_heat_const_pressure() } else { 0.0 };
+        if atm.mass > 0.0 && surface.elevation_to_radius_ratio > 0.0 {
+            let cap = (surface.temperature_sea_level.z as f64 - background_temp) / surface.elevation_range as f64;
+            lapse = math_min(lapse, cap);
+        }
+        lapse = math_max(lapse, 0.0);
+    }
+    if !matches!(ty, CelestialType::TerrestrialPlanet | CelestialType::Planetoid) {
+        lapse = 0.0;
+    }
+    lapse
+}
+
 pub(crate) fn surface_shared_data_system(w: &mut UsWorld) {
     let config = w.surface.config;
     let surfaces_count = (config.grid_size * config.grid_size) as usize;
@@ -171,7 +196,6 @@ pub(crate) fn surface_shared_data_system(w: &mut UsWorld) {
         // STF §5.1: the `Atmosphere` branch (`SurfaceSharedDataSystem.cs:288-317`): water's phase temperatures at
         // the surface pressure (render only), the lapse rate `g / cp` and its cap, and the tile's first seed.
         let mut phase_temps = glam::Vec4::ZERO;
-        let mut lapse = 0.0f64;
         if let Some(atm) = b.atmosphere {
             let p = math_max(atm.pressure, 10.0);
             let p_bar = 100.0 * (p * 1E-05);
@@ -189,23 +213,15 @@ pub(crate) fn surface_shared_data_system(w: &mut UsWorld) {
                 (boil - 5.0) as f32,
                 (boil + 5.0) as f32,
             );
-            lapse = if atm.mass > 0.0 { gravity as f64 / atm.specific_heat_const_pressure() } else { 0.0 };
             if !surface.readback_received {
                 let t = glam::Vec3::splat(temperature.surface);
                 surface.temperature_sea_level = t;
                 surface.temperature_surface = t;
                 surface.readback_received = true;
             }
-            if atm.mass > 0.0 && surface.elevation_to_radius_ratio > 0.0 {
-                let cap = (surface.temperature_sea_level.z as f64 - background_temp) / surface.elevation_range as f64;
-                lapse = math_min(lapse, cap);
-            }
-            lapse = math_max(lapse, 0.0);
         }
         let ty = determine_celestial_type(b.mass.value, b.radius.value, b.composition.gas_thickness, g);
-        if !matches!(ty, CelestialType::TerrestrialPlanet | CelestialType::Planetoid) {
-            lapse = 0.0;
-        }
+        let lapse = lapse_rate(b.atmosphere.as_ref(), gravity, surface, ty, background_temp);
         // The geostrophic wind (`:320-355`): a custom speed when enabled; else from the sea-level temperature
         // contrast, written back into a disabled component.
         let wind = match b.geostrophic_wind {

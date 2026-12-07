@@ -35,7 +35,9 @@ fn worked_example() {
 
 /// FR T3.3's parent: the hand-picked mix, losing N2 at 6e4 kg/s and water at 4e4 kg/s (t04's 1e5 kg/s case).
 fn losing_world(quirks: Quirks) -> (UsWorld, BodyId) {
-    let mut w = UsWorld::new(Settings::default(), quirks, 3600.0);
+    // The planet would have a tile in US; its loss rates are set by hand here, so its temperature is trusted.
+    let settings = Settings { trust_untiled_surface_temperature: true, ..Settings::default() };
+    let mut w = UsWorld::new(settings, quirks, 3600.0);
     let mut b = Body::new(BodyKind::Celestial);
     b.mass.value = 5.972e24;
     b.radius.value = 6.371e6;

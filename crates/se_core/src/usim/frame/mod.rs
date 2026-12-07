@@ -16,7 +16,7 @@
 //! | 1 | `ConfigurationSystem` | frame | 1 | built |
 //! | 2 | `FrameStartSystemTimer` | frame | 1 | built |
 //! | 3 | `ReadECSDataSystem` | — | 1 | not needed: no managed mirror (world.rs) |
-//! | 4 | `StellarDeathSystem` | stars | 3 | slot (P7) |
+//! | 4 | `StellarDeathSystem` | stars | 3 | built (stars §5.6) |
 //! | 5 | `TimedExplosionSystem` | explosion | 2 | built (expl §5.2, §5.11) |
 //! | | **game ECS `Update`** (arch §4.5) | | | |
 //! | 6 | `ReadNBodySystem` → `Simulation.Update` | frame | 1 | built |
@@ -24,9 +24,9 @@
 //! | 8 | `UpdateBudgetSystem` | fragment | 1 | built |
 //! | 9 | `ParticleTransitionSystem` | particles | 2 | no work: it needs `AllowTransition`, which only a loaded save sets (expl §5.11); the port loads no saves |
 //! | 10 | `ParticleLifetimeSystem` | particles | 1 | built |
-//! | 11 | `TriggerNovaSystem` | stars | 3 | slot (P7) |
+//! | 11 | `TriggerNovaSystem` | stars | 3 | no work: only the UI's supernova tool makes a `TimedSupernova` |
 //! | 12 | `SmoothObliquitySystem` | tides | 2 | no work: it acts only on the UI's smoothed spin and obliquity edits (tidal §5.10), which the port has none of |
-//! | 13 | `MagneticJetSystem` | stars | 3 | slot (P7) |
+//! | 13 | `MagneticJetSystem` | stars | 3 | no work: pulsar jets are particles for the look |
 //! | 14 | `RemoveDeadBodiesSystem` | — | 1 | no work: `Kill` and `Destroy` run together in `DestroyEntitySystem` |
 //! | | **PreIntegratorGroup** | | | |
 //! | 15 | `DestroyEntitySystem` | world | 1 | built |
@@ -48,19 +48,19 @@
 //! | 30 | `PostIntegratorSubstepSystemTimer` | frame | 1 | built |
 //! | | **PostIntegratorGroup** | | | |
 //! | 31 | `SimulationPropertiesSystem` | frame | 1 | built (state and radius swap; the system totals are not ported) |
-//! | 32 | `ExplosionDragSystem` | explosion | 2 | built (the supernova flux: P7) |
-//! | 33 | `BlackHoleSystem` | blackhole | 3 | slot (P7) |
+//! | 32 | `ExplosionDragSystem` | explosion (+ thermal's nova flux) | 2 | built (therm §5.9) |
+//! | 33 | `BlackHoleSystem` | blackhole | 3 | built (stars §5.7) |
 //! | 34 | `GlobalDragSystem` | explosion | 2 | built (`FixedGrid` frame only) |
 //! | 35 | `DeformationHeatingSystem` | tides | 2 | built |
 //! | 36 | `RadiationSystem` | radiation | 3 | built (therm §5.2) |
 //! | 37 | `TidalLockingSystem` | tides | 2 | built |
-//! | 38 | `StarSystem` | stars | 3 | slot (P7) |
-//! | 39 | `StellarEvolutionSystem` | stars | 3 | slot (P7) |
+//! | 38 | `StarSystem` | stars | 3 | built (stars §5.3) |
+//! | 39 | `StellarEvolutionSystem` | stars | 3 | built (stars §5.4) |
 //! | 40 | `LuminosityTargetSystem` | radiation | 3 | no work: only the UI's luminosity edit on a non-realistic star enables a `LuminosityTarget` (therm §5.8) |
 //! | 41 | `TidalEffectSystem` | tides | 2 | built |
 //! | 42 | `DeformationSystem` | tides | 2 | built |
-//! | 43 | `ExpandExplosionSystem` | explosion | 2 | built (the supernova light curve: P7b) |
-//! | 44 | `TemperatureSystem` | thermal | 1 | built |
+//! | 43 | `ExpandExplosionSystem` | explosion | 2 | built (with the supernova light curve) |
+//! | 44 | `TemperatureSystem` | thermal | 1 | built (with drag heating, therm §5.4) |
 //! | 45 | `BarycenterMaintenanceSystem` | orbit | 1 | not built: never created here |
 //! | 46 | `DOTS.AgeSystem` | frame | 1 | built |
 //! | 47 | `ExpansionSystem` | materials | 1 | built (mat §5.10: gas fragments grow) |
@@ -84,7 +84,7 @@
 //! | | **ungrouped** | | | |
 //! | 64 | `DOTS.PolytropeSystem` | materials | 1 | built (gas giants' and stars' layers: tier-1 temperature reads them) |
 //! | | **FragmentationGroup** | | | |
-//! | 65 | `StellarCollisionSystem` | stars | 3 | slot (P7) |
+//! | 65 | `StellarCollisionSystem` | stars | 3 | built (stars §5.5) |
 //! | 66 | `VolatilizationSystem` | fragment | 3 | built (frag §5.9, §5.10; not reproducible, port guide §5.3) |
 //! | 67 | `ExplosionFragmentationSystem` | explosion | 2 | built |
 //! | 68 | `TotalFragmentationSystem` | fragment | 1 | built |
@@ -139,8 +139,8 @@
 use crate::usim::config::MAXIMUM_DELTA_TIME;
 use crate::usim::world::{sanitize_speed, CommandBuffer, UsWorld};
 use crate::usim::{
-    atmosphere, collide, explosion, fragment, gravity, hermite, materials, orbit, particles, radiation, shedding, spin,
-    surface, thermal, tides, world,
+    atmosphere, blackhole, collide, explosion, fragment, gravity, hermite, materials, orbit, particles, radiation, shedding,
+    spin, stars, surface, thermal, tides, world,
 };
 
 mod clock;
@@ -224,7 +224,7 @@ impl UsWorld {
         // InitializationSystemGroup
         configuration_system(self);
         frame_start_system_timer(self, now());
-        // stellar_death_system(self);                    // stars §5.6 (P7)
+        stars::stellar_death_system(self);
         explosion::timed_explosion_system(self);
 
         // Game ECS `Update` (arch §4.5)
@@ -235,9 +235,9 @@ impl UsWorld {
         fragment::update_budget_system(self);
         // `ParticleTransitionSystem`: no work (expl §5.11: only a loaded save sets `AllowTransition`).
         particles::particle_lifetime_system(self);
-        // trigger_nova_system(self);                     // stars §5.6 (P7)
+        // `TriggerNovaSystem`: no work (only the UI's supernova tool makes a `TimedSupernova`).
         // `SmoothObliquitySystem`: no work (tidal §5.10: only the UI's smoothed spin and obliquity edits).
-        // magnetic_jet_system(self);                     // stars (P7)
+        // `MagneticJetSystem`: no work (pulsar jets are particles for the look).
 
         // PreIntegratorGroup
         world::destroy_entity_system(self);
@@ -268,13 +268,13 @@ impl UsWorld {
         // PostIntegratorGroup
         simulation_properties_system(self);
         explosion::explosion_drag_system(self);
-        // black_hole_system(self);                       // stars §5.7 (P7)
+        blackhole::black_hole_system(self);
         explosion::global_drag_system(self);
         tides::deformation_heating_system(self);
         radiation::radiation_system(self);
         tides::tidal_locking_system(self);
-        // star_system(self);                             // stars §5.3 (P7)
-        // stellar_evolution_system(self);                // stars §5.4 (P7)
+        stars::star_system(self);
+        stars::stellar_evolution_system(self);
         // `LuminosityTargetSystem`: no work (therm §5.8: only the UI's luminosity edit enables a `LuminosityTarget`).
         tides::tidal_effect_system(self);
         tides::deformation_system(self);
@@ -306,7 +306,7 @@ impl UsWorld {
         materials::polytrope_system(self);
 
         // FragmentationGroup
-        // stellar_collision_system(self);                // stars §5.5 (P7)
+        stars::stellar_collision_system(self);
         fragment::volatilization_system(self);
         explosion::explosion_fragmentation_system(self);
         fragment::total_fragmentation_system(self);

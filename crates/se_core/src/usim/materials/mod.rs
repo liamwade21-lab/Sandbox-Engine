@@ -38,6 +38,8 @@ pub(crate) use radius::{radius_from_volume, sphere_radius};
 pub(crate) use guard::{guard_density, guard_mass, guard_radius};
 pub(crate) use hydrostatic::determine_celestial_type;
 pub(crate) use hydrostatic::layer_model_with;
+#[cfg(test)]
+pub(crate) use hydrostatic::radius_from_composition;
 // The maths later tasks call (collisions, fragments, temperature, the other ECS writers): drop the allow as they land.
 #[allow(unused_imports)]
 pub(crate) use phases::{evaluate_phase_diagram, interior_mass_fraction, surface_mass_cap, vapor_pressure};

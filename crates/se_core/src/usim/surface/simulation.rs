@@ -24,6 +24,18 @@ fn is_eligible(b: &Body, g: f64) -> bool {
     )
 }
 
+/// SI §5.1: a body US would give a surface tile: a candidate of `GrantSurfaceJob` (`Textures`, a material bucket, no
+/// `Expansivity`: not a fragment or particle) that `IsEligible` passes, with or without the tile now.
+pub(crate) fn would_have_tile(b: &Body, g: f64) -> bool {
+    b.expansivity.is_none() && b.tags.contains(Tags::TEXTURES) && !b.material_buckets.is_empty() && is_eligible(b, g)
+}
+
+/// The port's rule for a world without the grid (`Settings::trust_untiled_surface_temperature`, B8): a body US would
+/// give a tile but that has none has an untrusted surface temperature unless the setting trusts it.
+pub(crate) fn untiled_surface_temperature_untrusted(b: &Body, trust: bool, g: f64) -> bool {
+    !trust && b.surface.is_none() && would_have_tile(b, g)
+}
+
 /// SI §5.1: `SurfaceEligibilitySystem.OnUpdate`: `RevokeSurfaceJob`, then `GrantSurfaceJob`, both through the
 /// `EndSimulationEntityCommandBufferSystem` (they apply at the end of the frame).
 pub(crate) fn surface_eligibility_system(w: &mut UsWorld) {

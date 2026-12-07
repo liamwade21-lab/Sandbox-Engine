@@ -147,3 +147,60 @@ fn magnetosphere_and_air_height() {
     assert_eq!(compute_atmosphere_height(500.0, 8000.0), -8000.0 * 0.1f64.ln());
     assert_eq!(compute_atmosphere_height(101325.0, 8000.0), -8000.0 * (1000.0f64 / 101325.0).ln());
 }
+
+/// The rock's radius: 1000 km across. A 100 km rock at 20 km/s heats the gridless Earth to only 631 K, where no air
+/// escapes either way; this one to about 1e5 K (the merges' figure that made the rule).
+const ROCK_RADIUS: f64 = 500_000.0;
+
+/// A gridless Earth hit head-on by a 1000 km rock at 20 km/s, run for a simulated day: its starting and final mass,
+/// the mass it lost to `MassLossSystem` (therm §5.13) and its hottest surface temperature in the first 600 s.
+fn earth_hit_by_a_rock(trust: bool) -> (f64, f64, f64, f32) {
+    use crate::usim::create::{from_mass_and_radius, rock, CreationRandom, RockMix};
+    use crate::usim::frame::{FrameInput, SubstepBudget};
+    let settings = Settings { trust_untiled_surface_temperature: trust, ..Settings::default() };
+    let mut w = UsWorld::new(settings, Quirks::universe_sandbox(), 60.0);
+    let k = crate::usim::create::known_body("Earth").expect("Earth's row");
+    let earth = from_mass_and_radius("Earth", k.mass, k.radius, None, Some(288.0), &mut CreationRandom::new(12345)).unwrap();
+    let start = earth.mass.value;
+    let earth = w.add_body(earth).unwrap();
+    let mut r = rock(ROCK_RADIUS, RockMix::Rock, true, Some(288.0)).unwrap();
+    r.position.value = DVec3::new(k.radius + ROCK_RADIUS + 200_000.0, 0.0, 0.0);
+    r.velocity.value = DVec3::new(-20_000.0, 0.0, 0.0);
+    w.add_body(r).unwrap();
+    let step = |w: &mut UsWorld, speed: f64| {
+        w.step_frame(FrameInput {
+            delta_time: 1.0 / 60.0,
+            smooth_delta_time: 1.0 / 60.0,
+            speed,
+            budget: SubstepBudget::Unbudgeted,
+            fps: 60.0,
+            tick_count: 0,
+        });
+    };
+    // The impact at 1 s a frame, then the rest of the day at a quarter hour a frame.
+    let mut hottest = 0.0f32;
+    while w.simulation().time_passed < 600.0 {
+        step(&mut w, 60.0);
+        hottest = hottest.max(w.body(earth).and_then(|b| b.temperature).map_or(0.0, |t| t.surface));
+    }
+    while w.simulation().time_passed < 86400.0 {
+        step(&mut w, 54000.0);
+    }
+    let (mass, lost) = w.body(earth).map_or((0.0, f64::INFINITY), |b| (b.mass.value, b.composition.total_mass_lost));
+    (start, mass, lost, hottest)
+}
+
+#[test]
+fn a_gridless_earth_keeps_its_mass_unless_its_surface_temperature_is_trusted() {
+    // B8, "A world without the surface map": the hit heats the gridless Earth's single-point surface to about 1e5 K.
+    // Untrusted (the default) it loses nothing to its air's escape, so it keeps its mass but for what the fragments
+    // carry off (it gains part of the rock); trusted, US's mass loss takes its air (5.08e18 kg, therm §8 C) and more.
+    let (start, mass, lost, hottest) = earth_hit_by_a_rock(false);
+    eprintln!("untrusted: {mass:e} kg of {start:e}, {lost:e} kg lost to the air's escape, {hottest} K at most");
+    assert!(hottest > 5e4, "{hottest}");
+    assert_eq!(lost, 0.0);
+    assert!(mass > 0.99 * start, "{mass:e} of {start:e}");
+    let (_, mass, lost, hottest) = earth_hit_by_a_rock(true);
+    eprintln!("trusted: {mass:e} kg, {lost:e} kg lost to the air's escape, {hottest} K at most");
+    assert!(lost > 5.0772e18, "{lost:e}");
+}

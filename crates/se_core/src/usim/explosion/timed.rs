@@ -69,7 +69,8 @@ fn execute_explosion(w: &mut UsWorld, t: &mut TimedExplosion, budget: f64) {
     // `IsDead`: the target is gone (US's `Kill` and `Destroy` run together, `DestroyEntitySystem`).
     let Some(b) = w.body(id) else { return };
     let ghost = b.managed.as_ref().is_some_and(|m| m.is_ghost);
-    if ghost || particle_type(b) == Some(ParticleType::Nova) {
+    // A sun that only shines is never converted, killed or exploded (B8): `UsWorld::edit` refuses to arm one.
+    if ghost || b.is_light_only_sun() || particle_type(b) == Some(ParticleType::Nova) {
         return;
     }
     // `Celestial == null || Composition == null`: the managed `CompositionComponent` is what a made body has
@@ -116,6 +117,7 @@ fn execute_explosion(w: &mut UsWorld, t: &mut TimedExplosion, budget: f64) {
                 wave_front_ratio: WAVE_FRONT_RATIO,
                 ..Default::default()
             },
+            nova: None,
         };
         shell = Some(w.create_shell(new_shell));
     }

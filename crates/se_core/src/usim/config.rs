@@ -95,6 +95,9 @@ pub struct Settings {
     pub enable_surface_fragmentation: bool,
     pub particle_expansion_enabled: bool,
     pub enable_black_hole_evaporation: bool,
+    /// `EnableSupernovae` (stars §6, `SimulationSettings.cs:395`, default true): gates `Nova.Spawn`. Off, a Type Ia
+    /// star is still deleted and a Type II stays in transition at full mass for good.
+    pub enable_supernovae: bool,
     pub tidal_locking_multiplier: f64,
     /// s; `SubstepBudgetFPSThreshold = 1 / it`.
     pub physics_breakout_time: f64,
@@ -145,6 +148,15 @@ pub struct Settings {
     /// simulation unavailable. The game turns it on for a world whose atlas it could make. It cannot be turned off
     /// once a body has a `Surface` (`UsWorld::set_surface_grid`).
     pub surface_grid: bool,
+    /// The port's own rule for a world without the surface grid (B8, "A world without the surface map"; not US's
+    /// behaviour either way, so not a quirk): a body US would give a surface tile (`surface::would_have_tile`) but
+    /// that has none reads its surface temperature from the single-point step, which in a merge gives about
+    /// 100,000 K where US's grid keeps a few hundred. With `false` (the default) such a body takes no part in
+    /// atmospheric mass loss (therm §5.13) or volatilization (frag §5.9): its surface temperature is not trusted.
+    /// Everything else runs as it does. `true` lets it take part (the acceptance's replays fed the recorded surface
+    /// temperature set it). A body with a tile, and one US gives none (fragments, stars, black holes), is never
+    /// affected.
+    pub trust_untiled_surface_temperature: bool,
     /// `AutomataResolution`: the atlas height in texels, a power of two from 16 to 2048
     /// (`surface::is_allowed_atlas_resolution`; US's own rule gives 256 to 2048; the atlas is twice as wide). The game
     /// picks it by US's rule (`surface::determine_best_atlas_size`). Read when
@@ -201,6 +213,7 @@ impl Default for Settings {
             enable_surface_fragmentation: true,
             particle_expansion_enabled: true,
             enable_black_hole_evaporation: true,
+            enable_supernovae: true,
             tidal_locking_multiplier: 1.0,
             physics_breakout_time: 0.0333,
             enhanced_orbit_stability: true,
@@ -229,6 +242,7 @@ impl Default for Settings {
             volatile_speed_multiplier: 1.0,
             random_seed: 12345,
             surface_grid: false,
+            trust_untiled_surface_temperature: false,
             // `DetermineBestAtlasSize` on a card with more than 6051 MB (SI §3.1).
             surface_resolution: 2048,
             surface_material_slots: 4,

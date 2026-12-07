@@ -373,6 +373,19 @@ pub(crate) fn resolve_elevation(
         }
         level
     };
+    if let Some(seeded) = s.seeded_sea_level.as_mut() {
+        // P3 fix (`Quirks::p3_seeded_sea_level_kept`, which alone sets `seeded_sea_level`, in `seed_surface`): the
+        // seeded level stays while the tracked liquid volume is none yet or its first non-zero value (relative 1e-6).
+        if volume == 0.0 || seeded.volume == 0.0 || (volume - seeded.volume).abs() <= 1e-6 * seeded.volume {
+            if seeded.volume == 0.0 {
+                seeded.volume = volume;
+            }
+            s.sea_level = seeded.level;
+            return;
+        }
+        s.seeded_sea_level = None;
+    }
+    // SI §5.9 (US): the level from the curve (quirk kept with P3 off: a seeded level is replaced on the first answer).
     s.sea_level = level * s.elevation_range;
 }
 

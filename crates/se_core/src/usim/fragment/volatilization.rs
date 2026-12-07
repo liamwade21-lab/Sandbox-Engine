@@ -15,6 +15,7 @@ use crate::usim::body::{Body, BudgetContext, Tags};
 use crate::usim::materials::{material, sphere_radius, MaterialBucket, SILICATE};
 use crate::usim::maths::{clamp01, maths_smooth_step};
 use crate::usim::rng::Random;
+use crate::usim::surface::untiled_surface_temperature_untrusted;
 use crate::usim::tides::free_fall_time;
 use crate::usim::world::{utilities_density, UsWorld};
 
@@ -131,9 +132,15 @@ pub(crate) fn volatilization_system(w: &mut UsWorld) {
     let volatile_max = w.budget.max(BudgetContext::VolatileFragmentation);
     let tick_seed = w.frame.tick_count as u32;
     let random_seed = w.settings.random_seed;
+    let trust = w.settings.trust_untiled_surface_temperature;
     for id in w.live_ids() {
         let Some(b) = w.live_body(id) else { continue };
         if b.n_body_member.is_none() || !b.tags.contains(Tags::CAN_FRAGMENT) || b.material_buckets.is_empty() {
+            continue;
+        }
+        // The port's rule (`Settings::trust_untiled_surface_temperature`, B8): a body US would give a surface tile but
+        // that has none makes no volatile fragments (its surface temperature is not trusted).
+        if untiled_surface_temperature_untrusted(b, trust, g) {
             continue;
         }
         let Some(temperature) = b.temperature else { continue };

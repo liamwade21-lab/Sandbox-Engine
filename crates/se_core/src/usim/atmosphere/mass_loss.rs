@@ -12,6 +12,7 @@ use crate::usim::ids::BodyId;
 use crate::usim::materials::{material, math_clamp, vapor_pressure, MaterialBucket, PhaseType, INV_NUM_LAYERS};
 use crate::usim::maths::maths_smooth_step;
 use crate::usim::radiation::{emitters, Emitter};
+use crate::usim::surface::untiled_surface_temperature_untrusted;
 use crate::usim::world::UsWorld;
 
 /// `Math.PI`.
@@ -256,19 +257,29 @@ pub(crate) fn mass_loss_system(w: &mut UsWorld) {
         return;
     }
     let g = w.config.g;
+    let trust = w.settings.trust_untiled_surface_temperature;
     // The star query: `NBodyMember + Position + Luminosity + RadiationSource`.
     let stars = emitters(w);
     let ids = w.live_ids();
     for &id in &ids {
-        let receiver = w.live_body(id).is_some_and(|b| {
-            b.n_body_member.is_some()
-                && !b.tags.contains(Tags::RADIATION_SOURCE)
-                && b.atmosphere.is_some()
-                && !b.material_buckets.is_empty()
-        });
-        if receiver {
-            compute_mass_loss_rate(w, id, &stars, g, delta);
+        let Some(b) = w.live_body(id) else { continue };
+        let receiver = b.n_body_member.is_some()
+            && !b.tags.contains(Tags::RADIATION_SOURCE)
+            && b.atmosphere.is_some()
+            && !b.material_buckets.is_empty();
+        if !receiver {
+            continue;
         }
+        if untiled_surface_temperature_untrusted(b, trust, g) {
+            // The port's rule (`Settings::trust_untiled_surface_temperature`, B8): a body US would give a surface tile
+            // but that has none loses nothing to its atmosphere's escape (its rates, which this job would have
+            // rewritten, are 0).
+            if let Some(b) = w.body_mut(id) {
+                b.material_buckets.iter_mut().for_each(|k| k.mass_loss_rate = 0.0);
+            }
+            continue;
+        }
+        compute_mass_loss_rate(w, id, &stars, g, delta);
     }
     for id in ids {
         let Some(b) = w.body_mut(id) else { continue };

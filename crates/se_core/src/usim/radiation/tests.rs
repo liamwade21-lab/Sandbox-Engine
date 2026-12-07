@@ -222,6 +222,54 @@ fn light_only_sun_position_edit() {
     assert_eq!(w.edit(ids[0], BodyEdit::LightOnlySunPosition(DVec3::NAN)), Err(UsimError::NotFinite("position")));
 }
 
+#[test]
+fn light_only_sun_takes_no_other_edit() {
+    // The review of 13caf05 (B8): every edit but its place and its light is refused, so nothing can move it below the
+    // star line, resize it, set it moving or blow it up; `remove_body` still removes it.
+    let (mut w, ids) = world(Quirks::universe_sandbox(), vec![sun_at(DVec3::ZERO), rock(6.371e6, 5.972e24)]);
+    let sun = ids[0];
+    let refused = [
+        BodyEdit::TargetMass(1e20),
+        BodyEdit::PhysicsMass(1e20),
+        BodyEdit::Velocity(DVec3::X),
+        BodyEdit::Position(DVec3::X),
+        BodyEdit::Radius(1.0),
+        BodyEdit::Density(1.0),
+        BodyEdit::AngularVelocity(DVec3::X),
+        BodyEdit::Rotation(glam::Quat::IDENTITY),
+        BodyEdit::SurfaceSoftness(1.0),
+        BodyEdit::Viscosity(1.0),
+        BodyEdit::Cohesion(1.0),
+        BodyEdit::SetBodyToExplode { explode_after_seconds: 0.0, explosion_velocity: -1.0 },
+    ];
+    for edit in refused {
+        assert!(matches!(w.edit(sun, edit), Err(UsimError::Rejected(..))), "{edit:?}");
+    }
+    assert!(w.timed_explosions().is_empty());
+    for _ in 0..3 {
+        step(&mut w, 60.0);
+    }
+    let s = w.body(sun).expect("still there");
+    assert_eq!((s.mass.value, s.position.value), (SUN_MASS, DVec3::ZERO));
+    w.remove_body(sun, crate::usim::ids::KillReason::Deletion).unwrap();
+    step(&mut w, 60.0);
+    assert!(w.body(sun).is_none());
+}
+
+#[test]
+fn light_only_sun_light_edit() {
+    let (mut w, ids) = world(Quirks::universe_sandbox(), vec![sun_at(DVec3::ZERO), rock(6.371e6, 5.972e24)]);
+    let light = |luminosity_w, temperature_k| BodyEdit::LightOnlySunLight { luminosity_w, temperature_k };
+    w.edit(ids[0], light(1e27, 9000.0)).unwrap();
+    assert_eq!(w.body(ids[0]).unwrap().luminosity.unwrap().value, 1e27, "written at once");
+    assert!(matches!(w.edit(ids[1], light(1e27, 9000.0)), Err(UsimError::Rejected(..))), "not a light-only sun");
+    assert!(matches!(w.edit(ids[0], light(0.0, 9000.0)), Err(UsimError::Rejected(..))));
+    assert!(matches!(w.edit(ids[0], light(1e27, -1.0)), Err(UsimError::Rejected(..))));
+    assert_eq!(w.edit(ids[0], light(f64::NAN, 9000.0)), Err(UsimError::NotFinite("luminosity")));
+    assert_eq!(w.edit(ids[0], light(1e27, f64::INFINITY)), Err(UsimError::NotFinite("temperature")));
+    assert_eq!(w.body(ids[0]).unwrap().luminosity.unwrap().value, 1e27);
+}
+
 /// A lone Earth made by `create` (its catalog row: 288 K, albedo 0.306, its own air), with or without a light-only Sun
 /// 1 AU away, run for a simulated year at `speed`: (start, end, its equilibrium, the coldest and warmest it was).
 fn earth_for_a_year(speed: f64, with_sun: bool) -> (f32, f32, f32, f32, f32) {

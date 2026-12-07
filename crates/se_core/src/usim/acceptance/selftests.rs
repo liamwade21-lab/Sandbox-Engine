@@ -1,4 +1,4 @@
-//! The game's own self-tests that tier 1 can run (`runtime/captures/R7/selftests.csv`; `mod.rs` lists all 29), each
+//! The game's own self-tests the core can run (`runtime/captures/R7/selftests.csv`; `mod.rs` lists all 29), each
 //! with the game's threshold and the value the game measured typed in.
 
 use glam::DVec3;
@@ -83,7 +83,8 @@ fn earth_shrink_test() {
     // value: it checks inline; it ended with one body, `EarthShrinkTest.bodies.csv`). The managed setters write the
     // ECS at once (`CompositionComponent.cs:240-261, 499-533, 535-565`): the `SimulateRadius` tag goes, the target
     // eases the radius to 1 m and sets the mass, and `DisplayDensity` reads the stale `Density` (no density goal).
-    let settings = Settings { enable_heating: false, ..Settings::default() };
+    // Heating off keeps the Earth at its 288 K, what US's grid holds: trusted (`trust_untiled_surface_temperature`).
+    let settings = Settings { enable_heating: false, trust_untiled_surface_temperature: true, ..Settings::default() };
     // 120 frames at 6 s a frame: the game's 726 s of simulated time over its two seconds.
     let speed = 360.0;
     let mut w = UsWorld::new(settings, Quirks::universe_sandbox(), speed);
@@ -180,14 +181,14 @@ fn explosion_fragments_test() {
 fn explosion_heating_test() {
     // `ExplosionHeatingTest` (`selftests.csv` R7_2, `ExplosionHeatingTest.cs`): a still Earth and one moving at 100 km/s
     // explode at 120 s/s; at `TimePassed` 300 s the not-ghost bodies' mass-weighted mean surface temperature is the
-    // same within rel 0.1 (the game: still 2934.2159548081522 K, moving 2917.1854766173242 K). The port has no drag
-    // heating yet (P7b, therm §5.4), which the test is about: its two means are checked against each other as the game
-    // checks them.
+    // same within rel 0.1 (the game: still 2934.2159548081522 K, moving 2917.1854766173242 K): the shell's drag heating
+    // (therm §5.4, `thermal::drag_power_job`) is what the test is about; the two means are checked against each other as
+    // the game checks them (the port: 3314.9 and 3315.1 K).
     // Why the port's gridless Earth gives 3308.0 K: the fragments are born at `lerp(Tcore, Tsurf, |p| / R)` (frag §5.5)
     // in the frame of the explosion, which adds the shock heating to `Temperature.Surface` (expl §5.2: +869.5 K at the
     // auto speed). In US the Earth is a grid body: `TemperatureFromSurface` (therm §5.7), later in the same frame and
     // before `TotalFragmentationSystem`, puts the grid's mean back, so the fragments are born from the unheated surface.
-    // With the Earth's surface held so (`surface_readback`, as the readback holds it) the port's mean is 2855.5 K, 2.7 %
+    // With the Earth's surface held so (`surface_readback`, as the readback holds it) the port's mean is 2862.4 K, 2.4 %
     // under the game's (its 1,429 fragments keep the whole Earth, 660 of them gas; the game's log,
     // `ExplosionHeatingTest.bodies.csv`, has 500 holding 3.25e24 kg, one of them gas: the rest of the gap).
     let mean = |velocity: DVec3, grid: bool| {
@@ -219,7 +220,9 @@ fn earth_volatilization_test() {
     // fragmentation on the way. The grid holds that mean; here `surface_readback` holds it (therm §5.7). The loss is
     // `MassLossSystem`'s blow-off (therm §5.13); the Earth goes when its mass reaches 0 (`MassFromCompositionJob`).
     let speed = 600.0;
-    let mut w = UsWorld::new(Settings::default(), Quirks::universe_sandbox(), speed);
+    // The held temperature is a grid's, so it is trusted (`trust_untiled_surface_temperature`, B8).
+    let settings = Settings { trust_untiled_surface_temperature: true, ..Settings::default() };
+    let mut w = UsWorld::new(settings, Quirks::universe_sandbox(), speed);
     let k = crate::usim::create::known_body("Earth").unwrap();
     let earth = w.add_body(from_mass_and_radius("Earth", k.mass, k.radius, None, Some(288.0), &mut CreationRandom::new(12345)).unwrap()).unwrap();
     for _ in 0..12 {
@@ -240,4 +243,37 @@ fn earth_volatilization_test() {
     eprintln!("EarthVolatilizationTest: gone at frame {gone_at:?} of 240, {volatiles} volatile fragments");
     assert!(gone_at.is_some(), "the Earth did not vaporize");
     assert!(volatiles > 0);
+}
+
+/// The Sun of the catalog as `create` makes a star target (`DatabaseToStar`, BC §5.7; 4.6 Gyr), alone, run `frames`
+/// frames at `speed`.
+fn the_sun(frames: usize, speed: f64) -> Body {
+    let sun = crate::usim::create::database_to_star("Sun", 1.9891E+30, 695500000.0, Some(4.6e9 * 31557600.0), None, None).unwrap();
+    let mut w = UsWorld::new(Settings::default(), Quirks::universe_sandbox(), speed);
+    let id = w.add_body(sun).unwrap();
+    for _ in 0..frames {
+        frame(&mut w, speed);
+    }
+    w.body(id).unwrap().clone()
+}
+
+#[test]
+fn sun_mass_test() {
+    // `SunMassTest` (`selftests.csv` R7_6): the Sun's mass is 1 Msun within 0.01 (the game: 1.9891e30 exactly, after
+    // 241 frames of the Solar System scene, 2e-5 s of simulated time). Its buckets (hydrogen and helium) add up to it.
+    let sun = the_sun(241, 0.0);
+    assert!((sun.mass.value - 1.9891E+30).abs() <= 0.01 * 1.9891E+30, "{:e}", sun.mass.value);
+    assert!((sun.mass.value - 1.9891E+30).abs() <= 1e-12 * 1.9891E+30, "{:e}", sun.mass.value);
+}
+
+#[test]
+fn sun_radius_test() {
+    // `SunRadiusTest` (`selftests.csv` R7_6): the Sun's radius is 695,500,000 m within 0.01 after 2 frames and 47,520 s
+    // (the game: 695500000 against 695500000.0248723). The port's realistic Sun eases towards its table radius at 4.6
+    // Gyr (7.0067e8 m, stars §8 (a)) at the sound speed, but a world's first two frames advance 1e-5 s each (arch
+    // §4.2): 695500000.0124 m. Even fully eased it would be 0.74 % above, inside the tolerance.
+    let sun = the_sun(2, 47520.0 * 30.0);
+    let r = sun.radius.value;
+    eprintln!("SunRadiusTest: {r} m (the game 695500000)");
+    assert!((r - 695500000.0).abs() <= 0.01 * 695500000.0, "{r}");
 }

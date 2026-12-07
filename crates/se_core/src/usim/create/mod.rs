@@ -5,8 +5,10 @@
 //!
 //! Four entry points: [`rock`] (a rock of a given size), [`from_mass_and_radius`] (a catalog body: the collision's
 //! target), [`from_known_composition`] (bucket masses known: the golden-trace harness) and [`from_mass_and_mix`]
-//! (US's `MakeBodyCompositionMass` / `MakeBodyMass`, the game's self-tests). Stars, white dwarfs, neutron stars and
-//! black holes need the stellar tables (P7) and are refused; fragments are the fragmentation task's.
+//! (US's `MakeBodyCompositionMass` / `MakeBodyMass`, the game's self-tests), which refuse stars and black holes. Those
+//! are `stellar`'s (BC §5.7): [`create_star`] (a thrown star by mass), [`database_to_star`] (a catalog star as the
+//! target), [`create_white_dwarf`], [`create_neutron_star`], [`database_to_black_hole`]; fragments are the
+//! fragmentation task's.
 //!
 //! Every entry point takes `surface_temperature`: `Some(t)` is a `StartingTemperature` (the ECS `Temperature` starts
 //! at `Surface = t`, `Authored`, and does not snap); `None` is US's own start for that path: a catalog planet
@@ -26,6 +28,7 @@ mod known_bodies_gen;
 pub mod launch;
 mod managed;
 mod orientation;
+mod stellar;
 #[cfg(test)]
 mod tests;
 
@@ -33,6 +36,10 @@ use glam::DVec3;
 
 pub use estimate::seed_from_name;
 pub use known::{known_body, KnownBody, KnownKind};
+pub use stellar::{
+    create_neutron_star, create_star, create_white_dwarf, database_to_black_hole, database_to_star, DEFAULT_STAR_AGE,
+    REALISTIC_STAR_LIMIT,
+};
 
 use estimate::{
     density, estimate_albedo, estimate_composition_and_mass_from_radius, estimate_composition_and_radius_from_mass,
@@ -185,11 +192,11 @@ fn starting_temperature(t: Option<f32>) -> Result<Option<f64>, UsimError> {
     }
 }
 
-/// Stars and black holes need the stellar tables (P7): refused here (mat §5.4's thresholds).
+/// Stars and black holes are made by `stellar`'s paths (BC §5.7): refused here (mat §5.4's thresholds).
 fn not_stellar(mass: f64, radius: f64) -> Result<(), UsimError> {
     match determine_celestial_type(mass, radius, 0.0, G_LITERAL) {
         CelestialType::Star | CelestialType::BlackHole => {
-            Err(UsimError::Rejected("mass", "stars and black holes are made from the stellar tables (P7)"))
+            Err(UsimError::Rejected("mass", "stars and black holes: create_star, database_to_star, database_to_black_hole"))
         }
         _ => Ok(()),
     }
@@ -398,7 +405,7 @@ pub fn from_mass_and_mix(name: &str, mass_kg: f64, mix: MassMix, surface_tempera
 
 /// `StarSystem`'s line (`StarSystem.cs:135, :436`): a body of this mass or less loses its `Luminosity` and
 /// `RadiationSource` (light-only-suns.md §5.4).
-pub const STAR_MASS_LINE: f64 = 1.4898358999999998E+29;
+pub use crate::usim::stars::STAR_MASS_LINE;
 
 /// A sun that only shines (light-only-suns.md §3.1; port guide §9.6; B8): `Position`, `Luminosity`,
 /// `RadiationSource`, `NBodyMember` with its safe step at `f64::MAX`, `Mass` and `Radius`, and no other component: it

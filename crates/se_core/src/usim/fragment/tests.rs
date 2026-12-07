@@ -108,6 +108,7 @@ fn budget_counts_and_smoothing() {
         particle: Some(ParticleComponent::default()),
         surface_grid: Default::default(),
         is_ghost: false,
+        celestial_star: Default::default(),
     }));
     w.queue(CommandBuffer::Fragmentation, Command::CreateBody(Box::new(frag)));
     w.play_command_buffer(CommandBuffer::Fragmentation);
@@ -643,6 +644,7 @@ fn decay_world(quirks: Quirks, start: f64, energy: f64, ctx: BudgetContext) -> (
         }),
         surface_grid: Default::default(),
         is_ghost: false,
+        celestial_star: Default::default(),
     }));
     w.queue(CommandBuffer::Fragmentation, Command::CreateBody(Box::new(b)));
     w.play_command_buffer(CommandBuffer::Fragmentation);

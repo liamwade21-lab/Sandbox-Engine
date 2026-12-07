@@ -11,7 +11,8 @@
 //! - `shell`: `ExplosionDragSystem` (§5.6), `GlobalDragSystem` (§5.12) and `ExpandExplosionSystem` (§5.5), in
 //!   `PostIntegratorGroup`; `fragmentation`: `ExplosionFragmentationSystem` (§5.7), in `FragmentationGroup`.
 //! - The shell's gas-drag heating (`TemperatureSystem.DragPowerJob`, expl §5.6b, therm §5.4) and the supernova shells'
-//!   flux (therm §5.9) are P7's: each has a marked hook. Particle decay (§5.10) is `particles`; the particles' motion
+//!   flux (therm §5.9) are `thermal`'s maths, summed here and in `TemperatureSystem`. A supernova's shell (stars §5.6:
+//!   `spawn_nova`, from `stars`' death system) carries a `NovaShell`: its light curve, its progenitor. Particle decay (§5.10) is `particles`; the particles' motion
 //!   and expansion (§5.8) are the integrator's and `materials::expansion_system`; destruction (§5.9) is `world`'s.
 //!
 //! What a frame's explosions did goes into the report (`ReportEvent::Exploded`, `ShellDissipated`, and the shed
@@ -28,6 +29,8 @@ use glam::DVec3;
 use crate::usim::collide::equations::FLOAT_PI;
 use crate::usim::ids::BodyId;
 use crate::usim::maths::{normalize_safe, sphere_volume};
+use crate::usim::report::ReportEvent;
+use crate::usim::stars::SupernovaType;
 use crate::usim::world::{UsWorld, UsimError};
 
 pub(crate) use fragmentation::explosion_fragmentation_system;
@@ -78,9 +81,9 @@ pub struct ExplosionForce {
     pub wave_front_ratio: f64,
     /// kg/m³.
     pub dissipation_limit: f64,
-    /// s; a supernova's light curve only (P7b).
+    /// s; a supernova's light curve only (`spawn_nova`: `Nova.TimeAtStart`).
     pub start_time: f64,
-    /// W; 0 for an explosion (P7b's supernova shells set it).
+    /// W; 0 for an explosion (a supernova shell's floor, `spawn_nova`).
     pub progenitor_luminosity: f64,
 }
 
@@ -105,17 +108,15 @@ impl ExplosionForce {
     }
 
     /// expl §5.4: `ExplosionMethods.TotalPower` (W), what `TemperatureSystem.DragPowerJob` sums (expl §5.6b).
-    // P7: therm §5.4 (`DragPowerJob`, `Temperature.ExplosionPower`) calls this over every shell that `affects` a body
-    // with `Temperature`, after `ExpandExplosionSystem`, gated on `GasDragHeating & EnableHeating & EnableSurfaceHeating`.
-    #[allow(dead_code)]
+    // therm §5.4 (`DragPowerJob`, `Temperature.ExplosionPower`) sums it over every shell that `affects` a body.
     pub(crate) fn total_power(&self, center: DVec3, center_velocity: DVec3, pos: DVec3, vel: DVec3, radius: f64) -> f64 {
         1E-06 * 0.5 * self.density() * (FLOAT_PI * radius * radius)
             * self.flow_velocity(center, center_velocity, pos, vel).length().powf(3.0)
     }
 }
 
-/// A shell entity's components (`TimedExplosionSystem.cs:136-144`): `Position`, `Velocity`, `ExplosionForce`. A
-/// supernova shell's `Luminosity` and `RadiationSource` are P7b's.
+/// A shell entity's components (`TimedExplosionSystem.cs:136-144`): `Position`, `Velocity`, `ExplosionForce`, and a
+/// supernova shell's (`Nova.cs:110-138`) `Luminosity` and `RadiationSource` with its managed `Nova` group.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ExplosionShell {
     /// m, the centre; drifts with `velocity` (no gravity).
@@ -123,6 +124,21 @@ pub struct ExplosionShell {
     /// m/s, the exploded body's at the explosion.
     pub velocity: DVec3,
     pub force: ExplosionForce,
+    /// A supernova's shell: `None` for an explosion's.
+    pub nova: Option<NovaShell>,
+}
+
+/// A supernova shell's `Luminosity` (an emitter's light, with `RadiationSource`) and what its managed `Nova` group
+/// (`Nova.cs`) holds that the physics reads.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NovaShell {
+    /// W: `Luminosity.Value`, the light curve's each frame (`ExpandExplosionSystem`).
+    pub luminosity: f64,
+    /// `Nova.Progenitor`: the star that went (a Type II's body waits for this shell to pass its old radius).
+    pub progenitor: BodyId,
+    pub kind: SupernovaType,
+    /// kg: `Nova.TotalCloudMass`, the ejected mass (cosmetic: no body carries it).
+    pub total_cloud_mass: f64,
 }
 
 /// `ExplosionFragmentation` (expl §3.1, `DOTS/ExplosionFragmentation.cs:7-11`): on a body that sheds in a shell.
@@ -184,7 +200,8 @@ pub fn shock_heating(velocity: f64) -> f64 {
 /// expl §5.1: `ExplodeTool.Stop` (`ExplodeTool.cs:119-143`) for a body that is not a star or a black hole: the speed
 /// the tool arms it with, from `energy` J (`None`: `EnergyAuto`, `TOOL_MAGNITUDE`·M·Q*), with beta 0.75; `None` when
 /// that speed is under 1e-4 of the surface escape velocity (the tool then does nothing). Arm the explosion with
-/// `BodyEdit::SetBodyToExplode`. A star or black hole goes to `SetBodyToSupernova` instead (P7b).
+/// `BodyEdit::SetBodyToExplode`. A star or black hole goes to US's `SetBodyToSupernova` instead (the UI's supernova
+/// tool: not ported, stars §2.2).
 pub fn explode_tool_velocity(
     mass: f64,
     radius: f64,
@@ -220,6 +237,104 @@ pub(crate) fn set_body_to_explode(
         auto_velocity: explosion_velocity == -1.0,
     });
     Ok(())
+}
+
+// ---- Supernovae (stars §5.6; expl §5.5; `Nova.cs`) ------------------------------------------------------------
+
+/// m/s: `SupernovaRemnantExpansionRate(0)` (`StellarFundamentalProperties.cs:1228`), `Nova.Age` being 0 at the spawn:
+/// `29979245.8 · (1 − InverseLerp(1.18341e10, 9.46728e11, 0))`.
+const NOVA_EXPANSION_SPEED: f64 = 29979245.8;
+/// `Nova.CreateForceEntity`'s shell: `DissipationLimit`, `WaveFrontRatio`, and the shell's share of the star's mass.
+const NOVA_DISSIPATION_LIMIT: f64 = 1E-20;
+const NOVA_WAVE_FRONT_RATIO: f64 = 0.01;
+const NOVA_KINETIC_ENERGY_FRACTION: f64 = 1E-08;
+
+/// stars §5.6: `Nova.Spawn(star, mass, luminosity, type)` (`Nova.cs:87`) with `CreateForceEntity` (`:110`): the shell
+/// entity at the star's place and velocity, made at once (the managed `EntityManager`), `OuterRadius` the star's radius,
+/// `Mass` 1e-8 of the star's, expanding at c/10, `ProgenitorLuminosity = StartTime`'s light floor `max(luminosity, 1)`.
+/// The ejected `mass` is only `Nova.TotalCloudMass`: no body carries it (stars §5.6). `Nova.Initialize`'s 20 to 60
+/// `Nova` particles are suspended managed bodies (no `NBodyMember`) that only `NovaRenderer` moves and draws: not
+/// made here; the game draws its own from `ReportEvent::Supernova`. `None`: the star is gone.
+pub(crate) fn spawn_nova(w: &mut UsWorld, star: BodyId, mass: f64, luminosity: f64, kind: SupernovaType) -> Option<ShellId> {
+    let b = w.bodies.get(star)?;
+    let (position, velocity, radius, star_mass) = (b.position.value, b.velocity.value, b.radius.value, b.mass.value);
+    let time_at_start = w.simulation.time_passed;
+    // `Math.Max(ProgenitorLuminosity, 1.0)` (a NaN stays NaN).
+    let floor = if luminosity.is_nan() { luminosity } else { luminosity.max(1.0) };
+    let shell = ExplosionShell {
+        position,
+        velocity,
+        force: ExplosionForce {
+            inner_radius: 0.0,
+            outer_radius: radius,
+            mass: NOVA_KINETIC_ENERGY_FRACTION * star_mass,
+            expansion_speed: NOVA_EXPANSION_SPEED,
+            dissipation_limit: NOVA_DISSIPATION_LIMIT,
+            wave_front_ratio: NOVA_WAVE_FRONT_RATIO,
+            start_time: time_at_start,
+            progenitor_luminosity: floor,
+        },
+        nova: Some(NovaShell { luminosity: floor, progenitor: star, kind, total_cloud_mass: mass }),
+    };
+    let id = w.create_shell(shell);
+    w.report.push(ReportEvent::Supernova {
+        id: star,
+        kind,
+        shell: id,
+        position,
+        velocity,
+        progenitor_radius: radius,
+        total_cloud_mass: mass,
+    });
+    Some(id)
+}
+
+/// stars §5.6: `Nova.ShellRadius` of the nova whose progenitor is `star` (`FinishSupernovaTransition`): its shell's
+/// `OuterRadius` while the shell lives, else `Nova.Radius`, which only a loaded save sets (0 here: `None`).
+pub(crate) fn nova_shell_radius(w: &UsWorld, star: BodyId) -> Option<f64> {
+    w.explosions.shells.iter().find(|(_, s)| s.nova.is_some_and(|n| n.progenitor == star)).map(|(_, s)| s.force.outer_radius)
+}
+
+/// stars §5.6, expl §5.5: `ExpandExplosionSystem.EvaluateSupernovaLuminosity(t)` (`:162-193`, the blob `:402-410`): W,
+/// `t` s after the explosion. log10 erg/s against days, linear between the points found by a binary search
+/// (`days <= times[mid]` goes left), the end values outside; `10^(v − 6.99)`.
+pub fn evaluate_supernova_luminosity(t: f64) -> f64 {
+    const TIMES: [f64; 14] = [0.0, 0.2, 1.1, 5.1, 11.1, 18.7, 30.1, 60.1, 100.1, 299.9, 500.0, 3000.0, 8500.0, 10000000.0];
+    const VALUES: [f64; 14] = [
+        35.0,
+        39.9102137583,
+        41.3665494443,
+        42.5822775084,
+        43.0555795162,
+        43.1946550413,
+        43.0155678948,
+        42.3545646763,
+        41.9502069251,
+        40.9652674423,
+        40.0,
+        35.0,
+        30.0,
+        20.0,
+    ];
+    let days = t / 86400.0;
+    let v = if days <= TIMES[0] {
+        VALUES[0]
+    } else if days >= TIMES[13] {
+        VALUES[13]
+    } else {
+        let (mut lo, mut hi) = (0usize, 13usize);
+        while hi - lo > 1 {
+            let mid = (lo + hi) / 2;
+            if days <= TIMES[mid] {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        }
+        let f = (days - TIMES[lo]) / (TIMES[hi] - TIMES[lo]);
+        VALUES[lo] + f * (VALUES[hi] - VALUES[lo])
+    };
+    10.0f64.powf(v - 6.99)
 }
 
 impl UsWorld {

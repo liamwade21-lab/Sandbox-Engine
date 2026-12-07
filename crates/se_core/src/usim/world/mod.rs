@@ -200,6 +200,12 @@ impl UsWorld {
     pub fn edit(&mut self, id: BodyId, edit: BodyEdit) -> Result<(), UsimError> {
         let quirks = self.quirks;
         let body = self.bodies.get(id).ok_or(UsimError::NoSuchBody(id))?;
+        // A sun that only shines takes its place and its light, nothing else (B8; the review of 13caf05): no other
+        // edit may move, resize, reweigh or explode it.
+        let light_only_edit = matches!(edit, BodyEdit::LightOnlySunPosition(_) | BodyEdit::LightOnlySunLight { .. });
+        if body.is_light_only_sun() && !light_only_edit {
+            return Err(UsimError::Rejected("edit", "a light-only sun takes only LightOnlySunPosition and LightOnlySunLight"));
+        }
         let resolved = match edit {
             BodyEdit::Position(p) => BodyEdit::Position(finite3(p, "position")?),
             BodyEdit::Velocity(v) => BodyEdit::Velocity(finite3(v, "velocity")?),
@@ -249,6 +255,22 @@ impl UsWorld {
                 let p = finite3(p, "position")?;
                 if let Some(b) = self.bodies.get_mut(id) {
                     apply_edit(b, BodyEdit::LightOnlySunPosition(p));
+                }
+                return Ok(());
+            }
+            BodyEdit::LightOnlySunLight { luminosity_w, temperature_k } => {
+                if !body.is_light_only_sun() {
+                    return Err(UsimError::Rejected("light-only sun light", "the body is not a light-only sun"));
+                }
+                let luminosity_w = finite(luminosity_w, "luminosity")?;
+                if luminosity_w <= 0.0 {
+                    return Err(UsimError::Rejected("luminosity", "not above 0"));
+                }
+                if finite(temperature_k, "temperature")? < 0.0 {
+                    return Err(UsimError::Rejected("temperature", "below 0 K"));
+                }
+                if let Some(b) = self.bodies.get_mut(id) {
+                    apply_edit(b, BodyEdit::LightOnlySunLight { luminosity_w, temperature_k });
                 }
                 return Ok(());
             }

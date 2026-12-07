@@ -77,6 +77,17 @@ pub struct Quirks {
     /// set `ReadbackReceived`, so a body that joins a running grid keeps its seeded temperature until its first
     /// surface-temperature answer instead of reading the unset 0 K.
     pub p1_sea_level_readback_zero_kelvin: bool,
+    /// P2, the port's own find (STF §5.2.1, `SurfaceInitTemperatureSystem.cs:142, :439`; `ReduceTemperatureSelectChannel`'s
+    /// lapse): US seeds a tile's SEA-LEVEL temperature with `Temperature.Surface`, so the first lapse-corrected answer
+    /// reads the body colder by the mean lapse over its land (a freshly seeded Earth 289.14 → 286.95 K). On: the seed's
+    /// profile is built from `t + L`, `L` the area-weighted mean of `lapse · max(y·ER − seaLevel, 0)` over the seed, so
+    /// the body reads back its own starting value (exact while no texel's lapsed value is clamped at 0 K).
+    pub p2_seed_temperature_lapse: bool,
+    /// P3, the port's own find (SI §5.9, `ResolveElevationReadbackJob.cs:158-191`): the first elevation answer replaces a
+    /// seeded sea level with the 4-point volume curve's inverse (a freshly seeded Earth 25 m low). On: a sea level given
+    /// to `UsWorld::seed_surface` is kept until the tracked liquid volume changes (relative 1e-6 from its first
+    /// non-zero value).
+    pub p3_seeded_sea_level_kept: bool,
 }
 
 impl Quirks {
@@ -133,6 +144,8 @@ mod tests {
             n2_merge_spin_inertia,
             n4_black_hole_budget_factor,
             p1_sea_level_readback_zero_kelvin,
+            p2_seed_temperature_lapse,
+            p3_seeded_sea_level_kept,
         } = q;
         let all = [
             t1_1_zero_radius_nan,
@@ -168,6 +181,8 @@ mod tests {
             n2_merge_spin_inertia,
             n4_black_hole_budget_factor,
             p1_sea_level_readback_zero_kelvin,
+            p2_seed_temperature_lapse,
+            p3_seeded_sea_level_kept,
         ];
         assert!(all.iter().all(|&on| !on));
         assert_eq!(Quirks::game(), q, "game() is all off until the spec's Bugs table is applied");

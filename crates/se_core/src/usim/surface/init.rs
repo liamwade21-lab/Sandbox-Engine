@@ -5,11 +5,11 @@ use super::geometry::{index_table, sort_by_atlas};
 use super::records::{records_bytes, GpuFloat2, GpuFloat4, GpuInt2, GpuVolumeChange, HeightSampleData};
 use super::{
     Access, Constants, GpuJob, GridConstants, InitializeElevationConstants, Kernel, Map, MapOffsetConstants,
-    PendingSeaLevel, SurfaceSeed, TextureUpload,
+    PendingSeaLevel, SeededSeaLevel, SurfaceSeed, TextureUpload,
 };
 use crate::usim::body::Tags;
 use crate::usim::ids::BodyId;
-use crate::usim::materials::{material, WATER};
+use crate::usim::materials::{determine_celestial_type, material, WATER};
 use crate::usim::world::{Command, CommandBuffer, UsWorld, UsimError};
 
 /// SI §5.3: `SurfaceInitElevationSystem.OnUpdate`: bodies with `InitializeSurface` or `InitializeElevation` (and
@@ -105,6 +105,9 @@ pub(super) fn elevation_range_job(s: &mut super::Surface, radius: f64) -> Option
     }
     let k = new_er / er;
     s.sea_level *= k;
+    if let Some(seeded) = s.seeded_sea_level.as_mut() {
+        seeded.level *= k;
+    }
     s.elevation *= k;
     s.elevation_range = new_er;
     s.last_radius = radius;
@@ -179,33 +182,37 @@ pub(crate) fn queue_scale_flow(w: &mut UsWorld, scales: Vec<GpuFloat4>) {
 
 /// seeding.md §4.1: `SurfaceInitCustomDataSystem.OnUpdate`: a body with `InitializeSurface` and a `SavedData` tile
 /// gets it copied over its tile (`MultiBlitBatcher`: up to five textures per `CopyFromArray` dispatch). US's other
-/// source, `DataSeedMap`, is empty for every catalog body (seeding.md §2).
+/// source, `DataSeedMap`, is empty for every catalog body (seeding.md §2). The seed is turned into texels here, once,
+/// straight into the upload (`SavedSeed::texels`).
 pub(crate) fn surface_init_custom_data_system(w: &mut UsWorld) {
-    let mut entries: Vec<(i32, Vec<[f32; 4]>, [u32; 2])> = Vec::new();
+    let mut entries: Vec<(i32, SavedSeed)> = Vec::new();
     for id in w.live_ids() {
         let Some(b) = w.live_body(id) else { continue };
         let Some(s) = b.surface else { continue };
         if !b.surface_requests.initialize_surface || b.managed.is_none() {
             continue;
         }
-        if let Some((_, texels, size)) = w.surface.saved_data.iter().find(|(k, _, _)| *k == id) {
-            entries.push((s.atlas_index, texels.clone(), *size));
+        if let Some(k) = w.surface.saved_data.iter().position(|seed| seed.body == id) {
+            entries.push((s.atlas_index, w.surface.saved_data.swap_remove(k)));
         }
     }
     let atlas = w.surface.atlas_size();
     let black = w.surface.map_size(Map::Black);
-    for chunk in entries.chunks(5) {
+    let mut entries = entries.into_iter().peekable();
+    while entries.peek().is_some() {
+        let chunk: Vec<(i32, SavedSeed)> = entries.by_ref().take(5).collect();
         let mut job = GpuJob::new(Kernel::CopyFromArray, Constants::Grid(GridConstants::default()), chunk.len() as u32);
         let mut records = Vec::new();
-        for k in 0..5 {
-            let name = ["texture0", "texture1", "texture2", "texture3", "texture4"][k];
-            match chunk.get(k) {
-                Some((atlas_index, texels, size)) => {
+        let mut chunk = chunk.into_iter();
+        for (k, name) in ["texture0", "texture1", "texture2", "texture3", "texture4"].into_iter().enumerate() {
+            match chunk.next() {
+                Some((atlas_index, seed)) => {
                     let map = Map::Seed(w.surface.next_seed);
                     w.surface.next_seed = w.surface.next_seed.wrapping_add(1);
-                    job.uploads.push(TextureUpload { map, size: *size, texels: texels.clone() });
-                    job = job.texture(name, map, Access::Read, *size);
-                    records.push(GpuInt2 { value: [*atlas_index, k as i32] });
+                    let size = seed.size;
+                    job.uploads.push(TextureUpload { map, size, texels: seed.texels() });
+                    job = job.texture(name, map, Access::Read, size);
+                    records.push(GpuInt2 { value: [atlas_index, k as i32] });
                 }
                 None => job = job.texture(name, Map::Black, Access::Read, black),
             }
@@ -215,12 +222,48 @@ pub(crate) fn surface_init_custom_data_system(w: &mut UsWorld) {
     }
 }
 
+/// A body's tile seed waiting for its seeding frame (`UsWorld::seed_surface`): the game's heights as given, and what
+/// turns them into the tile's texels.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct SavedSeed {
+    pub body: BodyId,
+    /// Texels (width, height).
+    pub size: [u32; 2],
+    heights_m: Vec<f32>,
+    base_m: f64,
+    /// m: the tile's `ElevationRange` at the seed.
+    elevation_range: f64,
+    /// K: the sea-level temperature the `StartingTemperature` profile is built from.
+    temperature: f32,
+}
+
+impl SavedSeed {
+    /// seeding.md §4.3: `(StartingTemperature profile, (h − base) / ER, 0, 0)` per texel, row-major from row 0.
+    pub(crate) fn texels(&self) -> Vec<[f32; 4]> {
+        let [width, height] = self.size;
+        let mut texels = Vec::with_capacity(self.heights_m.len());
+        for (j, row) in self.heights_m.chunks_exact(width as usize).enumerate() {
+            let x = starting_temperature(self.temperature, j as u32, height);
+            let (base, er) = (self.base_m, self.elevation_range);
+            texels.extend(row.iter().map(|&h| [x, ((h as f64 - base) / er) as f32, 0.0, 0.0]));
+        }
+        texels
+    }
+}
+
 /// STF §5.2.1: the `StartingTemperature` profile for tile row `lj` of `rows` (f32, as the kernel computes it).
 pub(crate) fn starting_temperature(t: f32, lj: u32, rows: u32) -> f32 {
     (std::f32::consts::PI / rows as f32 * lj as f32).sin().abs() * (t * 0.13999999) * 1.2732395 + t * 0.86
 }
 
-/// seeding.md §4.3-§4.5: `UsWorld::seed_surface`.
+/// The reductions' area weight of tile row `j` of `rows` (`band_area` without its constant `dLon`; SI §5.9).
+fn band_weight(j: u32, rows: u32) -> f64 {
+    let d = std::f64::consts::PI / rows as f64;
+    ((j as f64 * d).cos() - ((j + 1) as f64 * d).cos()).abs()
+}
+
+/// seeding.md §4.3-§4.5: `UsWorld::seed_surface`. The seed is checked in one pass over its heights and kept as given
+/// (`SavedSeed`); its texels are made at the seeding frame.
 pub(crate) fn seed_surface(w: &mut UsWorld, id: BodyId, seed: SurfaceSeed) -> Result<(), UsimError> {
     let b = w.live_body(id).ok_or(UsimError::NoSuchBody(id))?;
     if b.destroy_entity.is_some() {
@@ -235,37 +278,67 @@ pub(crate) fn seed_surface(w: &mut UsWorld, id: BodyId, seed: SurfaceSeed) -> Re
         return Err(UsimError::Rejected("seed", "the tile's seeding frame has passed"));
     }
     let tile = w.surface.config.tile_size();
-    if [seed.width as i64, seed.height as i64] != [tile[0] as i64, tile[1] as i64] {
+    let SurfaceSeed { width, height, heights_m, base_m, sea_level_m } = seed;
+    if [width as i64, height as i64] != [tile[0] as i64, tile[1] as i64] {
         return Err(UsimError::Rejected("seed", "its size is not the tile's (AtlasInfo::tile_size)"));
     }
-    if seed.heights_m.len() as u64 != seed.width as u64 * seed.height as u64 {
+    if heights_m.len() as u64 != width as u64 * height as u64 {
         return Err(UsimError::Rejected("seed", "heights do not fill width × height"));
     }
-    if !seed.base_m.is_finite() || seed.heights_m.iter().any(|h| !h.is_finite()) {
+    if !base_m.is_finite() || !heights_m.iter().all(|h| h.is_finite()) {
         return Err(UsimError::NotFinite("seed heights"));
     }
-    if seed.sea_level_m.is_some_and(|l| !l.is_finite()) {
+    if sea_level_m.is_some_and(|l| !l.is_finite()) {
         return Err(UsimError::NotFinite("seed sea level"));
     }
     let er = s.elevation_range as f64;
-    let t = b.temperature.map_or(0.0, |t| t.surface);
-    let mut texels = Vec::with_capacity(seed.heights_m.len());
-    for j in 0..seed.height {
-        let x = starting_temperature(t, j, seed.height);
-        for i in 0..seed.width {
-            let h = seed.heights_m[j as usize * seed.width as usize + i as usize] as f64;
-            texels.push([x, ((h - seed.base_m) / er) as f32, 0.0, 0.0]);
+    let level = sea_level_m.map(|level| ((level - base_m) / er) as f32);
+    let mut temperature = b.temperature.map_or(0.0, |t| t.surface);
+    if w.quirks.p2_seed_temperature_lapse {
+        // P2 fix: the profile from `t + L`, `L` the reductions' area mean of `lapse · max(y·ER − seaLevel, 0)` (the
+        // kernel's f32 terms) over the seed, with the lapse `SurfaceSharedDataSystem` will give the body.
+        let mut tile_now = s;
+        if !tile_now.readback_received {
+            tile_now.temperature_sea_level = glam::Vec3::splat(temperature);
+        }
+        let g = w.config.g;
+        let gravity = super::shared::clamp_f32(g * b.mass.value / (b.radius.value * b.radius.value));
+        let ty = determine_celestial_type(b.mass.value, b.radius.value, b.composition.gas_thickness, g);
+        let lapse = super::shared::lapse_rate(b.atmosphere.as_ref(), gravity, &tile_now, ty, w.settings.cmb_temperature);
+        let sea = level.map_or(s.sea_level, |l| l * s.elevation_range);
+        let (mut land, mut area) = (0.0f64, 0.0f64);
+        for (j, row) in heights_m.chunks_exact(width as usize).enumerate() {
+            let weight = band_weight(j as u32, height);
+            let sum: f64 = row
+                .iter()
+                .map(|&h| (((h as f64 - base_m) / er) as f32 * s.elevation_range - sea).max(0.0) as f64)
+                .sum();
+            land += weight * sum;
+            area += weight * width as f64;
+        }
+        if area > 0.0 {
+            temperature += (lapse * land / area) as f32;
         }
     }
-    w.surface.saved_data.retain(|(k, _, _)| *k != id);
-    w.surface.saved_data.push((id, texels, [seed.width, seed.height]));
-    if let Some(level) = seed.sea_level_m {
-        let l = ((level - seed.base_m) / er) as f32;
+    // quirk kept with the switch off (P2): the seed's sea-level profile is built from `Temperature.Surface` itself.
+    w.surface.saved_data.retain(|saved| saved.body != id);
+    w.surface.saved_data.push(SavedSeed {
+        body: id,
+        size: [width, height],
+        heights_m,
+        base_m,
+        elevation_range: er,
+        temperature,
+    });
+    if let Some(l) = level {
+        let keep = w.quirks.p3_seeded_sea_level_kept;
         if let Some(b) = w.bodies.get_mut(id) {
             b.surface_requests.pending_sea_level = Some(PendingSeaLevel { level: l, material_id: WATER, target_volume: 0.0 });
             b.surface_requests.pending_sea_level_enabled = true;
             if let Some(s) = b.surface.as_mut() {
                 s.sea_level = l * s.elevation_range;
+                // P3 fix: the elevation answers keep this level until the tracked liquid volume changes.
+                s.seeded_sea_level = keep.then_some(SeededSeaLevel { level: s.sea_level, volume: 0.0 });
             }
         }
     }

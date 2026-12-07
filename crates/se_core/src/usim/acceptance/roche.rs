@@ -9,7 +9,7 @@
 //!   10th frame, so the trim cannot tell shed births there): the totals at ±3 % and the running totals' largest gap at
 //!   ±3 % of the recorded total. R4c's other 1,519 births are volatilization's (frag §5.9: equal masses and
 //!   densities within a frame), compared on their own in the same two ways (R4a's are not: `r4a_a_moon_at_15000_km_sheds`);
-//! - the Moon's mass and radius, every frame it is recorded: the largest gap over its starting value, at ±3 % (the
+//! - the Moon's mass and radius, every frame it is recorded: the largest gap over its starting mass and over its radius of the frame, at ±3 % (the
 //!   mass it loses is the births' mass);
 //! - the Earth untouched: it never sheds (no `SurfaceFragmentation`), and its mass, which the fragments that fall back
 //!   raise, within golden-traces §4's "after" 1e-3.
@@ -127,17 +127,23 @@ impl Quantity {
         if self == Quantity::EarthMass { 1e-3 } else { 0.03 }
     }
 
-    /// `p`'s gap to `q`. Counts: the total's "Rel", or the running totals' largest gap over `q`'s total; the Moon: the
-    /// largest gap over `q`'s first value; the Earth's mass: the largest "Rel". Only the frames both know count.
+    /// `p`'s gap to `q`. Counts: the total's "Rel", or the running totals' largest gap over `q`'s total; the Moon's mass:
+    /// the largest gap over `q`'s first value, its radius: over `q`'s radius that frame; the Earth's mass: the largest "Rel". Only the frames both know count.
     fn gap(self, p: &Run, q: &Run) -> f64 {
         let curve = |a: &[usize], b: &[usize]| {
             let gap = a.iter().zip(b).map(|(x, y)| x.abs_diff(*y)).max().unwrap_or(0);
             gap as f64 / (*b.last().unwrap_or(&0)).max(1) as f64
         };
         let total = |a: &[usize], b: &[usize]| rel(*a.last().unwrap_or(&0) as f64, *b.last().unwrap_or(&0) as f64);
-        let moon = |k: fn((f64, f64)) -> f64| {
+        // The Moon's mass over its first value; its radius over the recording's radius of that frame (the review of
+        // 13caf05: over the starting radius the gap of a shrinking Moon reads too small).
+        let moon = |k: fn((f64, f64)) -> f64, current: bool| {
             let first = q.moon.iter().flatten().next().map_or(1.0, |&m| k(m));
-            p.moon.iter().zip(&q.moon).filter_map(|(a, b)| Some((k((*a)?) - k((*b)?)).abs() / first)).fold(0.0, f64::max)
+            p.moon
+                .iter()
+                .zip(&q.moon)
+                .filter_map(|(a, b)| Some((k((*a)?) - k((*b)?)).abs() / if current { k((*b)?) } else { first }))
+                .fold(0.0, f64::max)
         };
         match self {
             Quantity::Births => total(&p.births, &q.births),
@@ -146,8 +152,8 @@ impl Quantity {
             Quantity::ShedCurve => curve(&p.shed, &q.shed),
             Quantity::VolatileBirths => total(&p.volatile, &q.volatile),
             Quantity::VolatileCurve => curve(&p.volatile, &q.volatile),
-            Quantity::MoonMass => moon(|m| m.0),
-            Quantity::MoonRadius => moon(|m| m.1),
+            Quantity::MoonMass => moon(|m| m.0, false),
+            Quantity::MoonRadius => moon(|m| m.1, true),
             Quantity::EarthMass => {
                 p.earth_mass.iter().zip(&q.earth_mass).filter_map(|(a, b)| Some(rel((*a)?, (*b)?))).fold(0.0, f64::max)
             }
@@ -217,12 +223,14 @@ fn r4c_a_moon_at_10000_km_sheds() {
     let (moon, earth) = (t.row(index_of(&t, "Moon"), 0).unwrap(), t.row(index_of(&t, "Earth"), 0).unwrap());
     let debris = (t.summary[0].total_mass - moon.mass - earth.mass) / earth.mass;
     assert!(debris > 1.8e-3 && debris < 1.82e-3, "{debris:e}");
-    // The interim rows (`mod.rs`): the Moon sheds as recorded to frame 55, but its radius runs up to 2.9 % large while
-    // it sheds, so its sheds take more mass, and its last remnant breaks up at frame 64 instead of 76.
+    // The interim rows (`mod.rs`): since the scene takes the Moon's catalog tuning factor (`scene.rs` `catalog`), its
+    // radius is the recording's to the bit through frame 4 and within 4e-3 to frame 30; its mass parts from frame 14
+    // (1.3 %, up to 20 % by frame 44), it runs up to 5.1 % small against the recording's radius of the frame by frame 62
+    // and its last remnant breaks up at frame 64 instead of 77. Each bound is the measured value × 1.5.
     let interim = [
-        (Quantity::BirthCurve, 1.1),
-        (Quantity::ShedBirths, 5.0e-2),
-        (Quantity::ShedCurve, 5.0e-2),
+        (Quantity::BirthCurve, 9.5e-1),
+        (Quantity::ShedCurve, 5.5e-2),
+        (Quantity::MoonRadius, 7.8e-2),
     ];
     check("R4c", &[], &interim, &[(Quantity::EarthMass, debris)]);
 }
@@ -237,5 +245,7 @@ fn roche_limit_self_tests() {
     assert!(within("R4a").is_some(), "RocheLimitAnyFragmentationTest");
     assert!(within("R4b").is_none(), "RocheLimitNoFragmentationTest");
 }
+
+
 
 
