@@ -86,7 +86,11 @@ fn rock_into_earth_through_frames() {
                 ReportEvent::BodyAdded { id } if w.body(id).is_some_and(|b| b.fragment_info.is_some()) => {
                     births += 1;
                     let b = w.body(id).unwrap();
-                    born_mass += b.mass.value;
+                    // A volatile fragment's mass already left its source in `MassLossSystem` (frag §5.9); an impact
+                    // fragment's is still held by its source until the next `CompositionSystem`.
+                    if b.fragment_info.unwrap().origin != crate::usim::fragment::BodyOrigin::Volatilization {
+                        born_mass += b.mass.value;
+                    }
                     if id.index > last_id.index {
                         last_id = id;
                     }

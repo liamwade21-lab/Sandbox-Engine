@@ -115,8 +115,7 @@ fn explosion_fragmentation_job(
     }
     let rho_s = shell.force.density();
     let u = shell.force.flow_velocity(shell.position, shell.velocity, pos, vel);
-    // `Equations.Sphere.Area(R)` = `π 4 R²`.
-    frag.available_mass += FRAGMENT_SPAWN_FACTOR * (std::f64::consts::PI * 4.0 * radius * radius) * rho_s * u.length() * job.delta;
+    frag.available_mass += available_mass_growth(radius, rho_s, u.length(), job.delta);
     let mut rnd: Random = job_rng(id.index, id.version, job.ticks, job.t1_8);
     if frag.next_fragment_mass == 0.0 {
         frag.next_fragment_mass = generate_fragment_mass(&mut rnd, mass);
@@ -124,6 +123,12 @@ fn explosion_fragmentation_job(
     let mut fragments = Vec::new();
     let mut made = 0u32;
     while frag.next_fragment_mass < frag.available_mass && made < job.max_fragments {
+        // A drawn mass that is not finite or not above 0 (a body whose mass US's setter turned negative) or an infinite
+        // available mass never ends the loop when no fragment can be made.
+        // US never returns here (ExplosionFragmentationSystem.cs:559); the port leaves the loop: a hang cannot be kept.
+        if !(frag.next_fragment_mass.is_finite() && frag.next_fragment_mass > 0.0) || !frag.available_mass.is_finite() {
+            break;
+        }
         let rel = random_on_unit_sphere(&mut rnd) * radius;
         let mut v = surface_point_world_velocity_at(rel, b.angular_velocity.value, radius, b.rotation.value, vel);
         v += velocity_to_reach_altitude(mass, radius, radius * 2.0, job.g) * normalize(rel);
@@ -170,6 +175,12 @@ fn explosion_fragmentation_job(
         }
     }
     Some((frag, fragments))
+}
+
+/// expl §5.7: what a frame in the shell adds to `AvailableMass`, `FragmentSpawnFactor · Sphere.Area(R) · ρ_shell
+/// · |u| · Δ` (`Equations.Sphere.Area(R)` = `π 4 R²`).
+pub(super) fn available_mass_growth(radius: f64, shell_density: f64, flow_speed: f64, delta: f64) -> f64 {
+    FRAGMENT_SPAWN_FACTOR * (std::f64::consts::PI * 4.0 * radius * radius) * shell_density * flow_speed * delta
 }
 
 /// expl §5.7: `GenerateFragmentMass` (`:615`): `U(0.0005, 0.001) · M`.

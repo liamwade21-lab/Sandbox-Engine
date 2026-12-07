@@ -21,6 +21,9 @@ pub(super) const KNOWN_BODIES: [KnownBody; 23] = [
         angular_frequency: 0.0,
         elevation_to_radius_ratio: 0.0036065574,
         j2: 0.0,
+        mean_molecular_weight_dry_air: 24.0,
+        degrees_of_freedom: 5.0,
+        magnetic_field: 0.0035,
     },
     KnownBody {
         names: &["Venus"],
@@ -37,6 +40,9 @@ pub(super) const KNOWN_BODIES: [KnownBody; 23] = [
         angular_frequency: 0.0,
         elevation_to_radius_ratio: 0.002313285,
         j2: 0.0,
+        mean_molecular_weight_dry_air: 43.45,
+        degrees_of_freedom: 7.0,
+        magnetic_field: 0.0,
     },
     KnownBody {
         names: &["Earth"],
@@ -53,6 +59,9 @@ pub(super) const KNOWN_BODIES: [KnownBody; 23] = [
         angular_frequency: 0.0,
         elevation_to_radius_ratio: 0.0032961858,
         j2: 0.00108,
+        mean_molecular_weight_dry_air: 28.97,
+        degrees_of_freedom: 5.0,
+        magnetic_field: 0.31869,
     },
     KnownBody {
         names: &["Mars"],
@@ -69,6 +78,9 @@ pub(super) const KNOWN_BODIES: [KnownBody; 23] = [
         angular_frequency: 0.0,
         elevation_to_radius_ratio: 0.008850863,
         j2: 0.001964,
+        mean_molecular_weight_dry_air: 43.34,
+        degrees_of_freedom: 7.0,
+        magnetic_field: 0.0,
     },
     KnownBody {
         names: &["Jupiter"],
@@ -85,6 +97,9 @@ pub(super) const KNOWN_BODIES: [KnownBody; 23] = [
         angular_frequency: 0.0,
         elevation_to_radius_ratio: 0.0,
         j2: 0.01475,
+        mean_molecular_weight_dry_air: 0.0,
+        degrees_of_freedom: 0.0,
+        magnetic_field: 4.17,
     },
     KnownBody {
         names: &["Saturn"],
@@ -101,6 +116,9 @@ pub(super) const KNOWN_BODIES: [KnownBody; 23] = [
         angular_frequency: 0.0,
         elevation_to_radius_ratio: 0.0,
         j2: 0.1656,
+        mean_molecular_weight_dry_air: 0.0,
+        degrees_of_freedom: 0.0,
+        magnetic_field: 0.21,
     },
     KnownBody {
         names: &["Uranus"],
@@ -117,6 +135,9 @@ pub(super) const KNOWN_BODIES: [KnownBody; 23] = [
         angular_frequency: 0.0,
         elevation_to_radius_ratio: 0.0,
         j2: 0.0,
+        mean_molecular_weight_dry_air: 0.0,
+        degrees_of_freedom: 0.0,
+        magnetic_field: 0.23,
     },
     KnownBody {
         names: &["Neptune"],
@@ -133,6 +154,9 @@ pub(super) const KNOWN_BODIES: [KnownBody; 23] = [
         angular_frequency: 0.0,
         elevation_to_radius_ratio: 0.0,
         j2: 0.0,
+        mean_molecular_weight_dry_air: 0.0,
+        degrees_of_freedom: 0.0,
+        magnetic_field: 0.14,
     },
     KnownBody {
         names: &["Pluto"],
@@ -149,6 +173,9 @@ pub(super) const KNOWN_BODIES: [KnownBody; 23] = [
         angular_frequency: 0.0,
         elevation_to_radius_ratio: 0.0,
         j2: 0.0,
+        mean_molecular_weight_dry_air: 0.0,
+        degrees_of_freedom: 0.0,
+        magnetic_field: 0.0,
     },
     KnownBody {
         names: &["Planet Nine"],
@@ -165,6 +192,9 @@ pub(super) const KNOWN_BODIES: [KnownBody; 23] = [
         angular_frequency: 0.0,
         elevation_to_radius_ratio: 0.0,
         j2: 0.0,
+        mean_molecular_weight_dry_air: 0.0,
+        degrees_of_freedom: 0.0,
+        magnetic_field: 0.0,
     },
     KnownBody {
         names: &["Moon"],
@@ -181,6 +211,9 @@ pub(super) const KNOWN_BODIES: [KnownBody; 23] = [
         angular_frequency: 13.17635815,
         elevation_to_radius_ratio: 0.011513442,
         j2: 0.0,
+        mean_molecular_weight_dry_air: 0.0,
+        degrees_of_freedom: 0.0,
+        magnetic_field: 0.0,
     },
     KnownBody {
         names: &["Io"],
@@ -197,6 +230,9 @@ pub(super) const KNOWN_BODIES: [KnownBody; 23] = [
         angular_frequency: 203.4889538,
         elevation_to_radius_ratio: 0.0,
         j2: 0.0,
+        mean_molecular_weight_dry_air: 0.0,
+        degrees_of_freedom: 0.0,
+        magnetic_field: 0.0,
     },
     KnownBody {
         names: &["Europa"],
@@ -213,6 +249,9 @@ pub(super) const KNOWN_BODIES: [KnownBody; 23] = [
         angular_frequency: 101.3747724,
         elevation_to_radius_ratio: 0.0,
         j2: 0.0,
+        mean_molecular_weight_dry_air: 0.0,
+        degrees_of_freedom: 0.0,
+        magnetic_field: 0.0,
     },
     KnownBody {
         names: &["Ganymede"],
@@ -229,6 +268,9 @@ pub(super) const KNOWN_BODIES: [KnownBody; 23] = [
         angular_frequency: 50.3176081,
         elevation_to_radius_ratio: 0.0,
         j2: 0.0,
+        mean_molecular_weight_dry_air: 0.0,
+        degrees_of_freedom: 0.0,
+        magnetic_field: 0.0,
     },
     KnownBody {
         names: &["Callisto"],
@@ -245,6 +287,9 @@ pub(super) const KNOWN_BODIES: [KnownBody; 23] = [
         angular_frequency: 21.5710715,
         elevation_to_radius_ratio: 0.0,
         j2: 0.0,
+        mean_molecular_weight_dry_air: 0.0,
+        degrees_of_freedom: 0.0,
+        magnetic_field: 0.0,
     },
     KnownBody {
         names: &["Enceladus"],
@@ -261,6 +306,9 @@ pub(super) const KNOWN_BODIES: [KnownBody; 23] = [
         angular_frequency: 262.7318996,
         elevation_to_radius_ratio: 0.002,
         j2: 0.0,
+        mean_molecular_weight_dry_air: 0.0,
+        degrees_of_freedom: 0.0,
+        magnetic_field: 0.0,
     },
     KnownBody {
         names: &["Titan"],
@@ -277,6 +325,9 @@ pub(super) const KNOWN_BODIES: [KnownBody; 23] = [
         angular_frequency: 22.5769768,
         elevation_to_radius_ratio: 0.0,
         j2: 0.0,
+        mean_molecular_weight_dry_air: 27.32,
+        degrees_of_freedom: 5.0,
+        magnetic_field: 0.0,
     },
     KnownBody {
         names: &["Triton"],
@@ -293,6 +344,9 @@ pub(super) const KNOWN_BODIES: [KnownBody; 23] = [
         angular_frequency: -61.2572637,
         elevation_to_radius_ratio: 0.0,
         j2: 0.0,
+        mean_molecular_weight_dry_air: 0.0,
+        degrees_of_freedom: 0.0,
+        magnetic_field: 0.0,
     },
     KnownBody {
         names: &["Charon"],
@@ -309,6 +363,9 @@ pub(super) const KNOWN_BODIES: [KnownBody; 23] = [
         angular_frequency: 0.0,
         elevation_to_radius_ratio: 0.0,
         j2: 0.0,
+        mean_molecular_weight_dry_air: 0.0,
+        degrees_of_freedom: 0.0,
+        magnetic_field: 0.0,
     },
     KnownBody {
         names: &["2014 RC", "(2014 RC)"],
@@ -325,6 +382,9 @@ pub(super) const KNOWN_BODIES: [KnownBody; 23] = [
         angular_frequency: 0.0,
         elevation_to_radius_ratio: 0.0,
         j2: 0.0,
+        mean_molecular_weight_dry_air: 0.0,
+        degrees_of_freedom: 0.0,
+        magnetic_field: 0.0,
     },
     KnownBody {
         names: &["1P/Halley"],
@@ -341,6 +401,9 @@ pub(super) const KNOWN_BODIES: [KnownBody; 23] = [
         angular_frequency: 0.0,
         elevation_to_radius_ratio: 0.0,
         j2: 0.0,
+        mean_molecular_weight_dry_air: 0.0,
+        degrees_of_freedom: 0.0,
+        magnetic_field: 0.0,
     },
     KnownBody {
         names: &["109P/Swift-Tuttle"],
@@ -357,6 +420,9 @@ pub(super) const KNOWN_BODIES: [KnownBody; 23] = [
         angular_frequency: 0.0,
         elevation_to_radius_ratio: 0.0,
         j2: 0.0,
+        mean_molecular_weight_dry_air: 0.0,
+        degrees_of_freedom: 0.0,
+        magnetic_field: 0.0,
     },
     KnownBody {
         names: &["Ceres", "1 Ceres"],
@@ -373,5 +439,8 @@ pub(super) const KNOWN_BODIES: [KnownBody; 23] = [
         angular_frequency: 952.1532,
         elevation_to_radius_ratio: 0.0,
         j2: 0.0,
+        mean_molecular_weight_dry_air: 0.0,
+        degrees_of_freedom: 0.0,
+        magnetic_field: 0.0,
     },
 ];

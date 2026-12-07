@@ -167,7 +167,7 @@ pub enum Kernel {
     /// `datamap` t2, `map0..map3` u0-u3. Constants `MapOffsetConstants`.
     ChangeSeaLevel,
     /// `GeneratePhaseColors/ComputePhaseColors` (render only, STF §5.5.2). Bindings: `materialIndices` t0,
-    /// `_MaterialColors` t1 (not described by this port: US's `MaterialColors` record is render data; left empty),
+    /// `_MaterialColors` t1 (`GpuMaterialColors`, one per material),
     /// `indexBuffer` t2, `accumulatedPhase` t3, `source0..3` t4-t7, `sourceArray` t8 (phasecolors), `target` u0
     /// (phasecolorsTemp). Constants `PhaseColorsConstants`. Swaps phasecolors and phasecolorsTemp.
     ComputePhaseColors,

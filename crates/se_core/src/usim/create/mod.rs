@@ -41,7 +41,9 @@ use estimate::{
 use managed::Managed;
 use orientation::{angular_velocity_from_period, orientation_from_axis, SpinState};
 
+use crate::usim::atmosphere::MagneticField;
 use crate::usim::body::{Body, BodyKind, Tags};
+use crate::usim::radiation::Luminosity;
 use crate::usim::config::G_LITERAL;
 use crate::usim::materials::{
     determine_celestial_type, material, sphere_radius, CelestialType, Constitution, IRON, SILICATE, WATER,
@@ -142,6 +144,9 @@ struct Extras {
     spin: SpinState,
     albedo: f64,
     age: f64,
+    /// A catalog row's `MeanMolecularWeightDryAir`, `DegreesOfFreedom` and `MagneticField` (0 = the defaults).
+    gas: (f64, f64),
+    magnetic_field: f64,
 }
 
 impl Extras {
@@ -151,6 +156,12 @@ impl Extras {
             self.spin.rotation = orientation_from_axis(axis);
         }
         self.spin.angular_velocity = angular_velocity_from_period(period);
+    }
+
+    /// therm §3.2: a catalog row's atmosphere gas and magnetic field (`DatabaseToBody.cs:553-569`, `:742-751`).
+    fn set_atmosphere(&mut self, k: &KnownBody) {
+        self.gas = (k.mean_molecular_weight_dry_air, k.degrees_of_freedom);
+        self.magnetic_field = k.magnetic_field;
     }
 }
 
@@ -234,6 +245,7 @@ pub fn from_mass_and_radius(
     let shape_at = match known_body(name) {
         Some(k) if k.kind == KnownKind::Planet => {
             extras.age = k.age;
+            extras.set_atmosphere(k);
             k.add_composition(&mut m);
             m.needs_set_tuning_factor = true;
             m.force_update();
@@ -250,6 +262,7 @@ pub fn from_mass_and_radius(
             // the 0.5 albedo fallback, the elevation ratio, the composition. SSOs set no albedo.
             m.density = density(m.mass, m.radius);
             extras.age = k.age;
+            extras.set_atmosphere(k);
             if k.kind == KnownKind::SolarSystemObject {
                 m.surface_grid.elevation_to_radius_ratio = elevation_ratio(k.elevation_to_radius_ratio, random);
             }
@@ -383,6 +396,50 @@ pub fn from_mass_and_mix(name: &str, mass_kg: f64, mix: MassMix, surface_tempera
     hand_off(m, Extras::default())
 }
 
+/// `StarSystem`'s line (`StarSystem.cs:135, :436`): a body of this mass or less loses its `Luminosity` and
+/// `RadiationSource` (light-only-suns.md §5.4).
+pub const STAR_MASS_LINE: f64 = 1.4898358999999998E+29;
+
+/// A sun that only shines (light-only-suns.md §3.1; port guide §9.6; B8): `Position`, `Luminosity`,
+/// `RadiationSource`, `NBodyMember` with its safe step at `f64::MAX`, `Mass` and `Radius`, and no other component: it
+/// pulls on nothing (no `Attractor`), feels no gravity and never moves by itself (no `Attracted`, no Hermite tag),
+/// collides with nothing (no `CanCollide`) and does not evolve (no `StellarState`). It lights and heats the other
+/// bodies (therm §5.2, the surface grid's sources) and blows their atmospheres (therm §5.13). Add it with
+/// `UsWorld::add_body`; move it with `BodyEdit::LightOnlySunPosition`. `Err` for a mass not above
+/// [`STAR_MASS_LINE`] (US would take its light away in its first frame), a radius or luminosity not above 0, a
+/// temperature below 0 or anything not finite. `temperature_k` is the star's (for the caller's drawing): no system
+/// reads an emitter's temperature (light-only-suns.md §5.4), so the body carries none.
+pub fn light_only_sun(
+    mass_kg: f64,
+    radius_m: f64,
+    luminosity_w: f64,
+    temperature_k: f64,
+    position: DVec3,
+) -> Result<Body, UsimError> {
+    let mass = positive(mass_kg, "mass")?;
+    if mass <= STAR_MASS_LINE {
+        return Err(UsimError::Rejected("mass", "a sun must be above US's star line, 1.4898359e29 kg"));
+    }
+    let radius = positive(radius_m, "radius")?;
+    let luminosity = positive(luminosity_w, "luminosity")?;
+    if !temperature_k.is_finite() {
+        return Err(UsimError::NotFinite("temperature"));
+    }
+    if temperature_k < 0.0 {
+        return Err(UsimError::Rejected("temperature", "below 0 K"));
+    }
+    if !position.is_finite() {
+        return Err(UsimError::NotFinite("position"));
+    }
+    let mut b = Body::new(BodyKind::LightOnlySun);
+    b.mass.value = mass;
+    b.radius.value = radius;
+    b.position.value = position;
+    b.position.previous_value = position;
+    b.luminosity = Some(Luminosity { value: luminosity });
+    Ok(b)
+}
+
 /// BC §5.6.2: the ECS hand-off (`Body.cs:3039-3450`) of a managed body after `Initialize`.
 fn hand_off(m: Managed, extras: Extras) -> Result<Body, UsimError> {
     for (v, what) in [(m.mass, "mass"), (m.radius, "radius"), (m.density, "density")] {
@@ -402,6 +459,18 @@ fn hand_off(m: Managed, extras: Extras) -> Result<Body, UsimError> {
     b.rotation.value = extras.spin.rotation;
     b.angular_velocity.value = extras.spin.angular_velocity;
     b.albedo = Albedo { value: extras.albedo as f32 };
+    // therm §3.2: `WriteAtmosphereJob` copies the `Celestial`'s gas in (a catalog 0 is the default, 43.5 and 7), and
+    // `MagneticField { FluxDensity = Celestial.MagneticField }` (`Body.cs:3209`).
+    if let Some(atm) = b.atmosphere.as_mut() {
+        let (mmw, dof) = extras.gas;
+        if mmw != 0.0 {
+            atm.mean_molecular_weight_dry_air = mmw;
+        }
+        if dof != 0.0 {
+            atm.degrees_of_freedom = dof;
+        }
+    }
+    b.magnetic_field = Some(MagneticField { flux_density: extras.magnetic_field });
     if let Some(t) = m.starting_temperature {
         // `OverrideStartingTemp`: `Surface = (float)StartingTemperature`, `Effective` and `Equilibrium` from the new
         // managed body (0), `Authored`, and no `NeedsInitialization`, so it does not snap.

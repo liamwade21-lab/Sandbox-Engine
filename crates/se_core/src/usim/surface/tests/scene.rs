@@ -32,7 +32,7 @@ fn record_size(kernel: Kernel, name: &str) -> usize {
         (ImpactArea | ImpactInfluence | HeatArea | MaterialTransfer | ChangeMaterialVolume | ReplaceMaterial | RamPressure
         | RedistributeGas | InstantPhaseChange | ChangeSeaLevel, "indexBuffer") => 12,
         (_, "indexBuffer") => 4,
-        (_, "_MaterialColors") => 1,
+        (_, "_MaterialColors") => 60,
         _ => panic!("{kernel:?}: unknown buffer {name}"),
     }
 }

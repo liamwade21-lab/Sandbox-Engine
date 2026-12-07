@@ -23,8 +23,17 @@ fn the_atlas_resolution_is_one_us_can_have() {
     assert_eq!(rule, [2048, 2048, 1024, 1024, 512, 512, 256, 256, 256]);
     assert_eq!(determine_best_atlas_size(6052 * MB - 1), 1024, "6051.99 MB is 6051 MB");
     assert_eq!(determine_best_atlas_size(u64::MAX), 2048);
-    // A value US cannot have is US's default, and the world runs (384 used to grow the reduction loop without end).
-    for bad in [384, 0, -256, 64, 4096, i32::MAX, i32::MIN] {
+    // Every power of two from 16 to 2048 is taken (the game's GPU tests run a tiny atlas), and the world runs.
+    for good in [16, 32, 64, 128, 256, 2048] {
+        let (mut w, _) = earth_world(good);
+        assert_eq!((w.settings().surface_resolution, w.surface_atlas().resolution), (good, good as u32), "{good}");
+        w.set_surface_resolution(good).unwrap();
+        step(&mut w, 60.0);
+        step(&mut w, 60.0);
+        assert!(!w.take_surface_frame().jobs.is_empty(), "{good}");
+    }
+    // Any other value is US's default, and the world runs (384 used to grow the reduction loop without end).
+    for bad in [384, 0, 48, 8, -256, 4096, i32::MAX, i32::MIN] {
         let (mut w, _) = earth_world(bad);
         assert_eq!((w.settings().surface_resolution, w.surface_atlas().resolution), (2048, 2048), "{bad}");
         assert!(w.set_surface_resolution(bad).is_err(), "{bad}");

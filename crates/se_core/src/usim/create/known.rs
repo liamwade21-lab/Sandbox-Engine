@@ -21,8 +21,8 @@ pub enum KnownKind {
     SolarSystemObject,
 }
 
-/// One row of US's database, as the creation path reads it (BC §6.2's column table; atmosphere, magnetic field and
-/// appearance columns are left to their phases). `-99` is the SSO table's "unknown", 0 the others'.
+/// One row of US's database, as the creation path reads it (BC §6.2's column table; the appearance columns are left
+/// to their phase). `-99` is the SSO table's "unknown", 0 the others'.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct KnownBody {
     /// `Name`, then `FullName` where the table has one and it differs.
@@ -51,6 +51,13 @@ pub struct KnownBody {
     /// f32, 0 = unknown.
     pub elevation_to_radius_ratio: f32,
     pub j2: f64,
+    /// g/mol: `MeanMolecularWeightDryAir` (planets and moons; 0 = unknown, which `DatabaseToBody.cs:553-561` makes
+    /// 43.5, the `Celestial` default the other tables keep).
+    pub mean_molecular_weight_dry_air: f64,
+    /// `DegreesOfFreedom` (0 = unknown: 7).
+    pub degrees_of_freedom: f64,
+    /// Gauss: `MagneticField` (planets only; `DatabaseToBody.cs:569`); 0 elsewhere, the `Celestial` default.
+    pub magnetic_field: f64,
 }
 
 /// BC §6.2: the row of US's database with this name (`Name` or `FullName`), case-insensitively.

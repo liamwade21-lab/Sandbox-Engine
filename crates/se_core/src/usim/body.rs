@@ -3,8 +3,8 @@
 //!
 //! One struct per body. What every body has is a plain field named after US's component (`mass.value`,
 //! `n_body_member.safe_timestep`); what only some kinds have is an `Option`. Tier-2/3 components are added by their
-//! tasks: `ExplosionForce`, `ExplosionFragmentation` (P4b, expl §3.1), `Atmosphere`, `MagneticField`, `Luminosity`,
-//! `StellarState` (P7, therm §3.2, stars §3) go after `temperature` below. Built: `Polytrope` (mat §3.3, §5.9,
+//! tasks: `StellarState` (P7b, stars §3) goes after `luminosity` below. Built: `Atmosphere` and `MagneticField`
+//! (therm §3.2, `atmosphere`), `Luminosity` and the `RadiationSource` tag (therm §3.2, `radiation`), `Polytrope` (mat §3.3, §5.9,
 //! `materials/polytrope.rs`), `TidalEffects` and `DeformationState` (tidal §3, `tides`), `SurfaceFragmentation` and
 //! `SurfaceFragment` (frag §3, `shedding`), `Surface`, `SurfaceMaterial`, `SurfaceCleanup`, `GeostrophicWind` and the
 //! surface signals (SI §3.3, STF §3.2, `surface`).
@@ -12,6 +12,7 @@
 use glam::{DVec3, Quat};
 
 use crate::usim::collide::MajorCollider;
+use crate::usim::atmosphere::{Atmosphere, MagneticField};
 use crate::usim::create::SurfaceGridSettings;
 use crate::usim::explosion::ExplosionFragmentation;
 use crate::usim::fragment::{FragmentInfo, InstantiateFragment, Lifetime, TotalFragmentation};
@@ -23,6 +24,7 @@ use crate::usim::materials::{
 };
 use crate::usim::orbit::OrbitalInfo;
 use crate::usim::particles::{Expansivity, ParticleComponent};
+use crate::usim::radiation::Luminosity;
 use crate::usim::shedding::SurfaceFragmentation;
 use crate::usim::spin::AngularAcceleration;
 use crate::usim::surface::{GeostrophicWind, Surface, SurfaceCleanup, SurfaceMaterial, SurfaceRequests};
@@ -65,6 +67,8 @@ impl Tags {
     /// `Textures` (`Body.cs:3256`): managed celestials that are not black holes. The surface eligibility grant needs
     /// it (SI §5.1); fragments never have it.
     pub const TEXTURES: Tags = Tags(1 << 16);
+    /// `RadiationSource` (therm §3.2): an emitter of star light, with a `Luminosity`. Emitters receive no star light.
+    pub const RADIATION_SOURCE: Tags = Tags(1 << 17);
 
     pub const fn empty() -> Tags {
         Tags(0)
@@ -139,6 +143,11 @@ pub enum BodyKind {
     Fragment,
     /// Any other managed body that is neither celestial nor particle.
     Other,
+    /// A body that only shines (`light-only-suns.md` §3.1; port guide §9.6): `Position`, `Mass`, `Radius`,
+    /// `NBodyMember` (its safe step `f64::MAX`), `Luminosity` and `RadiationSource`, and nothing else. Every other plain
+    /// field of [`Body`] is held at its default and stands for a component it does not have
+    /// ([`Body::is_light_only_sun`]); made by `create::light_only_sun`.
+    LightOnlySun,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -289,6 +298,13 @@ pub struct Body {
     pub mass_radius_density_target: Option<MassRadiusDensityTarget>,
     pub profile_points: Vec<ProfilePoint>,
     pub temperature: Option<Temperature>,
+    /// `Atmosphere` (therm §3.2, §5.10): celestials that are not black holes (`Body.cs:3248`), rebuilt from the
+    /// composition every frame.
+    pub atmosphere: Option<Atmosphere>,
+    /// `MagneticField` (therm §3.2): celestials (`Body.cs:3209`); it shields an atmosphere from the stellar wind.
+    pub magnetic_field: Option<MagneticField>,
+    /// `Luminosity` (therm §3.2): emitters (with `Tags::RADIATION_SOURCE`).
+    pub luminosity: Option<Luminosity>,
     /// `Polytrope` and its `PolytropeLayer` buffer (mat §5.9): celestials (`Body.cs:3255`, not black holes).
     pub polytrope: Option<Box<Polytrope>>,
     /// `TidalEffects` (tidal §3): every body but a fragment (`EntityTypeFactory.nbodyComponents`).
@@ -340,6 +356,13 @@ pub struct Body {
 }
 
 impl Body {
+    /// A body that only shines (`BodyKind::LightOnlySun`): every system whose US query needs a component it lacks
+    /// (`Velocity`, `Acceleration`, `Jerk`, `OrbitalInfo`, `SubstepState`, `Rotation`, `AngularVelocity`, `Force`,
+    /// `Torque`, `Age`, `Density`, `Composition`, `MaterialBucket`, `Albedo`) passes it by.
+    pub fn is_light_only_sun(&self) -> bool {
+        self.kind == BodyKind::LightOnlySun
+    }
+
     /// A body of `kind` with the components and default tags US gives it (arch §3.1, §3.6; frag §3), every value at
     /// its default. `LockPosition` is the caller's (`Tags::LOCK_POSITION`); a body made with it uses `Body.LockPosition`.
     pub fn new(kind: BodyKind) -> Body {
@@ -347,8 +370,10 @@ impl Body {
         let mut tags = Tags::ATTRACTED | Tags::CAN_COLLIDE;
         let celestial = kind == BodyKind::Celestial;
         let fragment = kind == BodyKind::Fragment;
+        let light = kind == BodyKind::LightOnlySun;
         let time_step_scalar = match kind {
-            BodyKind::Celestial | BodyKind::Other => 1.0,
+            // A light-only sun's is never read (`light-only-suns.md` §3.1).
+            BodyKind::Celestial | BodyKind::Other | BodyKind::LightOnlySun => 1.0,
             BodyKind::Particle(_) => 100.0,
             BodyKind::Fragment => f64::MAX,
         };
@@ -371,6 +396,8 @@ impl Body {
             }
             // frag §3: Hermite4thOrder, Attracted, CanCollide; no Momentumless.
             BodyKind::Fragment | BodyKind::Other => tags.insert(Tags::HERMITE_4TH_ORDER),
+            // `light-only-suns.md` §3.1: `RadiationSource` only (no `Attracted`, no collider, no Hermite tag).
+            BodyKind::LightOnlySun => tags = Tags::RADIATION_SOURCE,
         }
         let managed = match kind {
             BodyKind::Fragment => None,
@@ -407,7 +434,12 @@ impl Body {
             angular_acceleration: AngularAcceleration::default(),
             force: Force::default(),
             torque: Torque::default(),
-            n_body_member: Some(NBodyMember::with_scalar(time_step_scalar)),
+            n_body_member: Some(if light {
+                // `light-only-suns.md` §5.2: `safeTimestep = double.MaxValue`, so it never sets the frame's minimum.
+                NBodyMember { safe_timestep: f64::MAX, ..Default::default() }
+            } else {
+                NBodyMember::with_scalar(time_step_scalar)
+            }),
             orbital_info: OrbitalInfo::default(),
             substep_state: Vec::new(),
             attractor: celestial.then(Attractor::default),
@@ -420,10 +452,13 @@ impl Body {
             mass_radius_density_target: matches!(kind, BodyKind::Celestial | BodyKind::Particle(_))
                 .then(MassRadiusDensityTarget::default),
             profile_points: Vec::new(),
-            temperature: (kind != BodyKind::Other)
+            temperature: (!matches!(kind, BodyKind::Other | BodyKind::LightOnlySun))
                 .then(|| Temperature { needs_initialization: celestial, ..Default::default() }),
+            atmosphere: celestial.then(Atmosphere::new_celestial),
+            magnetic_field: celestial.then(MagneticField::default),
+            luminosity: None,
             polytrope: celestial.then(Box::default),
-            tidal_effects: (!fragment).then(TidalEffects::default),
+            tidal_effects: (!fragment && !light).then(TidalEffects::default),
             deformation_state: celestial.then(Box::default),
             surface_fragmentation: None,
             surface_fragment: None,
@@ -434,7 +469,7 @@ impl Body {
             surface_requests: SurfaceRequests::default(),
             albedo: Albedo::default(),
             age: Age::default(),
-            expansivity: (!celestial).then(Expansivity::default),
+            expansivity: (!celestial && !light).then(Expansivity::default),
             fragment_info: fragment.then(|| FragmentInfo { generation: 1, ..Default::default() }),
             instantiate_fragment: fragment.then(InstantiateFragment::default),
             collision_mask: fragment.then(Vec::new),

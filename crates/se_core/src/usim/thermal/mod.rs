@@ -2,10 +2,11 @@
 //! `TemperatureSystem` with its jobs in their order: `HeatCapacityJob`, `DragPowerJob`, the impact map, `HeatingJob`
 //! and `SinglePointTempJob`.
 //!
-//! Tier boundaries: star and nova light arrive in `Temperature::stellar_flux` / `nova_flux` (P7, therm §5.2, §5.9);
-//! atmospheres, luminosities, brown dwarfs and realistic stars (P7) and explosion shells (P4b) are the empty slots of
-//! `HeatingInputs` and the marked places below; tidal heating is `tides`'. Grid bodies (therm §5.7, `surface`) take
-//! the surface grid's readback instead of the single-point step.
+//! Tier boundaries: star light arrives in `Temperature::stellar_flux` (`radiation`, therm §5.2) and nova light in
+//! `nova_flux` (P7b, therm §5.9); the atmosphere's greenhouse (`atmosphere`, therm §5.10) and an emitter's
+//! `Luminosity` (`radiation`) are read here; brown dwarfs and realistic stars (P7b) and explosion drag heating (P7b,
+//! therm §5.4) are the empty slots of `HeatingInputs` and the marked places below; tidal heating is `tides`'. Grid
+//! bodies (therm §5.7, `surface`) take the surface grid's readback instead of the single-point step.
 
 use crate::usim::config::{math_max, math_min, Settings};
 use crate::usim::ids::BodyId;
@@ -198,9 +199,12 @@ pub(crate) fn temperature_system(w: &mut UsWorld) {
             continue;
         }
         let surface_readback = b.surface_readback;
-        // `TemperatureFromSurface` needs `Surface` and `SurfaceCleanup` (no `RadiationSource` before P7); the grid's
-        // mean surface temperature once a readback has arrived.
-        let grid = b.surface.map(|s| (b.surface_cleanup.is_some() && s.readback_received).then_some(s.temperature_surface.z));
+        // `TemperatureFromSurface` needs `Surface` and `SurfaceCleanup` and no `RadiationSource`; the grid's mean
+        // surface temperature once a readback has arrived. (`SinglePointTempJob` is `WithNone<Surface>` only.)
+        let emitter = b.tags.contains(crate::usim::body::Tags::RADIATION_SOURCE);
+        let grid = b.surface.map(|s| {
+            (b.surface_cleanup.is_some() && !emitter && s.readback_received).then_some(s.temperature_surface.z)
+        });
         let Some(t) = b.temperature.as_mut() else { continue };
         // `HeatCapacityJob` needs a `MaterialBucket` buffer. The port has no "empty buffer" apart from "no buffer":
         // a body whose buffer is empty is skipped here, where US would give it the 500 J/(kg K) and slab defaults.
@@ -213,10 +217,11 @@ pub(crate) fn temperature_system(w: &mut UsWorld) {
             albedo: b.albedo.value,
             ablation_mass_loss: b.composition.ablation_mass_loss,
             attractor_speed_sq,
-            // P7 (therm §5.10) writes this: `Atmosphere { Mass, Emissivity, Layers }` (the greenhouse factor).
-            atmosphere: None,
-            // P7 (stars §5.1, therm §3.2) writes this: `Luminosity.Value` of stars and novas.
-            luminosity: None,
+            // `Atmosphere { Mass, Emissivity, Layers }` (the greenhouse factor): last frame's, as `CompositionSystem`
+            // rebuilds it later in the frame (therm §4).
+            atmosphere: b.atmosphere.map(|a| AtmosphereInput { mass: a.mass, emissivity: a.emissivity, layers: a.layers }),
+            // `Luminosity.Value` of emitters (therm §3.2, stars §5.8).
+            luminosity: b.luminosity.map(|l| l.value),
             // `TidalEffects.Heating` (tidal §5.9, `DeformationHeatingSystem`, earlier in the frame).
             tidal_heating: b.tidal_effects.map(|t| t.heating),
             // P7 (stars §5.1): `StellarLookup.MassAgeGivesRadiusTempLuminosity(age, mass, BrownDwarfs).Temperature` for
@@ -235,10 +240,10 @@ pub(crate) fn temperature_system(w: &mut UsWorld) {
                     t.surface = mean;
                 }
             }
-            // P7 (therm §5.6): `StellarState { Initialized, Realistic }` and `Luminosity > 0` allow the star snap.
+            // P7b (therm §5.6): `StellarState { Initialized, Realistic }` and `Luminosity > 0` allow the star snap.
             (None, None) => single_point_temp_job(t, delta, false, &quirks),
         }
-        // `UpdateLuminosityJob` (therm §5.8) runs only on bodies with `Luminosity` and no `RadiationSource`: none (P7).
+        // `UpdateLuminosityJob` (therm §5.8) runs only on bodies with `Luminosity` and no `RadiationSource`: none.
     }
 }
 

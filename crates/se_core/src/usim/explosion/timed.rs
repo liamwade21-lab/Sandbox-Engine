@@ -12,7 +12,7 @@ use crate::usim::fragment::TotalFragmentation;
 use crate::usim::ids::{BodyId, KillReason};
 use crate::usim::materials::materials;
 use crate::usim::report::ReportEvent;
-use crate::usim::world::UsWorld;
+use crate::usim::world::{utilities_density, UsWorld};
 
 /// `HeatComponent.SurfaceTemperature`'s setter cap (K; `HeatComponent.cs:112-136`).
 const MAX_SURFACE_TEMPERATURE: f64 = 1.416784E+32;
@@ -50,11 +50,9 @@ pub(crate) fn timed_explosion_system(w: &mut UsWorld) {
 
 /// expl §5.2: `UpdateTimedExplosion` (`:55-89`). `true`: the entity lives on (still counting down).
 fn update_timed_explosion(w: &mut UsWorld, t: &mut TimedExplosion, budget: f64) -> bool {
-    // `TargetBodyId < 0` cannot be: the edge takes a `BodyId`. `GetBodyById`: a body of the simulation, waiting to
-    // join or not; one that is gone ends the entity.
-    if w.body(t.target_body_id).is_none() {
-        return false;
-    }
+    // `TargetBodyId < 0` cannot be: the edge takes a `BodyId`. `TargetBody` is stored when the explosion is armed
+    // (`BodyTools.cs:1050`), so a target that is gone since keeps its countdown, and its share of the budget, to the
+    // end, where `ExecuteExplosion` returns because the body `IsDead`.
     t.time_elapsed += w.simulation.time_delta;
     if t.time_elapsed < t.explode_after_seconds {
         return true;
@@ -68,13 +66,15 @@ fn update_timed_explosion(w: &mut UsWorld, t: &mut TimedExplosion, budget: f64) 
 /// expl §5.2: `ExecuteExplosion` (`:91-147`).
 fn execute_explosion(w: &mut UsWorld, t: &mut TimedExplosion, budget: f64) {
     let mut id = t.target_body_id;
+    // `IsDead`: the target is gone (US's `Kill` and `Destroy` run together, `DestroyEntitySystem`).
     let Some(b) = w.body(id) else { return };
-    // `IsDead` is never true for a body in the world (US's `Kill` and `Destroy` run together, `DestroyEntitySystem`).
     let ghost = b.managed.as_ref().is_some_and(|m| m.is_ghost);
     if ghost || particle_type(b) == Some(ParticleType::Nova) {
         return;
     }
-    if b.kind != BodyKind::Celestial {
+    // `Celestial == null || Composition == null`: the managed `CompositionComponent` is what a made body has
+    // (`Composition::managed_total_mass`).
+    if b.kind != BodyKind::Celestial || b.composition.managed_total_mass.is_none() {
         match convert_particle_to_body(w, id) {
             Some(new_id) => id = new_id,
             None => schedule_kill(w, id, KillReason::Explosion),
@@ -148,7 +148,7 @@ fn convert_particle_to_body(w: &mut UsWorld, id: BodyId) -> Option<BodyId> {
     }
     let (mass, radius) = (b.mass.value, b.radius.value);
     // `body2.Density`: what its `Radius` and `Mass` setters left, `Utilities.Density(M, R)`.
-    let density = mass / (4.1887902047863905 * radius * radius * radius);
+    let density = utilities_density(mass, radius);
     let mut spin = b.angular_velocity.value;
     // `MaxSpinRate(R, M, ρ, 6.6740831E-11)`: the literal G, not the simulation's.
     let cap = max_spin_rate(radius, mass, density, 6.6740831E-11);

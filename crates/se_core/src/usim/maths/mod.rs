@@ -28,10 +28,33 @@ pub(crate) fn smoothstep(a: f64, b: f64, x: f64) -> f64 {
     t * t * (3.0 - 2.0 * t)
 }
 
+/// `MathS.Clamp01(double)`: NaN passes through.
+pub(crate) fn clamp01(value: f64) -> f64 {
+    if value < 0.0 {
+        0.0
+    } else if value > 1.0 {
+        1.0
+    } else {
+        value
+    }
+}
+
+/// `MathS.SmoothStep(double low, double high, double value)`: `t = Clamp01((v - lo) / (hi - lo)); t² (3 - 2t)`, so a
+/// NaN passes through (unlike `math.smoothstep`).
+pub(crate) fn maths_smooth_step(low: f64, high: f64, value: f64) -> f64 {
+    let t = clamp01((value - low) / (high - low));
+    t * t * (3.0 - 2.0 * t)
+}
+
 /// coll §6.2: `Equations.Sphere.Volume(r)` = `π 4 (r³ 0.3333333333)` (the truncated third).
 // quirk kept (port guide §6.1): `Sphere.Volume` and `Utilities.Volume` differ by 1e-10; each place uses its own.
 pub(crate) fn sphere_volume(r: f64) -> f64 {
     PI * 4.0 * (r * r * r * 0.3333333333)
+}
+
+/// `math.normalize(double3)`: `rsqrt(dot(x, x)) * x` (NaN for the zero vector, as Unity's).
+pub(crate) fn normalize(v: DVec3) -> DVec3 {
+    v * (1.0 / v.dot(v).sqrt())
 }
 
 /// `math.normalizesafe(double3)`: `x rsqrt(dot(x, x))` when `dot > FLT_MIN_NORMAL`, else 0.

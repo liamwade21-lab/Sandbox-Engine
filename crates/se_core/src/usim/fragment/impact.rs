@@ -179,9 +179,10 @@ pub(super) fn impact_fragmentation_job(
     let t1_8 = quirks.t1_8_rng_seed_zero;
     let tr = TEMPERATURE_RANDOMIZATION;
     while f.available_fragment_volume >= f.next_fragment_volume {
-        // US would spin here for ever (a frozen game) on a volume that is not above 0: `MaxNonAttracting` set below 0,
-        // or a zero range. The port stops instead.
-        if !(f.next_fragment_volume > 0.0) {
+        // A volume that is not above 0 (`MaxNonAttracting` set below 0, or a zero range) or an infinite available
+        // volume never lessens it.
+        // US never returns here (ImpactEventFragmentationSystem.cs:262); the port leaves the loop: a hang cannot be kept.
+        if !(f.next_fragment_volume > 0.0) || !f.available_fragment_volume.is_finite() {
             break;
         }
         let mut u = rnd.next_double();

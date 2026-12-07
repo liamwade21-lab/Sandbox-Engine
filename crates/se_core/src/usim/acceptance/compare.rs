@@ -372,6 +372,14 @@ pub(super) enum What {
     VolatileBirths,
 }
 
+impl What {
+    /// A quantity of the frames before contact: the clock and the starting bodies' `Before` rows. (The clock is
+    /// compared over every frame; it holds the substeps, which no surface temperature changes.)
+    pub(super) fn before_contact(self) -> bool {
+        matches!(self, What::Clock | What::Body(_, Range::Before, _))
+    }
+}
+
 /// The fewest fragments a percentile is compared over (below it a percentile is a handful of draws).
 const MIN_DISTRIBUTION: usize = 20;
 
@@ -564,12 +572,20 @@ pub(super) struct Checks<'r, 't> {
     r: &'r Replay<'t>,
     contact: i64,
     interim: Vec<(What, f64)>,
+    /// Only what comes before the recorded contact (the clock and the starting bodies' `Before` rows).
+    before_contact_only: bool,
 }
 
 impl<'r, 't> Checks<'r, 't> {
     pub(super) fn new(r: &'r Replay<'t>) -> Checks<'r, 't> {
         let contact = recorded_contact(r.trace).expect("a scene with contact");
-        Checks { r, contact, interim: Vec::new() }
+        Checks { r, contact, interim: Vec::new(), before_contact_only: false }
+    }
+
+    /// Checks only what comes before the recorded contact (`What::before_contact`).
+    pub(super) fn before_contact_only(&mut self) -> &mut Self {
+        self.before_contact_only = true;
+        self
     }
 
     /// An interim bound for `what` (its reason is the row's cause in `scenes.rs`).
@@ -586,7 +602,10 @@ impl<'r, 't> Checks<'r, 't> {
 
     /// Prints the table and fails on any quantity outside its bound (and on an interim bound for nothing measured).
     pub(super) fn assert_all(&self) {
-        let all = all(self.r, self.contact);
+        let mut all = all(self.r, self.contact);
+        if self.before_contact_only {
+            all.retain(|w| w.before_contact());
+        }
         let mut lines = Vec::new();
         let mut failures = Vec::new();
         for (what, _) in &self.interim {

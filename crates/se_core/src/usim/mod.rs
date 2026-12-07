@@ -9,10 +9,14 @@
 //! holds that area's data types and systems: `gravity`, `orbit`, `hermite`, `spin` (the integrator); `materials`;
 //! `collide`; `thermal`; `fragment` and `particles`; `tides` and `shedding`; `explosion` (armed through
 //! `UsWorld::edit` with `BodyEdit::SetBodyToExplode`, as US's tool arms one); `surface` (the surface grid's CPU side;
-//! the game runs its GPU jobs). `create` makes bodies; `world` holds them; `report` says what a frame did.
+//! the game runs its GPU jobs); `radiation` (star light, its heat and pressure) and `atmosphere` (atmospheres from
+//! the composition, drag, ablation, mass loss; the escaping gas becomes fragments in `fragment`'s volatilization).
+//! `create` makes bodies, the suns that only shine among them (`create::light_only_sun`, moved with
+//! `BodyEdit::LightOnlySunPosition`); `world` holds them; `report` says what a frame did.
 
 #[cfg(test)]
 mod acceptance;
+pub mod atmosphere;
 pub mod body;
 pub mod collide;
 pub mod config;
@@ -28,6 +32,7 @@ pub(crate) mod maths;
 pub mod orbit;
 pub mod particles;
 pub mod quirks;
+pub mod radiation;
 pub mod report;
 pub mod rng;
 pub mod shedding;
@@ -39,7 +44,7 @@ pub mod world;
 
 pub use body::{Body, BodyKind, Tags};
 pub use config::Settings;
-pub use create::{from_known_composition, from_mass_and_mix, from_mass_and_radius, launch, rock, CreationRandom, MassMix, RockMix, Spin};
+pub use create::{from_known_composition, from_mass_and_mix, from_mass_and_radius, launch, light_only_sun, rock, CreationRandom, MassMix, RockMix, Spin};
 pub use frame::{FrameInput, FrameOutput, SubstepBudget};
 pub use ids::{BodyId, KillReason, PairId};
 pub use quirks::Quirks;

@@ -2,7 +2,7 @@
 //! US's 13 materials (mat §3.1-§3.2) in `MaterialsByDensityDescending` order, from the decompile's
 //! `data/t08/materials.json`, with `CreateBlobAsset`'s four `MaterialParams` overrides applied.
 
-use super::{EosType, Material, MaterialExtended, MaterialParams};
+use super::{EosType, Material, MaterialColors, MaterialExtended, MaterialParams};
 
 /// Iron's `MaterialID` (`Hashcode`).
 pub const IRON: i32 = 1846167355;
@@ -79,6 +79,15 @@ pub(crate) static MATERIALS: [Material; 13] = [
             greenhouse_emissivity: 0.0,
             greenhouse_exponent: 1.0,
         },
+        colors: MaterialColors {
+            gas_color: [0.7686275, 0.7803922, 0.7803922, 1.0],
+            liquid_color: [0.7686275, 0.7803922, 0.7803922, 1.0],
+            solid_color: [0.7686275, 0.7803922, 0.7803922, 1.0],
+            liquid_back_scatter_distance: 1.0,
+            rayleigh_scattering_factor: 0.0,
+            atmosphere_opacity_factor: 0.0,
+        },
+        gas_ior: 1.0785,
     },
     Material {
         id: SILICATE,
@@ -127,6 +136,15 @@ pub(crate) static MATERIALS: [Material; 13] = [
             greenhouse_emissivity: 0.0,
             greenhouse_exponent: 1.0,
         },
+        colors: MaterialColors {
+            gas_color: [0.7490196, 0.6509804, 0.5686275, 1.0],
+            liquid_color: [0.7686275, 0.67058825, 0.58431375, 1.0],
+            solid_color: [0.7607844, 0.6627451, 0.5764706, 1.0],
+            liquid_back_scatter_distance: 1.0,
+            rayleigh_scattering_factor: 0.0,
+            atmosphere_opacity_factor: 0.0,
+        },
+        gas_ior: 1.4623,
     },
     Material {
         id: ARGON,
@@ -175,6 +193,15 @@ pub(crate) static MATERIALS: [Material; 13] = [
             greenhouse_emissivity: 0.0,
             greenhouse_exponent: 1.0,
         },
+        colors: MaterialColors {
+            gas_color: [0.97647065, 0.9803922, 0.9803922, 1.0],
+            liquid_color: [0.97647065, 0.9803922, 0.9803922, 1.0],
+            solid_color: [0.9725491, 0.97647065, 0.97647065, 1.0],
+            liquid_back_scatter_distance: 17.3,
+            rayleigh_scattering_factor: 0.0,
+            atmosphere_opacity_factor: 0.1228,
+        },
+        gas_ior: 1.0002832,
     },
     Material {
         id: SULFUR_DIOXIDE,
@@ -223,6 +250,15 @@ pub(crate) static MATERIALS: [Material; 13] = [
             greenhouse_emissivity: 0.0,
             greenhouse_exponent: 1.0,
         },
+        colors: MaterialColors {
+            gas_color: [0.7686275, 0.67058825, 0.58431375, 1.0],
+            liquid_color: [0.735849, 0.4786732, 0.12148449, 0.03529412],
+            solid_color: [0.6415094, 0.32442454, 0.04538981, 1.0],
+            liquid_back_scatter_distance: 2.86,
+            rayleigh_scattering_factor: 0.0,
+            atmosphere_opacity_factor: 0.5369,
+        },
+        gas_ior: 1.000686,
     },
     Material {
         id: OXYGEN,
@@ -271,6 +307,15 @@ pub(crate) static MATERIALS: [Material; 13] = [
             greenhouse_emissivity: 0.0,
             greenhouse_exponent: 1.0,
         },
+        colors: MaterialColors {
+            gas_color: [0.349, 0.337, 0.753, 1.0],
+            liquid_color: [0.003921569, 0.003921569, 0.24313727, 1.0],
+            solid_color: [0.18039216, 0.17254902, 0.5176471, 1.0],
+            liquid_back_scatter_distance: 26.3,
+            rayleigh_scattering_factor: 0.0,
+            atmosphere_opacity_factor: 0.1001,
+        },
+        gas_ior: 1.0002542,
     },
     Material {
         id: CARBON_DIOXIDE,
@@ -319,6 +364,15 @@ pub(crate) static MATERIALS: [Material; 13] = [
             greenhouse_emissivity: 2.4723946163207164e-5,
             greenhouse_exponent: 1.0,
         },
+        colors: MaterialColors {
+            gas_color: [0.9528302, 0.9528302, 0.9528302, 1.0],
+            liquid_color: [0.95294124, 0.95294124, 0.95294124, 1.0],
+            solid_color: [0.95294124, 0.95294124, 0.95294124, 1.0],
+            liquid_back_scatter_distance: 9.08,
+            rayleigh_scattering_factor: 0.0,
+            atmosphere_opacity_factor: 0.2799,
+        },
+        gas_ior: 1.000448,
     },
     Material {
         id: WATER,
@@ -367,6 +421,15 @@ pub(crate) static MATERIALS: [Material; 13] = [
             greenhouse_emissivity: 0.0692636458401922,
             greenhouse_exponent: 0.25,
         },
+        colors: MaterialColors {
+            gas_color: [0.9490197, 1.0, 1.0, 1.0],
+            liquid_color: [0.43921572, 0.89019614, 0.9294118, 0.9411765],
+            solid_color: [0.86666673, 0.8980393, 0.91372555, 1.0],
+            liquid_back_scatter_distance: 24.0,
+            rayleigh_scattering_factor: 0.0,
+            atmosphere_opacity_factor: 0.1054,
+        },
+        gas_ior: 1.000261,
     },
     Material {
         id: NITROGEN,
@@ -415,6 +478,15 @@ pub(crate) static MATERIALS: [Material; 13] = [
             greenhouse_emissivity: 0.0,
             greenhouse_exponent: 1.0,
         },
+        colors: MaterialColors {
+            gas_color: [0.25882354, 0.5764706, 0.5882353, 1.0],
+            liquid_color: [0.10980393, 0.34901962, 0.35686275, 0.2],
+            solid_color: [0.20392159, 0.4627451, 0.4745098, 1.0],
+            liquid_back_scatter_distance: 28.7,
+            rayleigh_scattering_factor: 1.299e-5,
+            atmosphere_opacity_factor: 0.128,
+        },
+        gas_ior: 1.0003002,
     },
     Material {
         id: AMMONIA,
@@ -463,6 +535,15 @@ pub(crate) static MATERIALS: [Material; 13] = [
             greenhouse_emissivity: 0.0,
             greenhouse_exponent: 1.0,
         },
+        colors: MaterialColors {
+            gas_color: [0.9803922, 0.9803922, 0.98823535, 1.0],
+            liquid_color: [0.9803922, 0.9803922, 0.98823535, 1.0],
+            solid_color: [0.9803922, 0.9803922, 0.98823535, 1.0],
+            liquid_back_scatter_distance: 18.2,
+            rayleigh_scattering_factor: 0.0,
+            atmosphere_opacity_factor: 0.2114,
+        },
+        gas_ior: 1.0003815,
     },
     Material {
         id: METHANE,
@@ -511,6 +592,15 @@ pub(crate) static MATERIALS: [Material; 13] = [
             greenhouse_emissivity: 0.0,
             greenhouse_exponent: 1.0,
         },
+        colors: MaterialColors {
+            gas_color: [0.8980393, 0.97647065, 0.9803922, 1.0],
+            liquid_color: [0.82745105, 0.97647065, 0.9803922, 1.0],
+            solid_color: [0.8980393, 0.97647065, 0.9803922, 1.0],
+            liquid_back_scatter_distance: 14.9,
+            rayleigh_scattering_factor: 0.0,
+            atmosphere_opacity_factor: 0.27569,
+        },
+        gas_ior: 1.000444,
     },
     Material {
         id: HELIUM,
@@ -559,6 +649,15 @@ pub(crate) static MATERIALS: [Material; 13] = [
             greenhouse_emissivity: 0.0,
             greenhouse_exponent: 1.0,
         },
+        colors: MaterialColors {
+            gas_color: [0.68, 0.71, 0.7, 1.0],
+            liquid_color: [0.46274513, 0.5019608, 0.48627454, 1.0],
+            solid_color: [0.78823537, 0.81568635, 0.80392164, 1.0],
+            liquid_back_scatter_distance: 1360.0,
+            rayleigh_scattering_factor: 0.0,
+            atmosphere_opacity_factor: 0.001889,
+        },
+        gas_ior: 1.0000345,
     },
     Material {
         id: HYDROGEN,
@@ -607,6 +706,15 @@ pub(crate) static MATERIALS: [Material; 13] = [
             greenhouse_emissivity: 0.0,
             greenhouse_exponent: 1.0,
         },
+        colors: MaterialColors {
+            gas_color: [0.52156866, 0.56078434, 0.54901963, 1.0],
+            liquid_color: [0.30588236, 0.3372549, 0.32941177, 1.0],
+            solid_color: [0.4156863, 0.45098042, 0.43921572, 1.0],
+            liquid_back_scatter_distance: 140.0,
+            rayleigh_scattering_factor: 0.0,
+            atmosphere_opacity_factor: 0.03156,
+        },
+        gas_ior: 1.0001401,
     },
     Material {
         id: DEGENERATE_MATTER,
@@ -655,5 +763,14 @@ pub(crate) static MATERIALS: [Material; 13] = [
             greenhouse_emissivity: 0.0,
             greenhouse_exponent: 1.0,
         },
+        colors: MaterialColors {
+            gas_color: [0.0, 0.0, 0.0, 0.0],
+            liquid_color: [0.0, 0.0, 0.0, 0.0],
+            solid_color: [0.0, 0.0, 0.0, 0.0],
+            liquid_back_scatter_distance: 0.0,
+            rayleigh_scattering_factor: 0.0,
+            atmosphere_opacity_factor: 0.0,
+        },
+        gas_ior: 0.0,
     },
 ];

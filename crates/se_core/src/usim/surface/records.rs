@@ -308,6 +308,45 @@ impl GpuRecord for GpuRadiationSource {
     }
 }
 
+/// rendering-surface.md §3: `MaterialColors` (60 B, `MaterialColors.cs`), one per material in
+/// `MaterialsByDensityDescending` order: `gasColor` @0, `liquidColor` @16, `solidColor` @32 (RGBA f32),
+/// `liquidBackScatterDistance` @48, `rayleighScatteringFactor` @52, `atmosphereOpacityFactor` @56.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct GpuMaterialColors {
+    pub gas_color: [f32; 4],
+    pub liquid_color: [f32; 4],
+    pub solid_color: [f32; 4],
+    pub liquid_back_scatter_distance: f32,
+    pub rayleigh_scattering_factor: f32,
+    pub atmosphere_opacity_factor: f32,
+}
+
+impl GpuRecord for GpuMaterialColors {
+    const SIZE: usize = 60;
+    fn write(&self, out: &mut Vec<u8>) {
+        put(out, &self.gas_color);
+        put(out, &self.liquid_color);
+        put(out, &self.solid_color);
+        put(out, &[self.liquid_back_scatter_distance, self.rayleigh_scattering_factor, self.atmosphere_opacity_factor]);
+    }
+}
+
+/// STF §5.1: `UpdateMaterialColorsJob` (`SurfaceSharedDataSystem.cs:20-44`) for one material: its `GPUColorParams`
+/// (the custom colours replace them only when the user picks one, which nothing here can) with
+/// `rayleighScatteringFactor = RayleighScatteringFactor`.
+pub fn material_colors_gpu(m: &crate::usim::materials::Material) -> GpuMaterialColors {
+    let c = &m.colors;
+    GpuMaterialColors {
+        gas_color: c.gas_color,
+        liquid_color: c.liquid_color,
+        solid_color: c.solid_color,
+        liquid_back_scatter_distance: c.liquid_back_scatter_distance,
+        rayleigh_scattering_factor: m.rayleigh_scattering_factor(),
+        atmosphere_opacity_factor: c.atmosphere_opacity_factor,
+    }
+}
+
 /// SI §3.4, STF §3.3: `SurfaceGridSystem.PerObjectData` (212 B), indexed by atlas index, filled by
 /// `SurfaceSharedDataSystem` (STF §5.1).
 #[repr(C)]
@@ -710,5 +749,35 @@ mod tests {
         for offset in [64, 72, 76, 80, 84] {
             assert_eq!(f32_at(&b, offset), 0.0, "offset {offset}");
         }
+    }
+
+    #[test]
+    fn material_colors_record() {
+        // rendering-surface.md §3: stride 60, the colours at 0, 16, 32, the three factors at 48, 52, 56.
+        assert_eq!(std::mem::size_of::<GpuMaterialColors>(), 60);
+        assert_eq!(
+            [
+                offset_of!(GpuMaterialColors, liquid_color),
+                offset_of!(GpuMaterialColors, solid_color),
+                offset_of!(GpuMaterialColors, liquid_back_scatter_distance),
+                offset_of!(GpuMaterialColors, rayleigh_scattering_factor),
+                offset_of!(GpuMaterialColors, atmosphere_opacity_factor),
+            ],
+            [16, 32, 48, 52, 56]
+        );
+        // Water's `GPUColorParams` (data/t08/materials.json, typed in) and its `RayleighScatteringFactor`
+        // (`MaterialData.cs:247-258`, worked in f64 with the f32 `GasIOR − 1f`: 0.13521232).
+        let water = crate::usim::materials::material(crate::usim::materials::WATER).unwrap();
+        let b = records_bytes(&[material_colors_gpu(water)]);
+        assert_eq!(b.len(), 60);
+        let floats: Vec<f32> = (0..15).map(|k| f32_at(&b, 4 * k)).collect();
+        assert_eq!(&floats[0..4], &[0.9490197, 1.0, 1.0, 1.0]);
+        assert_eq!(&floats[4..8], &[0.43921572, 0.89019614, 0.9294118, 0.9411765]);
+        assert_eq!(&floats[8..12], &[0.86666673, 0.8980393, 0.91372555, 1.0]);
+        assert_eq!(floats[12], 24.0);
+        assert_eq!(floats[13], 0.13521231710910797f64 as f32);
+        assert_eq!(floats[14], 0.1054);
+        let nitrogen = crate::usim::materials::material(crate::usim::materials::NITROGEN).unwrap();
+        assert_eq!(material_colors_gpu(nitrogen).rayleigh_scattering_factor, 0.17487506568431854f64 as f32);
     }
 }

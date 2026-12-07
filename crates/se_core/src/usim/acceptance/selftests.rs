@@ -106,7 +106,10 @@ fn earth_shrink_test() {
     let g = w.config().g;
     let ty = determine_celestial_type(b.mass.value, b.radius.value, b.composition.gas_thickness, g);
     assert_eq!(ty, CelestialType::Planetoid, "radius {} m, mass {:e} kg", b.radius.value, b.mass.value);
-    assert!((b.radius.value - 1.0).abs() < 1e-9, "{}", b.radius.value);
+    // The 23 t, 1 m Earth loses a little gas to `MassLossSystem` (therm §5.13: 5.5 kg by the end, its N2 and O2 having
+    // no vapour-pressure cap), and its radius follows its mass (mat §5.5): 8e-5 under 1 m.
+    assert!(b.composition.total_mass_lost > 0.0);
+    assert!((b.radius.value - 1.0).abs() < 1e-4, "{}", b.radius.value);
 }
 
 #[test]
@@ -178,16 +181,63 @@ fn explosion_heating_test() {
     // `ExplosionHeatingTest` (`selftests.csv` R7_2, `ExplosionHeatingTest.cs`): a still Earth and one moving at 100 km/s
     // explode at 120 s/s; at `TimePassed` 300 s the not-ghost bodies' mass-weighted mean surface temperature is the
     // same within rel 0.1 (the game: still 2934.2159548081522 K, moving 2917.1854766173242 K). The port has no drag
-    // heating yet (P7, therm §5.4), which the test is about: its two means are checked against each other as the game
-    // checks them; their 3308.0 K against the game's is an open row of `mod.rs`.
-    let mean = |velocity: DVec3| {
-        let (mut w, _) = exploding_earth(Settings::default(), 120.0, velocity);
+    // heating yet (P7b, therm §5.4), which the test is about: its two means are checked against each other as the game
+    // checks them.
+    // Why the port's gridless Earth gives 3308.0 K: the fragments are born at `lerp(Tcore, Tsurf, |p| / R)` (frag §5.5)
+    // in the frame of the explosion, which adds the shock heating to `Temperature.Surface` (expl §5.2: +869.5 K at the
+    // auto speed). In US the Earth is a grid body: `TemperatureFromSurface` (therm §5.7), later in the same frame and
+    // before `TotalFragmentationSystem`, puts the grid's mean back, so the fragments are born from the unheated surface.
+    // With the Earth's surface held so (`surface_readback`, as the readback holds it) the port's mean is 2855.5 K, 2.7 %
+    // under the game's (its 1,429 fragments keep the whole Earth, 660 of them gas; the game's log,
+    // `ExplosionHeatingTest.bodies.csv`, has 500 holding 3.25e24 kg, one of them gas: the rest of the gap).
+    let mean = |velocity: DVec3, grid: bool| {
+        let (mut w, id) = exploding_earth(Settings::default(), 120.0, velocity);
+        if grid {
+            let t = w.body(id).unwrap().temperature.unwrap().surface;
+            w.body_mut(id).unwrap().surface_readback = Some(t);
+        }
         while w.simulation().time_passed < 300.0 {
             frame(&mut w, 120.0);
         }
         not_ghosts(&w).0
     };
-    let (still, moving) = (mean(DVec3::ZERO), mean(DVec3::new(0.0, 0.0, 100000.0)));
+    let (still, moving) = (mean(DVec3::ZERO, false), mean(DVec3::new(0.0, 0.0, 100000.0), false));
     eprintln!("ExplosionHeatingTest: still {still} K, moving {moving} K (the game 2934.216, 2917.185)");
     assert!((still - moving).abs() <= 0.1 * moving.abs(), "{still} {moving}");
+    let (still, moving) = (mean(DVec3::ZERO, true), mean(DVec3::new(0.0, 0.0, 100000.0), true));
+    eprintln!("ExplosionHeatingTest, the Earth a grid body: still {still} K, moving {moving} K");
+    assert!((still - 2934.2159548081522).abs() <= 0.05 * 2934.2159548081522, "{still}");
+    assert!((moving - 2917.1854766173242).abs() <= 0.05 * 2917.1854766173242, "{moving}");
+}
+
+
+#[test]
+fn earth_volatilization_test() {
+    // `EarthVolatilizationTest` (`selftests.csv` R7_2, passes in the game; `EarthVolatilizationTest.cs`): Earth alone
+    // (`TestSimulations4.JustEarth`) at 600 s/s; after `UniTask.Delay(200)` (12 frames) its grid's mean temperature is
+    // set to 100,000 K, and within `UniTask.Delay(4000)` (240 frames) it must be dead, with no surface (spin)
+    // fragmentation on the way. The grid holds that mean; here `surface_readback` holds it (therm §5.7). The loss is
+    // `MassLossSystem`'s blow-off (therm §5.13); the Earth goes when its mass reaches 0 (`MassFromCompositionJob`).
+    let speed = 600.0;
+    let mut w = UsWorld::new(Settings::default(), Quirks::universe_sandbox(), speed);
+    let k = crate::usim::create::known_body("Earth").unwrap();
+    let earth = w.add_body(from_mass_and_radius("Earth", k.mass, k.radius, None, Some(288.0), &mut CreationRandom::new(12345)).unwrap()).unwrap();
+    for _ in 0..12 {
+        frame(&mut w, speed);
+    }
+    w.body_mut(earth).unwrap().surface_readback = Some(100000.0);
+    let mut volatiles = 0;
+    let mut gone_at = None;
+    for f in 0..240 {
+        frame(&mut w, speed);
+        assert!(w.body(earth).is_none_or(|b| b.surface_fragmentation.is_none()), "spin fragmentation at frame {f}");
+        volatiles += w.report().events.iter().filter(|e| matches!(e, crate::usim::report::ReportEvent::BodyAdded { id } if w.body(*id).is_some_and(|b| b.fragment_info.is_some_and(|i| i.origin == crate::usim::fragment::BodyOrigin::Volatilization)))).count();
+        if w.body(earth).is_none() {
+            gone_at = Some(f);
+            break;
+        }
+    }
+    eprintln!("EarthVolatilizationTest: gone at frame {gone_at:?} of 240, {volatiles} volatile fragments");
+    assert!(gone_at.is_some(), "the Earth did not vaporize");
+    assert!(volatiles > 0);
 }

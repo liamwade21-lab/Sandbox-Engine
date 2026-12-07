@@ -418,6 +418,7 @@ pub(crate) enum SharedBuffer {
     RadiativeSources,
     MaterialData,
     MaterialIndices,
+    MaterialColors,
 }
 
 impl SharedBuffer {
@@ -428,6 +429,7 @@ impl SharedBuffer {
             SharedBuffer::RadiativeSources => "_RadiativeSources",
             SharedBuffer::MaterialData => "materialData",
             SharedBuffer::MaterialIndices => "materialIndices",
+            SharedBuffer::MaterialColors => "_MaterialColors",
         }
     }
 
@@ -438,6 +440,7 @@ impl SharedBuffer {
             SharedBuffer::RadiativeSources,
             SharedBuffer::MaterialData,
             SharedBuffer::MaterialIndices,
+            SharedBuffer::MaterialColors,
         ]
         .into_iter()
         .find(|b| b.binding_name() == name)
@@ -620,14 +623,27 @@ pub fn determine_best_atlas_size(video_memory_bytes: u64) -> i32 {
     }
 }
 
-/// `Settings::surface_resolution` as a world takes it: a value US cannot have (`ATLAS_RESOLUTIONS`) is US's default
-/// (`Settings::default`), said once through the log.
+/// The smallest atlas height a world takes. Ours, not US's (its rule never goes below 256): the game's GPU tests run
+/// the kernels on a tiny atlas. Every power of two from here to 2048 keeps the tile maths whole up to a grid of 16
+/// (more than 64 bodies with a surface); at 16 a grid of 32 or 64 gives tiles of no texels, which run (the reduction
+/// stops at one pass) but cover nothing.
+pub const MIN_ATLAS_RESOLUTION: i32 = 16;
+
+/// Whether a world takes this atlas height: a power of two from `MIN_ATLAS_RESOLUTION` to the largest of
+/// `ATLAS_RESOLUTIONS` (2048).
+pub fn is_allowed_atlas_resolution(resolution: i32) -> bool {
+    (MIN_ATLAS_RESOLUTION..=ATLAS_RESOLUTIONS[ATLAS_RESOLUTIONS.len() - 1]).contains(&resolution)
+        && resolution.count_ones() == 1
+}
+
+/// `Settings::surface_resolution` as a world takes it: a value it cannot take (`is_allowed_atlas_resolution`) is
+/// US's default (`Settings::default`), said once through the log.
 pub(crate) fn checked_resolution(resolution: i32) -> i32 {
-    if ATLAS_RESOLUTIONS.contains(&resolution) {
+    if is_allowed_atlas_resolution(resolution) {
         return resolution;
     }
     let default = crate::usim::config::Settings::default().surface_resolution;
-    log::warn!("usim: surface resolution {resolution} is not one US can have ({ATLAS_RESOLUTIONS:?}); {default} is used");
+    log::warn!("usim: surface resolution {resolution} is not a power of two from {MIN_ATLAS_RESOLUTION} to 2048; {default} is used");
     default
 }
 
@@ -651,12 +667,12 @@ impl UsWorld {
         SurfaceFrame { jobs: std::mem::take(&mut self.surface.frame) }
     }
 
-    /// Sets the atlas height (`Settings::surface_resolution`). `Err` for a value US cannot have (`ATLAS_RESOLUTIONS`,
-    /// what `determine_best_atlas_size` and US's other rows give) and once a body has a surface tile (the atlas is
-    /// laid out at its size).
+    /// Sets the atlas height (`Settings::surface_resolution`). `Err` for a value a world cannot take
+    /// (`is_allowed_atlas_resolution`: a power of two from 16 to 2048) and once a body has a surface tile (the atlas
+    /// is laid out at its size).
     pub fn set_surface_resolution(&mut self, resolution: i32) -> Result<(), UsimError> {
-        if !ATLAS_RESOLUTIONS.contains(&resolution) {
-            return Err(UsimError::Rejected("surface resolution", "US's rule gives only 256, 512, 1024 or 2048"));
+        if !is_allowed_atlas_resolution(resolution) {
+            return Err(UsimError::Rejected("surface resolution", "a power of two from 16 to 2048"));
         }
         if self.has_surface_tiles() {
             return Err(UsimError::Rejected("surface resolution", "a body already has a surface tile"));

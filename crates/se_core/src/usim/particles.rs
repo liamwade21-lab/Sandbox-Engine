@@ -3,6 +3,7 @@
 
 use crate::usim::body::{BudgetContext, ParticleType};
 use crate::usim::ids::{BodyId, KillReason};
+use crate::usim::maths::clamp01;
 use crate::usim::report::{ParticleDeath, ReportEvent};
 use crate::usim::world::{density_setter, physics_mass_setter, UsWorld};
 
@@ -82,17 +83,6 @@ const BUDGET_CONTEXTS: [BudgetContext; 6] = [
     BudgetContext::FrictionFragmentation,
     BudgetContext::VolatileFragmentation,
 ];
-
-/// `MathS.Clamp01(double)`: NaN passes through.
-fn clamp01(value: f64) -> f64 {
-    if value < 0.0 {
-        0.0
-    } else if value > 1.0 {
-        1.0
-    } else {
-        value
-    }
-}
 
 /// .NET `Math.Max(double, double)`: NaN if either is NaN.
 fn cs_math_max(a: f64, b: f64) -> f64 {

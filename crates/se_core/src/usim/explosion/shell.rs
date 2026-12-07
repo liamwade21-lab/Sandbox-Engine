@@ -98,7 +98,8 @@ pub(crate) fn global_drag_system(w: &mut UsWorld) {
     let reference = DVec3::ZERO;
     for id in w.live_ids() {
         let Some(b) = w.body_mut(id) else { continue };
-        if b.n_body_member.is_none() {
+        // `Velocity, Radius, Force`: not a sun that only shines.
+        if b.n_body_member.is_none() || b.is_light_only_sun() {
             continue;
         }
         let r = b.radius.value;

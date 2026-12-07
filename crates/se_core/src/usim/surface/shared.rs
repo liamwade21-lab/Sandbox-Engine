@@ -3,9 +3,14 @@
 
 use glam::{DMat3, Quat};
 
-use super::records::{material_params_gpu_bytes, records_bytes, GpuRadiationSource, PerObjectData, PerObjectTransform};
+use super::records::{
+    material_colors_gpu, material_params_gpu_bytes, records_bytes, GpuMaterialColors, GpuRadiationSource, PerObjectData,
+    PerObjectTransform,
+};
 use super::{Queued, SharedBuffer};
-use crate::usim::materials::materials;
+use crate::usim::config::{math_max, math_min};
+use crate::usim::materials::{determine_celestial_type, materials, CelestialType};
+use crate::usim::radiation::radiation_sources;
 use crate::usim::maths::{float3x3_from_quat, mul, narrow, transpose, widen};
 use crate::usim::spin::{quat_inverse, quat_mul};
 use crate::usim::world::UsWorld;
@@ -18,6 +23,7 @@ pub(crate) struct SharedContents {
     radiative_sources: Vec<u8>,
     material_data: Vec<u8>,
     material_indices: Vec<u8>,
+    material_colors: Vec<u8>,
 }
 
 impl SharedContents {
@@ -32,6 +38,7 @@ impl SharedContents {
             SharedBuffer::RadiativeSources => &self.radiative_sources,
             SharedBuffer::MaterialData => &self.material_data,
             SharedBuffer::MaterialIndices => &self.material_indices,
+            SharedBuffer::MaterialColors => &self.material_colors,
         }
     }
 
@@ -42,6 +49,7 @@ impl SharedContents {
             SharedBuffer::RadiativeSources => &mut self.radiative_sources,
             SharedBuffer::MaterialData => &mut self.material_data,
             SharedBuffer::MaterialIndices => &mut self.material_indices,
+            SharedBuffer::MaterialColors => &mut self.material_colors,
         }
     }
 }
@@ -122,6 +130,8 @@ pub(crate) fn surface_shared_data_system(w: &mut UsWorld) {
     ];
     let advance_time = w.state.advance_time;
     let g = w.config.g;
+    // `backgroundTemp`: `Settings.CMBTemperature` (`?? 2.725` without settings, which a world always has).
+    let background_temp = s.cmb_temperature;
     let adjustment = texture_space_adjustment();
     for id in w.live_ids() {
         let Some(b) = w.bodies.get_mut(id).filter(|b| !b.is_pending()) else { continue };
@@ -158,30 +168,73 @@ pub(crate) fn surface_shared_data_system(w: &mut UsWorld) {
                 }
             }
         }
-        // P7 (therm §3.2): the `Atmosphere` branch (water phase temperatures, the lapse rate and its cap), then
-        // `lapse = 0` unless `DetermineCelestialType(M, R, GasThickness, G)` is a terrestrial planet or planetoid. No
-        // body has an `Atmosphere` component yet: phase temps 0, lapse rate 0.
-        // The branch's first seed is ported now: in US every body with a `Surface` has an `Atmosphere` (`Body.cs:3248`
-        // gives one, with `Textures`, to every celestial that is not a prefab or a black hole; the `Surface` grant and
-        // the eligibility grant both need that), so until a readback arrives the tile's temperatures are the body's
-        // own, and a sea-level answer arriving first never hands `Temperature.Surface` the unset 0 K.
-        if !surface.readback_received {
-            let t = glam::Vec3::splat(temperature.surface);
-            surface.temperature_sea_level = t;
-            surface.temperature_surface = t;
-            surface.readback_received = true;
-        }
-        let phase_temps = glam::Vec4::ZERO;
-        let lapse = 0.0f64;
-        // The geostrophic wind: a custom speed when enabled; else computed, which needs an `Atmosphere` (P7) and so
-        // is 0 here, and written back into a disabled component.
-        let wind = match b.geostrophic_wind.as_mut() {
-            Some(gw) if gw.enabled => gw.speed as f64,
-            Some(gw) => {
-                gw.speed = 0.0;
-                0.0
+        // STF §5.1: the `Atmosphere` branch (`SurfaceSharedDataSystem.cs:288-317`): water's phase temperatures at
+        // the surface pressure (render only), the lapse rate `g / cp` and its cap, and the tile's first seed.
+        let mut phase_temps = glam::Vec4::ZERO;
+        let mut lapse = 0.0f64;
+        if let Some(atm) = b.atmosphere {
+            let p = math_max(atm.pressure, 10.0);
+            let p_bar = 100.0 * (p * 1E-05);
+            let low = (temperature.surface as f64) < 373.15;
+            let (a, bb, c) = if low { (8.07131, 1730.63, 233.426) } else { (8.14019, 1810.94, 244.485) };
+            let boil = bb / (a - (p * 0.007501).log10()) - c - -273.15;
+            let x = 0.35;
+            let mut freeze = (-0.0575 + 0.001710523 * f64::sqrt(x) - 0.0002154996 * x) * x - 0.000753 * p_bar - -273.15;
+            if boil < freeze {
+                freeze = boil - a;
             }
-            None => 0.0,
+            phase_temps = glam::Vec4::new(
+                (freeze - 10.3) as f32,
+                (freeze - 1.3) as f32,
+                (boil - 5.0) as f32,
+                (boil + 5.0) as f32,
+            );
+            lapse = if atm.mass > 0.0 { gravity as f64 / atm.specific_heat_const_pressure() } else { 0.0 };
+            if !surface.readback_received {
+                let t = glam::Vec3::splat(temperature.surface);
+                surface.temperature_sea_level = t;
+                surface.temperature_surface = t;
+                surface.readback_received = true;
+            }
+            if atm.mass > 0.0 && surface.elevation_to_radius_ratio > 0.0 {
+                let cap = (surface.temperature_sea_level.z as f64 - background_temp) / surface.elevation_range as f64;
+                lapse = math_min(lapse, cap);
+            }
+            lapse = math_max(lapse, 0.0);
+        }
+        let ty = determine_celestial_type(b.mass.value, b.radius.value, b.composition.gas_thickness, g);
+        if !matches!(ty, CelestialType::TerrestrialPlanet | CelestialType::Planetoid) {
+            lapse = 0.0;
+        }
+        // The geostrophic wind (`:320-355`): a custom speed when enabled; else from the sea-level temperature
+        // contrast, written back into a disabled component.
+        let wind = match b.geostrophic_wind {
+            Some(gw) if gw.enabled => gw.speed as f64,
+            _ => {
+                let mut v = 0.0;
+                let tsl = surface.temperature_sea_level;
+                if tsl.x as f64 > 0.0
+                    && let Some(atm) = b.atmosphere
+                {
+                    let dp = (atm.pressure * (tsl.y as f64 / tsl.x as f64 - 1.0)).abs();
+                    let length = std::f64::consts::PI / 2.0 * b.radius.value;
+                    let rho = if tsl.z as f64 > 0.0 { atm.pressure / (287.058 * tsl.z as f64) } else { 0.0 };
+                    let coriolis = 2.0 * spin * 45.0f64.to_radians().sin();
+                    let mu = if atm.mean_molecular_weight_dry_air > 0.0 { atm.mean_molecular_weight_dry_air } else { 43.5 };
+                    let c2 = 11640.24694 * temperature.surface as f64 / mu;
+                    let cap = if c2 > 0.0 && !c2.is_infinite() { c2.sqrt() } else { 0.0 };
+                    if (length * rho * coriolis).abs() > 0.0 {
+                        v = math_min(dp / (length * rho * coriolis), cap);
+                    }
+                    if omega.y < 0.0 {
+                        v = 0.0 - v;
+                    }
+                }
+                if let Some(gw) = b.geostrophic_wind.as_mut() {
+                    gw.speed = v as f32;
+                }
+                v
+            }
         };
         surface.phase_temps = phase_temps;
         surface.lapse_rate = lapse as f32;
@@ -225,14 +278,23 @@ pub(crate) fn surface_shared_data_system(w: &mut UsWorld) {
             ..PerObjectTransform::default()
         };
     }
-    // `UpdateRadiationSourcesJob` (STF §5.1): every `RadiationSource + Luminosity` emitter bright enough at a surface
-    // body, else the nearest one. P7 (stars §5.1) gives bodies `Luminosity`; until then there is no emitter.
-    let radiation_sources: Vec<GpuRadiationSource> = Vec::new();
+    // `GatherSurfacePositionsJob` and `UpdateRadiationSourcesJob` (STF §5.1, `:1049-1080`, `:1394-1431`): every
+    // emitter bright enough at some surface body, else the nearest one (`radiation`).
+    let surfaces: Vec<glam::DVec3> =
+        w.live_ids().iter().filter_map(|&id| w.live_body(id).filter(|b| b.surface.is_some())).map(|b| b.position.value).collect();
+    let tb = math_max(background_temp, 2.725);
+    let cutoff = 7.125634793166226E-08 * tb * tb * tb * tb;
+    let radiation_sources: Vec<GpuRadiationSource> = radiation_sources(w, &surfaces, cutoff)
+        .into_iter()
+        .map(|(p, l)| GpuRadiationSource { position: [p.x as f32, p.y as f32, p.z as f32], luminosity: l as f32 })
+        .collect();
     // `UpdateMaterialParamsJob`: every material's `GPUParams`, in `MaterialsByDensityDescending` order.
     let mut material_data = Vec::new();
     for m in materials() {
         material_data.extend_from_slice(&material_params_gpu_bytes(&m.params));
     }
+    // `UpdateMaterialColorsJob`: every material's colours, in the same order.
+    let colors: Vec<GpuMaterialColors> = materials().iter().map(material_colors_gpu).collect();
     let host = &w.surface.host;
     let per_object = records_bytes(&host.per_object_data[..surfaces_count]);
     let transforms = records_bytes(&host.per_object_transform[..surfaces_count]);
@@ -240,6 +302,7 @@ pub(crate) fn surface_shared_data_system(w: &mut UsWorld) {
     q.push(Queued::Upload(SharedBuffer::PerObjectData, per_object));
     q.push(Queued::Upload(SharedBuffer::PerObjectTransform, transforms));
     q.push(Queued::Upload(SharedBuffer::RadiativeSources, records_bytes(&radiation_sources)));
+    q.push(Queued::Upload(SharedBuffer::MaterialColors, records_bytes(&colors)));
     q.push(Queued::Upload(SharedBuffer::MaterialData, material_data));
 }
 

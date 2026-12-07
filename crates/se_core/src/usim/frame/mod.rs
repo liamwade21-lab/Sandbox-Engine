@@ -32,7 +32,7 @@
 //! | 15 | `DestroyEntitySystem` | world | 1 | built |
 //! | 16 | `PendingDestructionSystem` | world | 1 | built |
 //! | 17 | `WriteECSDataSystem` | world | 1 | built |
-//! | 18 | `AtmosphericDragSystem` | atmosphere | 3 | slot (P7) |
+//! | 18 | `AtmosphericDragSystem` | atmosphere | 3 | built (therm §5.11) |
 //! | 19 | `ForceIntegrationSystem` | spin | 1 | built (rigid and deformable torque jobs) |
 //! | 20 | `IntegratorBaseSystem` | frame (+ gravity, hermite) | 1 | built |
 //! | | **IntegratorGroup** | | | |
@@ -52,11 +52,11 @@
 //! | 33 | `BlackHoleSystem` | blackhole | 3 | slot (P7) |
 //! | 34 | `GlobalDragSystem` | explosion | 2 | built (`FixedGrid` frame only) |
 //! | 35 | `DeformationHeatingSystem` | tides | 2 | built |
-//! | 36 | `RadiationSystem` | radiation | 3 | slot (P7) |
+//! | 36 | `RadiationSystem` | radiation | 3 | built (therm §5.2) |
 //! | 37 | `TidalLockingSystem` | tides | 2 | built |
 //! | 38 | `StarSystem` | stars | 3 | slot (P7) |
 //! | 39 | `StellarEvolutionSystem` | stars | 3 | slot (P7) |
-//! | 40 | `LuminosityTargetSystem` | stars | 3 | slot (P7) |
+//! | 40 | `LuminosityTargetSystem` | radiation | 3 | no work: only the UI's luminosity edit on a non-realistic star enables a `LuminosityTarget` (therm §5.8) |
 //! | 41 | `TidalEffectSystem` | tides | 2 | built |
 //! | 42 | `DeformationSystem` | tides | 2 | built |
 //! | 43 | `ExpandExplosionSystem` | explosion | 2 | built (the supernova light curve: P7b) |
@@ -65,9 +65,9 @@
 //! | 46 | `DOTS.AgeSystem` | frame | 1 | built |
 //! | 47 | `ExpansionSystem` | materials | 1 | built (mat §5.10: gas fragments grow) |
 //! | 48 | `MassRadiusDensityTargetSystem` | materials | 1 | built |
-//! | 49 | `CompositionSystem` | materials | 1 | built |
+//! | 49 | `CompositionSystem` | materials (+ atmosphere's two jobs) | 1 | built (with `AtmosphereFromCompositionJob` and `AblationMassLossJob`, therm §5.10, §5.12) |
 //! | 50 | `PostIntegratorCommandBufferSystem` | world | 1 | built |
-//! | 51 | `MassLossSystem` | atmosphere | 3 | slot (P7) |
+//! | 51 | `MassLossSystem` | atmosphere | 3 | built (therm §5.13) |
 //! | | **CollisionGroup** | | | |
 //! | 52 | `CollisionDetectionSystem` | collide | 1 | built |
 //! | 53 | `CollisionMaskSystem` | collide | 1 | built |
@@ -85,7 +85,7 @@
 //! | 64 | `DOTS.PolytropeSystem` | materials | 1 | built (gas giants' and stars' layers: tier-1 temperature reads them) |
 //! | | **FragmentationGroup** | | | |
 //! | 65 | `StellarCollisionSystem` | stars | 3 | slot (P7) |
-//! | 66 | `VolatilizationSystem` | atmosphere | 3 | slot (P7) |
+//! | 66 | `VolatilizationSystem` | fragment | 3 | built (frag §5.9, §5.10; not reproducible, port guide §5.3) |
 //! | 67 | `ExplosionFragmentationSystem` | explosion | 2 | built |
 //! | 68 | `TotalFragmentationSystem` | fragment | 1 | built |
 //! | 69 | `ImpactEventFragmentationSystem` | fragment | 1 | built |
@@ -98,7 +98,7 @@
 //! | S2 | `SurfaceInitTemperatureSystem` | surface | 2 | built |
 //! | S3 | `SurfaceElevationRangeSystem` | surface | 2 | built |
 //! | S4 | `SurfaceInitCustomDataSystem` | surface | 2 | built (the game's seed is `SavedData`) |
-//! | S5 | `SurfaceSharedDataSystem` (OrderLast) | surface | 2 | built (atmosphere and radiative sources: P7) |
+//! | S5 | `SurfaceSharedDataSystem` (OrderLast) | surface (+ radiation's sources) | 2 | built |
 //! | S6 | `SurfaceEjectionHeatSystem` | surface | 2 | built |
 //! | S7 | `SurfaceChangeTemperatureSystem` | surface | 2 | built (no UI sends the signal) |
 //! | S8 | `SurfaceMaterialTransferSystem` | surface | 2 | built |
@@ -139,8 +139,8 @@
 use crate::usim::config::MAXIMUM_DELTA_TIME;
 use crate::usim::world::{sanitize_speed, CommandBuffer, UsWorld};
 use crate::usim::{
-    collide, explosion, fragment, gravity, hermite, materials, orbit, particles, shedding, spin, surface, thermal, tides,
-    world,
+    atmosphere, collide, explosion, fragment, gravity, hermite, materials, orbit, particles, radiation, shedding, spin,
+    surface, thermal, tides, world,
 };
 
 mod clock;
@@ -243,7 +243,7 @@ impl UsWorld {
         world::destroy_entity_system(self);
         world::pending_destruction_system(self);
         world::write_ecs_data_system(self);
-        // atmospheric_drag_system(self);                 // therm §5.11 (P7)
+        atmosphere::atmospheric_drag_system(self);
         spin::force_integration_system(self);
         integrator_base_system(self);
 
@@ -271,11 +271,11 @@ impl UsWorld {
         // black_hole_system(self);                       // stars §5.7 (P7)
         explosion::global_drag_system(self);
         tides::deformation_heating_system(self);
-        // radiation_system(self);                        // therm §5.2 (P7)
+        radiation::radiation_system(self);
         tides::tidal_locking_system(self);
         // star_system(self);                             // stars §5.3 (P7)
         // stellar_evolution_system(self);                // stars §5.4 (P7)
-        // luminosity_target_system(self);                // stars §5.8, therm §5.8 (P7)
+        // `LuminosityTargetSystem`: no work (therm §5.8: only the UI's luminosity edit enables a `LuminosityTarget`).
         tides::tidal_effect_system(self);
         tides::deformation_system(self);
         explosion::expand_explosion_system(self);
@@ -286,7 +286,7 @@ impl UsWorld {
         materials::mass_radius_density_target_system(self);
         materials::composition_system(self);
         self.play_command_buffer(CommandBuffer::PostIntegrator);
-        // mass_loss_system(self);                        // therm §5.13 (P7)
+        atmosphere::mass_loss_system(self);
 
         // CollisionGroup
         collide::collision_detection_system(self);
@@ -307,7 +307,7 @@ impl UsWorld {
 
         // FragmentationGroup
         // stellar_collision_system(self);                // stars §5.5 (P7)
-        // volatilization_system(self);                   // frag §5.9, §5.10 (P7)
+        fragment::volatilization_system(self);
         explosion::explosion_fragmentation_system(self);
         fragment::total_fragmentation_system(self);
         fragment::impact_event_fragmentation_system(self);

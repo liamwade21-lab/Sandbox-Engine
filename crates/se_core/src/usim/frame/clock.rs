@@ -185,8 +185,12 @@ pub(crate) fn timestep_system(w: &mut UsWorld) {
         w.state.step_context.timestep = 0.0;
         return;
     }
-    let entities: Vec<BodyId> =
-        w.live_ids().into_iter().filter(|&id| w.live_body(id).is_some_and(|b| b.n_body_member.is_some())).collect();
+    // `NBodyMember + OrbitalInfo`: not a sun that only shines (it has no `OrbitalInfo`).
+    let entities: Vec<BodyId> = w
+        .live_ids()
+        .into_iter()
+        .filter(|&id| w.live_body(id).is_some_and(|b| b.n_body_member.is_some() && !b.is_light_only_sun()))
+        .collect();
     let mut m = f64::MAX;
     if ctx.adaptive {
         for &id in &entities {
@@ -312,6 +316,7 @@ pub(crate) fn age_system(w: &mut UsWorld) {
     for id in w.live_ids() {
         if let Some(b) = w.body_mut(id)
             && b.n_body_member.is_some()
+            && !b.is_light_only_sun()
         {
             b.age.value += advance_time;
         }

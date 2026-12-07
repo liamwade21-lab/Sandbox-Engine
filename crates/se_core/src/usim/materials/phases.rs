@@ -168,8 +168,6 @@ pub(crate) fn surface_mass_cap(body_mass: f64) -> f64 {
 }
 
 /// mat §5.2: `MaterialBucket.InteriorMassFraction(m, M, grids)`.
-// Read by the atmosphere (P7) and surface (P5) tasks; drop the allow when the first lands.
-#[allow(dead_code)]
 pub(crate) fn interior_mass_fraction(bucket_mass: f64, body_mass: f64, grids_enabled: bool) -> f32 {
     if bucket_mass <= 0.0 {
         return 0.0;

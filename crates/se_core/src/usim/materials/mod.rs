@@ -20,6 +20,7 @@ mod transfer;
 
 use glam::Vec4;
 
+use crate::usim::atmosphere;
 use crate::usim::ids::KillReason;
 use crate::usim::world::{Command, CommandBuffer, UsWorld};
 
@@ -176,6 +177,46 @@ pub struct Material {
     pub cohesion: f64,
     pub params: MaterialParams,
     pub extended: MaterialExtended,
+    /// `MaterialData.GPUColorParams` as serialized (rendering-surface.md §3; `MaterialColors.cs`).
+    pub colors: MaterialColors,
+    /// `MaterialData.GasIOR` (f32): the gas's refractive index, which `RayleighScatteringFactor` reads.
+    pub gas_ior: f32,
+}
+
+/// `MaterialColors` (`MaterialColors.cs`), the colour record of a material as its asset serializes it: RGBA colours
+/// (f32) and three factors. The surface grid's GPU record of the same name is made from it (`surface::records`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct MaterialColors {
+    /// RGB absorption per kg/m, A the Rayleigh scattering strength.
+    pub gas_color: [f32; 4],
+    /// RGB absorption per kg/m, A the mean back-scatter distance.
+    pub liquid_color: [f32; 4],
+    /// RGB albedo, A the gas opacity.
+    pub solid_color: [f32; 4],
+    /// m: visibility through the liquid.
+    pub liquid_back_scatter_distance: f32,
+    /// As serialized (0 for every material); US replaces it with `rayleigh_scattering_factor` before the GPU sees it.
+    pub rayleigh_scattering_factor: f32,
+    pub atmosphere_opacity_factor: f32,
+}
+
+impl Material {
+    /// `MaterialData.RayleighScatteringFactor` (`MaterialData.cs:235-258`): the serialized private field is never set
+    /// (not serialized), so it is `RayleightScatteringFractionPerAtm()`: the fraction of 500 nm light a reference
+    /// column of the gas at 293 K and 1 atm scatters, f64, cast to f32.
+    pub fn rayleigh_scattering_factor(&self) -> f32 {
+        let t = 293.0;
+        let mw = self.extended.molecular_weight;
+        let rho = 101325.0 * mw / (8.3144621 * t);
+        let column = 10098.0;
+        let wavelength = 500.0 * 1E-09;
+        let mut n = rho / mw;
+        n *= 6.02214086E+23;
+        let sigma = 32.0 * 3.1415927410125732f64.powf(3.0) / (3.0 * f64::powf(wavelength, 4.0) * (n * n))
+            * ((self.gas_ior - 1.0f32) as f64).powf(2.0);
+        let k = n * sigma;
+        (1.0 - ((0.0 - k) * column).exp()) as f32
+    }
 }
 
 /// The material with this id (the blob hash maps' `TryGetValue`). Index = `MaterialsByDensityDescending` order.
@@ -475,6 +516,10 @@ pub(crate) fn composition_system(w: &mut UsWorld) {
     let mut destroyed = Vec::new();
     for id in w.live_ids() {
         let Some(b) = w.body_mut(id) else { continue };
+        // A sun that only shines has no `Composition` or buckets: no job's query has it.
+        if b.is_light_only_sun() {
+            continue;
+        }
         // `UpdateMaterialPhaseJob` (mat §5.2).
         if let Some(t) = b.temperature {
             phases::update_material_phase(
@@ -487,15 +532,22 @@ pub(crate) fn composition_system(w: &mut UsWorld) {
                 b.surface.is_some(),
             );
         }
-        // `AtmosphereFromCompositionJob` (therm §5.10): tier 3 (P7), its slot.
+        // `AtmosphereFromCompositionJob` (therm §5.10): this frame's surface temperature.
+        if let (Some(atm), Some(t)) = (b.atmosphere.as_mut(), b.temperature)
+            && b.n_body_member.is_some()
+        {
+            atmosphere::atmosphere_from_composition_job(atm, &b.material_buckets, b.mass.value, b.radius.value, t.surface, g);
+        }
         hydrostatic::radius_from_composition(b, g);
         if radius::mass_from_composition(b, &quirks) {
             destroyed.push(id);
         }
         radius::radius_from_density(b);
         radius::gas_thickness(b);
-        // `AblationMassLossJob` (therm §5.12, gated on `DesiredDelta != 0` and not paused): tier 3 (P7), its slot.
     }
+    // `AblationMassLossJob` (therm §5.12), after the chain's other jobs have run over every body: it reads the strongest
+    // attractor's atmosphere of this frame.
+    atmosphere::ablation_mass_loss_job(w);
     for id in destroyed {
         // `commands.AddComponent(DestroyEntity { MassLoss })`: sets the value if the body already has one.
         let kill = Box::new(|b: &mut crate::usim::body::Body| b.destroy_entity = Some(KillReason::MassLoss));

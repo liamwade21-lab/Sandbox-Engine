@@ -178,7 +178,7 @@ fn gen_usim_materials() {
     out.push_str(
         "//! `data/t08/materials.json`, with `CreateBlobAsset`'s four `MaterialParams` overrides applied.\n\n",
     );
-    out.push_str("use super::{EosType, Material, MaterialExtended, MaterialParams};\n\n");
+    out.push_str("use super::{EosType, Material, MaterialColors, MaterialExtended, MaterialParams};\n\n");
     for m in &mats {
         let name = m["_object_name"].as_str().unwrap();
         let hashcode: i32 = num(&m["Hashcode"], "Hashcode");
@@ -245,6 +245,25 @@ fn gen_usim_materials() {
             writeln!(out, "            {field}: {},", f64s(v)).unwrap();
         }
         writeln!(out, "        }},").unwrap();
+        // `GPUColorParams` and `GasIOR` (rendering-surface.md §3), for the surface grid's `MaterialColors` record.
+        let c = &m["GPUColorParams"];
+        let rgba = |k: &str| -> String {
+            let v: Vec<String> = (0..4).map(|i| format!("{:?}", num::<f32>(&c[k][i], k))).collect();
+            format!("[{}]", v.join(", "))
+        };
+        writeln!(out, "        colors: MaterialColors {{").unwrap();
+        writeln!(out, "            gas_color: {},", rgba("gasColor")).unwrap();
+        writeln!(out, "            liquid_color: {},", rgba("liquidColor")).unwrap();
+        writeln!(out, "            solid_color: {},", rgba("solidColor")).unwrap();
+        for (key, field) in [
+            ("liquidBackScatterDistance", "liquid_back_scatter_distance"),
+            ("rayleighScatteringFactor", "rayleigh_scattering_factor"),
+            ("atmosphereOpacityFactor", "atmosphere_opacity_factor"),
+        ] {
+            writeln!(out, "            {field}: {:?},", num::<f32>(&c[key], key)).unwrap();
+        }
+        writeln!(out, "        }},").unwrap();
+        writeln!(out, "        gas_ior: {:?},", num::<f32>(&m["GasIOR"], "GasIOR")).unwrap();
         writeln!(out, "    }},").unwrap();
     }
     out.push_str("];\n");

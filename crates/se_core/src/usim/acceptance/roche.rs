@@ -7,8 +7,8 @@
 //! - births per frame and in total, shed and impact fragments together and shed ones alone (R4c's: 631 shed, frag
 //!   §5.4, and 1,098 born when the Moon's last remnant falls on the Earth; R4a's and R4b's Moon is recorded only every
 //!   10th frame, so the trim cannot tell shed births there): the totals at ±3 % and the running totals' largest gap at
-//!   ±3 % of the recorded total. R4c's other 1,519 births are volatilization's (frag §5.9, P7: equal masses and
-//!   densities within a frame), left out;
+//!   ±3 % of the recorded total. R4c's other 1,519 births are volatilization's (frag §5.9: equal masses and
+//!   densities within a frame), compared on their own in the same two ways (R4a's are not: `r4a_a_moon_at_15000_km_sheds`);
 //! - the Moon's mass and radius, every frame it is recorded: the largest gap over its starting value, at ±3 % (the
 //!   mass it loses is the births' mass);
 //! - the Earth untouched: it never sheds (no `SurfaceFragmentation`), and its mass, which the fragments that fall back
@@ -40,6 +40,8 @@ struct Run {
     births: Vec<usize>,
     /// Shed births so far.
     shed: Vec<usize>,
+    /// Volatile births so far (frag §5.9; `trace::FragmentKind`).
+    volatile: Vec<usize>,
     /// The Moon's (mass, radius), where known.
     moon: Vec<Option<(f64, f64)>>,
     earth_mass: Vec<Option<f64>>,
@@ -54,14 +56,16 @@ fn replay(t: &Trace, ids: IdSet) -> Run {
     let mut r = Replay::with_ids(t, ids);
     r.surface = SurfaceSource::Recorded;
     let mut run = Run::default();
-    let (mut births, mut shed) = (0, 0);
+    let (mut births, mut shed, mut volatile) = (0, 0, 0);
     for f in 1..=t.last_frame() {
         r.run_to(f);
         let res = &r.results[f as usize];
         births += res.births + res.shed_births;
         shed += res.shed_births;
+        volatile += res.volatile_births;
         run.births.push(births);
         run.shed.push(shed);
+        run.volatile.push(volatile);
         run.moon.push(res.bodies[moon].as_ref().map(|b| (b.mass, b.radius)));
         run.earth_mass.push(res.bodies[earth].as_ref().map(|b| b.mass));
         if run.first_shedding.is_none() && r.w.bodies().any(|(_, b)| b.surface_fragmentation.is_some()) {
@@ -75,13 +79,15 @@ fn replay(t: &Trace, ids: IdSet) -> Run {
 fn recording(t: &Trace) -> Run {
     let (moon, earth) = (index_of(t, "Moon"), index_of(t, "Earth"));
     let mut run = Run::default();
-    let (mut births, mut shed) = (0, 0);
+    let (mut births, mut shed, mut volatile) = (0, 0, 0);
     for f in 1..=t.last_frame() {
         let e = t.fragment_events.get(&f).copied().unwrap_or_default();
         births += e.births + e.shed_births;
         shed += e.shed_births;
+        volatile += e.volatile_births;
         run.births.push(births);
         run.shed.push(shed);
+        run.volatile.push(volatile);
         run.moon.push(t.row(moon, f).filter(|q| q.alive).map(|q| (q.mass, q.radius)));
         run.earth_mass.push(t.row(earth, f).filter(|q| q.alive).map(|q| q.mass));
     }
@@ -95,17 +101,21 @@ enum Quantity {
     BirthCurve,
     ShedBirths,
     ShedCurve,
+    VolatileBirths,
+    VolatileCurve,
     MoonMass,
     MoonRadius,
     EarthMass,
 }
 
 impl Quantity {
-    const ALL: [Quantity; 7] = [
+    const ALL: [Quantity; 9] = [
         Quantity::Births,
         Quantity::BirthCurve,
         Quantity::ShedBirths,
         Quantity::ShedCurve,
+        Quantity::VolatileBirths,
+        Quantity::VolatileCurve,
         Quantity::MoonMass,
         Quantity::MoonRadius,
         Quantity::EarthMass,
@@ -134,6 +144,8 @@ impl Quantity {
             Quantity::BirthCurve => curve(&p.births, &q.births),
             Quantity::ShedBirths => total(&p.shed, &q.shed),
             Quantity::ShedCurve => curve(&p.shed, &q.shed),
+            Quantity::VolatileBirths => total(&p.volatile, &q.volatile),
+            Quantity::VolatileCurve => curve(&p.volatile, &q.volatile),
             Quantity::MoonMass => moon(|m| m.0),
             Quantity::MoonRadius => moon(|m| m.1),
             Quantity::EarthMass => {
@@ -162,6 +174,8 @@ fn check(scene: &str, skip: &[Quantity], interim: &[(Quantity, f64)], extra: &[(
         }
     }
     eprintln!("{scene}: births {:?}, recorded {}", run.births.last(), rec.births.last().unwrap_or(&0));
+    let gone = |r: &Run| r.moon.iter().position(|m| m.is_none()).map(|i| i + 1);
+    eprintln!("{scene}: the Moon gone at frame {:?}, recorded {:?}", gone(&run), gone(&rec));
     assert_eq!(run.earth_shedding, 0, "{scene}: the Earth sheds");
     assert!(failures.is_empty(), "{scene}:
 {}", failures.join("
@@ -173,8 +187,11 @@ fn r4a_a_moon_at_15000_km_sheds() {
     let t = Trace::load("R4a");
     assert_eq!(*recording(&t).births.last().unwrap(), 1179);
     // The trim cannot tell R4a's shed births from impact ones (its Moon is recorded every 10th frame). Every birth is
-    // the recording's, frame by frame.
-    check("R4a", &[Quantity::ShedBirths, Quantity::ShedCurve], &[(Quantity::Births, 0.0), (Quantity::BirthCurve, 0.0)], &[]);
+    // the recording's, frame by frame. Its volatile births are not compared: on the frames its Moon is not recorded
+    // the replay has no recorded surface temperature to feed, so the Moon takes the port's single-point one (2,444 K at
+    // frame 65, impact-heated, where US's grid is cooler), and the port volatilizes 8 fragments there that US does not.
+    let skip = [Quantity::ShedBirths, Quantity::ShedCurve, Quantity::VolatileBirths, Quantity::VolatileCurve];
+    check("R4a", &skip, &[(Quantity::Births, 0.0), (Quantity::BirthCurve, 0.0)], &[]);
 }
 
 #[test]
@@ -203,7 +220,6 @@ fn r4c_a_moon_at_10000_km_sheds() {
     // The interim rows (`mod.rs`): the Moon sheds as recorded to frame 55, but its radius runs up to 2.9 % large while
     // it sheds, so its sheds take more mass, and its last remnant breaks up at frame 64 instead of 76.
     let interim = [
-        (Quantity::Births, 5.5e-2),
         (Quantity::BirthCurve, 1.1),
         (Quantity::ShedBirths, 5.0e-2),
         (Quantity::ShedCurve, 5.0e-2),
@@ -221,4 +237,5 @@ fn roche_limit_self_tests() {
     assert!(within("R4a").is_some(), "RocheLimitAnyFragmentationTest");
     assert!(within("R4b").is_none(), "RocheLimitNoFragmentationTest");
 }
+
 

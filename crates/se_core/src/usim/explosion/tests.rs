@@ -169,7 +169,7 @@ fn worked_example_universal_drag() {
 fn worked_example_shedding_rate() {
     // expl §8 item 5: in a shell of density 0.0377 (item 4's 0.03768878056273365) at the tool's speed, the Moon's `AvailableMass` grows by
     // 9.544390304620311e17 kg per 60 s frame (`Sphere.Area(R) ρ |u| Δ`).
-    let rate = std::f64::consts::PI * 4.0 * 1737400.0f64.powi(2) * 0.03768878056273365 * V_TOOL * 60.0;
+    let rate = fragmentation::available_mass_growth(1737400.0, 0.03768878056273365, V_TOOL, 60.0);
     assert!(close(rate, 9.544390304620311e17, 1e-12), "{rate}");
 }
 
@@ -334,4 +334,76 @@ fn an_exploding_particle_becomes_a_celestial_first() {
     assert!(close(s.force.mass, mass, 1e-12), "{} {mass}", s.force.mass);
     let start = s.position - s.velocity * w.state.advance_time;
     assert!((start - place).length() < 1e-6 * place.length().max(1.0), "{start} {place}");
+}
+
+#[test]
+fn a_tiny_mass_in_a_dense_shell_does_not_hang() {
+    // Review of c8bcfe8, finding 1: US's mass setter turns 1e-31 kg negative, every fragment mass drawn is negative
+    // and no fragment is ever made, so US's loop never ends (`ExplosionFragmentationSystem.cs:559`); the port leaves it.
+    let mut w = UsWorld::new(Settings::default(), Quirks::universe_sandbox(), 60.0);
+    let mut b = Body::new(BodyKind::Celestial);
+    b.mass.value = 1e-31;
+    b.radius.value = 1000.0;
+    let id = w.add_body(b).unwrap();
+    step(&mut w, 60.0);
+    assert!(w.body(id).unwrap().mass.value < 0.0, "US's setter: negative");
+    let force = ExplosionForce { outer_radius: 1e5, mass: 1e4 * sphere_volume(1e5), expansion_speed: 1000.0, wave_front_ratio: 0.7, dissipation_limit: 0.001, ..Default::default() };
+    let at = w.body(id).unwrap().position.value - DVec3::new(5e4, 0.0, 0.0);
+    w.create_shell(ExplosionShell { position: at, velocity: DVec3::ZERO, force });
+    for _ in 0..4 {
+        step(&mut w, 60.0);
+    }
+    assert!(w.body(id).is_some(), "the world steps on");
+    assert!(!w.report().events.iter().any(|e| matches!(e, ReportEvent::FragmentsBorn { .. })));
+}
+
+#[test]
+fn a_gone_target_keeps_its_share_of_the_budget() {
+    // Review of c8bcfe8, finding 2 (expl §5.2): two Earths armed at 20 s, one removed: US's countdown of the gone one
+    // runs on and still counts in the 1/n share, so the other breaks into 1536 / 2 = 768 fragments.
+    let k = known_body("Earth").unwrap();
+    let mut w = UsWorld::new(Settings::default(), Quirks::universe_sandbox(), 60.0);
+    let mut ids = Vec::new();
+    for x in [0.0, 1e10] {
+        let mut e = from_mass_and_radius("Earth", k.mass, k.radius, None, Some(288.0), &mut CreationRandom::new(12345)).unwrap();
+        e.position.value = DVec3::new(x, 0.0, 0.0);
+        ids.push(w.add_body(e).unwrap());
+    }
+    for _ in 0..3 {
+        step(&mut w, 60.0);
+    }
+    for &id in &ids {
+        w.edit(id, BodyEdit::SetBodyToExplode { explode_after_seconds: 20.0, explosion_velocity: -1.0 }).unwrap();
+    }
+    w.remove_body(ids[1], crate::usim::ids::KillReason::Deletion).unwrap();
+    let mut born = 0;
+    for _ in 0..40 {
+        step(&mut w, 60.0);
+        born += w.report().events.iter().filter(|e| matches!(e, ReportEvent::BodyAdded { id } if w.body(*id).is_some_and(|b| b.kind == BodyKind::Fragment))).count();
+        if w.timed_explosions().is_empty() {
+            break;
+        }
+    }
+    assert!(w.timed_explosions().is_empty());
+    assert_eq!(born, 768);
+}
+
+#[test]
+fn a_celestial_without_a_composition_is_killed_as_it_explodes() {
+    // Review of c8bcfe8, finding 3 (expl §5.2): `Celestial == null || Composition == null` schedules a kill with reason
+    // `Explosion`; a body made without US's creation path has no managed composition.
+    let mut w = UsWorld::new(Settings::default(), Quirks::universe_sandbox(), 60.0);
+    let mut b = Body::new(BodyKind::Celestial);
+    b.mass.value = 1e20;
+    b.radius.value = 2e5;
+    b.temperature = Some(crate::usim::thermal::Temperature { surface: 200.0, authored: true, ..Default::default() });
+    let id = w.add_body(b).unwrap();
+    step(&mut w, 60.0);
+    w.edit(id, BodyEdit::SetBodyToExplode { explode_after_seconds: 0.0, explosion_velocity: 1000.0 }).unwrap();
+    step(&mut w, 60.0);
+    assert!(w.report().events.iter().any(|e| matches!(e, ReportEvent::Exploded { .. })));
+    // `DestroyEntitySystem`, later in the same frame, removes it with that reason.
+    let reason = crate::usim::ids::KillReason::Explosion;
+    assert!(w.report().events.contains(&ReportEvent::BodyRemoved { id, reason }));
+    assert!(w.body(id).is_none());
 }

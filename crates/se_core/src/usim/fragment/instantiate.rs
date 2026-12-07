@@ -63,12 +63,21 @@ fn instantiate(w: &mut UsWorld, id: BodyId, request: InstantiateFragment) -> boo
     // `body.Heat` (its seeding, and 0 K when heating is off) is managed-only state with no ECS effect here.
     let seed = w.settings.random_seed;
     let start_energy = particle_creator_draws(w.budget.thread_safe_random(seed));
-    // `TransferMaterialToFragment`: the source's buckets drain in processing order; volatile fragments copy only.
-    let subtract = request.budget != BudgetContext::VolatileFragmentation;
-    let mut buckets = Vec::new();
-    let taken = match w.body_mut(source) {
-        Some(src) => transfer_material_to_fragment(&mut src.material_buckets, &mut buckets, request.mass, subtract),
-        None => Vec::new(),
+    let volatile = request.budget == BudgetContext::VolatileFragmentation;
+    let (buckets, taken) = if volatile && w.quirks.t3_3_volatile_fragment_materials {
+        // FR T3.3 fix: a volatile fragment keeps the escaped gases it was made with and reads nothing of its source.
+        let own = w.body(id).map(|b| b.material_buckets.clone()).unwrap_or_default();
+        let taken = own.iter().map(|k| (k.material_id, k.mass)).collect();
+        (own, taken)
+    } else {
+        // `TransferMaterialToFragment`: the source's buckets drain in processing order; volatile fragments copy only.
+        // quirk kept (port guide §6.3): a volatile fragment copies the parent's whole material mix.
+        let mut buckets = Vec::new();
+        let taken = match w.body_mut(source) {
+            Some(src) => transfer_material_to_fragment(&mut src.material_buckets, &mut buckets, request.mass, !volatile),
+            None => Vec::new(),
+        };
+        (buckets, taken)
     };
     let Some(b) = w.body_mut(id) else { return false };
     b.material_buckets = buckets;

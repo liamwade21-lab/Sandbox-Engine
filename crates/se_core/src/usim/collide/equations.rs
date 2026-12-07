@@ -19,10 +19,7 @@ pub(crate) const FLOAT_PI: f64 = 3.1415927410125732;
 
 // ---- Unity.Mathematics and MathS ------------------------------------------------------------------------------------
 
-/// `math.normalize(double3)`: `rsqrt(dot(x, x)) * x` (NaN for the zero vector, as Unity's).
-pub(crate) fn normalize(v: DVec3) -> DVec3 {
-    v * (1.0 / v.dot(v).sqrt())
-}
+pub(crate) use crate::usim::maths::normalize;
 
 /// `math.project(a, ontoB)`: `dot(a, b) / dot(b, b) * b`.
 pub(crate) fn project(a: DVec3, onto: DVec3) -> DVec3 {

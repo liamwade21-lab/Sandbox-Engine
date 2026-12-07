@@ -130,6 +130,8 @@ pub struct Settings {
     pub drag_coefficient: f64,
     /// K (`_cmbTemperature`).
     pub cmb_temperature: f64,
+    /// `VolatileSpeedMultiplier` (frag §5.9; default 1, range ±200): the volatile fragments' launch speed factor.
+    pub volatile_speed_multiplier: f64,
     /// US's `ThreadSafeRandom.Seed` (`ThreadSafeRandom.cs:22-39`), which seeds the world's `ThreadSafeRandom` stream
     /// (each fragment's `StartEnergy`, frag §5.6) when it is first drawn from. The golden captures set 12345; in play US
     /// takes it from the clock (`DateTime.Now.Millisecond` + the thread id), so the caller passes its own clock's value.
@@ -143,8 +145,9 @@ pub struct Settings {
     /// simulation unavailable. The game turns it on for a world whose atlas it could make. It cannot be turned off
     /// once a body has a `Surface` (`UsWorld::set_surface_grid`).
     pub surface_grid: bool,
-    /// `AutomataResolution`: the atlas height in texels, one of `surface::ATLAS_RESOLUTIONS` (256, 512, 1024 or 2048;
-    /// the atlas is twice as wide). The game picks it by US's rule (`surface::determine_best_atlas_size`). Read when
+    /// `AutomataResolution`: the atlas height in texels, a power of two from 16 to 2048
+    /// (`surface::is_allowed_atlas_resolution`; US's own rule gives 256 to 2048; the atlas is twice as wide). The game
+    /// picks it by US's rule (`surface::determine_best_atlas_size`). Read when
     /// the world is made (another value is US's default, 2048, with a warning); changed with
     /// `UsWorld::set_surface_resolution` until a body has a tile.
     pub surface_resolution: i32,
@@ -223,6 +226,7 @@ impl Default for Settings {
             density_of_space: 0.1,
             drag_coefficient: 0.47,
             cmb_temperature: 2.72548,
+            volatile_speed_multiplier: 1.0,
             random_seed: 12345,
             surface_grid: false,
             // `DetermineBestAtlasSize` on a card with more than 6051 MB (SI §3.1).

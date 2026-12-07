@@ -35,6 +35,10 @@ pub enum BodyEdit {
     /// `TimedExplosionSystem` counts down in simulated seconds from the next frame. A velocity of −1 (US's default)
     /// is the auto speed, `ShockVelocity(M·Q*, R, ρ, 1)`.
     SetBodyToExplode { explode_after_seconds: f64, explosion_velocity: f64 },
+    /// The place of a sun that only shines (`create::light_only_sun`; light-only-suns.md §5.6), written at once: no
+    /// system keeps its history, so the game writes it after each step, at that frame's end time, and the next frame's
+    /// radiation reads it. `Err` on any other body.
+    LightOnlySunPosition(DVec3),
 }
 
 /// The electron mass: the `PhysicsMass` setter's threshold (arch §5.7).
@@ -96,7 +100,7 @@ pub(crate) fn density_setter(value: f64) -> Option<f64> {
 }
 
 /// arch §3.1: `Utilities.Density(mass, radius)` = `mass / (4.1887902047863905 * Math.Pow(radius, 3.0))`.
-pub(super) fn utilities_density(mass: f64, radius: f64) -> f64 {
+pub(crate) fn utilities_density(mass: f64, radius: f64) -> f64 {
     mass / (4.1887902047863905 * radius.powf(3.0))
 }
 
@@ -119,7 +123,7 @@ pub(super) fn finite(v: f64, what: &'static str) -> Result<f64, UsimError> {
 /// `WriteECSDataJob`'s copy of one dirty property (arch §5.7). Values have been through their setters already.
 pub(super) fn apply_edit(b: &mut Body, edit: BodyEdit) {
     match edit {
-        BodyEdit::Position(p) => {
+        BodyEdit::Position(p) | BodyEdit::LightOnlySunPosition(p) => {
             b.position.value = p;
             b.position.previous_value = p;
         }

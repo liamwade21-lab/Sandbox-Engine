@@ -12,8 +12,8 @@
 //! `CanCollide` only (it feels gravity, never pulls, and only merges into major bodies, coll §5.1).
 //!
 //! Tier boundaries (marked where they meet this code): surface shedding (`SurfaceFragmentationSystem`, frag §5.4) is
-//! `shedding`'s and explosion fragmentation (expl §5.7) `explosion`'s, both through `fragment_body`; volatilization and
-//! stellar collisions (frag §5.9-§5.10, stars §5.5) are P7.
+//! `shedding`'s and explosion fragmentation (expl §5.7) `explosion`'s, both through `fragment_body`; volatilization
+//! (frag §5.9-§5.10) is `volatilization`; stellar collisions (stars §5.5) are P7b.
 
 mod budget;
 mod impact;
@@ -21,6 +21,7 @@ mod instantiate;
 mod total;
 #[cfg(test)]
 mod tests;
+mod volatilization;
 
 use glam::{DVec3, Quat};
 
@@ -30,7 +31,7 @@ use crate::usim::materials::{guard_density, guard_mass, guard_radius, math_lerp}
 use crate::usim::particles::Expansivity;
 use crate::usim::quirks::Quirks;
 use crate::usim::report::ReportEvent;
-use crate::usim::rng::NRandom;
+use crate::usim::rng::{DotNetRandom, NRandom};
 use crate::usim::thermal::Temperature;
 use crate::usim::world::{Command, CommandBuffer, UsWorld};
 
@@ -38,6 +39,7 @@ pub(crate) use budget::update_budget_system;
 pub(crate) use impact::impact_event_fragmentation_system;
 pub(crate) use instantiate::instantiate_fragment_system;
 pub(crate) use total::total_fragmentation_system;
+pub(crate) use volatilization::volatilization_system;
 
 // ---- Tunables (frag §6; `Tweakables` serialized in `level1`, `NBodyOptions` plain C#) ----------------------------------
 
@@ -170,6 +172,10 @@ pub struct Budget {
     /// until its first draw, when `ThreadSafeRandom.Initialize` makes it from `Settings::random_seed`. It lives here
     /// because it is the world's only managed fragmentation state besides the budget.
     pub thread_safe_random: Option<NRandom>,
+    /// `Vector3D`'s static `System.Random` (`Vector3D.cs:12`), which places volatile fragments (frag §5.9): seeded by
+    /// `ThreadSafeRandom.Seed` (`Vector3D.Seed`, `ThreadSafeRandom.cs:66`), so made from `Settings::random_seed` at its
+    /// first use, as `thread_safe_random` is.
+    pub vector3d_random: Option<DotNetRandom>,
 }
 
 impl Default for Budget {
@@ -187,6 +193,7 @@ impl Default for Budget {
             counts: [0; 6],
             fps: INITIAL_FPS,
             thread_safe_random: None,
+            vector3d_random: None,
         }
     }
 }
@@ -196,6 +203,11 @@ impl Budget {
     /// (`ThreadSafeRandom.Initialize`, `ThreadSafeRandom.cs:88-99`).
     pub(crate) fn thread_safe_random(&mut self, seed: i32) -> &mut NRandom {
         self.thread_safe_random.get_or_insert_with(|| NRandom::new(seed))
+    }
+
+    /// frag §5.9: `Vector3D`'s static generator, made from `seed` (`ThreadSafeRandom.Seed`) at its first use.
+    pub(crate) fn vector3d_random(&mut self, seed: i32) -> &mut DotNetRandom {
+        self.vector3d_random.get_or_insert_with(|| DotNetRandom::new(seed))
     }
 }
 
@@ -255,16 +267,23 @@ pub(crate) fn fragment_body(f: &NewFragment, quirks: &Quirks) -> Body {
 /// Queues the fragments one creator made for one source on the `Fragmentation` buffer, in order, and reports them.
 fn queue_fragments(w: &mut UsWorld, fragments: &[NewFragment]) {
     let quirks = w.quirks;
+    queue_bodies(w, fragments.iter().map(|f| fragment_body(f, &quirks)).collect());
+}
+
+/// Queues fragment bodies (`fragment_body`'s, finished by their creator) on the `Fragmentation` buffer, in order, and
+/// reports them by source (`InstantiateFragment.source`) with their `InstantiateFragment.mass`.
+fn queue_bodies(w: &mut UsWorld, bodies: Vec<Body>) {
     // (source, count, Σ mass) in order of first appearance.
     let mut born: Vec<(BodyId, u32, f64)> = Vec::new();
-    for f in fragments {
-        w.queue(CommandBuffer::Fragmentation, Command::CreateBody(Box::new(fragment_body(f, &quirks))));
-        match born.iter_mut().find(|(s, _, _)| *s == f.origin) {
+    for b in bodies {
+        let Some(InstantiateFragment { source: Some(origin), mass, .. }) = b.instantiate_fragment else { continue };
+        w.queue(CommandBuffer::Fragmentation, Command::CreateBody(Box::new(b)));
+        match born.iter_mut().find(|(s, _, _)| *s == origin) {
             Some(entry) => {
                 entry.1 += 1;
-                entry.2 += f.mass;
+                entry.2 += mass;
             }
-            None => born.push((f.origin, 1, f.mass)),
+            None => born.push((origin, 1, mass)),
         }
     }
     for (source, count, mass) in born {

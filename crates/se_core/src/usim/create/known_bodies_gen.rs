@@ -83,6 +83,11 @@ fn entry(
     writeln!(out, "        angular_frequency: {angular_frequency},").unwrap();
     writeln!(out, "        elevation_to_radius_ratio: {ratio:?},").unwrap();
     writeln!(out, "        j2: {},", num(row, "J2")).unwrap();
+    // therm §3.2: the atmosphere's gas and the magnetic field (columns only some tables have; 0 where missing).
+    let optional = |key: &str| if row.contains_key(key) { num(row, key) } else { "0.0".to_string() };
+    writeln!(out, "        mean_molecular_weight_dry_air: {},", optional("MeanMolecularWeightDryAir")).unwrap();
+    writeln!(out, "        degrees_of_freedom: {},", optional("DegreesOfFreedom")).unwrap();
+    writeln!(out, "        magnetic_field: {},", optional("MagneticField")).unwrap();
     writeln!(out, "    }},").unwrap();
 }
 

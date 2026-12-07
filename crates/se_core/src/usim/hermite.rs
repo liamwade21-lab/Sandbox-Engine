@@ -198,6 +198,10 @@ pub(crate) fn initialize_bodies(w: &mut UsWorld) {
     let ctx = w.state.step_context;
     for id in w.live_ids() {
         let Some(b) = w.body_mut(id) else { continue };
+        // A sun that only shines has no `Velocity`, `OrbitalInfo` or `SubstepState`: the init jobs' queries pass it by.
+        if b.is_light_only_sun() {
+            continue;
+        }
         let eighth = b.crackle.is_some();
         let fourth = b.snap.is_none() && b.crackle.is_none();
         let lock_position = b.tags.contains(Tags::LOCK_POSITION);

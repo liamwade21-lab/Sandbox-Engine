@@ -97,7 +97,7 @@ pub(crate) fn force_integration_system(w: &mut UsWorld) {
     let any = w.quirks.t1_2_torque_kick_any;
     for id in w.live_ids() {
         let Some(b) = w.body_mut(id) else { continue };
-        if b.n_body_member.is_none() {
+        if b.n_body_member.is_none() || b.is_light_only_sun() {
             continue;
         }
         let mass = b.mass.value;
@@ -182,7 +182,7 @@ pub(crate) fn orientation_integrator_system(w: &mut UsWorld) {
     }
     for id in w.live_ids() {
         let Some(b) = w.body_mut(id) else { continue };
-        if b.n_body_member.is_none() {
+        if b.n_body_member.is_none() || b.is_light_only_sun() {
             continue;
         }
         b.rotation.value = integrate_orientation(dt, b.rotation.value, b.angular_velocity.value);

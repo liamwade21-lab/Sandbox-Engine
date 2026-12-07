@@ -25,9 +25,9 @@ use crate::usim::surface::{self, SurfaceWorld, TransferredSurfaceMaterial};
 
 mod edit;
 
-use edit::{apply_edit, finite, finite3, utilities_density};
+use edit::{apply_edit, finite, finite3};
 pub use edit::BodyEdit;
-pub(crate) use edit::{density_setter, physics_mass_setter, radius_setter};
+pub(crate) use edit::{density_setter, physics_mass_setter, radius_setter, utilities_density};
 
 /// Bad input at the public edge.
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
@@ -241,6 +241,16 @@ impl UsWorld {
             BodyEdit::Cohesion(v) => BodyEdit::Cohesion(finite(v, "cohesion")?),
             BodyEdit::SetBodyToExplode { explode_after_seconds, explosion_velocity } => {
                 return explosion::set_body_to_explode(self, id, explode_after_seconds, explosion_velocity);
+            }
+            BodyEdit::LightOnlySunPosition(p) => {
+                if !body.is_light_only_sun() {
+                    return Err(UsimError::Rejected("light-only sun position", "the body is not a light-only sun"));
+                }
+                let p = finite3(p, "position")?;
+                if let Some(b) = self.bodies.get_mut(id) {
+                    apply_edit(b, BodyEdit::LightOnlySunPosition(p));
+                }
+                return Ok(());
             }
         };
         if body.pending {
