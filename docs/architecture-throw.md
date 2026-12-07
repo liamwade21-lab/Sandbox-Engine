@@ -58,7 +58,7 @@ crates/se_engine/src/throw/     the game: owns up to four `UsWorld`s, feeds them
 | `usim::report` | what happened this frame, for the game to show and sound | `ids` |
 | `usim::frame` | one frame and one substep in US's order; the clock rules. The only caller of the systems | everything |
 | `usim::gravity`, `orbit`, `hermite`, `spin` | port guide §4 steps 2 to 5 | `world` |
-| `usim::materials` | the table, buckets, phases, the hydrostatic radius, easing (step 6) | `ids`, glam |
+| `usim::materials` | the table, buckets, phases, the hydrostatic radius, easing (step 6), and US's `CompositionSystem`, which runs two jobs that live in `usim::atmosphere` | `ids`, glam, `world`; `atmosphere`'s two jobs |
 | `usim::rng` | Unity's `Random` and the game's helpers on it (frag §5.0) | nothing |
 | `usim::collide` | step 7 | `world`, `materials` |
 | `usim::thermal` | step 8 | `world`, `materials` |
