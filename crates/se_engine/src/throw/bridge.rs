@@ -23,7 +23,7 @@ use se_core::usim::{Body, BodyId, FrameOutput, StarKind, Tags};
 
 use super::surface::{Gate, SurfaceHook};
 use super::worlds::{Collision, End, GameFrame, Kind, ThrowWorlds};
-use super::{BodyOverrides, frames, tune};
+use super::{BodyOverrides, clock, frames, tune};
 use crate::data::SeData;
 use crate::universe::{SimTime, TimingMode};
 
@@ -149,14 +149,7 @@ impl ThrowTrace {
 fn row(frame: u64, step: i64, advance: f64, simtime: f64, id: BodyId, name: &str, b: &Body, initial: bool) -> String {
     let (p, v, w) = (b.position.value, b.velocity.value, b.angular_velocity.value);
     let (tcore, tsurf) = b.temperature.map_or((String::new(), String::new()), |t| (t.core.to_string(), t.surface.to_string()));
-    let mut comp: Vec<(i32, f64)> = Vec::new();
-    for bucket in &b.material_buckets {
-        match comp.iter_mut().find(|c| c.0 == bucket.material_id) {
-            Some(c) => c.1 += bucket.mass,
-            None => comp.push((bucket.material_id, bucket.mass)),
-        }
-    }
-    let comp: Vec<String> = comp.iter().map(|(m, kg)| format!("{m}:{kg:?}")).collect();
+    let comp: Vec<String> = material_masses(b).iter().map(|(m, kg)| format!("{m}:{kg:?}")).collect();
     format!(
         "{frame},{step},{advance:?},{simtime:?},{},{},{},{name},{:?},{:?},{:?},{:?},{:?},{:?},{:?},{:?},{:?},{:?},{:?},{:?},{tcore},{tsurf},{},1,{}",
         id.index,
@@ -256,10 +249,12 @@ pub(super) fn step_worlds(
     time: Res<Time>,
     real: Res<Time<Real>>,
     mode: Res<TimingMode>,
-    (mut rate, mut rest): (Local<FrameRate>, Local<TargetRest>),
+    (mut rate, mut rest, mut seen_jd): (Local<FrameRate>, Local<TargetRest>, Local<Option<f64>>),
     mut surface: SurfaceHook,
 ) {
     surface.begin(&worlds);
+    // The date moved by more than its clock runs in a frame: set, not run (`clock::is_date_jump`), and not owed.
+    let jumped = seen_jd.replace(sim.jd).is_some_and(|was| clock::is_date_jump((sim.jd - was) * 86_400.0, sim.rate, sim.paused));
     if worlds.is_empty() {
         if !rest.0.is_empty() {
             rest.0.clear();
@@ -285,6 +280,12 @@ pub(super) fn step_worlds(
         wall_ms: mode.real_time.then(|| origin.elapsed().as_millis() as i32),
     };
     let eph = Ephemeris::new(&data.catalog);
+    if jumped {
+        for c in worlds.iter_mut() {
+            let target = c.target;
+            c.date_jumped(sim.jd, |jd| eph.orientation(target, jd));
+        }
+    }
     // A collision just started gets its system's suns before its world's first frame.
     worlds.light(&data.catalog, &eph, &overrides, sim.jd);
     let mut ended = Vec::new();
@@ -298,6 +299,10 @@ pub(super) fn step_worlds(
     // The worlds step side by side; each takes its share of the frame's real time (its clock runs N times fast for N).
     let frames = worlds.run_frames(&step, &g, mode.real_time.then_some((origin, n)));
     for ((c, gate), frame) in worlds.iter_mut().zip(gates).zip(frames) {
+        // What its frame had to say, written now that every world has stepped.
+        for line in c.take_log() {
+            info!("{line}");
+        }
         match (gate, frame) {
             (Gate::Step, Some((out, end))) => {
                 trace.rows(c, &out);
@@ -375,6 +380,11 @@ fn outer_material(b: &Body) -> Option<i32> {
     if let Some(p) = b.profile_points.last() {
         return Some(p.material_id);
     }
+    material_masses(b).into_iter().reduce(|a, s| if s.1 > a.1 { s } else { a }).map(|s| s.0)
+}
+
+/// A body's mass of each material (kg), summed over its buckets, in the order each material first appears.
+fn material_masses(b: &Body) -> Vec<(i32, f64)> {
     let mut sums: Vec<(i32, f64)> = Vec::new();
     for bucket in &b.material_buckets {
         match sums.iter_mut().find(|s| s.0 == bucket.material_id) {
@@ -382,7 +392,7 @@ fn outer_material(b: &Body) -> Option<i32> {
             None => sums.push((bucket.material_id, bucket.mass)),
         }
     }
-    sums.into_iter().reduce(|a, s| if s.1 > a.1 { s } else { a }).map(|s| s.0)
+    sums
 }
 
 /// A one-line summary of a collision for `throw state`; `catalog_turn` is its target's turn in the catalog for the date

@@ -319,6 +319,10 @@ worked out from the target's gravity alone, so it is a guide; the real flight is
 second or so of the preview and a few km of the ring. The latitude and longitude in the panel are those of the ground
 that will be under the ring when it arrives (the planet turns meanwhile).
 
+A body thrown from far away speeds up as it falls, so it hits harder than the speed you set: a Moon-sized rock thrown
+at Earth at 10 km/s from 21,000 km away hits at 12.8 km/s, with 1.6 times the energy. Throw from closer, or slower, for
+a gentler hit.
+
 - Point at the body itself to hit that spot. Point just beside a body (within 2 of its radii) to aim past it: a near
   miss, a graze or a throw into orbit. A body too small to see is aimed at by its marker or label, when those are
   shown.
@@ -368,6 +372,11 @@ A throw never changes the time speed: use the usual keys (K, L, Space; see Contr
 backwards every collision is frozen. At a high time speed a collision is held back for the last few frames before a
 contact, so a fast body cannot step right over the planet, then catches up; the panel shows it lagging for those
 frames.
+
+**A molten planet sheds gas, and at slow time speeds that slows the game.** After a hard hit the planet's surface can
+stay above about 2,400 K for a long time, and for as long as it does it sheds puffs of gas, exactly as in Universe
+Sandbox. At slow time speeds (1x, 10x) the puffs pile up by the thousand and the frame rate drops. Raise the time speed
+(the puffs then fade away about as fast as they come) or press **Reset**.
 
 **Keep the time speed at 10,000x or less for a faithful collision.** At 100,000x and more a collision is coarse (Earth
 can be torn apart by a throw it survives at 1,000x), and from about 10,000,000x fragments fly off faster than light.

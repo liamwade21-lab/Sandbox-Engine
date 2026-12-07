@@ -589,10 +589,11 @@ fn draw_hud(
         Res<crate::mods::ModControl>,
         Res<crate::sandbox::Sandbox>,
     ),
-    (bodies, clusters, overrides): (
+    (bodies, clusters, overrides, collisions): (
         Query<(&crate::system::SystemBody, Option<&crate::terrain::Terrain>)>,
         Option<Res<crate::clusters::ClusterField>>,
         Res<crate::throw::BodyOverrides>,
+        Res<crate::throw::ThrowWorlds>,
     ),
 ) -> Result {
     // The panel's system and child lists hold while the catalog stands (the temperature model
@@ -888,9 +889,14 @@ fn draw_hud(
                         let dpc = (dist / METERS_PER_PC).max(1e-12);
                         line(ui, "Apparent magnitude", format!("{:.2}", s.abs_mag + 5.0 * (dpc / 10.0).log10()));
                         line(ui, "Absolute magnitude", format!("{:.2}", s.abs_mag));
-                        let lum = se_core::star::lum_from_abs_mag(s.abs_mag) * 10f64.powf(-0.4 * se_core::star::bolometric_correction(s.teff));
+                        // A star in a collision shines with its override's light (the simulation's), else the catalog's.
+                        let light = now.and_then(|o| o.star);
+                        let lum = light.map_or_else(
+                            || se_core::star::lum_from_abs_mag(s.abs_mag) * 10f64.powf(-0.4 * se_core::star::bolometric_correction(s.teff)),
+                            |l| l.luminosity_suns(),
+                        );
                         line(ui, "Luminosity", format!("{lum:.4} Sun"));
-                        line(ui, "Temperature", format!("{:.0} K", s.teff));
+                        line(ui, "Temperature", format!("{:.0} K", light.map_or(s.teff, |l| l.temperature_k)));
                     }
                     if !s.barycenter {
                         line(ui, "Mass", format!("{:.3} Sun", now.map_or(s.mass_kg, |o| o.mass_kg) / se_core::units::SOLAR_MASS_KG));
@@ -925,7 +931,11 @@ fn draw_hud(
                     if thermal.as_ref().is_none_or(|(r, _)| *r != sel) {
                         *thermal = Some((sel, climate_model(&eph, cat, i as usize, sim.jd, system.map_or(&[][..], |s| &s.lit))));
                     }
-                    if let Some((_, m)) = thermal.as_ref() {
+                    // A body in a collision has the simulation's surface temperature; with no override, SE's.
+                    let simulated = now.and_then(|_| collisions.target_temperature_k(sel));
+                    if let Some(t) = simulated {
+                        line(ui, "Average temperature", format!("{:.1} °C ({t:.0} K, simulated)", f64::from(t) - 273.15));
+                    } else if let Some((_, m)) = thermal.as_ref() {
                         let p = m.panel(&view);
                         line(ui, "Average temperature", format!("{:.1} °C (night {:.0} K, day {:.0} K)", p.average - 273.15, p.night, p.day));
                     }

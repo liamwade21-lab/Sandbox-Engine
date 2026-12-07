@@ -125,6 +125,9 @@ pub const SPIN_STEP_S: f64 = 60.0;
 /// of the filters toolbar with this gap.
 pub const PANEL_WIDTH: f32 = 260.0;
 pub const PANEL_GAP: f32 = 8.0;
+/// The Size and Speed sliders are at least this wide (logical px): what is beside them wraps first, so the panel keeps
+/// its width for every choice (a third of the row: the slider can still be dragged finely).
+pub const PANEL_SLIDER_MIN_PX: f32 = 60.0;
 
 /// The panel's rock presets: name and diameter (km). The sizes are the bodies' mean diameters (the Moon's 3,474.8 km is
 /// the spec's mock-up's "3,474 km"); "Dwarf planet" is Pluto, the best known.
@@ -242,6 +245,24 @@ pub const CATCH_UP: f64 = 2.0;
 /// ... and of a frame's real length at most this much counts for it (s): a long frame does not widen what the next one
 /// may ask (US's own frame cap, `MAXIMUM_DELTA_TIME`, is the same 0.1 s).
 pub const LONG_FRAME_S: f64 = 0.1;
+
+/// A date jump is not owed (`clock.rs`; architecture-throw.md, the final review part 1, (d)): the game has no signal of
+/// its own when the date is set (the `date` command, the date dialog, a place, a script, a session restored all write
+/// `SimTime::jd`), so a frame whose date moved by more than this many times what the time speed gives for
+/// [`LONG_FRAME_S`] is a jump, not the clock running (any move while paused is one). A real frame would have to last two
+/// seconds to pass it; a 7-day jump at 1,000x is 300 times over it, at 100,000x 3 times (from about 300,000x on, a 7-day
+/// jump is two seconds of play or less and is simulated, spread, like any lag).
+pub const DATE_JUMP: f64 = 20.0;
+
+/// A star in a collision whose light or temperature keeps changing has its sprite and sphere redrawn at most this often
+/// (real seconds), and at once when the change ends (`stars.rs` `RedrawPace`): the Sun's sprite was redrawn 146 times in
+/// two seconds (the final review, part 2). A quarter second is too short to see the steps.
+pub const STAR_REDRAW_S: f64 = 0.25;
+
+/// The log names each contact between two real bodies of a collision (never a fragment) once; every other contact is
+/// counted, and the count logged at most this often (real seconds; `worlds/collision.rs`): every contact of every
+/// fragment once made 5,934 lines in 20 s (the final review, part 2).
+pub const CONTACT_COUNT_S: f64 = 5.0;
 
 /// A thrown body moving faster than this relative to its collision's main body is a moving target: the panel makes no
 /// landing claim at it (its path preview takes the target as standing still), it gives its distance and closing speed.

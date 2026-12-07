@@ -58,6 +58,14 @@ first part). This file: what is here, who must honour it, and the gotchas.
   true lag (game time minus world time), which is only not 0 while a world's substep budget cannot keep up or a spread
   catch-up is under way. Running time
   backwards and forward again leaves the world ahead of the date by the backward stretch (it cannot run backwards).
+  A date JUMP is not owed (the final review, part 1, (d)): the game has no signal of its own for a date set (the `date`
+  command, the date dialog, a place, a script, a session restored all write `SimTime::jd`), so the bridge takes a frame
+  whose date moved by more than `tune::DATE_JUMP` (20) times what the rate gives for `LONG_FRAME_S` (any move while
+  paused) as one (`clock::is_date_jump`; a real frame would have to last 2 s): each collision's clock is re-based
+  (`WorldClock::rebase`: the jump is not simulated, the lag is dropped) and its target's turn re-anchored to the
+  catalog's at the new date (`Collision::date_jumped`, one log line). A 7-day jump used to leave a world 604,314 s behind,
+  made up 5 s a frame, the target drawn 5 to 8 degrees off. From about 300,000x a 7-day jump is under 2 s of play and is
+  simulated like any lag.
 - The arrival guard (`clock.rs` `arrival_limit_s`, ours, B3 "Corrections"): Universe Sandbox looks for contact once a
   frame, so at a high time speed a fast body could step right over the planet (the reviewer's table: a Moon-sized rock at
   30 km/s missed from 100,000x up). Each frame the collision (`collision.rs` `arrival_limit`) looks at every body the
@@ -85,7 +93,12 @@ first part). This file: what is here, who must honour it, and the gotchas.
   in a test run's `timing frame`; the frame rate (smoothed; in `timing frame` the clock's own 60); the tick count US's
   seeds read: wall-clock milliseconds, or in `timing frame` the collision's frame count times 16. With those a test run
   that throws with `throw place` repeats bit for bit (a `throw rock` starts from the camera, whose place can differ by a
-  little between runs). Worlds step side by side on the compute pool (`ThrowWorlds::run_frames`; bit for bit, tested).
+  little between runs). Worlds step side by side on the compute pool (`ThrowWorlds::run_frames`; bit for bit, tested), so
+  a frame's log lines are collected on its collision and written by the bridge once every world has stepped
+  (`Collision::take_log`; a new line in a frame goes there, never straight to `info!`). The log names a contact between
+  two real bodies (the target, the main body, what was thrown; never a fragment) once a pair; every other contact is
+  counted and the count logged at most every `tune::CONTACT_COUNT_S` (5 s) (the final review, part 2: every contact of
+  every fragment once made 5,934 lines in 20 s).
 - What ends by itself: a thrown body or a fragment that is unbound from the main body, moving away from it and more than
   1,000 of its radii away is removed (`collision::escapes`; a rock still on its way in from further is kept). A collision
   with nothing thrown left, no fragments and a target nothing ever touched then ends and frees its slot (one log line).
@@ -145,8 +158,9 @@ first part). This file: what is here, who must honour it, and the gotchas.
   catalog's rotation, else (a spin under `tune::LEAST_SPIN_RAD_S`: the turn's rounding gives a star with no rotation
   3.5e-19 rad/s) drawn from the creation stream's `MathS`, never the thread stream, a spin about its pole; a black hole
   (`X`) by `database_to_black_hole`, each from the catalog's mass at its table's radius; any other class is a star. With
-  no catalog age US would fit one (the core's `fit_age` does for stars), but the core exposes no fit for white dwarfs or
-  neutron stars yet. Its override carries `star: StarLight` from the body each frame
+  no catalog age US's own fit gives one: the core's `fit_age` for a star, `usim::fit_compact_star_age` for a white dwarf
+  or neutron star (`StarSpec::made_at_age`: the catalog age, else the fitted, else a thrown one's; a white dwarf of 1.3
+  solar masses or more cannot be fitted). Its override carries `star: StarLight` from the body each frame
   (a black hole none)
   (`collision::star_light`), so SE's own sphere, sprite and light follow; when the body stops being a star (the core's
   stellar death turns the same body into a remnant) or is swallowed, the override goes `gone` and the remnant carries on
@@ -273,7 +287,7 @@ first part). This file: what is here, who must honour it, and the gotchas.
   radius, and a star target's light as SE draws it), `throw trace FILE|off` (the recordings' `frames.csv`
   columns), `throw quirks us|game`, `throw suns on|off`, `throw poison [TARGET]` (the safety net's test: the main body gets a velocity no world
   can hold). Refused, with the reason in the log and nothing changed: a fifth target; a body that cannot be made (a
-  mass outside its kind's panel range, the physics refusing 8 ages); a throw from the camera whose start would touch the target, lie inside it or beyond the aimed point, or touch,
+  mass outside its kind's panel range, the physics refusing 8 ages); a throw from the camera whose start would touch the target, lie inside it or past the point aimed at, or touch,
   lie inside or behind (between the camera and the start) another body of its collision (a thrown body, one still waiting
   to join included, or a solid fragment of 5 km or more), with how far to back away (to where the start is one rock radius
   clear; `launch::plan`, `launch::clear_of`); any throw at all, `throw place` too, whose start touches any of those
@@ -299,12 +313,23 @@ first part). This file: what is here, who must honour it, and the gotchas.
   takes the kind's range; picking another kind keeps a size inside its range, else takes its preset. The hover's body
   is made as the throw would make it (`ThrowUi::made_size`, cached by choice and stream): its real radius for the
   refusals and its mass for the preview; one that cannot be made is a refusal with why.
+  One width for every choice (the final review, part 2: a star's "solar masses" widened it by 19 px and moved the buttons
+  under the cursor): the Size and Speed rows are `panel::slider_row`, what is beside the slider on the right and wrapped
+  to leave it at least `tune::PANEL_SLIDER_MIN_PX`, the slider filling the rest; a new row must not be wider than the
+  panel either. Every line is in the panel's normal text colour (`.weak()` read at 1.1:1). The panel's words are a
+  player's: separators and a sensible unit (`panel::distance`: "back away 3,048,286 km", AU past a tenth of one), "an iron
+  ball", "past the point you aimed at", a lag as the game shows a time speed ("lags: runs at x12,345"). Not yet plain:
+  the surface-off line's reason comes from `surface/setting.rs` ("cannot read and write float textures in place").
+- The info panel (`hud.rs`) shows a body in a collision as the simulation has it: a star's luminosity and temperature
+  from its override's `star` light, a planet's average temperature from its world body (`ThrowWorlds::
+  target_temperature_k`, "15.0 °C (288 K, simulated)"); with no override, SE's own lines.
 - Aiming (`click.rs` `track_aim`, every frame while the panel shows and the cursor is not over the interface; the
   geometry is `aim.rs`, pure and tested): a ray from the camera through the cursor (`overlay.rs` `View::ray`), and in
   this order (since the fix round: a click beside Earth with the markers hidden went to an asteroid 1.35 AU away):
   1. a body drawn 3 px or more in radius that the ray hits, as its ellipsoid as it is now (`SystemBody` place, turn,
      radius, shape; gone ones skipped), the nearest first, giving the spot's latitude and longitude; the thrown bodies
-     (`ThrownBodies`, kind Thrown: also a main body after a takeover) likewise as spheres;
+     (`ThrownBodies`, kind Thrown: also a main body after a takeover, whatever its kind: a destroyed target's heaviest
+     piece is one, `Collision::others`) likewise as spheres;
   2. else a drawn body the ray passes within 2 radii of: aimed PAST it, at the ray's point nearest its centre
      (`tune::BESIDE_RADII`; ours, so a throw can be made to miss or bend down onto it);
   3. else a marker the player can SEE within 14 px (`overlay.rs` `Marker::seen`: its marker or label is drawn by the
@@ -381,7 +406,7 @@ first part). This file: what is here, who must honour it, and the gotchas.
     `LooseLights::set(LooseSource::Novas, ..)`, `full`, at the star's place, its luminosity the shell's
     (`SupernovaLight`), ended at `ShellDissipated` (`tune::NOVA_LIGHT_ENDS`; US leaves it on); its temperature (SE's
     lighting wants one) the blackbody whose colour (US's 1x512 ramp) points the nearest way to US's crab-lookup light
-    colour. Nobody reads `LooseLights` yet (P8d-A1). Two Suns meeting both go Type Ia: two novas, shells gone after
+    colour; SE's lighting takes it through `sun_list` like any loose light (above). Two Suns meeting both go Type Ia: two novas, shells gone after
     27 and 29 days (`.optimize/scratch/run/throw_p8da2/novafar_sheet.png`).
   - Drawn by `draw/effects.rs` (`usim/effects.wesl`): one pass after the clouds, over the solids' corner (`LoadOp::Load`),
     before the upscale and bloom, depth tested in the shader against the scene's depth (no attachment); one pooled
@@ -726,7 +751,11 @@ first part). This file: what is here, who must honour it, and the gotchas.
 - Star light: `system::star_light` (the planets' lighting, the ships', the hero's and sandbox's free light), the lens
   flare's brightness, the star's own sprite and its sphere: those two are redrawn only when the light differs from what
   they SHOW by over 2 % of luminosity or 1 % of temperature (`StarLight::differs_visibly`, `star_redraw`; the log says
-  `throw: the sprite of ... redrawn`), so a light that changes every frame rewrites them rarely.
+  `throw: the sprite of ... redrawn`), so a light that changes every frame rewrites them rarely. Not rarely enough: the
+  Sun in a collision was redrawn (and logged) 146 times in 2 s. `stars.rs` `RedrawPace` (tested) paces it: at most every
+  `tune::STAR_REDRAW_S` (0.25 s) while the light keeps changing, at once when the change ends, and tells the first redraw
+  of a change, the one to log. The thrown stars use it; `system.rs`'s catalog star sprite and sphere (`update_sprites`,
+  the sphere's `with_teff`) do NOT yet (not task V-game's file: the orchestrator's decision).
 - Rings do not scale (`rings3d.rs` keeps the catalog radius as its unit) but the planet's shadow on them and its own
   light on them are the planet's as drawn: `rings.wesl` takes `params.w` (the drawn radius over the catalog's, 1 without
   an override) for the shadow and the planet's size seen from the ring, `rings.rs` gives the host light the outer edge in

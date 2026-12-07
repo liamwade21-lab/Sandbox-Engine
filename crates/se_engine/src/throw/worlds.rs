@@ -21,9 +21,10 @@ use se_core::catalog::{Catalog, ObjectRef};
 use se_core::upos::UPos;
 use se_core::usim::rng::NRandom;
 use se_core::usim::world::BodyEdit;
-use se_core::usim::{BodyId, FrameOutput, Quirks, SubstepBudget};
+use se_core::usim::{BodyId, FrameOutput, Quirks, RockMix, SubstepBudget};
 
 use super::frames::{self, Shown};
+use super::panel::distance;
 use super::{BodyOverrides, tune};
 use crate::system::SystemBody;
 
@@ -288,6 +289,13 @@ impl ThrowWorlds {
         self.get(target).map_or_else(Vec::new, Collision::others_round)
     }
 
+    /// The surface temperature (K) of `target` as its collision simulates it (the info panel's), while it is in one and
+    /// still there.
+    pub fn target_temperature_k(&self, target: ObjectRef) -> Option<f32> {
+        let c = self.get(target)?;
+        c.world.body(c.target_body?)?.temperature.map(|t| t.surface)
+    }
+
     /// The velocity of the body `id` of `target`'s collision relative to its main body (m/s).
     pub fn relative_velocity(&self, target: ObjectRef, id: BodyId) -> Option<DVec3> {
         self.get(target)?.relative_velocity(id)
@@ -305,7 +313,10 @@ impl ThrowWorlds {
     /// number is out of range ([`check_throw`]) or the body would start touching or inside the main body. Nothing changes
     /// when refused. `speed` is the time speed a new world starts with.
     pub fn throw(&mut self, target: ObjectRef, spec: Option<&TargetSpec>, t: &Throw, speed: f64, anchor: UPos) -> Result<String, String> {
-        let what = t.make.name();
+        let what = match t.make {
+            Make::Rock(mix, _) => rock_noun(mix),
+            Make::Star(..) => t.make.name(),
+        };
         let words = format!("{} at {} km/s", t.make.words(), t.velocity_ms.length() / 1000.0);
         if let Some(c) = self.collisions.iter_mut().find(|c| c.target == target) {
             let name = c.name.clone();
@@ -320,7 +331,7 @@ impl ThrowWorlds {
             ready(what, body.radius.value, at - shown.main_m, t.velocity_ms, radius, &c.others_round(), &name)?;
             let id = c.add(body, streams, t.make, at, vel + t.velocity_ms)?;
             c.last_throw = words;
-            return Ok(format!("a {what} ({id:?}) joins the collision at {name}"));
+            return Ok(format!("{} ({id:?}) joins the collision at {name}", with_article(what)));
         }
         if self.collisions.len() >= tune::MAX_COLLISIONS {
             return Err(tune::FIFTH_REFUSED.to_string());
@@ -344,7 +355,7 @@ impl ThrowWorlds {
             self.quirks.name()
         );
         self.collisions.push(c);
-        Ok(format!("a {what} ({id:?}) starts a collision at {}", spec.name))
+        Ok(format!("{} ({id:?}) starts a collision at {}", with_article(what), spec.name))
     }
 
     /// `throw poison`, the safety net's test hook: the main body of `target`'s collision is given a velocity no world
@@ -399,13 +410,29 @@ fn ready(what: &str, radius: f64, rel: DVec3, velocity: DVec3, main_radius: f64,
     check_throw(radius, rel, velocity)?;
     let gap = rel.length() - radius - main_radius;
     if !(gap > 0.0) {
-        return Err(format!("the {what} would start touching or inside {name}: back away {:.0} km", -gap / 1000.0 + 1.0));
+        return Err(format!("the {what} would start touching or inside {name}: back away {}", distance(1000.0 - gap)));
     }
     let worst = others.iter().map(|(c, r)| (rel - *c).length() - radius - r).fold(f64::INFINITY, f64::min);
     if !(worst > 0.0) {
-        return Err(format!("the {what} would start touching or inside another body of {name}'s collision: back away {:.0} km", -worst / 1000.0 + 1.0));
+        return Err(format!("the {what} would start touching or inside another body of {name}'s collision: back away {}", distance(1000.0 - worst)));
     }
     Ok(())
+}
+
+/// A rock of a mix as the player's sentences name it: "rock", "iron ball", "ice ball" (the panel's buttons keep the mix's
+/// own name, `mix_name`).
+pub fn rock_noun(mix: RockMix) -> &'static str {
+    match mix {
+        RockMix::Rock => "rock",
+        RockMix::Iron => "iron ball",
+        RockMix::Ice => "ice ball",
+    }
+}
+
+/// A noun with its article: "a rock", "an iron ball", "an ice ball", "a white dwarf".
+pub fn with_article(noun: &str) -> String {
+    let an = noun.starts_with(['a', 'e', 'i', 'o', 'u']);
+    format!("{} {noun}", if an { "an" } else { "a" })
 }
 
 #[cfg(test)]

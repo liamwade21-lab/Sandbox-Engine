@@ -18,7 +18,8 @@ use se_core::upos::UPos;
 use se_core::usim::rng::NRandom;
 use se_core::usim::{self, RockMix, StarKind};
 
-use super::worlds::{Aim, Make, TargetSpec, Throw, ThrowWorlds, check_throw, make_star, mix_name, star_name};
+use super::panel::distance;
+use super::worlds::{Aim, Make, TargetSpec, Throw, ThrowWorlds, check_throw, make_star, rock_noun, star_name};
 use super::{RecordId, frames, tune};
 use crate::camera::FlyCamera;
 use crate::data::SeData;
@@ -38,10 +39,10 @@ pub enum Pick {
 }
 
 impl Pick {
-    /// Its kind in words ("rock", "white dwarf").
+    /// Its kind in words ("rock", "iron ball", "white dwarf").
     pub fn name(self) -> &'static str {
         match self {
-            Pick::Rock(mix) => mix_name(mix),
+            Pick::Rock(mix) => rock_noun(mix),
             Pick::Star(kind) => star_name(kind),
         }
     }
@@ -101,7 +102,7 @@ impl Launch {
 /// makes it from a copy of the stream, which is what its throw will make. `Err`: it cannot be made (the words say why).
 pub fn made_size(make: Make, mut thread: NRandom) -> Result<(f64, f64), String> {
     match make {
-        Make::Rock(mix, r) => usim::rock(r, mix, true, None).map(|b| (r, b.mass.value)).map_err(|e| format!("the {} cannot be made: {e}", mix_name(mix))),
+        Make::Rock(mix, r) => usim::rock(r, mix, true, None).map(|b| (r, b.mass.value)).map_err(|e| format!("the {} cannot be made: {e}", rock_noun(mix))),
         Make::Star(kind, m) => make_star(kind, m, &mut thread).map(|b| (b.radius.value, b.mass.value)),
     }
 }
@@ -128,7 +129,7 @@ pub enum Spot {
 pub enum Refusal {
     /// A number out of its range (`worlds::check_throw`'s words).
     Range(String),
-    /// The start would touch the target, lie inside it (or the camera is in it) or beyond the aimed point: back away so
+    /// The start would touch the target, lie inside it (or the camera is in it) or past the aimed point: back away so
     /// many km along the line.
     TooClose { beyond: bool, back_km: f64 },
     /// The camera is at the aimed point.
@@ -144,13 +145,14 @@ impl Refusal {
     /// The refusal in words, `what` being the thrown body's kind, `target` the name of what is aimed at and `collision`
     /// the name of the collision's target (the same for a catalog body; for a thrown body, the body it was thrown at).
     pub fn words(&self, what: &str, target: &str, collision: &str) -> String {
+        let back = |km: f64| distance(km * 1000.0);
         match self {
             Refusal::Range(e) => e.clone(),
-            Refusal::TooClose { beyond: true, back_km } => format!("the {what} would start beyond the aimed point: back away {back_km:.0} km"),
-            Refusal::TooClose { beyond: false, back_km } => format!("the {what} would start touching or inside {target}: back away {back_km:.0} km"),
-            Refusal::AtAim => format!("the {what} would start at the aimed point: the camera is there"),
+            Refusal::TooClose { beyond: true, back_km } => format!("the {what} would start past the point you aimed at: back away {}", back(*back_km)),
+            Refusal::TooClose { beyond: false, back_km } => format!("the {what} would start touching or inside {target}: back away {}", back(*back_km)),
+            Refusal::AtAim => format!("the {what} would start at the point you aimed at: the camera is there"),
             Refusal::Crowded { back_km } => {
-                format!("the {what} would start touching, inside or behind another body of {collision}'s collision: back away {back_km:.0} km")
+                format!("the {what} would start touching, inside or behind another body of {collision}'s collision: back away {}", back(*back_km))
             }
             Refusal::Unmade(e) => e.clone(),
         }
@@ -346,7 +348,14 @@ mod tests {
         // Touching from a camera outside: a 2,000 km rock from 10,000 km starts 4,000 km from the centre, inside.
         let e = plan(DVec3::new(1.0e7, 0.0, 0.0), DVec3::ZERO, 1.0e6, 1.0e4, EARTH_M).unwrap_err();
         assert_eq!(e, Refusal::TooClose { beyond: false, back_km: 1371.0 });
-        assert_eq!(e.words("rock", "Earth", "Earth"), "the rock would start touching or inside Earth: back away 1371 km");
+        assert_eq!(e.words("rock", "Earth", "Earth"), "the rock would start touching or inside Earth: back away 1,371 km");
+        // The panel's words: separators and a sensible unit, "an iron ball", "past the point you aimed at".
+        let far = Refusal::TooClose { beyond: true, back_km: 3_048_286.0 };
+        assert_eq!(far.words(Pick::Rock(RockMix::Iron).name(), "Earth", "Earth"), "the iron ball would start past the point you aimed at: back away 3,048,286 km");
+        let au = Refusal::Crowded { back_km: 1.0e9 };
+        assert!(au.words("rock", "Earth", "Earth").ends_with("back away 6.6846 AU"), "{}", au.words("rock", "Earth", "Earth"));
+        assert_eq!(super::super::worlds::with_article(Pick::Rock(RockMix::Ice).name()), "an ice ball");
+        assert_eq!(super::super::worlds::with_article(Pick::Star(StarKind::WhiteDwarf).name()), "a white dwarf");
         // Clear: 3 radii ahead of the camera, on the line to the aimed point, here a spot on the surface, at the speed.
         let aimed = DVec3::new(0.0, EARTH_M, 0.0);
         let camera = DVec3::new(0.0, 6.0e7, 1.0e7);

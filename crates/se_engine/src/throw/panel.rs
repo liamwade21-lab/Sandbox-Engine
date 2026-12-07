@@ -232,18 +232,16 @@ pub(super) fn draw_panel(
                 });
             });
             row(ui, "Size", |ui| {
-                ui.horizontal(|ui| {
-                    let (lo, hi) = state.launch.pick.size_range();
-                    ui.add(egui::Slider::new(&mut state.launch.size, lo..=hi).logarithmic(true).show_value(false));
-                    ui.label(state.launch.size_words());
+                let words = state.launch.size_words();
+                let (lo, hi) = state.launch.pick.size_range();
+                slider_row(ui, &mut state.launch.size, lo..=hi, egui::SliderClamping::Always, |ui, _| {
+                    ui.add(egui::Label::new(words).wrap());
                 });
             });
             row(ui, "Speed", |ui| {
-                ui.horizontal(|ui| {
-                    let (lo, hi) = tune::SPEED_SLIDER_KMS;
-                    let slider = egui::Slider::new(&mut state.launch.speed_kms, lo..=hi).logarithmic(true).show_value(false);
-                    ui.add(slider.clamping(egui::SliderClamping::Never));
-                    let typed = egui::DragValue::new(&mut state.launch.speed_kms).range(0.0..=tune::SPEED_TYPED_MAX_KMS).speed(0.1).max_decimals(1);
+                let (lo, hi) = tune::SPEED_SLIDER_KMS;
+                slider_row(ui, &mut state.launch.speed_kms, lo..=hi, egui::SliderClamping::Never, |ui, speed| {
+                    let typed = egui::DragValue::new(speed).range(0.0..=tune::SPEED_TYPED_MAX_KMS).speed(0.1).max_decimals(1);
                     ui.add(typed.suffix(" km/s"));
                 });
             });
@@ -267,7 +265,7 @@ pub(super) fn draw_panel(
                     });
                 });
                 if lag {
-                    ui.label(egui::RichText::new(format!("   lags: runs at {} s/s", thousands(real_speed))).weak());
+                    ui.label(format!("   lags: runs at x{}", thousands(real_speed)));
                 }
             }
             if !worlds.is_empty() {
@@ -280,7 +278,7 @@ pub(super) fn draw_panel(
                 });
             }
             if let Some(line) = surface.panel_line() {
-                ui.label(egui::RichText::new(line).weak());
+                ui.label(line);
             }
             if sim.paused || !(sim.rate > 0.0) {
                 let why = if sim.paused { "paused" } else { "time runs backwards" };
@@ -323,6 +321,30 @@ fn row(ui: &mut egui::Ui, label: &str, content: impl FnOnce(&mut egui::Ui)) {
     ui.horizontal_top(|ui| {
         ui.add_sized([46.0, 18.0], egui::Label::new(label));
         ui.vertical(content);
+    });
+}
+
+/// A logarithmic slider of `value` over `range` with what goes beside it (`trailing`: the size in words, the typed speed)
+/// on the right, wrapped to leave the slider at least [`tune::PANEL_SLIDER_MIN_PX`], and the slider filling the rest: so
+/// the row is the panel's width whatever is beside it, and the panel keeps one width for a rock and a star (the review:
+/// a star's "solar masses" widened it by 19 px and moved the buttons under the cursor).
+fn slider_row(
+    ui: &mut egui::Ui,
+    value: &mut f64,
+    range: std::ops::RangeInclusive<f64>,
+    clamping: egui::SliderClamping,
+    trailing: impl FnOnce(&mut egui::Ui, &mut f64),
+) {
+    ui.horizontal(|ui| {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let room = ui.available_width() - tune::PANEL_SLIDER_MIN_PX - ui.spacing().item_spacing.x;
+            ui.scope(|ui| {
+                ui.set_max_width(room);
+                trailing(ui, value);
+            });
+            ui.spacing_mut().slider_width = ui.available_width().max(tune::PANEL_SLIDER_MIN_PX);
+            ui.add(egui::Slider::new(value, range).logarithmic(true).show_value(false).clamping(clamping));
+        });
     });
 }
 

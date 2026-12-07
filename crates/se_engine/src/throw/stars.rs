@@ -10,9 +10,9 @@
 //! never grow. A slot takes a star by its collision and id; a ninth star is not drawn (one log line). Per frame only
 //! components are written (the sphere's `Transform` and visibility; the sprite's `Transform`, whose translation is the
 //! star's place from the camera in parsecs: `anchor.w = 2` of `stars.wesl`). A material or sprite mesh is written only
-//! when a slot takes another star, when its light differs visibly from what it shows (`throw::star_redraw`), when the
-//! part of its disc no body hides changes, or when the star settings change. With no star to draw nothing runs past one
-//! test.
+//! when a slot takes another star, when its light differs visibly from what it shows (`throw::star_redraw`, paced by
+//! [`RedrawPace`] while it keeps changing), when the part of its disc no body hides changes, or when the star settings
+//! change. With no star to draw nothing runs past one test.
 //!
 //! Its light on everything else is `lights.rs`'s (a loose light, a sun like any other); nothing here touches SE's
 //! lighting.
@@ -47,8 +47,43 @@ struct Slot {
     sprite_material: Handle<SunSpriteMaterial>,
     /// The body it shows (its collision's target and its id) and the light it shows.
     shows: Option<((ObjectRef, BodyId), StarLight)>,
+    /// How often its light is redrawn while it changes.
+    pace: RedrawPace,
     /// The sprite's tint as last written.
     tint: Vec3,
+}
+
+/// How a star's sprite and sphere follow a light that keeps changing (the final review, part 2: the Sun's sprite was
+/// redrawn 146 times in two seconds): redrawn when the light differs visibly from what it shows (`throw::star_redraw`),
+/// but while the light is still changing frame after frame at most every [`tune::STAR_REDRAW_S`] of real time, and at
+/// once when the change ends (the light the same two frames running, or the override gone).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RedrawPace {
+    /// The light wanted last frame: a change is going on while it moves.
+    last_want: Option<StarLight>,
+    /// The real time of the last redraw (s), and whether it was made during a change that is still going on.
+    redrawn_s: f64,
+    changing: bool,
+}
+
+impl RedrawPace {
+    /// This frame's redraw of a star showing `shown` that should show `want` (`None`: the catalog's own light), the real
+    /// clock at `now_s`: the light to show (`None`: the catalog's), and whether it is the first redraw of a change (the
+    /// one to log: a change is logged once, not once a redraw); `None` when nothing is redrawn this frame.
+    pub fn next(&mut self, shown: Option<StarLight>, want: Option<StarLight>, now_s: f64) -> Option<(Option<StarLight>, bool)> {
+        let moving = want != self.last_want;
+        self.last_want = want;
+        let Some(show) = star_redraw(shown, want) else {
+            self.changing &= moving;
+            return None;
+        };
+        if moving && self.changing && now_s - self.redrawn_s < tune::STAR_REDRAW_S {
+            return None;
+        }
+        let first = !self.changing;
+        (self.changing, self.redrawn_s) = (moving, now_s);
+        Some((show, first))
+    }
 }
 
 /// The pool (empty until the first star is drawn).
@@ -163,7 +198,7 @@ fn make_pool(
             let sprite = commands
                 .spawn((Mesh3d(sprite_mesh.clone()), MeshMaterial3d(sprite_material.clone()), Transform::IDENTITY, Visibility::Hidden, NoFrustumCulling))
                 .id();
-            Slot { sphere, surface, sprite, sprite_mesh, sprite_material, shows: None, tint: Vec3::ONE }
+            Slot { sphere, surface, sprite, sprite_mesh, sprite_material, shows: None, pace: RedrawPace::default(), tint: Vec3::ONE }
         })
         .collect()
 }
@@ -174,7 +209,7 @@ pub(super) fn draw_stars(
     mut commands: Commands,
     (bodies, stars): (Res<ThrownBodies>, Res<ThrownStars>),
     mut pool: ResMut<StarPool>,
-    (cam, space, settings): (Res<FlyCamera>, Res<ScaledSpace>, Res<StarSettings>),
+    (cam, space, settings, real): (Res<FlyCamera>, Res<ScaledSpace>, Res<StarSettings>, Res<Time<Real>>),
     (windows, projections): (Query<&Window>, Query<&Projection, With<MainCamera>>),
     occluders: Query<(&SystemBody, Option<&crate::terrain::Terrain>)>,
     (mut meshes, mut images): (ResMut<Assets<Mesh>>, ResMut<Assets<Image>>),
@@ -213,7 +248,14 @@ pub(super) fn draw_stars(
         warn!("throw: {} thrown stars to draw, more than the pool's {}: the first {} are drawn", drawn.len(), pool.slots.len(), pool.slots.len());
     }
     pool.warned = over;
-    let view = View { cam: &cam, space: &space, inverse_height: inverse_screen_height(&windows, &projections), settings: &settings, settings_changed: settings.is_changed() };
+    let view = View {
+        cam: &cam,
+        space: &space,
+        inverse_height: inverse_screen_height(&windows, &projections),
+        settings: &settings,
+        settings_changed: settings.is_changed(),
+        now_s: real.elapsed_secs_f64(),
+    };
     for d in &drawn {
         let slot = match pool.slots.iter().position(|s| s.shows.is_some_and(|(k, _)| k == d.key)) {
             Some(i) => &mut pool.slots[i],
@@ -225,6 +267,7 @@ pub(super) fn draw_stars(
                     m.u = surface_of(d.body, d.kind);
                 }
                 slot.shows = Some((d.key, StarLight { luminosity_w: 0.0, temperature_k: 0.0 }));
+                slot.pace = RedrawPace::default();
                 slot
             }
         };
@@ -239,6 +282,8 @@ struct View<'a> {
     inverse_height: f64,
     settings: &'a StarSettings,
     settings_changed: bool,
+    /// The real clock (s), which paces the redraws of a changing light.
+    now_s: f64,
 }
 
 /// One frame of a slot showing `d`: its sphere placed and sized as SE places a star's (camera-relative, in the scaled
@@ -264,7 +309,7 @@ fn follow(
         *v = if px > SPHERE_MIN_PX { Visibility::Visible } else { Visibility::Hidden };
     }
     let Some((key, shown)) = slot.shows else { return };
-    if let Some(show) = star_redraw(Some(shown), Some(d.light)).flatten() {
+    if let Some(show) = slot.pace.next(Some(shown), Some(d.light), view.now_s).and_then(|(show, _)| show) {
         if let Some(mut m) = surfaces.get_mut(&slot.surface) {
             m.u = m.u.with_teff((show.temperature_k.max(500.0)) as f32);
         }
@@ -300,6 +345,37 @@ mod tests {
         assert_eq!(spectral_class(StarKind::WhiteDwarf, 25_000.0).kind, SeStarKind::WhiteDwarf);
         assert_eq!(spectral_class(StarKind::NeutronStar, 1.0e6).kind, SeStarKind::NeutronStar);
         assert!(shown_light(0.0, 1.0e6).luminosity_w > 0.0);
+    }
+
+    /// A light that changes every frame is redrawn at most every `tune::STAR_REDRAW_S` and named once; when the change
+    /// ends it is redrawn at once to the light it settled on; a new change is named again; the override's end too.
+    #[test]
+    fn a_changing_light_is_redrawn_at_a_pace_and_named_once() {
+        let l = |lum: f64| Some(StarLight { luminosity_w: lum, temperature_k: 5000.0 });
+        let (mut pace, mut shown, dt) = (RedrawPace::default(), None, 1.0 / 60.0);
+        let (mut redraws, mut named) = (Vec::new(), 0);
+        // Two seconds of a light 5 % brighter each frame (the review's Sun: 146 redraws in 2 s).
+        for f in 0..120 {
+            let want = l(1.0e26 * 1.05f64.powi(f));
+            if let Some((show, first)) = pace.next(shown, want, f as f64 * dt) {
+                (shown, named) = (show, named + usize::from(first));
+                redraws.push(f);
+            }
+        }
+        assert_eq!(named, 1, "{redraws:?}");
+        assert!(redraws.windows(2).all(|w| (w[1] - w[0]) as f64 * dt >= tune::STAR_REDRAW_S - 1e-9), "{redraws:?}");
+        assert!(redraws.len() <= 9, "{redraws:?}");
+        // The change ends (the same light two frames running): redrawn at once to it, and not named again.
+        let last = l(1.0e26 * 1.05f64.powi(120));
+        assert!(pace.next(shown, last, 2.0).is_none_or(|(_, first)| !first));
+        let (show, first) = pace.next(shown, last, 2.0 + dt).expect("the settled light at once");
+        assert!(show == last && !first);
+        shown = show;
+        assert!(pace.next(shown, last, 2.0 + 2.0 * dt).is_none());
+        // A new jump is a new change: redrawn and named at once; the override's end likewise.
+        assert_eq!(pace.next(shown, l(5.0e26), 2.1), Some((l(5.0e26), true)));
+        assert_eq!(pace.next(l(5.0e26), l(5.0e26), 2.11), None);
+        assert_eq!(pace.next(l(5.0e26), None, 2.12), Some((None, true)));
     }
 
     /// The sprite is drawn at infinity in the direction of its translation, with SE's settings and the tint.

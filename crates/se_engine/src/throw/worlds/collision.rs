@@ -15,6 +15,7 @@ use bevy::math::{DQuat, DVec3};
 use bevy::prelude::*;
 use se_core::catalog::ObjectRef;
 use se_core::usim::body::BudgetContext;
+use se_core::usim::world::BodyEdit;
 use se_core::usim::{Body, BodyId, BodyKind, FrameInput, FrameOutput, KillReason, ReportEvent, Settings, StarKind, SubstepBudget, Tags, UsWorld};
 
 use super::make::{Make, Streams};
@@ -62,6 +63,15 @@ pub struct Collision {
     pub(super) last_turn: DQuat,
     /// The frame the arrival guard began holding the clock back, while it does (`clock.rs`).
     pub(super) guard_since: Option<u64>,
+    /// The lines its frames want logged, written by the bridge after the worlds have stepped (side by side, on the
+    /// compute pool), in order ([`Self::take_log`]).
+    log: Vec<String>,
+    /// The log's contacts: the pairs of real bodies (the target, the main body, what was thrown; never a fragment) whose
+    /// contact was named, each pair once; the other contacts since the last count line, and the real seconds since it
+    /// (`tune::CONTACT_COUNT_S`).
+    contacts_named: Vec<(BodyId, BodyId)>,
+    contacts_counted: u64,
+    contacts_since_s: f64,
     /// Which world bodies stand for which stars of the system, the suns that only shine (`suns.rs`); `None` until they
     /// are added, before the world's first frame.
     pub(super) suns: Option<Vec<suns::Lit>>,
@@ -103,6 +113,10 @@ impl Collision {
             shape: spec.shape,
             last_turn: spec.orient,
             guard_since: None,
+            log: Vec::new(),
+            contacts_named: Vec::new(),
+            contacts_counted: 0,
+            contacts_since_s: 0.0,
             suns: None,
             streams,
         })
@@ -119,6 +133,30 @@ impl Collision {
             "throw: {}'s collision ends: {why} in its frame {} (its last throw: {}); {} is back on its catalog orbit",
             self.name, self.stats.frames, self.last_throw, self.name
         ))
+    }
+
+    /// The lines its frames left to log since the last call (the bridge writes them once every world has stepped).
+    pub fn take_log(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.log)
+    }
+
+    /// The game's date jumped to `jd` (`clock::is_date_jump`): a jump is not owed, so the world does not simulate it and
+    /// drops what it was behind (`WorldClock::rebase`), and the target's turn is re-anchored to stay in step with the
+    /// catalog (`catalog_turn` at a date): turned by what the catalog turns from the date the world had reached to `jd`.
+    pub(in crate::throw) fn date_jumped(&mut self, jd: f64, catalog_turn: impl Fn(f64) -> DQuat) {
+        let lag = self.clock.lag_s();
+        let reached = self.clock.rebase(jd);
+        let turned = self.target_body.and_then(|t| {
+            let now = frames::to_se_turn(self.world.body(t)?.rotation.value);
+            let next = catalog_turn(jd) * catalog_turn(reached).inverse() * now;
+            self.world.edit(t, BodyEdit::Rotation(frames::to_world_turn(next))).ok()
+        });
+        let turn = if turned.is_some() { format!("; {} turned to the catalog's for the new date", self.name) } else { String::new() };
+        info!(
+            "throw: the date jumped {:.3} days: {}'s collision does not simulate the jump ({lag:.1} s it was behind dropped){turn}",
+            jd - reached,
+            self.name
+        );
     }
 
     /// The collision's main body (the target, or what swallowed it, or what a dead star left), if it is still there.
@@ -193,13 +231,15 @@ impl Collision {
     }
 
     /// Every body of the world but the target's and the suns, with what it is (bodies still waiting to join are left out):
-    /// what was thrown, and a star-like main body (what a dead star thrown at left) are thrown bodies.
+    /// what was thrown, and the main body once it is not the target (what swallowed it, the heaviest piece left after it
+    /// was destroyed, what a dead star thrown at left) are thrown bodies.
     pub fn others(&mut self) -> impl Iterator<Item = (BodyId, &Body, Kind)> {
         let Collision { world, thrown, target_body, main, .. } = self;
         let (thrown, target_body, main) = (&*thrown, *target_body, *main);
         let world = &*world;
         world.bodies().filter(move |(id, b)| Some(*id) != target_body && !b.is_pending() && !b.is_light_only_sun()).map(move |(id, b)| {
-            let kind = if thrown.iter().any(|t| t.0 == id) || (id == main && StarKind::of(b).is_some()) {
+            // (The main body here is what took over from the target: whatever its kind, a body the player can aim at.)
+            let kind = if thrown.iter().any(|t| t.0 == id) || id == main {
                 Kind::Thrown
             } else if b.density.value <= tune::GAS_DENSITY {
                 Kind::GasFragment
@@ -332,24 +372,24 @@ impl Collision {
         match (self.guard_since, guarded) {
             (None, true) => {
                 self.guard_since = Some(frame);
-                info!("throw: {}'s collision, frame {frame}: the arrival guard holds its clock back (a body closes in)", self.name);
+                self.log.push(format!("throw: {}'s collision, frame {frame}: the arrival guard holds its clock back (a body closes in)", self.name));
             }
             (Some(since), false) => {
                 self.guard_since = None;
-                info!(
+                self.log.push(format!(
                     "throw: {}'s collision, frame {frame}: the arrival guard lets go after {} frames, its world {:.1} s behind the game",
                     self.name,
                     frame - since,
                     self.clock.lag_s()
-                );
+                ));
             }
             _ => {}
         }
     }
 
     /// The bookkeeping after a frame of `real_dt` real seconds: the speed it ran at, births and deaths, contacts with
-    /// the target (a puff's are none), the target gone or a star target dead, the main body handed on to what swallowed
-    /// it, bodies gone for good removed.
+    /// the target (a puff's are none) and the log's contacts, the target gone or a star target dead, the main body handed
+    /// on to what swallowed it, bodies gone for good removed.
     fn after_frame(&mut self, real_dt: f32) {
         let advance = self.world().state().advance_time;
         if real_dt > 0.0 {
@@ -358,12 +398,14 @@ impl Collision {
         let (main, target, frame) = (self.main, self.target_body, self.stats.frames);
         let is_target = |id: BodyId| target == Some(id);
         let (mut births, mut deaths, mut touched, mut heir, mut target_left) = (0, 0, false, None, None);
-        let Collision { world, thrown, name, shape, .. } = self;
+        let Collision { world, thrown, name, shape, log, contacts_named, contacts_counted, .. } = self;
         // A contact of the target with anything but a puff.
         let touches = |a: BodyId, b: BodyId| {
             let other = if is_target(a) { b } else { a };
             (is_target(a) || is_target(b)) && !world.body(other).is_some_and(is_puff)
         };
+        // A real body of the collision, whose contacts the log names (never a fragment; a body taken out this frame too).
+        let real = |id: BodyId| is_target(id) || id == main || thrown.iter().any(|t| t.0 == id);
         for e in &world.report().events {
             match *e {
                 ReportEvent::BodyAdded { id } if world.body(id).is_some_and(|b| b.kind == BodyKind::Fragment) => births += 1,
@@ -373,21 +415,25 @@ impl Collision {
                         target_left = Some(reason);
                     }
                     if thrown.iter().any(|t| t.0 == id) {
-                        info!("throw: {name}'s collision, frame {frame}: a thrown body ({id:?}) left the world ({reason:?})");
+                        log.push(format!("throw: {name}'s collision, frame {frame}: a thrown body ({id:?}) left the world ({reason:?})"));
                     }
                 }
                 ReportEvent::ContactStarted { primary, secondary } => {
                     touched |= touches(primary, secondary);
-                    if thrown.iter().any(|t| t.0 == primary || t.0 == secondary) {
-                        let on = target.filter(|_| is_target(primary) || is_target(secondary)).and_then(|t| {
-                            let other = if t == primary { secondary } else { primary };
-                            contact_spot(world.body(t)?, world.body(other)?, *shape)
-                        });
-                        let on = on.map_or(String::new(), |(lat, lon, d)| {
-                            format!(" on {name} at {lat:.4} {lon:.4}, its centre {:.1} km from {name}'s (world time {:.1} s)", d / 1000.0, world.state().elapsed_time)
-                        });
-                        info!("throw: {name}'s collision, frame {frame}: contact of {primary:?} and {secondary:?}{on}");
+                    let pair = (primary.min(secondary), primary.max(secondary));
+                    if !(real(primary) && real(secondary)) || contacts_named.contains(&pair) {
+                        *contacts_counted += 1;
+                        continue;
                     }
+                    contacts_named.push(pair);
+                    let on = target.filter(|_| is_target(primary) || is_target(secondary)).and_then(|t| {
+                        let other = if t == primary { secondary } else { primary };
+                        contact_spot(world.body(t)?, world.body(other)?, *shape)
+                    });
+                    let on = on.map_or(String::new(), |(lat, lon, d)| {
+                        format!(" on {name} at {lat:.4} {lon:.4}, its centre {:.1} km from {name}'s (world time {:.1} s)", d / 1000.0, world.state().elapsed_time)
+                    });
+                    log.push(format!("throw: {name}'s collision, frame {frame}: contact of {primary:?} and {secondary:?}{on}"));
                 }
                 ReportEvent::Absorbed { primary, secondary, .. } => {
                     touched |= touches(primary, secondary);
@@ -414,14 +460,14 @@ impl Collision {
             match self.world().body(t).map(|b| (b.rotation.value, StarKind::of(b))) {
                 Some((_, now)) if kind.is_some() && now != kind => {
                     let left = now.map_or("nothing a star", super::make::star_name);
-                    info!("throw: {} died: what is left is a {left} (its collision goes on round it)", self.name);
+                    self.log.push(format!("throw: {} died: what is left is a {left} (its collision goes on round it)", self.name));
                     self.target_body = None;
                     self.touched = true;
                 }
                 Some((r, _)) => self.last_turn = frames::to_se_turn(r),
                 None => {
                     let why = target_left.map_or(String::new(), |r| format!(", {r:?}"));
-                    info!("throw: {} is gone{why} (its collision goes on round {:?})", self.name, self.main);
+                    self.log.push(format!("throw: {} is gone{why} (its collision goes on round {:?})", self.name, self.main));
                     self.target_body = None;
                     self.touched = true;
                 }
@@ -429,8 +475,25 @@ impl Collision {
         }
         let Collision { world, thrown, .. } = self;
         thrown.retain(|t| world.body(t.0).is_some());
+        self.count_contacts(real_dt);
         self.note_extremes(advance);
         self.remove_far();
+    }
+
+    /// The log's count of the contacts it did not name (`tune::CONTACT_COUNT_S`): one line at most that often, `real_dt`
+    /// real seconds having passed this frame.
+    fn count_contacts(&mut self, real_dt: f32) {
+        self.contacts_since_s += f64::from(real_dt.max(0.0));
+        if self.contacts_since_s < tune::CONTACT_COUNT_S {
+            return;
+        }
+        if self.contacts_counted > 0 {
+            self.log.push(format!(
+                "throw: {}'s collision, frame {}: {} more contacts in the last {:.0} s (fragments, and pairs already named)",
+                self.name, self.stats.frames, self.contacts_counted, self.contacts_since_s
+            ));
+        }
+        (self.contacts_counted, self.contacts_since_s) = (0, 0.0);
     }
 
     /// `throw state`'s extremes: the longest frame the world was handed (`advance` s this frame) and the fastest any body
@@ -460,13 +523,13 @@ impl Collision {
         self.offset_m += gap.unwrap_or(p - last);
         self.main = n;
         let (name, frame, off) = (&self.name, self.stats.frames, self.offset_m.length() / 1000.0);
-        info!("throw: {name}'s collision, frame {frame}: its main body is now {n:?}, drawn {off:.1} km from the orbit's place");
+        self.log.push(format!("throw: {name}'s collision, frame {frame}: its main body is now {n:?}, drawn {off:.1} km from the orbit's place"));
     }
 
     /// Thrown bodies and fragments gone for good ([`escapes`]) leave the world (never a sun, however far).
     fn remove_far(&mut self) {
         let (main, target) = (self.main, self.target_body);
-        let Collision { world, thrown, stats, name, .. } = self;
+        let Collision { world, thrown, stats, name, log, .. } = self;
         let Some(m) = world.body(main) else { return };
         let (pm, vm, mm, rm, g) = (m.position.value, m.velocity.value, m.mass.value, m.radius.value, world.config().g);
         let far: Vec<BodyId> = world
@@ -486,10 +549,10 @@ impl Collision {
                 stats.removed_far += 1;
                 if let Some(i) = thrown.iter().position(|t| t.0 == id) {
                     thrown.remove(i);
-                    info!(
+                    log.push(format!(
                         "throw: {name}'s collision: a thrown body ({id:?}) missed: unbound, moving away and over {} radii away: removed",
                         tune::FAR_RADII
-                    );
+                    ));
                 }
             }
         }
@@ -533,4 +596,34 @@ fn contact_spot(target: &Body, other: &Body, shape: DVec3) -> Option<(f64, f64, 
 pub fn escapes(r: DVec3, v: DVec3, gm: f64, main_radius_m: f64) -> bool {
     let d = r.length();
     d > tune::FAR_RADII * main_radius_m && r.dot(v) > 0.0 && 0.5 * v.length_squared() > gm / d
+}
+
+#[cfg(test)]
+mod tests {
+    use se_core::usim::{self, RockMix};
+
+    use super::super::tests::{JD0, spec};
+    use super::*;
+
+    /// The heaviest piece left after the target is destroyed takes over as main body and, whatever its kind, is a thrown
+    /// body: drawn as one and aimed at (`click.rs` aims at `Kind::Thrown`). The review: "Earth gone; main body 2.27e24
+    /// kg; thrown 0, solid fragments 1".
+    #[test]
+    fn a_piece_that_takes_over_is_a_body_to_aim_at() {
+        let mut c = Collision::start(&spec(3, "Earth", 5.972e24, 6.371e6), QuirkSet::Game, 600.0).unwrap();
+        let g = |n: f64| GameFrame { jd: JD0 + n * 10.0 / 86_400.0, rate: 600.0, frozen: false, dt: 1.0 / 60.0, real_dt: 1.0 / 60.0, fps: 60.0, wall_ms: None };
+        // A piece nobody threw (as a fragment is), far out.
+        let mut piece = usim::rock(1.0e6, RockMix::Rock, true, None).unwrap();
+        piece.position.value = DVec3::new(3.0e7, 0.0, 0.0);
+        let id = c.world().add_body(piece).unwrap();
+        c.run_frame(&g(1.0), SubstepBudget::Unbudgeted);
+        assert_eq!(c.others().find(|o| o.0 == id).map(|o| o.2), Some(Kind::SolidFragment));
+        // The target destroyed: the piece carries on as the main body, a thrown body.
+        let target = c.target_body.unwrap();
+        c.world().remove_body(target, KillReason::Explosion).unwrap();
+        c.run_frame(&g(2.0), SubstepBudget::Unbudgeted);
+        assert!(!c.target_alive() && c.main == id, "{:?}", c.take_log());
+        assert_eq!(c.others().find(|o| o.0 == id).map(|o| o.2), Some(Kind::Thrown));
+        assert_eq!(c.counts(), [1, 0, 0]);
+    }
 }

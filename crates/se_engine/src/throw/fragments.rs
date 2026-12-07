@@ -153,8 +153,8 @@ impl FragmentFrame {
     }
 }
 
-/// `throw fragtemp K|off`: every fragment's drawn temperature forced (for comparing the glow with US's pictures while
-/// the physics heats fragments far more than US does, until P5).
+/// `throw fragtemp K|off`: every fragment's drawn temperature forced (for comparing the glow with US's pictures at a
+/// chosen temperature).
 #[derive(Resource, Default)]
 pub(super) struct FragTemperature(pub Option<f32>);
 

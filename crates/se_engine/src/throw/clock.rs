@@ -24,6 +24,11 @@
 //! cover what is owed and no more; US reads the frame time only for `DesiredDelta`, and the smoothed frame time (which
 //! eases radii by real time) stays the real one.
 //!
+//! A date jump is not owed (the final review, part 1, (d)): when the game's date is set rather than run ([`is_date_jump`]),
+//! the bridge re-bases the clock ([`WorldClock::rebase`]): the world does not simulate the jump, the lag is dropped, and
+//! the target's turn is re-anchored to the catalog's at the new date (a 7-day jump used to leave a world 604,314 s
+//! behind, made up 5 s a frame, its target drawn 5 to 8 degrees off).
+//!
 //! The arrival guard (ours, B3 "Corrections"): US looks for contact once a frame, so at a high time speed a fast body
 //! can step right over its target. While a body is closing on the collision's main body, [`arrival_limit_s`] gives the
 //! most time the coming frame may cover: what brings the body at most [`tune::ARRIVAL_SHARE`] of their combined radii
@@ -103,6 +108,16 @@ impl WorldClock {
         Ask { delta_time, smooth_delta_time, speed: self.speed, guarded }
     }
 
+    /// The game's date jumped to `jd` ([`is_date_jump`]): a jump is not owed, so the world does not simulate it and what
+    /// it was behind is dropped; it is level with the game at the new date from now on. Returns the date the world had
+    /// reached (the game's date it was level with), from which its target's turn is re-anchored to the catalog's at `jd`.
+    pub fn rebase(&mut self, jd: f64) -> f64 {
+        let reached = self.jd - self.lag_s() / 86_400.0;
+        self.jd = jd;
+        self.game_s = self.world_s;
+        reached
+    }
+
     /// What the world's frame really advanced (`FrameOutput::advance_time`).
     pub fn ran(&mut self, advance_time: f64) {
         if advance_time.is_finite() && advance_time > 0.0 {
@@ -122,6 +137,15 @@ impl WorldClock {
     pub fn world_s(&self) -> f64 {
         self.world_s
     }
+}
+
+/// Whether the game's date moving by `step_s` seconds since the last frame is a jump (the date set by hand, by a place,
+/// a script or a session restored) and not its clock running at `rate` (`paused`: not running at all): more than
+/// [`tune::DATE_JUMP`] times what the rate gives for [`tune::LONG_FRAME_S`], either way. The game has no signal of its
+/// own for a date set (`tune.rs` says why this rule).
+pub fn is_date_jump(step_s: f64, rate: f64, paused: bool) -> bool {
+    let running = if paused { 0.0 } else { rate.abs() };
+    step_s.abs() > tune::DATE_JUMP * running * tune::LONG_FRAME_S
 }
 
 /// The most world time one frame of `dt` real seconds may ask at the game's `rate`: [`tune::CATCH_UP`] times what the
@@ -224,9 +248,16 @@ mod tests {
         /// The guard's limit and what the frame covered, each frame the body flew; where it was when first touching.
         guarded: Vec<(f64, f64)>,
         touched_at: Option<f64>,
+        /// The date the bridge saw last frame, the date jumps it found, and the target's turn about its pole in its world
+        /// (rad), which the catalog has at [`SPIN`] from the start date.
+        seen_jd: f64,
+        jumps: u32,
+        turn: f64,
     }
 
     const MAIN_R: f64 = 6.371e6;
+    /// Earth's spin (rad/s).
+    const SPIN: f64 = 7.292e-5;
 
     impl Run {
         fn new(rate: f64, paused: bool) -> Run {
@@ -243,7 +274,20 @@ mod tests {
                 body: None,
                 guarded: Vec::new(),
                 touched_at: None,
+                seen_jd: jd,
+                jumps: 0,
+                turn: 0.0,
             }
+        }
+
+        /// The target's turn the catalog has at the date now (rad).
+        fn catalog_turn(&self) -> f64 {
+            SPIN * (self.jd - 2_461_000.5) * 86_400.0
+        }
+
+        /// The date set `days` on (or back) between two frames, as the `date` command does.
+        fn jump(&mut self, days: f64) {
+            self.jd += days;
         }
 
         /// The guard's limit for the body as it is now (none once it has merged).
@@ -262,6 +306,14 @@ mod tests {
                     self.game += (self.jd - before) * 86_400.0;
                 }
             }
+            // The bridge: a date jump re-bases the clock, the lag is dropped and the turn re-anchored to the catalog's.
+            if is_date_jump((self.jd - self.seen_jd) * 86_400.0, self.rate, self.paused) {
+                let reached = self.clock.rebase(self.jd);
+                self.turn += SPIN * (self.jd - reached) * 86_400.0;
+                self.game = self.world_s;
+                self.jumps += 1;
+            }
+            self.seen_jd = self.jd;
             let limit = self.limit();
             let ask = self.clock.ask(self.jd, self.rate, frozen, dt, limit);
             let adv = self.world.step(ask);
@@ -270,6 +322,7 @@ mod tests {
             assert!(adv <= cap * (1.0 + 1e-9) + 1e-5, "a frame covered {adv} s, the spread allows {cap} s");
             self.clock.ran(adv);
             self.world_s += adv;
+            self.turn += SPIN * adv;
             if let Some((p, v, r)) = self.body {
                 self.guarded.push((limit.unwrap_or(f64::INFINITY), adv));
                 let p = p + v * adv;
@@ -347,6 +400,7 @@ mod tests {
             assert!(level(r.frame(DT), r.game), "{was} to {rate}");
             r.frames(5, DT);
         }
+        assert_eq!(r.jumps, 0, "a speed change is no date jump");
     }
 
     #[test]
@@ -365,6 +419,39 @@ mod tests {
             assert!(lag.abs() <= 100_000.0 * (1.0 / 50.0 - 1.0 / 70.0) + 1e-3, "{lag}");
         }
         assert!(r.made_up_within(3));
+        // A frame of 1.5 s (a stall) is still the clock running, made up spread; one over 2 s at this speed would be a
+        // date jump (`tune::DATE_JUMP` times `tune::LONG_FRAME_S`).
+        assert!(r.frame(1.5) > 100_000.0);
+        assert!(r.made_up_within(100));
+        assert_eq!(r.jumps, 0, "a long frame is no date jump");
+    }
+
+    /// A date jump is not owed: the date set 7 days on (or back, or while paused) leaves the world level with the game
+    /// and its target's turn in step with the catalog's at the new date, at every speed; nothing is made up afterwards.
+    #[test]
+    fn a_date_jump_is_not_owed() {
+        for rate in [1.0, 1000.0, 100_000.0] {
+            let mut r = Run::new(rate, false);
+            r.frames(30, DT);
+            for days in [7.0, -3.0] {
+                r.jump(days);
+                let lag = r.frame(DT);
+                assert!(level(lag, r.game) && level(r.clock.lag_s(), r.game), "{rate}x, {days} days: {lag} s behind");
+                assert!((r.turn - r.catalog_turn()).abs() < 1e-6, "{rate}x, {days} days: turned {} rad off", r.turn - r.catalog_turn());
+                let lags: Vec<f64> = (0..60).map(|_| r.frame(DT)).collect();
+                assert!(lags.iter().all(|&l| level(l, r.game)), "{rate}x, {days} days: {lags:?}");
+                assert!((r.turn - r.catalog_turn()).abs() < 1e-6);
+            }
+            assert_eq!(r.jumps, 2);
+            // Set while paused: the world stays where it was, re-anchored, and resumes level.
+            r.paused = true;
+            r.frames(5, DT);
+            r.jump(1.0);
+            r.frames(5, DT);
+            r.paused = false;
+            assert!(level(r.frames(5, DT), r.game) && (r.turn - r.catalog_turn()).abs() < 1e-6, "{rate}x, set while paused");
+            assert_eq!(r.jumps, 3);
+        }
     }
 
     #[test]
