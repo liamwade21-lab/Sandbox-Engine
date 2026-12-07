@@ -476,6 +476,15 @@ is added to `se_core` without the orchestrator's yes (it has glam, libm, serde, 
       front of the hole is bent and blacked too), and pulls the picture toward the screen's centre, not the
       hole. Fixed here: the hole stays black inside its radius however near the camera is, the scene nearer
       than the hole is left alone, and the pull is toward the hole. With a switch off, US's own behaviour.
+    - *P8d-A2's review (2026-12-07): passes with notes.* Every number checked against US; all three lens slips
+      are US's own (compact-objects §5.1, lines 266-277). To repair (sent to the builder with the three
+      switches): a small hole is not black (SE's bloom has no threshold and fills a 34 px disc: the lens goes
+      after the bloom, or the disc is blacked again after it); the marks' gate on the struck body's
+      `Heat.EmitsLight`. Accepted limits, in the notes: glow marks under a cloud deck are added over the clouds
+      (the clouds write no depth, as for the gas puffs); one far-space factor a nova; the blobs drawn after the
+      rings and marks whatever their depth. The object creep inside Jupiter's deck happens with no collision at
+      all, so it is not Throw's. Not seen in the game: the ring on a white dwarf or neutron star (a rock into
+      Sirius B leaves by MassLoss before any impact).
 - **B9 The changed ground (P6): craters and heat drawn on the planet, and walked on.**
   - *What the surface module hands out* (as built by P5c): `SurfaceAtlases::maps(target)` gives a collision's
     `datamap` and `accumulated_phase` (RGBA32F), `normalmap` (RGBA8: xy the ground's normal, zw the water's) and
@@ -684,8 +693,8 @@ is added to `se_core` without the orchestrator's yes (it has glam, libm, serde, 
       there and cannot fail this way. Repaired inside the fix: no recoil when the mass is 0 or less (confirmed by
       the orchestrator; the spec's T3.3 row says so). As built: `Body::first_non_finite`, and the watch
       `UsWorld::watch_finite`, `finite_fault`, `FiniteFault` (`frame/watch.rs`: the frame, the group of systems
-      just run, the body, the field). The game turns the watch on for every collision (0.1 ms a frame at 1,000
-      bodies: kept on, a fault caught the first time is worth it) and the net's message (`worlds/collision.rs`)
+      just run, the body, the field). The game turns the watch on for every collision (0.2 ms a frame at 1,000
+      bodies since it looks at more fields: kept on, a fault caught the first time is worth it) and the net's message (`worlds/collision.rs`)
       gives what it found. US has no guard that deletes a non-finite body; the net is ours. No flight recorder
       was built (a `Body` cannot be serialised; a replay would need the making's random streams and a 32 MB seed).
     - *The catch-up is spread (decided 2026-12-07; replaces "made up at once" above).* Making up a lag in one
@@ -697,6 +706,19 @@ is added to `se_core` without the orchestrator's yes (it has glam, libm, serde, 
       is made up over the following frames, so the target's turn still ends in step with the catalog. Both
       numbers are ours, in `tune.rs`. What US's single fragment step does at very long ORDINARY frames (very
       high time speeds) is US's own and is measured before anything is decided about it.
+      *Built (65c623b; the review of dc78975 passed with notes, its two items are in this commit):* the longest
+      frame a world is handed is now exactly twice the normal one (at 1e7x: 3.3e5 s, was 1.8e6 s). The T3.3
+      recoil has FR T1.7 item 2's floor (only while the mass after shedding is over 0.01 of the mass before; a
+      sliver of 16,384 kg had reached 2.8e6 m/s). The watch also checks acceleration, jerk, force, torque and
+      density, with a checkpoint each for stellar collisions and volatilization: 0.19 ms a frame at 1,064 bodies.
+      `throw state` shows the last and the longest frame handed and the fastest body; the log says why a target
+      left (MassLoss, Explosion). Measured after it (US's own behaviour, the same under both sets): fragments
+      pass the speed of light only from about 1e7x; at 100,000x and above the head-on merge ends with Earth
+      gone by MassLoss where at 1,000x it survives; "swallowed from far away" was really Earth breaking up and
+      the heaviest piece left taking over as the main body. OPEN, for the whole-feature review to judge: with a
+      5-solar-mass black hole at only 20x (frames of 1.67 s) the fastest body reached 7.2e11 m/s, a fragment
+      taking its one prediction step right beside the hole (US's own single fragment step). The endings in logs
+      of 2026-12-05 (before the T3.3 fix existed) stay unexplained and do not reproduce.
     - *Aiming beside a body* (P3's addition, kept): a cursor ray that passes within 2 radii of a body aims at the
       nearest point beside it, so a miss or a capture can be thrown on purpose.
   - **Starting a collision**: the target is made with `usim::create::from_mass_and_radius` from the catalog's mass,

@@ -105,18 +105,21 @@ until the feature is complete unless you say so.
     stretches toward it; Earth under a black hole stretches 14 to 25% with no gaps and is exactly itself again
     after Reset; the hero, the skater, the Sidewinder and waypoints all cope with a planet that shrinks, moves
     or is destroyed.
-  - THE FAULT that ended collisions by themselves (4 of 7 heavy runs) is FOUND AND REPAIRED (dc78975; IN
-    REVIEW): one of the bug fixes divided by the mass of a body that had just been swallowed, which is 0.
-    13 heavy runs clean afterwards. The physics now also says exactly which number of which body went wrong
-    if it ever happens again. Found on the way, RUNNING: when the game made up lost time it handed the
-    physics one giant step right at the impact, which flung fragments away at absurd speeds; the lost time
-    is now made up over several frames.
+  - THE FAULT that ended collisions by themselves (4 of 7 heavy runs) is FOUND, REPAIRED AND REVIEWED (dc78975,
+    65c623b; the review passes): one of the bug fixes divided by the mass of a body that had just been
+    swallowed, which is 0. Every heavy run since is clean (the builder's and the reviewer's). The physics now
+    also says exactly which number of which body went wrong if it ever happens again. Found and repaired on
+    the way: when the game made up lost time it handed the physics one giant step right at the impact; the
+    lost time is now made up over several frames. What stays, because Universe Sandbox does the same: at
+    100,000x and more a collision is coarse (Earth can be torn apart where at 1,000x it survives), and from
+    about 10,000,000x fragments fly off faster than light. One thing left for the last review to judge:
+    right beside a black hole a fragment can be flung away at an absurd speed even at 20x.
   - The drawn things for stars are built and committed (706c3b3), NOT reviewed yet (the review waits for the
     fault hunt, so both are checked on one build): two Suns meeting give two supernovae of 60 glowing blobs;
     a rock into the Sun leaves a ring; a black hole is a lens that bends the picture behind it, no longer a
-    black ball; small glow marks where fragments land; hot fragments are no longer a flat cream. IN REVIEW
-    since the fault's repair. Decided, to
-    build after its review: three oddities of Universe Sandbox's lens are fixed (the hole vanishing when the
+    black ball; small glow marks where fragments land; hot fragments are no longer a flat cream. REVIEWED
+    (passes with notes). RUNNING: its builder on the review's repairs (a small black hole was not quite
+    black) and on what was decided: three oddities of Universe Sandbox's lens are fixed (the hole vanishing when the
     camera is within 4 radii, a planet in front of it bent too, the pull toward the middle of the screen).
   - RUNNING: a builder making thrown stars, supernovae and hot bodies light the scene, with the stars review's
     repairs.
