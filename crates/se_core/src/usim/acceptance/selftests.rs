@@ -245,10 +245,10 @@ fn earth_volatilization_test() {
     assert!(volatiles > 0);
 }
 
-/// The Sun of the catalog as `create` makes a star target (`DatabaseToStar`, BC §5.7; 4.6 Gyr), alone, run `frames`
-/// frames at `speed`.
+/// The Sun of US's database (`ubox.db` Stars: 1.9891e30 kg, 695,500,000 m, Age 1.4696377830783e17 s, 3.846e26 W,
+/// 5778 K) as `DatabaseToStar` makes it (BC §5.7), alone, run `frames` frames at `speed`.
 fn the_sun(frames: usize, speed: f64) -> Body {
-    let sun = crate::usim::create::database_to_star("Sun", 1.9891E+30, 695500000.0, Some(4.6e9 * 31557600.0), None, None, None).unwrap();
+    let sun = crate::usim::create::database_to_star("Sun", 1.9891E+30, 695500000.0, Some(1.4696377830783e17), Some(3.846e26), Some(5778.0), None).unwrap();
     let mut w = UsWorld::new(Settings::default(), Quirks::universe_sandbox(), speed);
     let id = w.add_body(sun).unwrap();
     for _ in 0..frames {
@@ -269,11 +269,26 @@ fn sun_mass_test() {
 #[test]
 fn sun_radius_test() {
     // `SunRadiusTest` (`selftests.csv` R7_6): the Sun's radius is 695,500,000 m within 0.01 after 2 frames and 47,520 s
-    // (the game: 695500000 against 695500000.0248723). The port's realistic Sun eases towards its table radius at 4.6
-    // Gyr (7.0067e8 m, stars §8 (a)) at the sound speed, but a world's first two frames advance 1e-5 s each (arch
-    // §4.2): 695500000.0124 m. Even fully eased it would be 0.74 % above, inside the tolerance.
+    // (the game: 695500000 against 695500000.0248723). The port's realistic Sun eases towards its table radius (7.0067e8
+    // m at 4.6 Gyr, stars §8 (a)) at the sound speed, but a world's first two frames advance 1e-5 s each (arch §4.2):
+    // 695500000.0124 m. Even fully eased it would be under 1 % above, inside the tolerance.
     let sun = the_sun(2, 47520.0 * 30.0);
     let r = sun.radius.value;
     eprintln!("SunRadiusTest: {r} m (the game 695500000)");
     assert!((r - 695500000.0).abs() <= 0.01 * 695500000.0, "{r}");
+}
+
+#[test]
+fn sun_magnitude_test() {
+    // `SunMagnitudeTest` (`selftests.csv` R7_6, `SunMagnitudeTest.cs:20`): the Sun's `Celestial.AbsoluteMagnitude`,
+    // `-2.5 log10(L / 3.846e26) + 4.83` (`Utilities.cs:1432-1435`, `Celestial.cs:231`, the ECS `Luminosity`), is 4.83
+    // within 1e-8 relative; the game: 4.8300000000273933. The database's Sun (`ubox.db` Stars: Age 1.4696377830783e17
+    // s, EvolveOnStart 1) evolves on load (`DatabaseToBody.cs:169-251`), and at that age the table gives 3.846e26 W
+    // to 3e-11: the port 4.830000000036, 1.6e-12 from the game's.
+    let sun = the_sun(241, 0.0);
+    let l = sun.luminosity.expect("a star shines").value;
+    let magnitude = -2.5 * (l / 3.846E+26).log10() + 4.83;
+    eprintln!("SunMagnitudeTest: {magnitude} (the game 4.8300000000273933), {l:e} W");
+    assert!(((magnitude - 4.83) / 4.83).abs() <= 1e-8, "{magnitude}");
+    assert!((magnitude - 4.8300000000273933).abs() < 1e-11, "{magnitude}");
 }

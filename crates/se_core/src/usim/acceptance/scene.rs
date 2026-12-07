@@ -90,12 +90,15 @@ fn primed_deformation_frames(t: &Trace) -> usize {
 /// theirs from P5's GPU surface grid, therm §5.7).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum SurfaceSource {
-    /// The port's own single-point step (therm §5.6), as the game runs until P5.
+    /// The port's own single-point step (therm §5.6), as the game runs with the surface grid off.
     Port,
     /// The recording's: each frame, each starting body's `surface_readback` is its recorded `tsurf` of that frame, as
     /// P5's readback will supply it (US records the value `TemperatureFromSurface` set during the frame, which the
     /// frame's fragments are born with: R3d's Earth's fragments of frame 155 carry its 739,761.875 K of frame 155).
     Recorded,
+    /// `Recorded`, and on a frame where a starting body is not recorded (R4a's and R4b's Moon: every 10th frame) its
+    /// last recorded `tsurf` (US's grid moves it by hundredths of a kelvin a frame there), not the port's single point.
+    RecordedHeld,
 }
 
 /// An entity-id set for a replay: `shift` placeholder entities take the lowest indices while the starting bodies are
@@ -419,9 +422,16 @@ impl<'t> Replay<'t> {
 
     /// `with_ids` under `quirks`.
     pub(super) fn with_quirks(trace: &'t Trace, ids: IdSet, quirks: Quirks) -> Replay<'t> {
+        Replay::at_speed(trace, ids, quirks, trace.summary[0].target_speed)
+    }
+
+    /// `with_quirks`, the scene set running at `speed` (sim s per real s) from its frame 0: frame 0's advance and the
+    /// shape's priming steps are `speed` times frame 0's frame time (the recorded ones at the recorded speed).
+    pub(super) fn at_speed(trace: &'t Trace, ids: IdSet, quirks: Quirks, speed: f64) -> Replay<'t> {
         let s0: &SummaryRow = &trace.summary[0];
         assert!(trace.summary.iter().all(|r| r.unbudgeted), "{}: a budgeted frame", trace.scene);
-        let mut w = UsWorld::new(settings(trace), quirks, s0.target_speed);
+        let advance = if speed == s0.target_speed { s0.advance } else { speed * s0.unity_delta_time as f64 };
+        let mut w = UsWorld::new(settings(trace), quirks, speed);
         let n = trace.starting().len();
         let fragments = initial_fragments(&mut w, trace);
         let starting: Vec<BodyId> = if ids.recorded {
@@ -449,7 +459,7 @@ impl<'t> Replay<'t> {
         let ids = starting;
         // US's clock after frame 0: 3 substeps taken (two of 1E-05 s in the load frames, then frame 0's).
         w.state.step_count = s0.step_count;
-        w.state.advance_time = s0.advance;
+        w.state.advance_time = advance;
         w.state.elapsed_step_count = s0.step;
         w.state.elapsed_time = s0.simtime;
         w.state.step_context.simulation_time = s0.simtime;
@@ -467,7 +477,7 @@ impl<'t> Replay<'t> {
         // frame (half of it at frame 1).
         w.frame.delta_time = s0.unity_delta_time;
         frame::configuration_system(&mut w);
-        w.config.desired_delta = s0.advance;
+        w.config.desired_delta = advance;
         for _ in 0..primed_deformation_frames(trace) {
             tides::tidal_effect_system(&mut w);
             tides::deformation_system(&mut w);
@@ -478,7 +488,7 @@ impl<'t> Replay<'t> {
         w.play_command_buffer(CommandBuffer::Fragmentation);
         let fps: f32 = trace.value("FPSCounter.FPS").parse().expect("an f32 frame rate");
         let mut replay = Replay { trace, w, ids, fps, surface: SurfaceSource::Port, densities: HashMap::new(), results: Vec::new() };
-        let first = replay.result(0, s0.advance, s0.step_count, Default::default(), [0; 4]);
+        let first = replay.result(0, advance, s0.step_count, Default::default(), [0; 4]);
         replay.results.push(first);
         replay
     }
@@ -521,12 +531,14 @@ impl<'t> Replay<'t> {
     }
 
     /// The world's step of the recording's `frame` (its frame time, speed and frame rate) with `budget`, the starting
-    /// bodies fed their recorded surface temperature first with `SurfaceSource::Recorded`; no result is kept (`run_to`
-    /// keeps them).
+    /// bodies fed their recorded surface temperature first with `SurfaceSource::Recorded` or `RecordedHeld`; no result
+    /// is kept (`run_to` keeps them).
     pub(super) fn step(&mut self, frame: i64, budget: SubstepBudget<'_>) -> FrameOutput {
-        if self.surface == SurfaceSource::Recorded {
+        if self.surface != SurfaceSource::Port {
+            let held = self.surface == SurfaceSource::RecordedHeld;
             for (k, &id) in self.ids.iter().enumerate() {
-                let tsurf = self.trace.row(k, frame).filter(|r| r.alive).and_then(|r| r.tsurf);
+                let row = if held { (0..=frame).rev().find_map(|f| self.trace.row(k, f)) } else { self.trace.row(k, frame) };
+                let tsurf = row.filter(|r| r.alive).and_then(|r| r.tsurf);
                 if let Some(b) = self.w.body_mut(id) {
                     b.surface_readback = tsurf;
                 }
@@ -548,7 +560,7 @@ impl<'t> Replay<'t> {
         let last = last.min(self.trace.last_frame());
         // The fed replay's starting bodies have no tile but their recorded surface temperature (a grid's), which is
         // trustworthy; the port-surface replay's single-point temperature is not (`trust_untiled_surface_temperature`).
-        self.w.settings_mut().trust_untiled_surface_temperature = self.surface == SurfaceSource::Recorded;
+        self.w.settings_mut().trust_untiled_surface_temperature = self.surface != SurfaceSource::Port;
         while (self.results.len() as i64) <= last {
             let frame = self.results.len() as i64;
             let out = self.step(frame, SubstepBudget::Unbudgeted);

@@ -453,7 +453,7 @@ fn gas_fragments_are_born_at_their_sources_surface_temperature() {
         let median = born[born.len() / 2];
         eprintln!("R3b frame 100, {surface:?} surface: {} gas fragments born at a median {median:.0} K (US under {us_bound:.0} K)", born.len());
         match surface {
-            Recorded => assert!(median <= us_bound, "{median} K"),
+            Recorded | SurfaceSource::RecordedHeld => assert!(median <= us_bound, "{median} K"),
             Port => assert!(median > 10.0 * us_bound, "{median} K"),
         }
     }

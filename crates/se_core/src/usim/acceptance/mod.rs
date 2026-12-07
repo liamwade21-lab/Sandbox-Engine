@@ -4,7 +4,9 @@
 //! - `trace`: the trimmed files and their reader; `trim`: the tool test that writes them;
 //! - `scene`: a recorded scene rebuilt from its frame 0 and replayed; `compare`: the comparisons and the frame table;
 //! - `scenes`: the golden scenes (golden-traces §2-§4); `roche`: the Roche scenes (R4); `selftests`: the game's own
-//!   self-tests; `game`: R3b under the game's set (`Quirks::game()`) against US's; `cost`: what a step costs (ignored).
+//!   self-tests; `game`: the six golden collisions under the game's set (`Quirks::game()`) against US's;
+//!   `conservation`: mass and momentum through a collision; `roche_rate`: the Roche pair against the time rate;
+//!   `skim`: which fragments meet the Earth in R4a; `cost`: what a step costs (ignored).
 //!
 //! Run: `cargo test -p se_core usim` runs every test here (each under 10 s in the workspace's debug build, which is
 //! `opt-level = 1`; the slowest are the `own_ids_*` tests, nine replays each); the tool test is `#[ignore]`d and needs
@@ -328,10 +330,12 @@
 //! drains it the same way: the same count of volatile fragments every frame from 155 (four, then three) and the mass
 //! within 1 % of the Earth's to frame 169.
 
-//! **The game's set** (`Quirks::game()`, P10; `game`): every row above is US's set. R3b under the game's set, recorded
-//! surface, to frame 599: births 1,465 against US's set's 1,592 (−8.0 %), Earth's final mass 6.02232e24 against
-//! 6.01976e24 kg (+0.04 %), the Moon gone at frame 87 against 88: inside the spec's 10 % and 2 % ("Bugs: kept and
-//! fixed").
+//! **The game's set** (`Quirks::game()`, P10; `game`): every row above is US's set. All six golden collisions under the
+//! game's set against US's, recorded surface, to their last frame: `game.rs`'s table. Five end inside the spec's 10 %
+//! and 2 % ("Bugs: kept and fixed"); R3c's births fall 23 % by FR T2.1 alone, the fix aimed at exactly that.
+//!
+//! **Mass and momentum** (Verification 5; `conservation`): what a collision with fragments and gravity on conserves,
+//! under both sets, and where the rest goes.
 
 //! # The game's own self-tests (`runtime/captures/R7/selftests.csv`, 29)
 //!
@@ -361,19 +365,22 @@
 //! | SaturnJ2Test | `selftests::saturn_j2_test` (Saturn alone) | 0.0163 ± 0.0025; the port 0.0183 | |
 //! | SolarSystemMoonsTest | no | inline | US's major-moons scene (a loader) |
 //! | SolarSystemVolatilizationTest | no | inline | the Solar System scene (a loader); its one physics claim, no volatile fragments from a quiet Earth in sunlight, is `radiation::tests::a_lone_earth_warms_towards_its_equilibrium_and_cools_without_the_sun`'s run (none in a year) |
-//! | SunMagnitudeTest | no | tol 1e-8, 4.8300000000273933 | open: the scene's Sun shines its database luminosity (1 Lsun, magnitude 4.83); the port's realistic catalog Sun its table's at 4.6 Gyr, 0.99499 Lsun (stars §8 (a)), magnitude 4.8354, outside 1e-8; the magnitude formula (display) is not ported |
+//! | SunMagnitudeTest | `selftests::sun_magnitude_test` (the database's Sun: Age 1.4696377830783e17 s) | tol 1e-8, 4.8300000000273933; the port 4.830000000036 | (it was "open" while the port's Sun took 4.6 Gyr, 0.99499 Lsun: the database's own age gives 3.846e26 W to 3e-11) |
 //! | SunMassTest | `selftests::sun_mass_test` (`create::database_to_star`) | tol 0.01, exact; the port exact | |
 //! | SunRadiusTest | `selftests::sun_radius_test` | tol 0.01, 695500000; the port 695500000.0124 | |
-//! | SupernovaTypeIaTest | no | inline | open: Sirius B (1.25 Msun) is pushed past 1.39 Msun by 100 hydrogen dispenser particles (`BodyTools.SetupDispenserParticle`); how a particle's materials reach a body's buckets is not ported, so the gain would be undone by the bucket rebuild. The Type Ia itself runs (`stars::scenes::two_suns_merging`) |
+//! | SupernovaTypeIaTest | no | inline | open: Sirius B (set to 1.25 Msun) is pushed past 1.39 Msun by 100 hydrogen dispenser particles of 3.9782e27 kg (`TestSimulations3.cs:467-490`). The port has no maker for such a body (`BodyTools.MakeDispenserParticle` / `SetupDispenserParticle`, `BodyTools.cs:476-545`: a managed body with a `ParticleComponent`, density and radius set by the scene, `TimeStepScalar` 100, `StartEnergy` 0), nor its conversion, which gives the entity one `MaterialBucket` per particle material (`Body.cs:3414-3424`); with those, `TransferMaterialSystem` would move its hydrogen into the white dwarf as it moves any secondary's buckets. The Type Ia itself runs (`stars::scenes::two_suns_merging`) |
 //! | WaterPlanetRadiusTest | `create::tests::water_planet_radius_self_test` | tol 1e-3, 11248365.44 against 11244832.65 | |
 
 mod compare;
+mod conservation;
 mod cost;
 mod game;
 mod roche;
+mod roche_rate;
 mod scene;
 mod scenes;
 mod selftests;
+mod skim;
 mod trace;
 mod trim;
 

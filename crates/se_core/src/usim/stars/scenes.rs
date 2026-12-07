@@ -403,3 +403,37 @@ fn a_sun_thrown_into_the_catalog_sun_dims_only_as_it_loses_mass() {
         assert!((l / table - 1.0).abs() < 0.2, "the table's light at its mass: {l:e} against {table:e}");
     }
 }
+
+#[test]
+fn a_star_into_the_sun_leaves_its_impact_fragments() {
+    // Task V-core item 3 (the review's `throw place star 1 2100000000 0 0 -1000000 0 0 Sun` at 1000x, which left "a body
+    // of 7.5e27 kg"): both stars go Type Ia on meeting deep (stars §8 (b); `StellarCollisionSystem.cs:441-483`,
+    // `StellarDeathSystem.cs:345-349`), but the contact before it already made impact fragments of star matter
+    // (`ImpactEventFragmentationSystem`, frag §5.1-§5.3), and nothing in US removes those with the stars: 220 under
+    // US's set, 189 under the game's, the heaviest 7.5e27 kg (0.4 % of a Sun), gas at 8-11 kg/m³, expanding. The game
+    // takes the heaviest piece left as the collision's main body: that is the body the review saw.
+    use crate::usim::fragment::BodyOrigin;
+    for (q, born) in [(Quirks::universe_sandbox(), 220), (Quirks::game(), 189)] {
+        let sun = database_to_star("Sun", 1.9885e30, 6.957e8, Some(4.6e9 * YEAR), Some(3.828e26), Some(5778.0), None).unwrap();
+        let mut star = create_star(SOLAR_MASS, 0.5).unwrap();
+        star.position.value = DVec3::new(2.1e9, 0.0, 0.0);
+        star.velocity.value = DVec3::new(-1e6, 0.0, 0.0);
+        let mut w = UsWorld::new(Settings::default(), q, 1000.0);
+        let (s, t) = (w.add_body(sun).unwrap(), w.add_body(star).unwrap());
+        let (mut novas, mut after) = (0, 0);
+        for f in 0..560 {
+            step(&mut w, 1000.0);
+            assert!(all_finite(&w), "frame {f}");
+            after += w.report().events.iter().filter(|e| novas > 0 && matches!(e, ReportEvent::BodyAdded { .. })).count();
+            novas += supernovae(&w);
+        }
+        assert_eq!(novas, 2, "both stars went Type Ia");
+        assert!(w.body(s).is_none() && w.body(t).is_none());
+        assert_eq!(after, 0, "nothing is born after the novas");
+        let left: Vec<&Body> = w.bodies().map(|(_, b)| b).collect();
+        assert_eq!(left.len(), born, "the impact fragments left");
+        assert!(left.iter().all(|b| b.fragment_info.is_some_and(|i| i.origin == BodyOrigin::ImpactFragmentation) && b.density.is_gas()));
+        let heaviest = left.iter().map(|b| b.mass.value).fold(0.0, f64::max);
+        assert!(heaviest > 7.4e27 && heaviest < 7.6e27, "{heaviest:e}");
+    }
+}

@@ -15,7 +15,7 @@
 //! **Matrix conventions** (tidal §3): Unity's `double3x3` is column-major, as glam's `DMat3` is: Unity's `m[i][j]`
 //! (column i, row j) is `m.col(i)[j]`. `usim::maths` holds the products in Unity's order.
 //!
-//! **What a drawn body needs** (a later task): `DeformationState::eigenvalues` (f32, ascending, the semi-axes over the
+//! **What a drawn body needs** (the game draws it: `throw/frames.rs` `stretch`): `DeformationState::eigenvalues` (f32, ascending, the semi-axes over the
 //! body's radius) and `eigenvectors` (f32, row k the unit axis of `eigenvalues[k]`, in the body frame), so the shape in
 //! the world frame is `R Eᵀ diag(λ) E` with `R` the body's `Rotation` (`float3x3(q)`, body to world). Both are zero
 //! until the body's first `DeformationSystem` frame (US's starting value).
