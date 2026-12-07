@@ -154,6 +154,22 @@ fn a_copy_is_asked_for_only_when_something_changed() {
     assert_eq!((s.asked, s.received), (4, 1));
 }
 
+/// Near a pole the window is the whole way round (2048 texels on Earth's largest tile): while the tile changes it is
+/// copied at most every `WIDE_EVERY` frames; the camera leaving it is still followed at once.
+#[test]
+fn a_wide_window_is_copied_at_most_every_few_frames() {
+    let map = [2048, 1024];
+    let mut s = WalkState::default();
+    let (w, n) = s.order(true, [100, 3], map, 0).expect("the first copy");
+    assert_eq!(w.size[0], 2048);
+    let bytes = bytes_of(map, w, &|_, _| (0.0, 0.0, 0.0), [0.0, 0.0]);
+    assert!(s.take(n, DentField::decode(&bytes, map, w)));
+    assert!(s.order(true, [100, 3], map, 3).is_none(), "a fill 3 frames on: too soon");
+    let (_, n) = s.order(false, [100, 3], map, WIDE_EVERY).expect("the fill seen, WIDE_EVERY frames on");
+    assert!(s.take(n, None) == false);
+    assert!(s.order(false, [100, 300], map, WIDE_EVERY + 1).is_some(), "the camera far off the window: at once");
+}
+
 /// The draw pass keeps the dent in the start's metres, so a merge that rescales the elevation range keeps the crater to
 /// the drawn scale (the ground is drawn `scale()` times): `dent_of` takes the start's range, not the range now.
 #[test]

@@ -97,5 +97,7 @@ out of it on 2026-11-29, word for word. Read it before working in this area; kee
   half; molten rock is not water, P8d). The crater's glow (P8d) is in the star's surface radiance (`surface.w` undoes the
   draw maps' storage scale): the ground turns it into its light's units exactly as SE's `thermal_emission` does
   (`luma(e_sun) · thermal2.x`, times `levels.z`), so a hit planet glows as SE's lava at the same temperature, up to the
-  knee (`tune::GLOW_KNEE_K`, above which it grows by log2 to at most `GLOW_MAX` times). The weight is already in it. A
+  knee (`tune::GLOW_KNEE_K`, above which it grows by log2 to at most `GLOW_MAX` times; the knee itself at most
+  `GLOW_KNEE_LOCAL` times the sunlit ground there; the one copy is `usim/blackbody.wesl` `knee_glow`). The weight is
+  already in it. A
   gas giant's volumetric decks read the same `state` map (the trace's binding 32; a 1x1 stand-in elsewhere).

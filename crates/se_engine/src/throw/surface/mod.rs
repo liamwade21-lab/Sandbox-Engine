@@ -127,7 +127,7 @@ struct InboxRes(Inbox);
 struct WalkInboxRes(WalkInbox);
 
 #[derive(Resource, Clone, Default)]
-struct GroupCount(Arc<AtomicUsize>);
+struct GroupCount(Arc<AtomicUsize>, Arc<AtomicUsize>);
 
 /// The kernels' shaders, made from the asset files once the grid is on.
 #[derive(Resource, Clone, Default, ExtractResource)]
@@ -184,8 +184,9 @@ pub struct SurfaceGpu {
     inbox: Inbox,
     failures: Failures,
     status: KernelStatus,
-    /// The render world's bind groups kept (`throw state`).
+    /// The render world's bind groups kept and its staging buffers (`throw state`).
     groups: Arc<AtomicUsize>,
+    staging: Arc<AtomicUsize>,
     next_user: u64,
     /// `throw surface dump ["BODY"] [MAP] FILE` waiting for the next frame.
     dump: Option<(PathBuf, Option<String>, Map)>,
@@ -214,6 +215,7 @@ impl Default for SurfaceGpu {
             failures: Failures::default(),
             status: KernelStatus::default(),
             groups: Arc::default(),
+            staging: Arc::default(),
             next_user: 1,
             dump: None,
             render_maps: false,
@@ -341,7 +343,7 @@ impl SurfaceAtlases {
 pub(super) fn build(app: &mut App) {
     let gpu = SurfaceGpu::default();
     let (outbox, inbox, status, failures) = (gpu.outbox.clone(), InboxRes(gpu.inbox.clone()), gpu.status.clone(), gpu.failures.clone());
-    let groups = GroupCount(gpu.groups.clone());
+    let groups = GroupCount(gpu.groups.clone(), gpu.staging.clone());
     let started = gpu.draw_started.clone();
     let walks = WalkInboxRes(gpu.walk_inbox.clone());
     app.insert_resource(gpu)
@@ -378,7 +380,8 @@ pub(super) fn log_state(world: &mut World) {
         info!("{line}");
     }
     let groups = world.resource::<SurfaceGpu>().groups.load(Ordering::Relaxed);
-    info!("throw: surface: {groups} bind groups kept (the draw maps' included)");
+    let staging = world.resource::<SurfaceGpu>().staging.load(Ordering::Relaxed);
+    info!("throw: surface: {groups} bind groups kept (the draw maps' included), {staging} staging buffers");
     // Each target's CPU copy (`walk.rs`) under the camera.
     let cam = world.resource::<crate::camera::FlyCamera>().pos;
     let mut bodies = world.query::<&crate::system::SystemBody>();

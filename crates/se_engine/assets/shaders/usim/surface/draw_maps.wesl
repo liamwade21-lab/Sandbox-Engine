@@ -4,7 +4,7 @@
 // (bilinear, wrapping in longitude) to the draw maps' size, the largest tile's, so it is copied texel for texel when it
 // is that size. Texel (i, j) lies at u = i / w, v = j / h (`mapping.rs`).
 
-import super::blackbody::ramp_uv;
+import super::blackbody::{ramp_uv, knee_glow};
 
 struct DrawConstants {
     // xy the tile's first texel in the atlas, zw its size.
@@ -22,7 +22,8 @@ struct DrawConstants {
     // star (K), z 0, w 1 (0 under the dev command `throw surface glow off`, to see the ground under it).
     glow: vec4<f32>,
     // The glow's knee (`tune::GLOW_KNEE_K`, `GLOW_STEP`, `GLOW_MAX`): x the temperature (K), y what each doubling of the
-    // physical brightness above it adds (of the knee's brightness), z the most (times the knee's); w 0.
+    // physical brightness above it adds (of the knee's brightness), z the most (times the knee's); w the knee's own
+    // brightness at most, in the star's surface radiance (`tune::GLOW_KNEE_LOCAL` times the sunlit ground here; 0 none).
     knee: vec4<f32>,
     // US's snow colour (linear).
     snow: vec4<f32>,
@@ -147,35 +148,12 @@ fn alive_of(t: f32, pressure_pa: f32, wm: f32, dent: f32, weight: f32) -> vec2<f
     return vec2<f32>(mix(1.0, veg, weight), mix(1.0, city, weight)) * kept;
 }
 
-// SE's own blackbody brightness (planet.wesl `thermal_emission`, SE's planet.glsl THERM): the luminance of ground at
-// `t` against the surface of its star at `ts` (Planck's law at 610, 550 and 465 nm, as SE weighs it).
-fn planck_luminance(t: f32, ts: f32) -> f32 {
-    if t < 1.0 {
-        return 0.0;
-    }
-    let c = vec3<f32>(23587.0, 26160.0, 30942.0);
-    let ratio = exp(c * (1.0 / ts - 1.0 / t)) * (1.0 - exp(-c / ts)) / (1.0 - exp(-c / t));
-    return dot(ratio, vec3<f32>(0.2126, 0.7152, 0.0722));
-}
-
-// The glow of ground at `tp` (ours, architecture-throw.md B9, P8d; the ONE function that turns a temperature into
-// emitted light: the ground and the gas giants' decks read what it writes): US's colour (its ramp,
-// rendering-surface.md §5.11) at SE's brightness for ground that hot, so a hit planet and SE's lava worlds agree, up to
-// the knee (`k.knee`); above it each doubling of that brightness adds only `k.knee.y` of the knee's, up to `k.knee.z`
-// times it (hotter is still brighter and whiter, and a floor of thousands of K never whites the view out; US's own
-// filter gets no brighter above 866 K at all). In the star's surface radiance times `k.glow.x` (planet.wesl turns it
-// into its light's units as `thermal_emission` does).
+// The glow of ground at `tp` whose ramp colour is `c` (ours, architecture-throw.md B9): `blackbody.wesl` `knee_glow`, the
+// ONE copy of the rule (US's colour at SE's brightness for ground that hot, with the knee; `k.knee.w` the knee's local
+// cap), times the storage scale `k.glow.x` (planet.wesl turns it into its light's units as `thermal_emission` does).
+// The gas giants' decks read what this writes.
 fn glow_of(c: vec3<f32>, tp: f32) -> vec3<f32> {
-    let y = dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
-    if y < 1e-6 {
-        return vec3<f32>(0.0);
-    }
-    var l = planck_luminance(tp, k.glow.y);
-    let lk = planck_luminance(k.knee.x, k.glow.y);
-    if l > lk && lk > 0.0 {
-        l = lk * min(1.0 + k.knee.y * log2(l / lk), k.knee.z);
-    }
-    return min(c / y * l * k.glow.x, vec3<f32>(60000.0));
+    return min(knee_glow(c, tp, k.glow.y, k.knee) * k.glow.x, vec3<f32>(60000.0));
 }
 
 // The dent of draw texel (i, j) (wrapping round, the rows clamped): the tile now against the start.

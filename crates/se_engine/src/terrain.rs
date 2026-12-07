@@ -3822,6 +3822,8 @@ pub(crate) fn keep_camera_above_ground(
     // A first-person player's eyes are lower than the free camera may go (the sandbox sets this each frame it walks).
     // (The sandbox carries him down onto a dent that arrives under him itself: no `FloorHold` for him.)
     let walking = cam.eye_floor_m.is_some();
+    // Whether the body a hold belongs to was looked at this frame (gone or out of range, the hold ends).
+    let mut held_seen = false;
     let min_alt = if cam.eye_floor_m.is_some() { cam.eye_floor_m.take().unwrap_or(MIN_ALTITUDE_M) } else { MIN_ALTITUDE_M };
     for body in &spheres {
         let rel = cam.pos.delta_m(body.pos);
@@ -3872,14 +3874,17 @@ pub(crate) fn keep_camera_above_ground(
         let covered = terrain.dent().map(|d| d.dent_m(dir_body).is_some());
         let mut asked = rel;
         if let Some(h) = held.as_ref().filter(|h| h.body == e) {
+            held_seen = true;
+            // (Against where the hold left the camera, not where it was last frame: one moving slowly is let go.)
             let still = (body.orient.inverse() * rel - h.left).length() < HOLD_SLACK_M;
             if still {
                 asked = body.orient * h.asked;
             }
-            if !still || covered != Some(false) {
+            if !still || covered != Some(false) || walking || cam.hold_agl.is_some() {
                 *held = None;
             }
         }
+        let holding = held.as_ref().is_some_and(|h| h.body == e);
         let (rel, dist) = match cam.hold_agl {
             Some(agl) => {
                 let r = (body.catalog_radius_m + ground) * k * scale + agl.max(min_alt);
@@ -3887,15 +3892,21 @@ pub(crate) fn keep_camera_above_ground(
                 (rel * (r / dist), r)
             }
             // The copy has come: the camera goes back to the place it was asked to be, over the dented ground.
-            None if held.is_none() && asked != rel => {
+            None if !holding && asked != rel => {
                 cam.pos = body.pos.offset_m(asked);
                 (asked, asked.length())
             }
             None => (rel, dist),
         };
-        if covered == Some(false) && cam.hold_agl.is_none() && !walking && (dist < min_r || held.is_some()) {
-            let r = min_r.max(dist);
-            *held = Some(FloorHold { body: e, asked: body.orient.inverse() * asked, left: body.orient.inverse() * (rel * (r / dist)) });
+        // A push against ground the copy does not cover makes a hold, or moves this body's hold to where it left the
+        // camera (only its own pushes move it: anything else letting the camera drift ends it).
+        if covered == Some(false) && cam.hold_agl.is_none() && !walking && dist < min_r {
+            let left = body.orient.inverse() * (rel * (min_r / dist));
+            held_seen = true;
+            match held.as_mut().filter(|h| h.body == e) {
+                Some(h) => h.left = left,
+                None => *held = Some(FloorHold { body: e, asked: body.orient.inverse() * asked, left }),
+            }
         }
         push_out(&mut cam, body.pos, rel, dist, min_r);
         clearance = clearance.min(dist.max(min_r) - (min_r - min_alt));
@@ -3907,6 +3918,9 @@ pub(crate) fn keep_camera_above_ground(
             clearance = clearance.min(alt.abs());
             depth = depth.max(-alt);
         }
+    }
+    if !held_seen {
+        *held = None;
     }
     cam.depth_m = depth;
     // Under water `update_nearest` (from the reference sphere) says 0: use the distance to the

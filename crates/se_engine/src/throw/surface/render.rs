@@ -184,6 +184,7 @@ pub(super) fn run_jobs(
         exec.run(&device, &queue, encoder, kernels, &mut runs, pending, &mut failed);
     }
     groups.0.store(exec.cached_groups() + draw.groups(), Ordering::Relaxed);
+    groups.1.store(exec.staging.buffers.len(), Ordering::Relaxed);
     for f in &failed {
         error!("throw: surface: set {}: {}", f.set, f.why);
     }

@@ -264,6 +264,12 @@ pub const DRAW_START_AFTER: u64 = 2;
 pub const GLOW_KNEE_K: f32 = 1500.0;
 pub const GLOW_STEP: f32 = 0.25;
 pub const GLOW_MAX: f32 = 3.0;
+/// The knee far from the star (architecture-throw.md B9, "The knee far from the star"): the knee's brightness is at most
+/// this many times the sunlit ground there (`surface/draw.rs` `knee_local_cap`: ground of albedo 0.3 under the sun
+/// overhead), so a fresh patch at Jupiter (sunlight 27 times dimmer) looks as it does at Earth. Earth's own ratio is 0.556
+/// at 1 AU (1,500 K against the Sun's 5,772 K, Planck's law at SE's three wavelengths, by luminance), 0.538 at
+/// perihelion and 0.575 at aphelion: 0.6 keeps Earth on the 1,500 K rule all year, so nothing changes there.
+pub const GLOW_KNEE_LOCAL: f32 = 0.6;
 
 /// A collision sound's voice is put this far (m) from the ears in the direction of its struck body's centre, as the
 /// sandbox puts its placed sounds (`sandbox/audio.rs` `VOICE_DIST`): within a unit of the ears, so the spatial mix only

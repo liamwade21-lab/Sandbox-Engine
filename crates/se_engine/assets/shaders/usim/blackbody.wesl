@@ -74,18 +74,29 @@ fn star_relative_luminance(t: f32, ts: f32) -> f32 {
     return dot(ratio, vec3<f32>(0.2126, 0.7152, 0.0722));
 }
 
+// Whether `x` is a finite number (not a NaN or an infinity: its exponent's bits are not all set).
+fn glow_finite(x: f32) -> bool {
+    return (bitcast<u32>(x) & 0x7f800000u) != 0x7f800000u;
+}
+
 // The glow of a surface at `tp` whose ramp colour is `c`, in its star's surface radiance (architecture-throw.md B9, "The
-// glow's brightness"): US's colour at SE's brightness for a surface that hot, up to the knee (`knee`: x its temperature,
-// `tune::GLOW_KNEE_K`), above it each doubling of that brightness adding only `knee.y` (`GLOW_STEP`) of the knee's, up
-// to `knee.z` (`GLOW_MAX`) times it. The hit ground's rule (`surface/draw_maps.wesl` `glow_of`, the same maths with its
-// own storage scale), here for the solid fragments, so a hot fragment glows as the ground it fell from does.
+// glow's brightness" and "The knee far from the star"): US's colour at SE's brightness for a surface that hot, up to the
+// knee (`knee`: x its temperature, `tune::GLOW_KNEE_K`), above it each doubling of that brightness adding only `knee.y`
+// (`GLOW_STEP`) of the knee's, up to `knee.z` (`GLOW_MAX`) times it. `knee.w` (0: none) caps the knee's own brightness,
+// in the same units: the hit ground's `GLOW_KNEE_LOCAL` times its sunlit ground, so far from the star a fresh patch looks
+// as at Earth; the fragments leave it 0. The ONE copy of the rule: the solid fragments call it, and so does the hit
+// ground (`surface/draw_maps.wesl` `glow_of`, with its own storage scale), whose output the gas giants' decks read.
+// A temperature that is not a finite number gives no glow.
 fn knee_glow(c: vec3<f32>, tp: f32, ts: f32, knee: vec4<f32>) -> vec3<f32> {
     let y = dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
-    if y < 1e-6 {
+    if y < 1e-6 || !glow_finite(tp) {
         return vec3<f32>(0.0);
     }
     var l = star_relative_luminance(tp, ts);
-    let lk = star_relative_luminance(knee.x, ts);
+    var lk = star_relative_luminance(knee.x, ts);
+    if knee.w > 0.0 {
+        lk = min(lk, knee.w);
+    }
     if l > lk && lk > 0.0 {
         l = lk * min(1.0 + knee.y * log2(l / lk), knee.z);
     }

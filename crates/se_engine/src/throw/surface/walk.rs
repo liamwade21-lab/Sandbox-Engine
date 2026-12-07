@@ -43,6 +43,10 @@ const MARGIN: i32 = 16;
 /// A copy asked for and not answered after this many of its collision's frames is forgotten (its answer, if it ever
 /// comes, is dropped by its number): a frame the render world could not run never answers.
 const LOST_AFTER: u64 = 30;
+/// A window wider than this many texels (near a pole: up to the whole 2048, 3.5 MB a copy) is copied at most every
+/// [`WIDE_EVERY`] of its collision's frames while the tile changes (elsewhere after every fill, about every 3 frames).
+const WIDE_TEXELS: u32 = 256;
+const WIDE_EVERY: u64 = 10;
 /// Bytes of a `state` texel (RGBA16F), a `start` texel (RGBA32F) and a `look` texel (RGBA8).
 const STATE_TEXEL: u32 = 8;
 const START_TEXEL: u32 = 16;
@@ -393,8 +397,9 @@ pub(super) struct WalkState {
     /// The copy asked for and not answered: its number and the collision's frame then.
     in_flight: Option<(u64, u64)>,
     next_seq: u64,
-    /// The window last asked for.
+    /// The window last asked for, and the collision's frame then.
     window: Option<Window>,
+    asked_at: u64,
     /// The newest copy.
     pub copy: Option<Arc<DentField>>,
     /// Copies asked for and received, and the microseconds their decoding took in all (`throw state`).
@@ -418,8 +423,13 @@ impl WalkState {
         if !(self.filled || moved) {
             return None;
         }
-        self.filled = false;
         let window = Window::round(centre, map);
+        // (A wide window only for a fill at most every WIDE_EVERY frames: the camera moving off it is asked at once.)
+        if !moved && window.size[0] > WIDE_TEXELS && self.window.is_some() && frame < self.asked_at + WIDE_EVERY {
+            return None;
+        }
+        self.filled = false;
+        self.asked_at = frame;
         self.next_seq += 1;
         self.in_flight = Some((self.next_seq, frame));
         self.window = Some(window);

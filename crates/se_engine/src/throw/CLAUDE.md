@@ -477,8 +477,11 @@ first part). This file: what is here, who must honour it, and the gotchas.
   colour still US's ramp. Measured: pixels at 245+ in all channels from 250 km minutes after a 100 km rock 30.6 % to 0 %;
   day 14 (below the knee) unchanged; the crater disc's luminance spread from orbit at day 3 sd 5.9 (US: flat) to 9.8. The
   stored glow is times the texel's weight (0 untouched), so the ground and the gas giants' decks read it as it is. The
-  knee is in the star's surface radiance, so far from the star (Jupiter, 27 times dimmer light) a fresh patch still
-  whites out: the knee is 15 times Jupiter's sunlit deck. The weight counts only what a collision does (a crater past `tune::DRAW_CRATER_M`, heat past
+  rule lives ONCE, `blackbody.wesl` `knee_glow` (the solid fragments call it too; `glow_of` adds the storage scale); a
+  non-finite temperature gives no glow. Far from the star the knee's brightness is at most `tune::GLOW_KNEE_LOCAL` (0.6)
+  times the sunlit ground there (`draw::knee_local_cap`, albedo 0.3 under the sun overhead; `knee.w`, which the fragments
+  leave 0): Earth's own ratio is 0.556 at 1 AU (0.575 at aphelion), so Earth keeps the 1,500 K rule; at Jupiter the
+  fresh patch went from 15 % / 64 % of pixels at 245+ (orbit / inside the deck) to 0 %. No sun: no cap. The weight counts only what a collision does (a crater past `tune::DRAW_CRATER_M`, heat past
   `tune::DRAW_HEAT_K` over the start) and never falls. `draw_surface_maps` is on only while such a ground is drawn.
 - `SurfaceDraw` (main world) tells the ground per target: the images, their size, the elevation range, the turn from
   SE's body frame to the tile's (`mapping.rs`: ONE mapping, seeding uses it too). An entry comes once the render world
@@ -490,8 +493,9 @@ first part). This file: what is here, who must honour it, and the gotchas.
   0), the overlay in `lit_ground` (liquid, cover, glow by the weight) and SE's sea fading by it.
 - Gas giants (P8d-B): the trace pass of the volumetric decks binds the giant's `state` map (`volumetric_clouds.rs`
   binding 32, `CloudView::surf`/`surf_turn`; a 1x1 stand-in on every other body) and `deck_tile_glow` adds the hotter of
-  the giant's own glow and the tile's at the point. Measured: a 3,000 km rock at 40 km/s into Jupiter leaves a white
-  patch, red and structured 6 days later, on the flat bands from orbit and on the decks from inside.
+  the giant's own glow and the tile's at the point. Measured: a 3,000 km rock at 40 km/s into Jupiter leaves a bright
+  patch, red and structured 6 days later, on the flat bands from orbit and on the decks from inside. `CloudView` and its
+  shader twin have the two-file test (`the_cloud_view_is_the_shaders`).
 - `throw surface glow off|on` (a test aid): the draw maps carry no glow, so the ground under a hot crater can be seen
   (fills after the command; the glow otherwise outshines it for the first days).
 - The dent the ground draws is smoothed where the collision touched (`draw::SMOOTH_TEXELS`, `draw_maps.wesl`
@@ -514,7 +518,9 @@ first part). This file: what is here, who must honour it, and the gotchas.
   `start` and `look` layer 3 round the camera (64 rows, and as many columns as 64 rows of ground take at its poleward
   edge: 65 at the equator, the whole way round once it reaches a pole, where the ground's filter reads texels half a
   turn round), `state`'s pole row and the set's extent are copied to a pooled staging buffer (~112 KB at the equator,
-  3.7 MB at a pole) and mapped; one in flight, stale ones dropped by generation and number, lost ones forgotten
+  3.7 MB at a pole; a window wider than 256 texels is copied for a fill at most every 10 frames, `walk::WIDE_EVERY`, so
+  near a pole the ground one stands on catches up with the drawn one in steps of up to 1/6 s while it changes) and
+  mapped; one in flight, stale ones dropped by generation and number, lost ones forgotten
   after 30 frames. Not the whole tile: 16 MB of `state` alone, milliseconds every change. `walk::apply_copies` gives the
   newest copy to the target's `Terrain` (`set_dent`, through the trait `terrain::GroundDent`): every height the terrain
   answers adds the dent (Catmull-Rom, as the vertices), so `ship::ground_on` (the sandbox, the hero, the Sidewinder,
@@ -523,8 +529,9 @@ first part). This file: what is here, who must honour it, and the gotchas.
   `GroundSampler` (the seed) and `nearest_shore` stay on SE's own ground. `throw state` logs the copy under the camera.
 - A jump (`surface`, a place, Go To) landing outside the copy's window is answered without the dent for a few frames,
   and the camera's floor pushes it up onto SE's ground: `keep_camera_above_ground` keeps that push provisional
-  (`FloorHold`) and gives back the place the jump asked for once the copy covers it (unless the camera moved meanwhile;
-  never for the sandbox's walker, whose set-down carries him down itself). The window follows the camera by itself.
+  (`FloorHold`, one body's) and gives back the place the jump asked for once the copy covers it (unless the camera
+  drifted 5 cm from where the hold left it, counted from there; never for the sandbox's walker, whose set-down carries
+  him down itself; the hold ends when he takes over or the body is gone or out of range). The window follows the camera by itself.
 - The sandbox remakes its ground field at once when the dent under it moved by over `DENT_NOW_M` (0.1 m), keeping
   everyone's height over the ground (`replace_ground`); smaller changes by the 3 cm check every 40 ticks.
 - Culling: Bevy culls nodes by their undented mesh box, so `terrain.rs` `pad_dented_bounds` pads a target's node and

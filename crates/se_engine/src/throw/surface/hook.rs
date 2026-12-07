@@ -391,7 +391,9 @@ impl SurfaceHook<'_, '_> {
         let &(_, a) = atlas.tiles.iter().find(|t| t.0 == id)?;
         let surface = c.world().body(id).and_then(|b| b.surface)?;
         let water = c.world().body(id).and_then(|b| b.surface_materials.as_ref()).and_then(|ms| ms.iter().find(|m| m.material_id == WATER)).and_then(|m| u8::try_from(m.map_index).ok());
-        let star_k = self.lights.iter().find(|(b, _)| b.obj == target).map_or(draw::GLOW_STAR_K, |(_, l)| l.star_teff);
+        let light = self.lights.iter().find(|(b, _)| b.obj == target);
+        let star_k = light.map_or(draw::GLOW_STAR_K, |(_, l)| l.star_teff);
+        let knee_cap = light.map_or(0.0, |(b, l)| draw::knee_local_cap(l.star_pos.delta_m(b.pos).length(), l.star_radius_m, l.sun_intensity));
         let s = &mut self.gpu.collisions[i].draw;
         if frames < s.start_after? + tune::DRAW_START_AFTER {
             return None;
@@ -420,7 +422,7 @@ impl SurfaceHook<'_, '_> {
             phase_temps: surface.phase_temps,
             weight: Vec4::new(tune::DRAW_CRATER_M.0, tune::DRAW_CRATER_M.1, tune::DRAW_HEAT_K.0, tune::DRAW_HEAT_K.1),
             glow: Vec4::new(draw::GLOW_STORE, star_k, 0.0, if self.gpu.glow_off { 0.0 } else { 1.0 }),
-            knee: Vec4::new(tune::GLOW_KNEE_K, tune::GLOW_STEP, tune::GLOW_MAX, 0.0),
+            knee: Vec4::new(tune::GLOW_KNEE_K, tune::GLOW_STEP, tune::GLOW_MAX, knee_cap),
             snow: draw::snow_linear(),
             veg_t: Vec4::from_array(draw::VEGETATION_T_K),
             veg_p: Vec4::from_array(draw::VEGETATION_P_PA),

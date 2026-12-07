@@ -74,6 +74,18 @@ pub(super) const SMOOTH_TEXELS: u8 = 2;
 pub(super) const GLOW_STORE: f32 = 1.0e4;
 /// The star's temperature the glow is weighed against when the body has no lighting record (K: the Sun's).
 pub(super) const GLOW_STAR_K: f32 = 5772.0;
+/// The sunlit ground `tune::GLOW_KNEE_LOCAL` is measured against: this albedo, the sun overhead.
+const SUNLIT_GROUND_ALBEDO: f64 = 0.3;
+
+/// The knee's own brightness at most (`draw_maps.wesl` `k.knee.w`, in the star's surface radiance): `GLOW_KNEE_LOCAL`
+/// times the sunlit ground of a body `star_m` from the centre of a star `star_radius_m` across (Lambert ground of albedo
+/// a under a star of radiance L and angular radius R / d shines a (R / d)² L); 0, no cap, with no sun at all.
+pub(super) fn knee_local_cap(star_m: f64, star_radius_m: f64, sun_intensity: f32) -> f32 {
+    if !(sun_intensity > 0.0 && star_radius_m > 0.0 && star_m > star_radius_m) {
+        return 0.0;
+    }
+    (f64::from(crate::throw::tune::GLOW_KNEE_LOCAL) * SUNLIT_GROUND_ALBEDO * (star_radius_m / star_m).powi(2)) as f32
+}
 
 /// One set's draw maps (main world handles; the render world finds their textures by them).
 #[derive(Clone)]
@@ -228,6 +240,25 @@ pub(super) fn snow_linear() -> Vec4 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// At Earth the cap lies above the 1,500 K knee all year (nothing changes there); at Jupiter it is the lower; with no
+    /// sun there is none.
+    #[test]
+    fn the_knees_local_cap() {
+        // 1,500 K against the Sun's 5,772 K, in its surface radiance (Planck's law at SE's three wavelengths, luminance).
+        let planck = |t: f64, ts: f64| {
+            let r = |c: f64| (c * (1.0 / ts - 1.0 / t)).exp() * (1.0 - (-c / ts).exp()) / (1.0 - (-c / t).exp());
+            0.2126 * r(23587.0) + 0.7152 * r(26160.0) + 0.0722 * r(30942.0)
+        };
+        let knee = planck(1500.0, 5772.0) as f32;
+        let (au, sun) = (1.495_978_707e11, 6.957e8);
+        for d in [0.983, 1.0, 1.0167] {
+            assert!(knee_local_cap(d * au, sun, 1.0) > knee, "Earth at {d} AU");
+        }
+        assert!(knee_local_cap(5.2 * au, sun, 1.0) < knee / 20.0, "Jupiter");
+        assert_eq!(knee_local_cap(au, sun, 0.0), 0.0);
+        assert_eq!(knee_local_cap(au, 0.0, 1.0), 0.0);
+    }
 
     #[test]
     fn a_binding_changes_the_revision_and_the_id() {

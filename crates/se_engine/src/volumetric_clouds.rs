@@ -2309,6 +2309,15 @@ fn draw_clouds(
 mod tests {
     use super::*;
 
+    /// The passes' record and its shader twin change together (Throw's `surf`, `surf_turn` were added to both).
+    #[test]
+    fn the_cloud_view_is_the_shaders() {
+        use crate::shader_text::{assert_same_record, shader, source};
+        let consts = [("MAX_LAYERS", MAX_LAYERS), ("MAX_LIGHTS", MAX_LIGHTS), ("detail::DETAIL_LEVELS", detail::DETAIL_LEVELS)];
+        let structs = [("AtmosphereParamsUniform", "AtmParams")];
+        assert_same_record(&source("volumetric_clouds.rs"), "CloudView", &shader("volumetric_clouds.wesl"), "CloudView", &consts, &structs);
+    }
+
     #[test]
     fn reprojection_follows_the_body() {
         let proj = DMat4::perspective_infinite_reverse_rh(1.0, 16.0 / 9.0, 0.5);
