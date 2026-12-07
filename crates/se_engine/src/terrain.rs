@@ -143,7 +143,8 @@ pub struct PlanetUniform {
     /// x the ground's lowest point (m above the radius), y its height range (m): `Terrain::ground_range_m`.
     pub city_land: Vec4,
     /// Throw's draw maps of a collision on this body (`throw::SurfaceDraw`, `GroundMaps::uniform`): x 1 while they are
-    /// bound (2 on a giant: its heat only, no displacement), y, z their size (texels); all 0 on every other body, whose
+    /// bound (2 on a giant: its heat only, no displacement), y, z their size (texels), w what makes their glow the
+    /// star's surface radiance (`throw::GroundMaps::uniform`); all 0 on every other body, whose
     /// ground then never reads them (`surface_state`, `surface_look` are 1x1 stand-ins).
     pub surface: Vec4,
     /// The turn from the body frame to the surface tile's frame, as rows.
@@ -3786,6 +3787,21 @@ fn push_out(cam: &mut FlyCamera, center: UPos, rel: DVec3, dist: f64, min_r: f64
     }
 }
 
+/// A push out of ground a collision's dent was not known at yet (`FloorHold`): the camera may drift this far (m, in
+/// the body's frame) and still count as left where the push put it.
+const HOLD_SLACK_M: f64 = 0.05;
+
+/// The camera pushed out of a collision's ground where the CPU copy of its dent (`throw/surface/walk.rs`) did not
+/// reach yet: a jump (`surface`, a place, Go To) landing outside the copy's window is answered for a few frames
+/// without the dent. The place it asked for is kept, body frame, and given back once the copy covers it (the dent
+/// may lie a kilometre below), unless something else moved the camera meanwhile.
+pub(crate) struct FloorHold {
+    body: Entity,
+    /// Where the camera was asked to be, and where the push left it (body frame, from the body's centre).
+    asked: DVec3,
+    left: DVec3,
+}
+
 /// Push the camera out of the terrain of any nearby body and out of stars and other bodies
 /// drawn as spheres, and keep the near clipping plane in front of the ground:
 /// `nearest_surface` (which sets it) counts from the reference sphere, which lies kilometres
@@ -3796,6 +3812,7 @@ pub(crate) fn keep_camera_above_ground(
     bodies: Query<(Entity, &SystemBody, &Terrain)>,
     spheres: Query<&SystemBody, Without<Terrain>>,
     mut proj: Query<&mut Projection, With<crate::camera::MainCamera>>,
+    mut held: Local<Option<FloorHold>>,
 ) {
     let mut clearance = f64::INFINITY;
     let mut depth: f64 = 0.0;
@@ -3803,6 +3820,8 @@ pub(crate) fn keep_camera_above_ground(
         cam.floor_push = DVec3::ZERO;
     }
     // A first-person player's eyes are lower than the free camera may go (the sandbox sets this each frame it walks).
+    // (The sandbox carries him down onto a dent that arrives under him itself: no `FloorHold` for him.)
+    let walking = cam.eye_floor_m.is_some();
     let min_alt = if cam.eye_floor_m.is_some() { cam.eye_floor_m.take().unwrap_or(MIN_ALTITUDE_M) } else { MIN_ALTITUDE_M };
     for body in &spheres {
         let rel = cam.pos.delta_m(body.pos);
@@ -3849,14 +3868,35 @@ pub(crate) fn keep_camera_above_ground(
             continue;
         };
         let min_r = (body.catalog_radius_m + ground) * k * scale + min_alt;
+        // Whether the collision's copy of its dent covers the camera's place (`None`: no collision draws here).
+        let covered = terrain.dent().map(|d| d.dent_m(dir_body).is_some());
+        let mut asked = rel;
+        if let Some(h) = held.as_ref().filter(|h| h.body == e) {
+            let still = (body.orient.inverse() * rel - h.left).length() < HOLD_SLACK_M;
+            if still {
+                asked = body.orient * h.asked;
+            }
+            if !still || covered != Some(false) {
+                *held = None;
+            }
+        }
         let (rel, dist) = match cam.hold_agl {
             Some(agl) => {
                 let r = (body.catalog_radius_m + ground) * k * scale + agl.max(min_alt);
                 cam.pos = body.pos.offset_m(rel * (r / dist));
                 (rel * (r / dist), r)
             }
+            // The copy has come: the camera goes back to the place it was asked to be, over the dented ground.
+            None if held.is_none() && asked != rel => {
+                cam.pos = body.pos.offset_m(asked);
+                (asked, asked.length())
+            }
             None => (rel, dist),
         };
+        if covered == Some(false) && cam.hold_agl.is_none() && !walking && (dist < min_r || held.is_some()) {
+            let r = min_r.max(dist);
+            *held = Some(FloorHold { body: e, asked: body.orient.inverse() * asked, left: body.orient.inverse() * (rel * (r / dist)) });
+        }
         push_out(&mut cam, body.pos, rel, dist, min_r);
         clearance = clearance.min(dist.max(min_r) - (min_r - min_alt));
         // The camera passes through an ocean's surface (down to the seabed, as in SE), but

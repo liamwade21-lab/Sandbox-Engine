@@ -239,6 +239,47 @@ pub const DRAW_FILL_EVERY: u64 = 2;
 /// The start copy is taken this many frames after the frame whose jobs seed the tile (or after the tile is made, for a
 /// target not seeded from SE's terrain): one frame of slack for the seed's own jobs to run, as the readbacks lag.
 pub const DRAW_START_AFTER: u64 = 2;
+/// The hit ground's glow (architecture-throw.md B9, "The glow's brightness"; `draw_maps.wesl` `glow_of`, the one
+/// function, which the gas giants' decks read too): US's ramp colour at Planck's brightness against the star up to
+/// ground this hot (K); above it each doubling of the physical brightness adds only [`GLOW_STEP`] of the brightness here,
+/// up to [`GLOW_MAX`] times it. Planck alone turned the whole view white from 250 km for days (a floor of 2,000-5,000
+/// K is 36 to thousands of times sunlit ground); US itself gets no brighter above 866 K. Set by pictures
+/// (`.optimize/scratch/run/throw_p8db/knee_*`): 1,500 K ground is half as bright as sunlit ground of albedo 0.3.
+pub const GLOW_KNEE_K: f32 = 1500.0;
+pub const GLOW_STEP: f32 = 0.25;
+pub const GLOW_MAX: f32 = 3.0;
+
+/// A collision sound's voice is put this far (m) from the ears in the direction of its struck body's centre, as the
+/// sandbox puts its placed sounds (`sandbox/audio.rs` `VOICE_DIST`): within a unit of the ears, so the spatial mix only
+/// pans it and the distance's fading is US's own `(1 − d / (100 R))²` (`sound.rs`).
+pub const VOICE_DIST_M: f32 = 0.5;
+/// What a placed voice straight ahead loses to the spatial mix (both ears get three quarters), given back, as the
+/// sandbox's `SPATIAL_MAKE_UP`: so a collision sound is as loud as US's at SE's "Sound effects" volume.
+pub const SPATIAL_MAKE_UP: f32 = 1.0 / 0.75;
+
+/// The camera shake at an impact (`shake.rs`; SE's own, US has none: the spec's "Sound and shake"). Only within this many
+/// of the struck body's radii of the contact point (every point of its ground is within two, so standing on it always
+/// counts), fading to nothing over the last [`SHAKE_EDGE_RADII`] so the line is not a jump.
+pub const SHAKE_RADII: f64 = 5.0;
+pub const SHAKE_EDGE_RADII: f64 = 1.0;
+/// A shake's strength (0..1) from the impact's power reaching the camera: the energy over the time the core spreads it
+/// (US's `EstimatedTotalEnergy / MaxDuration`), spread over a sphere round the contact (W/m², the distance floored at
+/// the crater's estimated final radius, inside which it is all felt), on a log scale from felt (1 MW/m², a thousand
+/// times sunlight: a 1 km rock felt 500 km away gives about a third) to full (1 TW/m²: a 100 km rock felt 500 km away).
+pub const SHAKE_LOG_FLUX_FELT: f64 = 6.0;
+pub const SHAKE_LOG_FLUX_FULL: f64 = 12.0;
+/// The view turns by up to this at full strength (degrees): the Viltrumite mod's biggest impact shake
+/// (`viltrumite/tune.rs` `SHAKE_MAX_DEG`), the engine's one size of a heavy shake.
+pub const SHAKE_MAX_DEG: f64 = 1.0;
+/// A shake dies away with this time constant (real s): from full to the [`SHAKE_END`] in under 5 s, so it settles within
+/// a few seconds whatever the impact (an impact's own heating lasts from seconds to an hour: the shake is its jolt only).
+pub const SHAKE_DECAY_S: f64 = 0.7;
+/// A shake weaker than this (of full) is over: nothing is turned and nothing costs.
+pub const SHAKE_END: f64 = 1e-3;
+/// The shake's two frequencies a direction (Hz, at odd ratios: a rough rumble, not a sway).
+pub const SHAKE_HZ: [f64; 4] = [9.0, 14.3, 11.1, 17.7];
+/// The shakes kept at once (a fifth replaces the weakest): four collisions each hit once.
+pub const SHAKE_KICKS: usize = 4;
 
 #[cfg(test)]
 mod tests {

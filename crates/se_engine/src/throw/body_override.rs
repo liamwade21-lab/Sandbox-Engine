@@ -54,8 +54,11 @@ pub struct BodyOverride {
     pub orient: DQuat,
     /// The drawn equatorial radius; the ground, sea, clouds, sky and scatter scale by it over the catalog's.
     pub radius_m: f64,
-    /// The ellipsoid's semi-axes relative to `radius_m` (`SystemBody::shape`).
+    /// The ellipsoid's semi-axes relative to `radius_m` (`SystemBody::shape`), along the axes of `shape_frame`.
     pub shape: DVec3,
+    /// The turn from the body's own frame to the ellipsoid's principal axes (`SystemBody::shape_frame`): the identity
+    /// for the catalog's own flattening about the spin axis, a tidal bulge's axes while one stretches the body.
+    pub shape_frame: DQuat,
     pub mass_kg: f64,
     /// Destroyed: nothing of it is drawn, it lights, shades and pulls nothing.
     pub gone: bool,
@@ -128,7 +131,7 @@ mod tests {
     fn set_get_remove_clear() {
         let mut o = BodyOverrides::default();
         assert!(o.is_empty() && o.get(ObjectRef::Body(3)).is_none());
-        let v = BodyOverride { pos: UPos::ZERO, orient: DQuat::IDENTITY, radius_m: 1.0, shape: DVec3::ONE, mass_kg: 2.0, gone: false, star: None };
+        let v = BodyOverride { pos: UPos::ZERO, orient: DQuat::IDENTITY, radius_m: 1.0, shape: DVec3::ONE, shape_frame: DQuat::IDENTITY, mass_kg: 2.0, gone: false, star: None };
         o.set(ObjectRef::Body(3), v);
         assert_eq!(o.get(ObjectRef::Body(3)), Some(&v));
         assert!(o.get(ObjectRef::Star(3)).is_none());

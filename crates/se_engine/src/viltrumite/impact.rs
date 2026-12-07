@@ -1246,7 +1246,7 @@ pub(super) fn apply_shake(
     }
     let turn = Quat::from_euler(EulerRot::YXZ, s.x, s.y, 0.0);
     if s != Vec2::ZERO {
-        view.0 = turn.as_dquat();
+        view.add(turn.as_dquat());
     }
     for (mut tf, mut proj) in &mut q {
         if s != Vec2::ZERO {

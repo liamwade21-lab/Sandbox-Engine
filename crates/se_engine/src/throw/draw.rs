@@ -79,7 +79,7 @@ const ROUND_FROM_KG: f64 = 1.0e19;
 const HIGH_POW: f32 = 0.6;
 const LOW_POW: f32 = 1.5;
 
-/// One thrown body as `rock.wesl` reads it (`RockInstance` there; a test reads both files): 128 bytes.
+/// One thrown body as `rock.wesl` reads it (`RockInstance` there; a test reads both files): 160 bytes.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
 pub struct RockInstance {
@@ -99,6 +99,10 @@ pub struct RockInstance {
     pub flips: [f32; 4],
     /// The two maps' layers (0..15), the collision's light (an index into the frame's lights), 0.
     pub maps: [u32; 4],
+    /// Its tidal shape (`ThrownBody::shape_frame`, `shape`): the turn from its body frame to the ellipsoid's axes (x, y,
+    /// z, w) and the semi-axes over its radius (xyz; w 0). The identity and 1 draw it round, exactly as before.
+    pub shape_frame: [f32; 4],
+    pub shape: [f32; 4],
 }
 
 /// US's files the rocks use, read on a thread at start (their buffers are made in the render world on the first frame
@@ -252,6 +256,8 @@ fn record(b: &ThrownBody, view: View, k: f64, light: u32, colors: &[(i32, [f32; 
         mix_offsets: [maps.mix[0], maps.mix[1], maps.offsets[0], maps.offsets[1]],
         flips: maps.flips,
         maps: [maps.layers[0], maps.layers[1], light, 0],
+        shape_frame: b.shape_frame.as_quat().normalize().to_array(),
+        shape: b.shape.as_vec3().extend(0.0).to_array(),
     };
     (rec, level(clamped_px), r / d.max(f64::MIN_POSITIVE))
 }
@@ -448,7 +454,7 @@ mod tests {
     #[test]
     fn the_rock_record_is_the_shaders() {
         let size = assert_same_bytes(&source("throw/draw.rs"), "RockInstance", &shader("usim/rock.wesl"), "RockInstance", &[]);
-        assert_eq!(size, 128);
+        assert_eq!(size, 160);
         assert_eq!(size, std::mem::size_of::<RockInstance>());
     }
 
@@ -541,6 +547,8 @@ mod tests {
             radius_m,
             mass_kg,
             orient: DQuat::IDENTITY,
+            shape: DVec3::ONE,
+            shape_frame: DQuat::IDENTITY,
             temperature_k: 280.0,
             kind,
             collision: ObjectRef::Body(3),

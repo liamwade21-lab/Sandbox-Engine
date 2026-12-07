@@ -37,9 +37,13 @@ pub struct SystemBody {
     pub orient: DQuat,
     /// Projected radius in pixels this frame.
     pub px_radius: f64,
-    /// SE's ellipsoid: the semi-axes in the body frame relative to `radius_m`
-    /// (`BodyRecord::shape`; 1 for a sphere).
+    /// SE's ellipsoid: the semi-axes relative to `radius_m` (`BodyRecord::shape`; 1 for a sphere), along the axes of
+    /// `shape_frame`.
     pub shape: DVec3,
+    /// The turn from the body frame to the ellipsoid's principal axes (`throw::BodyOverride::shape_frame`): the
+    /// identity for the catalog's own shape, so `shape` is then along the body's own axes. Only [`Self::to_shape`] and
+    /// [`Self::from_shape`] (and what is built on them) honour it.
+    pub shape_frame: DQuat,
     /// Destroyed by a `throw::BodyOverrides` entry: nothing of it is drawn, it lights, shades and pulls nothing.
     pub gone: bool,
     /// The catalog's radius and shape, which `radius_m` and `shape` go back to when an override ends. What was built
@@ -51,17 +55,38 @@ pub struct SystemBody {
 impl SystemBody {
     /// A body as its catalog record and orbit have it.
     pub fn new(obj: ObjectRef, radius_m: f64, star: bool, pos: UPos, orient: DQuat, shape: DVec3) -> Self {
-        Self { obj, radius_m, star, pos, orient, px_radius: 0.0, shape, gone: false, catalog_radius_m: radius_m, catalog_shape: shape }
+        Self {
+            obj,
+            radius_m,
+            star,
+            pos,
+            orient,
+            px_radius: 0.0,
+            shape,
+            shape_frame: DQuat::IDENTITY,
+            gone: false,
+            catalog_radius_m: radius_m,
+            catalog_shape: shape,
+        }
     }
 
-    /// A body-frame point of the sphere drawn as this body's ellipsoid.
+    /// A body-frame point of the sphere drawn as this body's ellipsoid: stretched by `shape` along the axes of
+    /// `shape_frame` (with the identity, exactly `p * shape`).
     pub fn to_shape(&self, p: DVec3) -> DVec3 {
-        p * self.shape
+        if self.shape_frame == DQuat::IDENTITY {
+            p * self.shape
+        } else {
+            self.shape_frame * ((self.shape_frame.inverse() * p) * self.shape)
+        }
     }
 
-    /// A body-frame point of the ellipsoid on the sphere the terrain is built on.
+    /// A body-frame point of the ellipsoid on the sphere the terrain is built on: [`Self::to_shape`] undone.
     pub fn from_shape(&self, p: DVec3) -> DVec3 {
-        p / self.shape
+        if self.shape_frame == DQuat::IDENTITY {
+            p / self.shape
+        } else {
+            self.shape_frame * ((self.shape_frame.inverse() * p) / self.shape)
+        }
     }
 
     /// How many times its catalog size the body is drawn (`throw::BodyOverrides`); exactly 1 without an override.
@@ -69,7 +94,8 @@ impl SystemBody {
         self.radius_m / self.catalog_radius_m
     }
 
-    /// The ellipsoid the ground's nodes are drawn with (their `MeterScale`): the shape times the scale.
+    /// The ellipsoid the ground's nodes are drawn with (their `MeterScale`): the shape times the scale, along the axes
+    /// of `shape_frame` (the body's own while it is the identity).
     pub fn drawn_shape(&self) -> DVec3 {
         self.shape * self.scale()
     }
@@ -1362,12 +1388,12 @@ fn update_bodies(
     for (mut b, mut pos, mut rot, scale) in &mut q {
         match overrides.get(b.obj) {
             Some(o) => {
-                (b.pos, b.orient, b.radius_m, b.shape, b.gone) = (o.pos, o.orient, o.radius_m, o.shape, o.gone);
+                (b.pos, b.orient, b.radius_m, b.shape, b.shape_frame, b.gone) = (o.pos, o.orient, o.radius_m, o.shape, o.shape_frame, o.gone);
                 pos.0 = b.pos;
                 rot.0 = b.orient;
             }
-            None if b.radius_m != b.catalog_radius_m || b.shape != b.catalog_shape || b.gone => {
-                (b.radius_m, b.shape, b.gone) = (b.catalog_radius_m, b.catalog_shape, false);
+            None if b.radius_m != b.catalog_radius_m || b.shape != b.catalog_shape || b.shape_frame != DQuat::IDENTITY || b.gone => {
+                (b.radius_m, b.shape, b.shape_frame, b.gone) = (b.catalog_radius_m, b.catalog_shape, DQuat::IDENTITY, false);
             }
             None => continue,
         }
@@ -2192,6 +2218,40 @@ impl Material for StarSurfaceMaterial {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// With the identity frame and the catalog's flattening `to_drawn` / `from_drawn` are today's `p * shape * scale`
+    /// and `p / shape / scale`, bit for bit.
+    #[test]
+    fn an_identity_shape_frame_draws_the_catalog_shape_bit_for_bit() {
+        let shape = DVec3::new(1.0, 1.0 - 1.0 / 298.257, 1.0);
+        let mut b = SystemBody::new(ObjectRef::Body(3), 6.378e6, false, UPos::ZERO, DQuat::from_rotation_x(0.4), shape);
+        b.radius_m = 1.1 * b.catalog_radius_m;
+        for p in [DVec3::new(6.1e6, -1.3e6, 2.2e5), DVec3::new(-3.0, 7.0, 1.0e-3), DVec3::Y * 6.356e6] {
+            assert_eq!(b.to_drawn(p).to_array().map(f64::to_bits), (p * shape * b.scale()).to_array().map(f64::to_bits));
+            assert_eq!(b.from_drawn(p).to_array().map(f64::to_bits), (p / shape / b.scale()).to_array().map(f64::to_bits));
+        }
+    }
+
+    /// A stretched, turned ellipsoid: `to_drawn` and `from_drawn` undo each other, and the principal axes (the frame's
+    /// x, y, z in the body frame) come out at their semi-axes' lengths, along themselves.
+    #[test]
+    fn a_turned_ellipsoid_maps_its_axes_to_their_lengths() {
+        let mut b = SystemBody::new(ObjectRef::Body(3), 6.0e6, false, UPos::ZERO, DQuat::IDENTITY, DVec3::ONE);
+        b.radius_m = 0.8 * b.catalog_radius_m;
+        b.shape = DVec3::new(1.45, 0.62, 0.95);
+        b.shape_frame = DQuat::from_euler(bevy::math::EulerRot::YXZ, 0.7, -0.3, 1.1);
+        for (k, axis) in [DVec3::X, DVec3::Y, DVec3::Z].into_iter().enumerate() {
+            let e = b.shape_frame * axis;
+            let d = b.to_drawn(e * b.catalog_radius_m);
+            let want = b.shape[k] * b.radius_m;
+            assert!((d.length() - want).abs() < 1e-6, "axis {k}: {} against {want}", d.length());
+            assert!(d.normalize().dot(e) > 1.0 - 1e-12, "axis {k} turned away");
+        }
+        for p in [DVec3::new(6.1e6, -1.3e6, 2.2e5), DVec3::new(-2.0e6, 4.0e6, -5.5e6)] {
+            assert!((b.from_drawn(b.to_drawn(p)) - p).length() < 1e-6 * p.length());
+            assert!((b.to_drawn(b.from_drawn(p)) - p).length() < 1e-6 * p.length());
+        }
+    }
 
     /// `nearest_catalog_star` as it was: both passes over the whole catalog.
     fn nearest_full(cat: &se_core::catalog::Catalog, eph: &Ephemeris, jd: f64, cam_pc: DVec3) -> Option<(u32, f64)> {

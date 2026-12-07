@@ -4,7 +4,7 @@
 // (bilinear, wrapping in longitude) to the draw maps' size, the largest tile's, so it is copied texel for texel when it
 // is that size. Texel (i, j) lies at u = i / w, v = j / h (`mapping.rs`).
 
-import super::blackbody::{ramp_uv, blackbody_emission, bloom_prefilter};
+import super::blackbody::ramp_uv;
 
 struct DrawConstants {
     // xy the tile's first texel in the atlas, zw its size.
@@ -18,9 +18,12 @@ struct DrawConstants {
     phase_temps: vec4<f32>,
     // xy the crater's weight ramp (m), zw the heat's (K).
     weight: vec4<f32>,
-    // x the solids' bloom share, y US's bloom threshold, z its knee, w the glow's scale (1; 0 under the dev command
-    // `throw surface glow off`, to see the ground under it).
+    // x the glow's storage scale (`draw::GLOW_STORE`: half floats keep a dim glow), y the temperature of the body's
+    // star (K), z 0, w 1 (0 under the dev command `throw surface glow off`, to see the ground under it).
     glow: vec4<f32>,
+    // The glow's knee (`tune::GLOW_KNEE_K`, `GLOW_STEP`, `GLOW_MAX`): x the temperature (K), y what each doubling of the
+    // physical brightness above it adds (of the knee's brightness), z the most (times the knee's); w 0.
+    knee: vec4<f32>,
     // US's snow colour (linear).
     snow: vec4<f32>,
     // US's habitability ranges (rendering-surface.md §5.8, §5.12, Realistic): the vegetation's temperature (K) and gas
@@ -29,7 +32,9 @@ struct DrawConstants {
     veg_p: vec4<f32>,
     city_t: vec4<f32>,
     city_p: vec4<f32>,
-    // xy: ground dug or filled by this much (m) starts to take what stands on it, by this much all of it (ours).
+    // xy: ground dug or filled by this much (m) starts to take what stands on it, by this much all of it (ours); z 1 when
+    // `water` is the tile's water slot (0: water has no slot, and `water` is the datamap, not read); w the drawn dent's
+    // smoothing radius (texels, `drawn_dent`).
     dug: vec4<f32>,
 }
 
@@ -52,6 +57,9 @@ struct DrawConstants {
 // Per set (2 a set, at `map.w`): the largest dent up and down the tile has held since its start (m, f32 bits), for the
 // ground's culling bounds (terrain.rs `pad_dented_bounds`, through the CPU copy). Cleared when the start is taken.
 @group(0) @binding(10) var<storage, read_write> extent: array<atomic<u32>>;
+// The tile's water slot's material map (x its liquid height / ER): SE's sea shows where the ground changed only where
+// the simulation holds liquid WATER (a melt of rock is a liquid on the tile too: US's look draws it, our sea not).
+@group(0) @binding(11) var water: texture_2d<f32>;
 
 // One atlas texel of the tile (x wrapping, y clamped).
 fn tile_texel(tex: texture_2d<f32>, x: i32, y: i32) -> vec4<f32> {
@@ -139,19 +147,83 @@ fn alive_of(t: f32, pressure_pa: f32, wm: f32, dent: f32, weight: f32) -> vec2<f
     return vec2<f32>(mix(1.0, veg, weight), mix(1.0, city, weight)) * kept;
 }
 
-// The state texel (displacement, glow) of draw texel (i, j).
-fn state_of(d: vec4<f32>, s0: vec4<f32>, noise: vec4<f32>) -> vec4<f32> {
-    let disp = dent_of(d, s0);
+// SE's own blackbody brightness (planet.wesl `thermal_emission`, SE's planet.glsl THERM): the luminance of ground at
+// `t` against the surface of its star at `ts` (Planck's law at 610, 550 and 465 nm, as SE weighs it).
+fn planck_luminance(t: f32, ts: f32) -> f32 {
+    if t < 1.0 {
+        return 0.0;
+    }
+    let c = vec3<f32>(23587.0, 26160.0, 30942.0);
+    let ratio = exp(c * (1.0 / ts - 1.0 / t)) * (1.0 - exp(-c / ts)) / (1.0 - exp(-c / t));
+    return dot(ratio, vec3<f32>(0.2126, 0.7152, 0.0722));
+}
+
+// The glow of ground at `tp` (ours, architecture-throw.md B9, P8d; the ONE function that turns a temperature into
+// emitted light: the ground and the gas giants' decks read what it writes): US's colour (its ramp,
+// rendering-surface.md §5.11) at SE's brightness for ground that hot, so a hit planet and SE's lava worlds agree, up to
+// the knee (`k.knee`); above it each doubling of that brightness adds only `k.knee.y` of the knee's, up to `k.knee.z`
+// times it (hotter is still brighter and whiter, and a floor of thousands of K never whites the view out; US's own
+// filter gets no brighter above 866 K at all). In the star's surface radiance times `k.glow.x` (planet.wesl turns it
+// into its light's units as `thermal_emission` does).
+fn glow_of(c: vec3<f32>, tp: f32) -> vec3<f32> {
+    let y = dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
+    if y < 1e-6 {
+        return vec3<f32>(0.0);
+    }
+    var l = planck_luminance(tp, k.glow.y);
+    let lk = planck_luminance(k.knee.x, k.glow.y);
+    if l > lk && lk > 0.0 {
+        l = lk * min(1.0 + k.knee.y * log2(l / lk), k.knee.z);
+    }
+    return min(c / y * l * k.glow.x, vec3<f32>(60000.0));
+}
+
+// The dent of draw texel (i, j) (wrapping round, the rows clamped): the tile now against the start.
+fn dent_at_texel(i: i32, j: i32) -> f32 {
+    let w = i32(k.map.x);
+    let ii = ((i % w) + w) % w;
+    let jj = clamp(j, 0, i32(k.map.y) - 1);
+    return dent_of(sample_tile(datamap, spot(u32(ii), u32(jj))), textureLoad(start, vec2<i32>(ii, jj)));
+}
+
+// The dent the ground is drawn with at draw texel (i, j) (`raw` its own; `touched`: the collision changed it). OURS,
+// not US's (architecture-throw.md B9, P8d), presentation only: the median of the (2r + 1)² texels round it, r =
+// `k.dug.w` (`draw::SMOOTH_TEXELS`, at most 2). US's ImpactArea pulls a crater's depth to a later impact's own at that
+// impact's centre (`Z = m + exp(-100 (dh + m)²)(1 - s1)(-dh - m)`, FR on T2.2), so ejecta falling into a deep crater
+// leave single texels up to a kilometre proud of its floor; the median takes them out and keeps the rim's edge. Every
+// reader (the ground, the scatter, the CPU copy) reads this; the simulation's tile is never changed.
+fn drawn_dent(i: u32, j: u32, raw: f32, touched: bool) -> f32 {
+    let r = min(i32(k.dug.w), 2);
+    if !touched || r < 1 {
+        return raw;
+    }
+    var v: array<f32, 25>;
+    var n = 0;
+    for (var dy = -r; dy <= r; dy++) {
+        for (var dx = -r; dx <= r; dx++) {
+            let x = dent_at_texel(i32(i) + dx, i32(j) + dy);
+            var m = n;
+            while m > 0 && v[m - 1] > x {
+                v[m] = v[m - 1];
+                m--;
+            }
+            v[m] = x;
+            n++;
+        }
+    }
+    return v[n / 2];
+}
+
+// The state texel (displacement `disp`, glow) of draw texel (i, j); the glow is times the texel's `weight` (0 where
+// the collision changed nothing: the decks read it so, and the ground's pixel weight is already in it).
+fn state_of(d: vec4<f32>, disp: f32, weight: f32, noise: vec4<f32>) -> vec4<f32> {
     let elev = d.y - d.z;
     let t = temperature_of(d);
     // §5.11 with EnhanceSurfaceDetail's noise (`_NoiseScalars.w` 1) and HDRP Planet's variance 0.15.
     let nbb = clamp(elev + noise.r, 0.0, 1.0);
     let tp = t * mix(0.85, 1.15, nbb);
     let c = textureSampleLevel(ramp, smp, ramp_uv(tp), 0.0).rgb;
-    var e = blackbody_emission(c, vec4<f32>(0.0), -1.0, tp);
-    // The solids' share of US's bloom (`fragments.wesl`'s, `tune::SOLID_GLOW_EXTRA`).
-    e += k.glow.x * bloom_prefilter(e, k.glow.y, k.glow.z);
-    return vec4<f32>(disp, e * k.glow.w);
+    return vec4<f32>(disp, glow_of(c, tp) * (k.glow.w * weight));
 }
 
 // The molten noise at draw texel (i, j), read at the texel's own size (US reads it per pixel at the mesh's uv).
@@ -190,7 +262,8 @@ fn fill(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     textureStore(start, at, s0);
     let noise = noise_at(id.x, id.y);
-    textureStore(state, at, state_of(d, s0, noise));
+    let dent = drawn_dent(id.x, id.y, dent_of(d, s0), weight > 0.0);
+    textureStore(state, at, state_of(d, dent, weight, noise));
 
     // §5.9, liquid (`_CustomWater` 0: its colour and back-scatter distance are the phase colours'; low-res
     // coastlines: the tile's own heights are the ground's here).
@@ -223,8 +296,13 @@ fn fill(@builtin(global_invocation_id) id: vec3<u32>) {
     textureStore(look, at, 0, vec4<f32>(e1, wm));
     textureStore(look, at, 1, vec4<f32>(m, weight));
     textureStore(look, at, 2, vec4<f32>(cc, cover));
-    // (Where the collision changed the ground the simulation's liquid says where SE's sea is: wet, drawn; dry, not.)
-    textureStore(look, at, 3, vec4<f32>(alive_of(t, acc.y, wm, dent_of(d, s0), weight), mix(1.0, wm, weight), 0.0));
+    // (Where the collision changed the ground the simulation's liquid water says where SE's sea is: wet, drawn; dry or
+    // molten rock, not.)
+    var sea = wm;
+    if k.dug.z > 0.5 {
+        sea = select(0.0, 1.0, sample_tile(water, s).x > 0.0);
+    }
+    textureStore(look, at, 3, vec4<f32>(alive_of(t, acc.y, wm, dent, weight), mix(1.0, sea, weight), 0.0));
 }
 
 var<workgroup> pole_sum: array<vec4<f32>, 256>;
@@ -239,9 +317,9 @@ fn poles(@builtin(local_invocation_index) li: u32) {
         let j = select(0u, h - 1u, pole == 1u);
         var sum = vec4<f32>(0.0);
         for (var i = li; i < w; i += 256u) {
-            let s = spot(i, j);
-            let d = sample_tile(datamap, s);
-            sum += state_of(d, textureLoad(start, vec2<i32>(i32(i), i32(j))), noise_at(i, j));
+            let d = sample_tile(datamap, spot(i, j));
+            let s0 = textureLoad(start, vec2<i32>(i32(i), i32(j)));
+            sum += state_of(d, drawn_dent(i, j, dent_of(d, s0), s0.z > 0.0), s0.z, noise_at(i, j));
         }
         pole_sum[li] = sum;
         workgroupBarrier();

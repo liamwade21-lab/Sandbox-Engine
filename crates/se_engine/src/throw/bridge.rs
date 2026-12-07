@@ -8,11 +8,12 @@
 //! in `PostUpdate` after `SystemSteps::Select` and before `SystemSteps::Bodies`, so it asks the ephemeris for the
 //! anchors itself. With no collision it returns at once.
 
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::Path;
 
-use bevy::math::DQuat;
+use bevy::math::{DQuat, DVec3};
 use bevy::prelude::*;
 use se_core::catalog::ObjectRef;
 use se_core::ephemeris::Ephemeris;
@@ -34,6 +35,11 @@ pub struct ThrownBody {
     /// Its mass (kg): the panel's path preview at a thrown body pulls with it.
     pub mass_kg: f64,
     pub orient: DQuat,
+    /// For a thrown body, its tidal shape (`frames::stretch` of the core's deformation): the semi-axes over `radius_m`
+    /// along the axes of `shape_frame` (body frame to the ellipsoid's axes); a sphere (1, the identity) for a fragment
+    /// or before the body's first deformation frame.
+    pub shape: DVec3,
+    pub shape_frame: DQuat,
     /// Its surface temperature (K; 0 for a body without one).
     pub temperature_k: f32,
     pub kind: Kind,
@@ -194,6 +200,61 @@ impl FrameRate {
     }
 }
 
+/// How quickly a collision target's drawn stretch follows its deformation (s of the game's frame clock: real time, or
+/// a test run's fixed frames; ours). The target is drawn with the nearest shape along its own axes (`TargetRest`), and a
+/// tidal bulge sweeps those axes as the planet spins under it: at 100,000x Earth turns 7 degrees a frame and the drawn
+/// shape breathed by ±1.2 % (±80 km) at about 5 Hz under a 5 solar mass black hole at 3 million km (measured
+/// 2026-12-07, its largest step a frame 1.2 %); 0.3 s brings that to ±0.2 % (largest step 0.12 %), while a change
+/// slower than a second (the bulge's sweep at up to about 10,000x) is followed 0.3 s late.
+const STRETCH_SMOOTHING_S: f64 = 0.3;
+/// A target's stretch within this of its rest on every axis (a factor; ours) is drawn as its catalog shape exactly: what
+/// the core's own settling leaves of a deformation nothing pulls (2e-6, measured at 100,000x with only a 10 km rock in
+/// its world), and what a relaxed stretch comes back to, 64 m on Earth (under a pixel from orbit).
+const STRETCH_AT_REST: f64 = 1.0e-5;
+
+/// One collision target's drawn stretch: its deformation's lengths along its own axes at rest (`frames::axis_lengths`
+/// when its collision was first seen), the stretch drawn now (factors on its catalog shape) and the collision's frame
+/// count at the last look (a count not past it is a new collision on the same body, or a world not stepped since).
+struct Rest {
+    frames: u64,
+    lengths: DVec3,
+    drawn: DVec3,
+}
+
+/// Every collision target's [`Rest`].
+#[derive(Default)]
+pub(super) struct TargetRest(HashMap<ObjectRef, Rest>);
+
+impl TargetRest {
+    /// The target's drawn shape this frame, from its catalog shape (`catalog`), `dt` s after the last: stretched along
+    /// its own axes (the nearest shape without a turn: the readers of a planet's shape take no turned one yet,
+    /// `throw/CLAUDE.md`), smoothed over [`STRETCH_SMOOTHING_S`]. The catalog's exactly while its deformation is within
+    /// [`STRETCH_AT_REST`] of the one it began with, and for a body without one (a black hole).
+    fn shape(&mut self, c: &mut Collision, catalog: DVec3, dt: f64) -> DVec3 {
+        let (target, frames) = (c.target, c.stats.frames);
+        let Some(f) = c.main_body().and_then(|b| b.deformation_state.as_deref()).map(|d| d.deformation) else { return catalog };
+        let lengths = frames::axis_lengths(&f);
+        let rest = self.0.entry(target).or_insert(Rest { frames, lengths, drawn: DVec3::ONE });
+        // Not stepped since it was seen (a world held for its seed, or a new collision): what it is now is its rest.
+        if rest.frames >= frames {
+            (rest.lengths, rest.drawn) = (lengths, DVec3::ONE);
+        }
+        rest.frames = frames;
+        rest.drawn = follow(rest.drawn, frames::target_stretch(lengths, rest.lengths), dt);
+        catalog * rest.drawn
+    }
+}
+
+/// The drawn stretch `dt` s on from `drawn`, following `stretch` (both factors on the catalog shape): exactly 1 within
+/// [`STRETCH_AT_REST`] of it, smoothed over [`STRETCH_SMOOTHING_S`], and exactly what it follows once a step is too
+/// small to tell (so the catalog's shape comes back bit for bit).
+fn follow(drawn: DVec3, stretch: DVec3, dt: f64) -> DVec3 {
+    let want = if (stretch - DVec3::ONE).abs().max_element() < STRETCH_AT_REST { DVec3::ONE } else { stretch };
+    let k = if dt > 0.0 { 1.0 - (-dt / STRETCH_SMOOTHING_S).exp() } else { 0.0 };
+    let next = drawn + (want - drawn) * k;
+    if (want - next).abs().max_element() < STRETCH_AT_REST * 1.0e-3 { want } else { next }
+}
+
 /// Steps every collision one frame and writes the overrides and [`ThrownBodies`]. A collision that must end (a body
 /// turned non-finite, or nothing left to do) ends here, its target restored, before anything of it is written.
 #[allow(clippy::too_many_arguments)]
@@ -207,11 +268,14 @@ pub(super) fn step_worlds(
     time: Res<Time>,
     real: Res<Time<Real>>,
     mode: Res<TimingMode>,
-    mut rate: Local<FrameRate>,
+    (mut rate, mut rest): (Local<FrameRate>, Local<TargetRest>),
     mut surface: SurfaceHook,
 ) {
     surface.begin(&worlds);
     if worlds.is_empty() {
+        if !rest.0.is_empty() {
+            rest.0.clear();
+        }
         if !thrown.0.is_empty() {
             thrown.0.clear();
         }
@@ -262,7 +326,11 @@ pub(super) fn step_worlds(
             }
         }
         let shown = c.shown(eph.position(c.target, sim.jd));
-        overrides.set(c.target, c.target_override(&shown));
+        let mut o = c.target_override(&shown);
+        if !o.gone {
+            o.shape = rest.shape(c, o.shape, f64::from(g.dt));
+        }
+        overrides.set(c.target, o);
         // The suns where the next frame's light comes from: their stars at this frame's end, with their light now (a star
         // in a collision of its own: its override's, written above if its collision ran first, else the frame before).
         c.place_suns(&eph, sim.jd, &overrides);
@@ -272,11 +340,16 @@ pub(super) fn step_worlds(
                 stars.0.push(ThrownStar { index: thrown.0.len(), kind, luminosity_w: b.luminosity.map_or(0.0, |l| l.value) });
             }
             let particle = b.managed.as_ref().and_then(|m| m.particle.as_ref());
+            // A thrown body's tidal shape, truly turned (a fragment is drawn round).
+            let stretch = if kind == Kind::Thrown { b.deformation_state.as_deref().and_then(|d| frames::stretch(d.eigenvectors, d.eigenvalues)) } else { None };
+            let stretch = stretch.unwrap_or(frames::Stretch::NONE);
             thrown.0.push(ThrownBody {
                 pos: shown.to_se(b.position.value),
                 radius_m: b.radius.value,
                 mass_kg: b.mass.value,
                 orient: frames::to_se_turn(b.rotation.value),
+                shape: stretch.axes,
+                shape_frame: stretch.frame,
                 temperature_k: b.temperature.map_or(0.0, |t| t.surface),
                 kind,
                 collision: target,
@@ -294,6 +367,7 @@ pub(super) fn step_worlds(
         }
     }
     for (target, end) in ended {
+        rest.0.remove(&target);
         let names = worlds.reset(Some(target), &mut overrides);
         match end {
             End::Broken(line) => error!("{line}"),
@@ -355,4 +429,36 @@ pub(super) fn state_line(c: &mut Collision, catalog_turn: DQuat) -> String {
         s.real_speed,
         c.quirks.name()
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A target's drawn stretch: exactly the catalog's at rest and within `STRETCH_AT_REST` of it; a stretch is followed
+    /// smoothly and reached exactly; when it relaxes the catalog's shape comes back bit for bit.
+    #[test]
+    fn a_targets_stretch_follows_and_comes_back_exactly() {
+        let dt = 1.0 / 60.0;
+        assert_eq!(follow(DVec3::ONE, DVec3::ONE, dt), DVec3::ONE);
+        assert_eq!(follow(DVec3::ONE, DVec3::new(1.0 + 2.0e-6, 1.0 - 3.0e-6, 1.0), dt), DVec3::ONE);
+        let stretch = DVec3::new(1.012, 0.985, 0.996);
+        let first = follow(DVec3::ONE, stretch, dt);
+        assert!(first.x > 1.0 && first.x < stretch.x && first.y < 1.0 && first.y > stretch.y, "{first}");
+        let mut drawn = DVec3::ONE;
+        for _ in 0..60 {
+            drawn = follow(drawn, stretch, dt);
+        }
+        assert!((drawn - stretch).abs().max_element() < 0.04 * 0.015, "a second on: {drawn}");
+        for _ in 0..600 {
+            drawn = follow(drawn, stretch, dt);
+        }
+        assert_eq!(drawn, stretch);
+        for _ in 0..600 {
+            drawn = follow(drawn, DVec3::new(1.0, 1.0 + 4.0e-6, 1.0), dt);
+        }
+        assert_eq!(drawn, DVec3::ONE);
+        // A frame with no time keeps what is drawn.
+        assert_eq!(follow(first, stretch, 0.0), first);
+    }
 }

@@ -193,8 +193,8 @@ pub(super) fn run_jobs(
         all.extend(failed);
     }
     for w in works.iter_mut() {
-        if let Some((path, origin, size)) = w.dump.take() {
-            exec.dump(&device, encoder, &w.atlas, &w.roles, origin, size, path, pending);
+        if let Some((path, origin, size, map)) = w.dump.take() {
+            exec.dump(&device, encoder, &w.atlas, &w.roles, (origin, size, map), path, pending);
         }
         let view = |role: usize| w.roles.0.get(role).map(|&t| w.atlas.maps[t].view.clone());
         let phase = atlas::role_of(se_core::usim::surface::Map::PhaseColors, w.atlas.slots).and_then(view);

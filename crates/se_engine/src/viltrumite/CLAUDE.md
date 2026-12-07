@@ -202,6 +202,14 @@ git, and `re/` must be kept).
   in every state, a fall's too: what's about Hyper flight goes by `hero::flying_hyper`. A Go To carries him with no velocity of his own: `Hero.flow` and
   `Readout.speed` take the camera's speed over the ground (`Hero.carried_from`), `speed` in `hero_move` stays 0 for his poses. `.optimize/bench/hero_sound_cases.sh` has these cases.
 
+- A body changed for a while (`throw::BodyOverrides`, P6c): `Frame::follow_size` carries an attached hero with his body's
+  size before the frame's carry (over the same place of the ground, as high over it; in proportion where it isn't
+  loaded), from `Hero::size`, which is `Some` only while an override is set or he is on a body not yet back to its
+  catalog size (the first frame of a change takes the catalog size as last frame's). A gone body is in none of his lists:
+  on foot he is put in a Hover where he was (`hero_move`), flying he flies on. `ground::footing` asks `Terrain::sea_at`:
+  ground a collision dug below sea level is land unless the simulation's liquid shows SE's sea there. Measured: Grounded
+  1,136 m below sea level in a crater, Grounded at 90 m over the radius while a merge took Earth from 6,378.1 to 6,375.0 km.
+
 ## Elsewhere
 
 - The buildings' probe the hero breaks buildings by: the scatter's notes (`scatter/CLAUDE.md`).

@@ -14,7 +14,7 @@
 //!   same way ([`body_spin`]). US's own sense for a new body (a positive period spins about body −Y) is only a
 //!   creation detail: [`us_spin`] gives the creation path the period that spins the right way.
 
-use bevy::math::{DQuat, DVec3, Quat};
+use bevy::math::{DMat3, DQuat, DVec3, Mat3, Quat, Vec3};
 use se_core::upos::UPos;
 use se_core::usim::Spin;
 
@@ -82,6 +82,70 @@ pub fn us_spin(orient: DQuat, spin: DVec3) -> Spin {
     Spin { axis: orient * BODY_TURN.inverse() * DVec3::Y, rotation_period_s: if w == 0.0 { 0.0 } else { -std::f64::consts::TAU / w } }
 }
 
+/// A body's tidal shape as drawn: the semi-axes over its radius (`axes`), along the axes of `frame` (the turn from SE's
+/// body frame to the ellipsoid's principal axes): `BodyOverride::shape` and `shape_frame`'s meaning.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Stretch {
+    pub axes: DVec3,
+    pub frame: DQuat,
+}
+
+impl Stretch {
+    /// A sphere.
+    pub const NONE: Stretch = Stretch { axes: DVec3::ONE, frame: DQuat::IDENTITY };
+}
+
+/// The shape the core's deformation draws (`DeformationState::eigenvectors`, row k the unit axis of `eigenvalues[k]` in
+/// US's body frame, and `eigenvalues`, the semi-axes over the radius; tides' module doc): each axis is paired with the
+/// body axis it lies nearest, pointing its way, so a body only flattened about its pole has the identity frame and its
+/// axes in x, y, z order. `None` before the body's first deformation frame (US's zeros) or for anything not finite.
+pub fn stretch(eigenvectors: Mat3, eigenvalues: Vec3) -> Option<Stretch> {
+    let values = eigenvalues.as_dvec3();
+    if !(values.min_element() > 0.0) || !values.is_finite() {
+        return None;
+    }
+    // A sphere has no axes: the identity frame, so a rock at rest (US's identity deformation) is drawn exactly round.
+    if values.x == values.y && values.y == values.z {
+        return Some(Stretch { axes: values, frame: DQuat::IDENTITY });
+    }
+    let rows = [0, 1, 2].map(|k| BODY_TURN.inverse() * eigenvectors.row(k).as_dvec3());
+    if rows.iter().any(|r| !r.is_finite() || r.length_squared() == 0.0) {
+        return None;
+    }
+    const PAIRINGS: [[usize; 3]; 6] = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
+    let along = |row: usize, axis: usize| rows[row][axis].abs();
+    let p = PAIRINGS.into_iter().max_by(|a, b| {
+        let fit = |p: &[usize; 3]| (0..3).map(|i| along(p[i], i)).sum::<f64>();
+        fit(a).total_cmp(&fit(b))
+    })?;
+    let toward = |i: usize| {
+        let r = rows[p[i]];
+        if r[i] < 0.0 { -r } else { r }
+    };
+    // Made orthonormal and right-handed (the core's axes are f32; an ellipsoid is the same with an axis reversed).
+    let x = toward(0).normalize();
+    let y = (toward(1) - x * x.dot(toward(1))).try_normalize()?;
+    let z = x.cross(y);
+    let frame = DQuat::from_mat3(&DMat3::from_cols(x, y, z)).normalize();
+    Some(Stretch { axes: DVec3::new(values[p[0]], values[p[1]], values[p[2]]), frame })
+}
+
+/// How long the body-frame axes of a deformation `f` are (`|F e_i|`): the lengths along the body's own axes of the
+/// ellipsoid it draws, the nearest shape without a turn (a collision's target is drawn so: `throw/CLAUDE.md`).
+pub fn axis_lengths(f: &DMat3) -> DVec3 {
+    // SE's body axis e is US's `BODY_TURN * e`; the turn back does not change a length.
+    let along = |e: DVec3| (*f * (BODY_TURN * e)).length();
+    DVec3::new(along(DVec3::X), along(DVec3::Y), along(DVec3::Z))
+}
+
+/// A collision target's stretch along its own axes: how far its deformation's length along each axis has moved from the
+/// one it had at rest (`rest`, [`axis_lengths`] when the collision began), as factors on its catalog shape. The same
+/// deformation as at rest gives exactly 1 on every axis (so exactly the catalog's shape), as does anything unusable.
+pub fn target_stretch(lengths: DVec3, rest: DVec3) -> DVec3 {
+    let ratio = lengths / rest;
+    if ratio.is_finite() && ratio.min_element() > 0.0 { ratio } else { DVec3::ONE }
+}
+
 /// The angle (rad) between two turns.
 pub fn turn_angle(a: DQuat, b: DQuat) -> f64 {
     scaled_axis(a.inverse() * b).length()
@@ -138,6 +202,62 @@ mod tests {
         // SE's latitude and longitude.
         assert!((surface_dir(90.0, 33.0) - DVec3::Y).length() < 1e-12);
         assert!((surface_dir(0.0, 90.0) - DVec3::NEG_Z).length() < 1e-12);
+    }
+
+    /// The core's deformation as drawn: a body whose deformation has a known eigen-decomposition (rows of the core's
+    /// `eigenvectors` its axes in US's body frame, eigenvalues ascending) comes out with those axes in SE's body frame
+    /// at those lengths, its shape the core's `Eᵀ diag(λ) E`; a body only flattened about its pole (+Y, the shortest)
+    /// has the identity frame; the core's zeros before its first deformation frame draw nothing.
+    #[test]
+    fn the_cores_deformation_is_drawn_along_its_axes() {
+        let turn = DQuat::from_euler(bevy::math::EulerRot::YXZ, 0.9, 0.35, -0.6);
+        let (short, mid, long) = (turn * DVec3::Z, turn * DVec3::X, turn * DVec3::Y);
+        let values = Vec3::new(0.78, 0.97, 1.42);
+        let e = Mat3::from_cols(short.as_vec3(), mid.as_vec3(), long.as_vec3()).transpose();
+        let s = stretch(e, values).unwrap();
+        let drawn = |p: DVec3| s.frame * ((s.frame.inverse() * p) * s.axes);
+        let core = |p: DVec3| {
+            let e = e.as_dmat3();
+            e.transpose() * DMat3::from_diagonal(values.as_dvec3()) * e * p
+        };
+        for (axis, len) in [(short, 0.78), (mid, 0.97), (long, 1.42)] {
+            let d = drawn(BODY_TURN.inverse() * axis);
+            assert!((d.length() - len).abs() < 1e-6, "{d} against {len}");
+            assert!(d.normalize().dot(BODY_TURN.inverse() * axis).abs() > 1.0 - 1e-6);
+        }
+        for p in [DVec3::new(0.3, -0.8, 0.5), DVec3::new(-1.0, 0.2, 0.1)] {
+            assert!((drawn(p) - BODY_TURN.inverse() * core(BODY_TURN * p)).length() < 1e-6, "{p}");
+        }
+        // Flattened about its pole: Universe Sandbox's Earth at rest (the acceptance scene's eigenvalues).
+        let rest = stretch(Mat3::from_cols(Vec3::Y, Vec3::X, Vec3::Z).transpose(), Vec3::new(0.998_846_65, 1.000_571, 1.000_582_5)).unwrap();
+        assert_eq!(rest.frame, DQuat::IDENTITY);
+        assert_eq!(rest.axes, DVec3::new(1.000_571f32 as f64, 0.998_846_65f32 as f64, 1.000_582_5f32 as f64));
+        assert_eq!(stretch(Mat3::ZERO, Vec3::ZERO), None);
+        // At rest (any eigenvectors, eigenvalues 1): exactly round, as drawn before.
+        assert_eq!(stretch(Mat3::from_quat(turn.as_quat()), Vec3::ONE), Some(Stretch::NONE));
+    }
+
+    /// A target is drawn as its catalog shape stretched along its own axes as its deformation moves from rest: the
+    /// deformation it began with gives the catalog's shape bit for bit, a stretch along x stretches x alone.
+    #[test]
+    fn a_targets_shape_is_the_catalog_one_until_its_deformation_moves() {
+        let catalog = DVec3::new(1.0, 1.0 - 1.0 / 298.257, 1.0);
+        let f0 = DMat3::from_diagonal(DVec3::new(1.000_571, 0.998_846_65, 1.000_582_5));
+        let rest = axis_lengths(&f0);
+        assert_eq!(target_stretch(axis_lengths(&f0), rest), DVec3::ONE);
+        assert_eq!((catalog * target_stretch(axis_lengths(&f0), rest)).to_array().map(f64::to_bits), catalog.to_array().map(f64::to_bits));
+        let f = DMat3::from_diagonal(DVec3::new(1.3, 0.9, 0.85)) * f0;
+        let s = target_stretch(axis_lengths(&f), rest);
+        assert!((s - DVec3::new(1.3, 0.9, 0.85)).length() < 1e-12, "{s}");
+        // A turned stretch: the lengths of its ellipsoid along the body's axes.
+        let q = DMat3::from_quat(DQuat::from_rotation_y(std::f64::consts::FRAC_PI_4));
+        let f = q * DMat3::from_diagonal(DVec3::new(1.4, 1.0, 0.8)) * q.transpose();
+        let l = axis_lengths(&f);
+        let both = ((1.4f64 * 1.4 + 0.8 * 0.8) / 2.0).sqrt();
+        assert!((l - DVec3::new(both, 1.0, both)).length() < 1e-12, "{l}");
+        // Nothing usable keeps the catalog's.
+        assert_eq!(target_stretch(DVec3::ZERO, rest), DVec3::ONE);
+        assert_eq!(target_stretch(l, DVec3::ZERO), DVec3::ONE);
     }
 
     /// The pole proof: a tilted body spinning once a day (and once in two hours), made from the catalog's turn and spin at

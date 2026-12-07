@@ -645,6 +645,34 @@ impl Frame {
             *vel += t;
         }
     }
+
+    /// Takes an `Attached` hero along with his body's size (`throw::BodyOverrides`: a planet resized, stretched or merged
+    /// under him) since it was `was` (last frame's; another body's or `None` carries nothing): over the same place of the
+    /// ground, as high over it as before (as the sandbox's walker; in proportion where the ground isn't loaded). Returns
+    /// the size he is on now, `None` when he isn't attached. Before `carry`: it changes no state, and his velocity is the
+    /// frame's.
+    pub fn follow_size(&mut self, s: &Scene, was: Option<Size>) -> Option<Size> {
+        let Frame::Attached { obj, local_pos, .. } = self else { return None };
+        let b = find(s, *obj)?;
+        let now = Size { obj: b.obj, radius: b.radius, shape: b.shape };
+        let Some(was) = was.filter(|w| w.obj == b.obj && *w != now && w.radius > 0.0) else { return Some(now) };
+        let old = BodyInfo { radius: was.radius, shape: was.shape, ..*b };
+        let moved = *local_pos / was.shape * (now.radius / was.radius) * now.shape;
+        let (g0, g1) = ((s.ground)(&old, *local_pos), (s.ground)(b, moved));
+        *local_pos = match (g0.level, g1.level) {
+            (Some(_), Some(_)) => moved.normalize_or(DVec3::Y) * (g1.radial + (local_pos.length() - g0.radial)),
+            _ => moved,
+        };
+        Some(now)
+    }
+}
+
+/// The size a body was drawn at (its `SystemBody::radius_m` and `shape`): what [`Frame::follow_size`] carries from.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Size {
+    pub obj: ObjectRef,
+    pub radius: f64,
+    pub shape: DVec3,
 }
 
 #[cfg(test)]
@@ -1159,5 +1187,38 @@ mod tests {
             f.advance(s, dt, Motion::Held);
             assert_eq!(f.world(s, UPos::ZERO), p);
         });
+    }
+
+    /// A planet resized and stretched under him (`throw::BodyOverrides`): he stays over the same place of the ground, as
+    /// high over it as before, and a round trip of sizes brings him back; another body's size, or none, carries nothing;
+    /// unattached he is on no size.
+    #[test]
+    fn he_goes_with_his_planets_size() {
+        let dir = DVec3::new(0.3, 0.8, -0.5).normalize();
+        let start = dir * (EARTH_R + 1.7);
+        let attached = || Frame::Attached { obj: ObjectRef::Body(0), local_pos: start, local_vel: DVec3::ZERO, level: Some(3), last_orient: DQuat::IDENTITY };
+        let pos = |f: &Frame| match f {
+            Frame::Attached { local_pos, .. } => *local_pos,
+            Frame::Free { .. } => panic!("not attached"),
+        };
+        let shape = DVec3::new(1.02, 0.97, 1.0);
+        let grown = || BodyInfo { shape, ..body(0, UPos::ZERO, DQuat::IDENTITY, 1.1 * EARTH_R, 4.0e14) };
+        let was = Size { obj: ObjectRef::Body(0), radius: EARTH_R, shape: DVec3::ONE };
+        let mut f = attached();
+        let now = with_scene(&[grown()], DVec3::ZERO, DVec3::ZERO, 0.0, |s| f.follow_size(s, Some(was)));
+        assert_eq!(now, Some(Size { obj: ObjectRef::Body(0), radius: 1.1 * EARTH_R, shape }));
+        let p = pos(&f);
+        assert!((p.length() - (1.1 * EARTH_R + 1.7)).abs() < 1e-6, "{}", p.length() - 1.1 * EARTH_R);
+        assert!(p.normalize().dot((dir * shape).normalize()) > 1.0 - 1e-15, "off his place");
+        let earth = body(0, UPos::ZERO, DQuat::IDENTITY, EARTH_R, 4.0e14);
+        with_scene(&[earth], DVec3::ZERO, DVec3::ZERO, 0.0, |s| f.follow_size(s, now));
+        assert!((pos(&f) - start).length() < 1e-6, "{}", pos(&f) - start);
+        for other in [None, Some(Size { obj: ObjectRef::Body(7), ..was })] {
+            let mut f = attached();
+            with_scene(&[grown()], DVec3::ZERO, DVec3::ZERO, 0.0, |s| f.follow_size(s, other));
+            assert_eq!(pos(&f), start);
+        }
+        let mut free = Frame::at(UPos::ZERO);
+        assert_eq!(with_scene(&[grown()], DVec3::ZERO, DVec3::ZERO, 0.0, |s| free.follow_size(s, Some(was))), None);
     }
 }

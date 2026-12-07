@@ -47,7 +47,7 @@ use bevy::render::{ExtractSchedule, Render, RenderApp, RenderSystems};
 use bevy::shader::Shader;
 use se_core::catalog::ObjectRef;
 use se_core::usim::BodyId;
-use se_core::usim::surface::{GpuJob, Kernel};
+use se_core::usim::surface::{GpuJob, Kernel, Map};
 
 use self::atlas::{AtlasSet, Pool, Roles};
 use self::draw::{DrawMaps, DrawOrder, DrawState};
@@ -81,8 +81,8 @@ struct Work {
     /// The roles the maps play at the frame's start (the main world keeps the same bookkeeping).
     roles: Roles,
     jobs: Vec<GpuJob>,
-    /// `throw surface dump`: the file, the tile's first texel and size.
-    dump: Option<(PathBuf, [u32; 2], [u32; 2])>,
+    /// `throw surface dump`: the file, the tile's first texel and size, the map.
+    dump: Option<(PathBuf, [u32; 2], [u32; 2], Map)>,
     /// The draw maps to fill (or take the start copy of) after the jobs.
     draw: Option<DrawOrder>,
     /// A window of the draw maps to read back for the CPU copy after them (`walk.rs`).
@@ -187,8 +187,8 @@ pub struct SurfaceGpu {
     /// The render world's bind groups kept (`throw state`).
     groups: Arc<AtomicUsize>,
     next_user: u64,
-    /// `throw surface dump FILE [BODY]` waiting for the next frame.
-    dump: Option<(PathBuf, Option<String>)>,
+    /// `throw surface dump ["BODY"] [MAP] FILE` waiting for the next frame.
+    dump: Option<(PathBuf, Option<String>, Map)>,
     /// Whether the render-only maps (normals, phase colours) are made each frame: only while something draws them.
     render_maps: bool,
     /// Each set's draw maps (by the set's index in the pool), made with it.
@@ -418,21 +418,36 @@ pub(super) fn log_state(world: &mut World) {
     }
 }
 
-/// `throw surface dump ["BODY"] FILE` (`args`, the rest of the line after `dump`): the next frame writes that
-/// collision's (or the first one's) target datamap tile. The rest of the line is the path, spaces and all; a body name
-/// goes first, in double quotes.
+/// `throw surface dump ["BODY"] [MAP] FILE` (`args`, the rest of the line after `dump`): the next frame writes that
+/// collision's (or the first one's) target tile of the datamap, or of MAP: `acc` (the accumulated phase: x liquid
+/// height / ER, y gas pressure in Pa, z solid height / ER, w snow) or `mat0` to `mat3` (a material slot's map, the same
+/// channels). The rest of the line is the path, spaces and all; a body name goes first, in double quotes.
 pub(super) fn dump_command(world: &mut World, args: &str) {
     let Some((file, body)) = dump_args(args) else {
-        warn!("throw: surface dump wants [\"BODY\"] FILE, not {args:?}");
+        warn!("throw: surface dump wants [\"BODY\"] [MAP] FILE, not {args:?}");
         return;
     };
+    let (map, file) = dump_map(file);
     let mut gpu = world.resource_mut::<SurfaceGpu>();
     if !gpu.collisions.iter().any(|c| c.set.is_some()) {
         warn!("throw: surface dump: no collision has a surface grid");
         return;
     }
-    info!("throw: surface dump: {file} requested");
-    gpu.dump = Some((PathBuf::from(file), body.map(str::to_string)));
+    info!("throw: surface dump: {map:?} to {file} requested");
+    gpu.dump = Some((PathBuf::from(file), body.map(str::to_string), map));
+}
+
+/// A dump's map named before its file (`acc`, `mat0`..`mat3`), and the file; the datamap when none is named.
+fn dump_map(file: &str) -> (Map, &str) {
+    let Some((word, rest)) = file.split_once(' ') else { return (Map::Datamap, file) };
+    let map = match word {
+        "acc" => Map::AccumulatedPhase,
+        _ => match word.strip_prefix("mat").and_then(|k| k.parse::<u8>().ok()) {
+            Some(k) if k < 4 => Map::Material(k),
+            _ => return (Map::Datamap, file),
+        },
+    };
+    (map, rest.trim_start())
 }
 
 /// `["BODY"] FILE`: the file (the rest, trimmed) and the body, if one was named.
@@ -488,7 +503,7 @@ pub(super) fn selftest_command(world: &mut World) {
 
 #[cfg(test)]
 mod tests {
-    use super::dump_args;
+    use super::{Map, dump_args, dump_map};
 
     #[test]
     fn a_dump_path_keeps_its_spaces() {
@@ -499,5 +514,10 @@ mod tests {
         assert_eq!(dump_args(""), None);
         assert_eq!(dump_args("\"Earth\""), None);
         assert_eq!(dump_args("\"Earth x.f32"), None);
+        // A map named before the path; a path's own first word is never taken for one.
+        assert_eq!(dump_map(path), (Map::Datamap, path));
+        assert_eq!(dump_map(&format!("acc {path}")), (Map::AccumulatedPhase, path));
+        assert_eq!(dump_map(&format!("mat2 {path}")), (Map::Material(2), path));
+        assert_eq!(dump_map("mat7 x.f32"), (Map::Datamap, "mat7 x.f32"));
     }
 }

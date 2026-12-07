@@ -160,7 +160,9 @@ from it, never its code, shaders or textures.
   giant's flat bands (seen from below, their nodes' skirts were a grid of lines). A hot giant's decks
   glow as its bands do (`deck_glow`, `CloudView::glow` from terrain.rs `thermal_uniform`; hotter with
   depth below the main deck's top, `giant_sample` puts that depth in `wx.y`), and a glowing atmosphere's
-  light is in the decks' haze (`glow_atmo`). Giant lightning: `sim_flash` with
+  light is in the decks' haze (`glow_atmo`). A collision's heat on a giant (Throw): the trace binds its draw maps'
+  `state` (binding 32, `CloudView::surf`, `surf_turn`; a 1x1 stand-in on every other body, so no pipeline changes at a
+  throw) and `deck_tile_glow` adds the hotter of the two glows (`throw/CLAUDE.md`). Giant lightning: `sim_flash` with
   `flash.w` 2 (`giant_storm` cells, flashes about the main deck's base). Compare with `SE_GIANT_DECKS=0`
   and `photo 0` (fixed exposure); find a giant's day side first (look down from 3,000 km at four
   longitudes).

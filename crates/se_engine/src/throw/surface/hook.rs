@@ -9,7 +9,8 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::render::renderer::{RenderDevice, RenderQueue};
 use se_core::usim::BodyId;
-use se_core::usim::surface::GpuJob;
+use se_core::usim::materials::WATER;
+use se_core::usim::surface::{GpuJob, Map};
 
 use super::super::draw::{RockAssets, RockLoading, height_map_layer};
 use super::atlas::{self, Roles};
@@ -84,6 +85,8 @@ pub(in crate::throw) struct SurfaceHook<'w, 's> {
     rocks: Option<Res<'w, RockAssets>>,
     /// Where the CPU copy's window goes (`walk.rs`): round the point under the camera.
     cam: Res<'w, crate::camera::FlyCamera>,
+    /// The temperature of each body's star: the ground's glow is weighed against it (`draw_maps.wesl` `glow_of`).
+    lights: Query<'w, 's, (&'static SystemBody, &'static crate::system::BodyLighting)>,
 }
 
 impl SurfaceHook<'_, '_> {
@@ -387,6 +390,8 @@ impl SurfaceHook<'_, '_> {
         let atlas = c.world().surface_atlas();
         let &(_, a) = atlas.tiles.iter().find(|t| t.0 == id)?;
         let surface = c.world().body(id).and_then(|b| b.surface)?;
+        let water = c.world().body(id).and_then(|b| b.surface_materials.as_ref()).and_then(|ms| ms.iter().find(|m| m.material_id == WATER)).and_then(|m| u8::try_from(m.map_index).ok());
+        let star_k = self.lights.iter().find(|(b, _)| b.obj == target).map_or(draw::GLOW_STAR_K, |(_, l)| l.star_teff);
         let s = &mut self.gpu.collisions[i].draw;
         if frames < s.start_after? + tune::DRAW_START_AFTER {
             return None;
@@ -414,15 +419,16 @@ impl SurfaceHook<'_, '_> {
             surface: Vec4::new(surface.elevation_range, surface.sea_level, surface.lapse_rate, s.start_range_m),
             phase_temps: surface.phase_temps,
             weight: Vec4::new(tune::DRAW_CRATER_M.0, tune::DRAW_CRATER_M.1, tune::DRAW_HEAT_K.0, tune::DRAW_HEAT_K.1),
-            glow: Vec4::new(tune::SOLID_GLOW_EXTRA, tune::BLOOM_THRESHOLD, tune::BLOOM_KNEE, if self.gpu.glow_off { 0.0 } else { 1.0 }),
+            glow: Vec4::new(draw::GLOW_STORE, star_k, 0.0, if self.gpu.glow_off { 0.0 } else { 1.0 }),
+            knee: Vec4::new(tune::GLOW_KNEE_K, tune::GLOW_STEP, tune::GLOW_MAX, 0.0),
             snow: draw::snow_linear(),
             veg_t: Vec4::from_array(draw::VEGETATION_T_K),
             veg_p: Vec4::from_array(draw::VEGETATION_P_PA),
             city_t: Vec4::from_array(draw::CITY_T_K),
             city_p: Vec4::from_array(draw::CITY_P_PA),
-            dug: Vec4::new(draw::DUG_M.0, draw::DUG_M.1, 0.0, 0.0),
+            dug: Vec4::new(draw::DUG_M.0, draw::DUG_M.1, 0.0, f32::from(draw::SMOOTH_TEXELS)),
         };
-        Some(DrawOrder { maps, constants })
+        Some(DrawOrder { maps, constants, water })
     }
 
     /// The CPU copy's read-back of this collision's draw maps (`walk.rs`): once its ground has the maps and is drawn,
@@ -442,8 +448,8 @@ impl SurfaceHook<'_, '_> {
 
     /// `throw surface dump`'s copy of a datamap tile, for this collision if it is the one asked for: its target's (no
     /// name, or the target's), or its first thrown body of the kind named (`rock`, `iron`, `ice`).
-    fn dump_request(&mut self, i: usize, c: &mut Collision) -> Option<(PathBuf, [u32; 2], [u32; 2])> {
-        let (path, body) = self.gpu.dump.clone()?;
+    fn dump_request(&mut self, i: usize, c: &mut Collision) -> Option<(PathBuf, [u32; 2], [u32; 2], Map)> {
+        let (path, body, map) = self.gpu.dump.clone()?;
         let id = match body.as_deref() {
             Some(b) if !b.eq_ignore_ascii_case(&c.name) => {
                 let ids: Vec<BodyId> = c.world().bodies().map(|(id, _)| id).collect();
@@ -460,7 +466,7 @@ impl SurfaceHook<'_, '_> {
         };
         let (g, ts) = (atlas.grid_size as i32, atlas.tile_size);
         let origin = [(a % g) as u32 * ts[0], (a / g) as u32 * ts[1]];
-        info!("throw: surface dump: {label}'s tile {a} in {}'s collision (grid {g}, at {origin:?}, {ts:?}) to {}", c.name, path.display());
-        Some((path, origin, ts))
+        info!("throw: surface dump: {label}'s tile {a} of {map:?} in {}'s collision (grid {g}, at {origin:?}, {ts:?}) to {}", c.name, path.display());
+        Some((path, origin, ts, map))
     }
 }

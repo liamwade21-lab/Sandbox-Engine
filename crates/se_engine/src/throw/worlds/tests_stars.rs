@@ -213,7 +213,7 @@ fn a_suns_light_follows_its_star_and_goes_with_it() {
         s.map(|(id, light)| (light, c.world().body(id).and_then(|b| b.luminosity).map(|l| l.value)))
     };
     let (catalog, _) = given(&mut w).unwrap();
-    let base = BodyOverride { pos: UPos::ZERO, orient: DQuat::IDENTITY, radius_m: 7.0e8, shape: DVec3::ONE, mass_kg: 2.0e30, gone: false, star: None };
+    let base = BodyOverride { pos: UPos::ZERO, orient: DQuat::IDENTITY, radius_m: 7.0e8, shape: DVec3::ONE, shape_frame: DQuat::IDENTITY, mass_kg: 2.0e30, gone: false, star: None };
     for l in [StarLight { luminosity_w: 5.0e26, temperature_k: 6000.0 }, StarLight { luminosity_w: 9.0e26, temperature_k: 7000.0 }] {
         overrides.set(sun, BodyOverride { star: Some(l), ..base });
         game.lit_frame(&mut w, &cat, &overrides);

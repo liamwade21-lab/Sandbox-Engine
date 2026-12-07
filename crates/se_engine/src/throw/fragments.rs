@@ -543,6 +543,8 @@ mod tests {
             radius_m: 5.0e4,
             mass_kg: 1.0e18,
             orient: DQuat::IDENTITY,
+            shape: DVec3::ONE,
+            shape_frame: DQuat::IDENTITY,
             temperature_k: 3000.0,
             kind,
             collision: ObjectRef::Body(3),

@@ -156,16 +156,34 @@ impl Waypoints {
 
     /// Where a waypoint is, and its radius in metres.
     pub fn place(w: &Waypoint, eph: &Ephemeris, jd: f64) -> (UPos, f64) {
+        Self::place_on(w, eph, jd, None)
+    }
+
+    /// [`Self::place`] on its parent as drawn now (`parent`, while `throw::BodyOverrides` changes it): at the parent's
+    /// place, turned with it, its offset scaled with the parent's size (so it keeps its place against the ground), its
+    /// own radius kept. `None`: the ephemeris, as always.
+    fn place_on(w: &Waypoint, eph: &Ephemeris, jd: f64, parent: Option<&ParentNow>) -> (UPos, f64) {
         let off = w.pos_km * 1000.0;
-        let pos = match w.parent {
-            Some(p) => {
+        let pos = match (w.parent, parent) {
+            (Some(_), Some(n)) => n.pos.offset_m(if w.fixed { n.orient } else { DQuat::IDENTITY } * (off * n.scale)),
+            (Some(p), None) => {
                 let q = if w.fixed { eph.orientation(p, jd) } else { DQuat::IDENTITY };
                 eph.position(p, jd).offset_m(q * off)
             }
-            None => UPos::ZERO.offset_m(off),
+            (None, _) => UPos::ZERO.offset_m(off),
         };
         (pos, (w.radius_km * 1000.0).max(1e-3))
     }
+}
+
+/// A waypoint's parent as drawn while `throw::BodyOverrides` changes any body: its `SystemBody`.
+struct ParentNow {
+    pos: UPos,
+    orient: DQuat,
+    radius_m: f64,
+    /// `SystemBody::scale`.
+    scale: f64,
+    gone: bool,
 }
 
 /// Selecting an object replaces a selected waypoint.
@@ -207,6 +225,7 @@ fn draw_waypoints(
     sim: Res<SimTime>,
     cams: Query<&Camera, With<MainCamera>>,
     control: Res<crate::mods::ModControl>,
+    (overrides, bodies): (Res<crate::throw::BodyOverrides>, Query<&crate::system::SystemBody>),
 ) -> Result {
     // (Nor over the main menu.)
     if wps.list.is_empty() || control.main_menu || control.tunnel {
@@ -220,8 +239,18 @@ fn draw_waypoints(
     let eph = Ephemeris::new(&data.catalog);
     let font = egui::FontId::proportional(13.0);
     let max_px = vp.length() * 2.0;
+    // A parent changed for a while (`throw::BodyOverrides`) is taken as drawn; one that is gone takes its waypoints with it.
+    let overridden = !overrides.is_empty();
+    let parent_now = |w: &Waypoint| {
+        let b = bodies.iter().find(|b| Some(b.obj) == w.parent)?;
+        Some(ParentNow { pos: b.pos, orient: b.orient, radius_m: b.radius_m, scale: b.scale(), gone: b.gone })
+    };
     for w in wps.list.iter().filter(|w| w.visible) {
-        let (pos, r) = Waypoints::place(w, &eph, sim.jd);
+        let now = if overridden { parent_now(w) } else { None };
+        if now.as_ref().is_some_and(|n| n.gone) {
+            continue;
+        }
+        let (pos, r) = Waypoints::place_on(w, &eph, sim.jd, now.as_ref());
         let local = view.local(pos.delta_m(cam.pos));
         let selected = wps.selected.as_deref().is_some_and(|s| s.eq_ignore_ascii_case(&w.name));
         let Some(c) = view.project(local) else {
@@ -241,8 +270,8 @@ fn draw_waypoints(
         // Hidden behind its parent body (SE draws the shapes in the scene, under the bodies); the
         // selection pointer still shows where it is.
         if let Some(p) = w.parent {
-            let to_body = eph.position(p, sim.jd).delta_m(cam.pos);
-            if behind_sphere(pos.delta_m(cam.pos), to_body, eph.radius_m(p)) {
+            let (centre, radius) = now.as_ref().map_or_else(|| (eph.position(p, sim.jd), eph.radius_m(p)), |n| (n.pos, n.radius_m));
+            if behind_sphere(pos.delta_m(cam.pos), centre.delta_m(cam.pos), radius) {
                 if selected {
                     ticks(&painter, c, r_px);
                 }
@@ -381,6 +410,26 @@ mod tests {
         assert!(!behind_sphere(DVec3::new(30.0, 0.0, -200.0), body, 10.0));
         // On the near surface's side of the body, still in front of it.
         assert!(!behind_sphere(DVec3::new(0.0, 0.0, -89.0), body, 10.0));
+    }
+
+    /// On a parent changed for a while: at its place, turned with it (`FixedPos`) or not, the offset scaled with its size,
+    /// the waypoint's own radius kept.
+    #[test]
+    fn a_waypoint_rides_its_parent_as_drawn() {
+        let cat = Catalog::default();
+        let eph = Ephemeris::new(&cat);
+        let mut w = Waypoint::new("WP 1");
+        (w.parent, w.pos_km, w.radius_km) = (Some(ObjectRef::Body(3)), DVec3::new(7000.0, 0.0, 0.0), 50.0);
+        let n = ParentNow { pos: UPos::from_meters(DVec3::new(1.0e11, 2.0e9, 0.0)), orient: DQuat::from_rotation_y(0.5), radius_m: 6.4e6, scale: 1.1, gone: false };
+        let (pos, r) = Waypoints::place_on(&w, &eph, 2.46e6, Some(&n));
+        assert_eq!(r, 5.0e4);
+        assert!((pos.delta_m(n.pos) - DVec3::new(7.7e6, 0.0, 0.0)).length() < 1e-3);
+        w.fixed = true;
+        let (pos, _) = Waypoints::place_on(&w, &eph, 2.46e6, Some(&n));
+        assert!((pos.delta_m(n.pos) - n.orient * DVec3::new(7.7e6, 0.0, 0.0)).length() < 1e-3);
+        // Without a parent nothing changes.
+        w.parent = None;
+        assert_eq!(Waypoints::place_on(&w, &eph, 2.46e6, Some(&n)), Waypoints::place(&w, &eph, 2.46e6));
     }
 
     #[test]

@@ -58,21 +58,35 @@ pub(super) struct Window {
 }
 
 impl Window {
-    /// The window round texel `c` of a tile of `map` texels.
+    /// The window round texel `c` of a tile of `map` texels: [`WINDOW`] rows, and as many columns as span [`WINDOW`]
+    /// rows' worth of ground along its poleward edge (a column narrows towards a pole). One that reaches a pole is the
+    /// whole way round: every column meets there, and next to it the ground's filter reads texels half a turn round.
     pub(super) fn round(c: [i32; 2], map: [u32; 2]) -> Window {
-        let size = [WINDOW.min(map[0]), WINDOW.min(map[1])];
-        let x = (c[0] - size[0] as i32 / 2).rem_euclid(map[0] as i32) as u32;
-        let y = (c[1] - size[1] as i32 / 2).clamp(0, (map[1] - size[1]) as i32) as u32;
-        Window { origin: [x, y], size }
+        let ch = WINDOW.min(map[1]);
+        let y = (c[1] - ch as i32 / 2).clamp(0, (map[1] - ch) as i32) as u32;
+        let cw = if y == 0 || y + ch == map[1] {
+            map[0]
+        } else {
+            // The poleward edge's latitude, and the columns WINDOW rows of ground take there (a row is half a turn / h,
+            // a column a turn / w times the cosine).
+            let lat = |row: u32| (f64::from(row) / f64::from(map[1]) - 0.5) * std::f64::consts::PI;
+            let cos = lat(y).cos().min(lat(y + ch).cos()).max(1e-6);
+            let cols = f64::from(WINDOW) * f64::from(map[0]) / (2.0 * f64::from(map[1]) * cos);
+            (cols.ceil() as u32).clamp(WINDOW.min(map[0]), map[0])
+        };
+        let x = (c[0] - cw as i32 / 2).rem_euclid(map[0] as i32) as u32;
+        Window { origin: [x, y], size: [cw, ch] }
     }
 
-    /// Whether texel `c` lies at least [`MARGIN`] texels inside the window, where the tile goes on past its edge.
+    /// Whether texel `c` lies at least [`MARGIN`] texels inside the window (columns: as much ground as MARGIN rows,
+    /// in the window's own scale), where the tile goes on past its edge.
     fn holds(&self, c: [i32; 2], map: [u32; 2]) -> bool {
         let (w, h) = (map[0] as i32, map[1] as i32);
         let (cw, ch) = (self.size[0] as i32, self.size[1] as i32);
         let across = cw >= w || {
             let dx = (c[0] - self.origin[0] as i32).rem_euclid(w);
-            (MARGIN..cw - MARGIN).contains(&dx)
+            let margin = MARGIN * cw / WINDOW as i32;
+            (margin..cw - margin).contains(&dx)
         };
         let (y0, y1) = (self.origin[1] as i32, self.origin[1] as i32 + ch);
         let low = if y0 == 0 { 0 } else { y0 + MARGIN };

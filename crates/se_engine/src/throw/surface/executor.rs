@@ -483,20 +483,18 @@ impl Executor {
         self.bind_cache.len() + self.clear_cache.len()
     }
 
-    /// `throw surface dump`: the datamap's region `origin`, `size` copied for writing to `path` once mapped.
-    #[allow(clippy::too_many_arguments)]
+    /// `throw surface dump`: `map`'s region `origin`, `size` copied for writing to `path` once mapped.
     pub(super) fn dump(
         &mut self,
         device: &RenderDevice,
         encoder: &mut CommandEncoder,
         atlas: &AtlasSet,
         roles: &Roles,
-        origin: [u32; 2],
-        size: [u32; 2],
+        (origin, size, map): ([u32; 2], [u32; 2], Map),
         path: std::path::PathBuf,
         pending: &mut Vec<Pending>,
     ) {
-        let Some(&t) = roles.0.first() else { return };
+        let Some(&t) = super::atlas::role_of(map, atlas.slots).and_then(|r| roles.0.get(r)) else { return };
         let pitch = row_pitch(size[0], 16);
         let staging = self.staging.take(device, u64::from(pitch) * u64::from(size[1]));
         encoder.copy_texture_to_buffer(

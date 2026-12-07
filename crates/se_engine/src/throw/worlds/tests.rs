@@ -544,7 +544,7 @@ fn a_star_thrown_at_is_no_sun_of_its_own_world() {
     // The Sun changed by its own collision: Earth's world takes its light from the override.
     let mut overrides = BodyOverrides::default();
     let light = StarLight { luminosity_w: 7.5e26, temperature_k: 6100.0 };
-    let o = BodyOverride { pos: UPos::ZERO, orient: DQuat::IDENTITY, radius_m: 7.0e8, shape: DVec3::ONE, mass_kg: 2.0e30, gone: false, star: Some(light) };
+    let o = BodyOverride { pos: UPos::ZERO, orient: DQuat::IDENTITY, radius_m: 7.0e8, shape: DVec3::ONE, shape_frame: DQuat::IDENTITY, mass_kg: 2.0e30, gone: false, star: Some(light) };
     overrides.set(sun.obj, o);
     w.throw(earth.obj, Some(&earth), &far_rock(), game.rate, UPos::ZERO).unwrap();
     game.lit_frame(&mut w, &cat, &overrides);

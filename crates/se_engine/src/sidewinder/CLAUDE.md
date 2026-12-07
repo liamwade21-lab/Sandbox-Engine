@@ -109,6 +109,13 @@ files, the community's numbers) is in `re/elite/`, out of git. Elite's install (
   supercruise, glides at Earth and Jupiter, an emergency drop at the Sun) and repeats exactly from its first `sw put` on
   (the testing notes, `docs/notes/testing.md`). The mod's test commands are `dev.rs`.
   The mod's systems have run conditions (nothing runs before a spawn's files are read: the spec's C20); keep it so.
+  A body changed for a while (`throw::BodyOverrides`, P6c; only where the numbers come from, nothing of `elite-sim`
+  retuned): `fly` takes masses from `ship::body_mass_now` (the ship's body's and every well's), and a gone body is in
+  nothing (wells, star heat, the jump's obstructions, the locked destination, glides, the Navigation panel); places and
+  radii are `SystemBody`'s. `pilot::follow_gone_body` (first in the seat's chain): the ship's own body gone, seated, it
+  flies on where it was in the frame of the nearest body left, its velocity turned into it, flying; parked with nobody in
+  it, it goes with the body (`ModControl::remove_ship`). A star's `StarLight` cannot reach its heat (`elite_sim::stars::
+  heat_rate` takes distance and radius only).
   The ship's systems (fuel, shields, hull, heat, pips) live in `Pilot` and belong to the ship: boarding keeps them
   (`Pilot::boarding`), a spawn makes them full (`fresh_ship`), the restock refills them; `pilot.destroyed` (hull 0) loses the
   ship through `seat_camera`. The HUD is Elite's own UI (`sidewinder/ui/`, on unless `SE_SW_UI=0`: the bullet "Elite's cockpit UI" below); `hud.rs` (flat text and lines through `hud_anchor`) is the stand-in, drawn while `ui::UiLive` is false: with `SE_SW_UI=0`, or when the UI can't be made or turns itself off (`ui/place.rs` `off`, `sw ui off` in tests); it also still draws the gunsight's and the planet HUD's readouts, whose Elite movies are not drawn. Liftoff

@@ -65,3 +65,13 @@ once and shipped (the user's: "Ship them with the game", credited to EA).
   on with `mods on skate3`. Test in daylight (`date 2026-11-12 01:00:00` is afternoon at `SE_SANDBOX_SPOT=7`); log times are
   real time, faster than game time under `timing frame`. A run's `--frames` must be the script's end, not a big number: the
   run only ends with its final screenshot.
+- A planet changed under him (`throw::BodyOverrides`, P6c): a change of the body's size or shape leaves the collision's
+  ground as it is in its own axes, so nothing waits for a remake: `Skater::frame` carries `origin` with the ground as the
+  sandbox's frame went (`anchor * r`; a tidal stretch moved it tens of km sideways) and keeps the board's height over the
+  sandbox's field as last frame left it (measured only while `sync` says a body is changed, `Skater::watch`), moving
+  `lift`, `next_lift` (the sandbox's own `ground_moved` number for the change is inside that measure) and a collision
+  being made meanwhile (`shift`) by the difference. Chaining per-frame rises along `origin`'s up instead let him fall
+  through within seconds under a black hole's tide. A dent is new terrain (`ground_moved`, a remake as always). Measured:
+  0.08-0.10 m over the field through a merge, a black hole's stretch (up to 2.5 km a frame) and a reset (151.6 km in
+  one frame). His planet gone: `sync` ends the session (the board taken away, the mod off, one log line) and the sandbox
+  puts the walker in free flight. `skate state` logs the board's height over the sandbox's field.

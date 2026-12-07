@@ -272,13 +272,14 @@ impl Collision {
                 orient: frames::to_se_turn(b.rotation.value),
                 radius_m: b.radius.value,
                 shape,
+                shape_frame: DQuat::IDENTITY,
                 mass_kg: b.mass.value,
                 gone: false,
                 star: star.then(|| star_light(b)),
             },
             None => {
                 let pos = shown.centre.offset_m(-self.offset_m);
-                BodyOverride { pos, orient: last_turn, radius_m: catalog_radius_m, shape, mass_kg: 0.0, gone: true, star: None }
+                BodyOverride { pos, orient: last_turn, radius_m: catalog_radius_m, shape, shape_frame: DQuat::IDENTITY, mass_kg: 0.0, gone: true, star: None }
             }
         }
     }

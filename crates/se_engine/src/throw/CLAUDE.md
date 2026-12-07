@@ -398,8 +398,9 @@ first part). This file: what is here, who must honour it, and the gotchas.
   --ignored --nocapture` runs `throw selftest`'s 46 checks on this GPU (SI §8, STF §8, FR T2.7/T2.9's worked values,
   US's LiquidDiffusionTest, GasDiffusionTest, MaterialTransferTest through the whole loop, InitializeElevation from two
   shipped maps against the arithmetic by hand) and `r6b_replay_with_the_grid`
-  (needs the decompile). `throw surface dump ["BODY"] FILE` writes a target's datamap tile (the rest of the line is the
-  path, spaces and all; a body name goes first, in double quotes; `"rock"`, `"iron"` or `"ice"` names the first thrown
+  (needs the decompile). `throw surface dump ["BODY"] [MAP] FILE` writes a target's datamap tile, or MAP's (`acc` the
+  accumulated phase, `mat0`-`mat3` a material slot: x liquid / ER, y gas Pa, z solid / ER, w snow) (the rest of the line
+  is the path, spaces and all; a body name goes first, in double quotes; `"rock"`, `"iron"` or `"ice"` names the first thrown
   body of that kind); `throw state` lists each target's sea level, surface
   temperature and surface materials as the core holds them.
 - Speed (3440×1440, one Earth collision at 4096×2048, `throw_surface/elapsed_gpu`, `timing frame`): 2.1 ms the first
@@ -416,7 +417,7 @@ first part). This file: what is here, who must honour it, and the gotchas.
 ## The hit planet's ground (`surface/draw.rs`, `draw_gpu.rs`, `mapping.rs`; P6a)
 
 - The surface maps swap roles every job, so the ground never binds them. Each pool set gets three Bevy images made with
-  it (counted in its MB in `throw state`, never freed): `state` RGBA16F (x the dent from the start in m, yzw US's glow;
+  it (counted in its MB in `throw state`, never freed): `state` RGBA16F (x the dent from the start in m, yzw the glow;
   one extra row with each pole's mean), `look` RGBA8 array of 4 (liquid transmittance + wet mask, liquid light + the
   weight, ice and snow as one cover, what still stands: P6b below), `start` RGBA32F (the start's sea-level temperature,
   crater depth in m, the weight so far, the temperature now). 80 MB for the 4096×2048 set. The dent is in the START's
@@ -426,8 +427,19 @@ first part). This file: what is here, who must honour it, and the gotchas.
 - Our pass (`draw_maps.wesl`, not US's) runs after a collision's jobs: the start copy once (`tune::DRAW_START_AFTER`
   frames after the seed's jobs, or after the tile is made when not seeded), then a fill every `tune::DRAW_FILL_EVERY`
   frames only while the target's ground is drawn (`px_radius > 0.5`, not gone) and its jobs ran. US's per-pixel maths
-  (rendering-surface.md §5.6, §5.9-§5.11) is done per texel there; the glow adds the fragments' bloom share
-  (`tune::SOLID_GLOW_EXTRA`). The weight counts only what a collision does (a crater past `tune::DRAW_CRATER_M`, heat past
+  (rendering-surface.md §5.6, §5.9-§5.11) is done per texel there. The glow (P8d, `draw::GLOW_STORE`) is US's ramp colour
+  at SE's own brightness for ground that hot (planet.wesl `thermal_emission`: Planck against the star, by luminance), in
+  the star's surface radiance; the ground multiplies by its light's star radiance and the self-emission setting. US's
+  strength saturates at 866 K and drew every floor alike, far over sunlit ground for weeks. Measured (100 km rock, 20
+  km/s, Sahara): the floor is 5,300 K minutes after, 2,170 K at 3 days, 1,320 K at 14, 720 K at 90; in SE's scale 2,000 K
+  is 36 times sunlit ground (albedo 0.3), 1,500 K half, 1,200 K a hundredth. Planck alone whited out the view from 250
+  km for days, so `glow_of` (the ONE function, `draw_maps.wesl`) has a soft knee: above `tune::GLOW_KNEE_K` (1,500 K)
+  each doubling of the physical brightness adds `GLOW_STEP` (0.25) of the knee's, up to `GLOW_MAX` (3) times it, the
+  colour still US's ramp. Measured: pixels at 245+ in all channels from 250 km minutes after a 100 km rock 30.6 % to 0 %;
+  day 14 (below the knee) unchanged; the crater disc's luminance spread from orbit at day 3 sd 5.9 (US: flat) to 9.8. The
+  stored glow is times the texel's weight (0 untouched), so the ground and the gas giants' decks read it as it is. The
+  knee is in the star's surface radiance, so far from the star (Jupiter, 27 times dimmer light) a fresh patch still
+  whites out: the knee is 15 times Jupiter's sunlit deck. The weight counts only what a collision does (a crater past `tune::DRAW_CRATER_M`, heat past
   `tune::DRAW_HEAT_K` over the start) and never falls. `draw_surface_maps` is on only while such a ground is drawn.
 - `SurfaceDraw` (main world) tells the ground per target: the images, their size, the elevation range, the turn from
   SE's body frame to the tile's (`mapping.rs`: ONE mapping, seeding uses it too). An entry comes once the render world
@@ -437,24 +449,43 @@ first part). This file: what is here, who must honour it, and the gotchas.
   throw). `planet.wesl`: `surf_vertex_dent` (Catmull-Rom over 16 texels, along the radial up, not the sea surface or a
   giant), `surf_ground` (the normal tilted by the dent's true slope, then the weight; nothing more is read where it is
   0), the overlay in `lit_ground` (liquid, cover, glow by the weight) and SE's sea fading by it.
+- Gas giants (P8d-B): the trace pass of the volumetric decks binds the giant's `state` map (`volumetric_clouds.rs`
+  binding 32, `CloudView::surf`/`surf_turn`; a 1x1 stand-in on every other body) and `deck_tile_glow` adds the hotter of
+  the giant's own glow and the tile's at the point. Measured: a 3,000 km rock at 40 km/s into Jupiter leaves a white
+  patch, red and structured 6 days later, on the flat bands from orbit and on the decks from inside.
 - `throw surface glow off|on` (a test aid): the draw maps carry no glow, so the ground under a hot crater can be seen
-  (fills after the command; the glow otherwise outshines it for weeks of game time).
+  (fills after the command; the glow otherwise outshines it for the first days).
+- The dent the ground draws is smoothed where the collision touched (`draw::SMOOTH_TEXELS`, `draw_maps.wesl`
+  `drawn_dent`: the median of 5×5 texels; ours, presentation only, the tile untouched): US's ImpactArea pulls a crater's
+  depth to a later impact's own at that impact's centre (FR on T2.2), so ejecta leave texels up to 1.2 km proud of a
+  floor (still so under the game's fix set). The median takes single ones (95th percentile step 1,170 m to 38 m); a later
+  impact's whole small crater (a patch of 3+ texels) stays. Every reader (ground, scatter, CPU copy) reads it.
+- SE's sea where the ground changed follows the tile's WATER slot (`draw_maps.wesl` binding 11, `DrawOrder::water`), not
+  any liquid: a melt of rock is a liquid too (US draws it as one). With no water slot, any liquid (as before).
 - The dent's WGSL is ONE module, `usim/surface/dent.wesl` (`dent_coord`, `dent_state`, `dent_displacement`,
   `dent_alive`), imported by planet.wesl and scatter.wesl as `super::usim::surface::dent` (a nested import works); the CPU
   copy (`walk.rs`) is the same arithmetic in Rust, proved by the ignored GPU test
-  `the_cpu_copy_samples_as_the_ground_shader_does` (within 2 mm).
+  `the_cpu_copy_samples_as_the_ground_shader_does` (within 3 mm two rows or more from a pole; within two rows of one 20
+  cm on a 2048-wide tile under a turned frame, where the GPU turns a near-polar direction in f32; the game's turn is the
+  identity).
 
 ## Standing on the changed ground (`surface/walk.rs`, P6b)
 
-- The CPU copy: after each fill (and when the point under the camera nears the window's edge) a 64×64-texel window of
-  `state`, `start` and `look` layer 3 round the camera, `state`'s pole row and the set's extent are copied to a pooled
-  staging buffer (~112 KB) and mapped; one in flight, stale ones dropped by generation and number, lost ones forgotten
+- The CPU copy: after each fill (and when the point under the camera nears the window's edge) a window of `state`,
+  `start` and `look` layer 3 round the camera (64 rows, and as many columns as 64 rows of ground take at its poleward
+  edge: 65 at the equator, the whole way round once it reaches a pole, where the ground's filter reads texels half a
+  turn round), `state`'s pole row and the set's extent are copied to a pooled staging buffer (~112 KB at the equator,
+  3.7 MB at a pole) and mapped; one in flight, stale ones dropped by generation and number, lost ones forgotten
   after 30 frames. Not the whole tile: 16 MB of `state` alone, milliseconds every change. `walk::apply_copies` gives the
   newest copy to the target's `Terrain` (`set_dent`, through the trait `terrain::GroundDent`): every height the terrain
   answers adds the dent (Catmull-Rom, as the vertices), so `ship::ground_on` (the sandbox, the hero, the Sidewinder,
   ships), `keep_camera_above_ground` (the camera's floor, `agl`, the HUD's height), Land and the scatter's LOD all stand on
   the drawn ground. SE's sea counts only where the copy says it is drawn. Outside the window: no dent (SE's ground).
   `GroundSampler` (the seed) and `nearest_shore` stay on SE's own ground. `throw state` logs the copy under the camera.
+- A jump (`surface`, a place, Go To) landing outside the copy's window is answered without the dent for a few frames,
+  and the camera's floor pushes it up onto SE's ground: `keep_camera_above_ground` keeps that push provisional
+  (`FloorHold`) and gives back the place the jump asked for once the copy covers it (unless the camera moved meanwhile;
+  never for the sandbox's walker, whose set-down carries him down itself). The window follows the camera by itself.
 - The sandbox remakes its ground field at once when the dent under it moved by over `DENT_NOW_M` (0.1 m), keeping
   everyone's height over the ground (`replace_ground`); smaller changes by the 3 cm check every 40 ticks.
 - Culling: Bevy culls nodes by their undented mesh box, so `terrain.rs` `pad_dented_bounds` pads a target's node and
@@ -465,12 +496,69 @@ first part). This file: what is here, who must honour it, and the gotchas.
   over `draw::DUG_M` (10-30 m, ours); z SE's sea: `mix(1, wet, weight)` (the simulation's liquid decides where the ground
   changed; the 3D sea fades by it, no cut). The scatter drops trees by x against a number of their own and every town
   object (`town_land`) where y < 0.5; the ground fades its canopy, towns, lamps and city lights alike.
-- Found (not changed, reported): the crater floor's texel-to-texel lumps (60 m against 1,260 m) are in the crater channel
-  itself, not the start: ImpactArea's blend (`keep = exp2(-144 e^2)`) lets a later small impact (falling ejecta)
-  replace most of a deep crater's displacement where it lands.
+- Gas pressure (P8d, measured): Earth's seeded tile holds 0.99 bar (N2 0.77, O2 0.21, Ar 0.01, water vapour 0.30: US's
+  own vapour, 0.09 % of the water); touched ground that cooled passes US's 0.5-2 bar test (14 and 90 days after a 100 km
+  rock: everywhere back under 323 K both tests pass). Only hot ground holds over 2 bar (boiled-off water vapour, up to
+  14 bar), so the old "trees never return" does not reproduce under the game's fix set; ground dug past `DUG_M` keeps none
+  (ours).
 - Measured (2026-12-07): a 100 km rock at 20 km/s into Earth leaves a 1,100 km-wide, 1.26 km deep floor at once
-  (jagged texel to texel, as the physics digs it), relaxing to ~200 m over 12 days; ground above US's glow threshold
-  (~800 K) covers ~2,000 km for days and outshines sunlit ground several times over (US's emission, as the fragments').
+  (jagged texel to texel, as the physics digs it); in the game's fix set (P8d's dumps) the tile's crater channel is the
+  same from 3 to 90 days. Its heat: above.
+
+## The collision sound and the shake (`sound.rs`, `shake.rs`, P9)
+
+- The sound is US's rule (the decompile's `audio.md`): EVERY frame each live impact of two major bodies with an impactor
+  over 2,000 kg/m³ is heard at `Scale = opening angle / 54°`, up to 15 handed on, a new voice when fewer than 256 play
+  and 0.05 to 0.1 s of audio time has passed (so a contact is a train of hits, 10 to 15 a second, louder and bigger as
+  the crater opens). Clip by `Scale` (0.33, 0.66), pitch 0.8 to 1.2, volume `Scale × fade × (1 − d/100R)²` × SE's
+  "Sound effects", five-frame fades. Ours: it starts in the frame of the impact (US: three frames later), nothing new
+  while frozen (playing voices fade out and pause, then play on), a voice whose struck body or collision is gone is
+  dropped (a reset, leaving the system), the pool of 256 is never overshot. Its generator is its own, seeded by the
+  target's name (never a world's). Read from `UsWorld::pairs()`: a pair US has stripped while its impact decays is not
+  there, so a graze that has parted is silent. A known difference from US (which goes on sounding until the impact
+  decays), accepted 2026-12-07: no core accessor for stripped pairs.
+- Measured (fixed frames, 1x): a 100 km rock into Earth at 20 km/s gives 58 small hits at `Scale` 0.000 to 0.016 (all but
+  inaudible: a narrow crater, as in US); a Moon-sized rock at 100x gives 9 small then 7 medium (`Scale` up to 0.51; US's
+  own R3b tops out at 0.57, never large); a Mars-sized one at 10 km/s, 100x, 10 small, 18 medium, 17 large. The crater
+  widens per frame with the frame's sim time, so a higher time speed reaches bigger clips but ends the contact sooner.
+- The shake is ours: an impact's `ImpactStarted` energy over the impact's `max_duration`, as flux at the camera (floored
+  at the crater's radius), log-scaled (`tune.rs` `SHAKE_*`), only within 5 radii of the contact, decaying in under 5 s;
+  a turn of the view after `sync_camera_transform` (as the Viltrumite shake), never the camera, the player or anything
+  physical; none in photo mode (`PhotoMode` not 0). The clouds' `ViewShake` is cleared before the camera's transform is
+  set each frame and every shake ADDS to it (`ViewShake::add`), so the two shakes in one frame give both, in either order.
+- Both see a collision's report only in a frame its world was stepped (`sound::StepWatch`: a held world keeps last
+  frame's report). Dev: `throw sound` (every sound of the run), `throw shake` (the last shake, its peak turn and decay).
+
+## Tidal shapes and the rest of the game following a changed body (P6c)
+
+- A thrown body's tidal shape is truly turned: the bridge turns the core's `DeformationState` (eigenvectors, eigenvalues)
+  into `frames::Stretch` (axes, and the turn from SE's body frame to them; each axis paired with the body axis it lies
+  nearest, so a body flattened only about its pole has the identity frame; a sphere, eigenvalues all equal, exactly the
+  identity) and carries it in `ThrownBody::shape` / `shape_frame`; `rock.wesl` `stretched` applies it before the body's
+  turn (normals by the inverse). At rest (identity, 1) every step is exact: the rock is drawn as before, bit for bit.
+  Measured: a Moon-sized rock thrown at 2 km/s grazing Earth stretched 2.1 % at 13,400 km, 4.6 % at contact, its long
+  axis on the line to Earth to within 4 degrees (`.optimize/scratch/run/throw_p6c/g_rock.png`).
+- A collision's TARGET is drawn with the NEAREST DIAGONAL shape (`BodyOverride::shape_frame` stays the identity): the
+  bridge's `TargetRest` keeps the target's deformation lengths along its own axes at its collision's start
+  (`frames::axis_lengths`) and draws the catalog shape times how far they have moved since (`frames::target_stretch`),
+  smoothed over `STRETCH_SMOOTHING_S` (0.3 s: the bulge sweeps the body's axes as it spins, ±1.2 % at 5 Hz at 100,000x,
+  ±0.2 % smoothed) and exactly the catalog shape within `STRETCH_AT_REST` (1e-5, 64 m on Earth) of rest. Every reader of
+  `shape` stays as it was. `SystemBody` carries and composes `shape_frame` (`to_shape`, `from_shape`; tested, unused).
+- What a truly turned planet would need, all changed together: the scatter's body matrix (`scatter.rs:918`, `:953`) and
+  the probe's carry; `ship::ground_on` / `surface_radius_on` / `BodyInfo` and their 25 callers; the sandbox's carry
+  (`sandbox/world.rs`); the `shape` maths in `camera.rs`, `hud.rs`, `sandbox/mod.rs` and the hero's files; the cloud
+  decks' own spin.
+- The hero (`viltrumite/`): `Frame::follow_size` carries an attached hero with his body's size (as high over the ground,
+  over the same place), from `Hero::size`, kept only while an override is set or he is on a body not back to its catalog
+  size; on a gone body he is put in a hover where he was (his old rule); `ground::footing` asks `Terrain::sea_at` (a dry
+  crater below sea level is land).
+- Waypoints (`waypoints.rs`): drawn on their parent as drawn (place, turn, the offset times `scale()`, their own radius);
+  a gone parent's are not drawn. Places are unchanged: an absolute spot and date (`hud.rs`): on a gone body the camera
+  arrives where it was, in empty space.
+- Skate 3 (`skate/`): on a size change `Skater::origin` goes with the ground and his height over the sandbox's field is
+  kept (no remake waited for); his planet gone ends the session (the mod off, one log line). The Sidewinder (`sidewinder/`): masses
+  from `ship::body_mass_now`, gone bodies in nothing (wells, star heat, obstructions, targets, glides, the Navigation
+  panel); a ship whose body is gone flies on in the nearest body's frame, or, parked with nobody in it, goes with it.
 
 ## Who honours it (keep this list current)
 
@@ -576,10 +664,9 @@ first part). This file: what is here, who must honour it, and the gotchas.
   is remade every few metres of walking: fine, each is sampled for the size of its start. While he waits to be set down
   elsewhere (`sbx walk LAT LON` far away) the camera must stay at the waiting spot: the walker's frame used to write it
   back at his old eyes every frame, so the ground there never loaded and he was never set down.
-- Not honoured yet (files outside this work): the Viltrumite hero walking or attached on a planet whose size changes
-  (`Frame::Attached` keeps body-frame metres: he ends over or under the ground; his light and gravity follow), the Skate 3
-  mod's own ground on a resizing planet (it is told `ground_moved`, but its collision is remade off-thread, too slow for
-  a ramp), the Sidewinder (`sidewinder/pilot.rs`: star heat and gravity read gone stars and catalog masses), a camera bound
-  by `hud.rs`, `session.rs`, `scripting.rs` or `viltrumite/mod.rs` (they use `Follow::new`: one frame's jump by the
-  override's offset), script waypoints on a body (`waypoints.rs`, the ephemeris), the corona's colour under a star
-  light (the catalog's temperature), the moons' eclipses on a scaled planet's flat rings (in catalog radii).
+- Not honoured yet (files outside this work): a camera bound by `hud.rs` (a place's binding too), `session.rs`,
+  `scripting.rs` or `viltrumite/mod.rs` (they use `Follow::new`: one frame's jump by the override's offset), a script's
+  waiting for a waypoint and its Approach (`scripting.rs`, `script_gui.rs`: `Waypoints::place`, the ephemeris), the
+  corona's colour under a star light (the catalog's temperature), the moons' eclipses on a scaled planet's flat rings (in
+  catalog radii), a star light's change in the Sidewinder's star heat (`elite_sim::stars::heat_rate` takes only distance
+  and radius), a truly turned target (above).

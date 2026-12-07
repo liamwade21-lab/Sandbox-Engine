@@ -34,9 +34,10 @@ pub(super) struct DrawConstants {
     pub phase_temps: Vec4,
     /// xy `tune::DRAW_CRATER_M`, zw `tune::DRAW_HEAT_K`.
     pub weight: Vec4,
-    /// x `tune::SOLID_GLOW_EXTRA`, y `tune::BLOOM_THRESHOLD`, z `tune::BLOOM_KNEE`, w the glow's scale (1; 0 under
-    /// `throw surface glow off`).
+    /// x `draw::GLOW_STORE`, y the temperature of the body's star (K), z 0, w 1 (0 under `throw surface glow off`).
     pub glow: Vec4,
+    /// x `tune::GLOW_KNEE_K`, y `tune::GLOW_STEP`, z `tune::GLOW_MAX`, w 0.
+    pub knee: Vec4,
     /// US's snow colour (linear rgb), w 0.
     pub snow: Vec4,
     /// US's habitability ranges (`draw::VEGETATION_T_K`, `VEGETATION_P_PA`, `CITY_T_K`, `CITY_P_PA`).
@@ -44,7 +45,7 @@ pub(super) struct DrawConstants {
     pub veg_p: Vec4,
     pub city_t: Vec4,
     pub city_p: Vec4,
-    /// xy `draw::DUG_M`, zw 0.
+    /// xy `draw::DUG_M`, z 1 when the water slot's map is bound (written by the pass), w `draw::SMOOTH_TEXELS`.
     pub dug: Vec4,
 }
 
@@ -89,6 +90,7 @@ pub(super) fn layout() -> BindGroupLayoutDescriptor {
             storage(8, StorageTextureAccess::WriteOnly, TextureFormat::Rgba16Float, D2),
             storage(9, StorageTextureAccess::WriteOnly, TextureFormat::Rgba8Unorm, D2Array),
             e(10, BindingType::Buffer { ty: BufferBindingType::Storage { read_only: false }, has_dynamic_offset: false, min_binding_size: NonZeroU64::new(EXTENT_BYTES) }),
+            tex(11, false, D2),
         ],
     )
 }
@@ -129,11 +131,12 @@ impl DrawPipes {
     }
 }
 
-/// Which atlas textures a bind group holds: the set and the textures playing datamap, accumulatedPhase, phasecolors.
+/// Which atlas textures a bind group holds: the set and the textures playing datamap, accumulatedPhase, phasecolors and
+/// the water slot's map (the datamap again where water has no slot: the shader then reads it not).
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct GroupKey {
     atlas: u64,
-    textures: [usize; 3],
+    textures: [usize; 4],
 }
 
 /// Each set's generation whose start copy the render world has taken (the main world binds the maps on the ground
@@ -184,17 +187,20 @@ impl DrawPass {
         };
         let role = |r: Option<usize>| r.and_then(|r| roles.0.get(r).copied());
         let (Some(d), Some(a), Some(p)) = (role(Some(0)), role(Some(4)), role(atlas::role_of(Map::PhaseColors, atlas.slots))) else { return };
+        let water = order.water.and_then(|k| role(atlas::role_of(Map::Material(k), atlas.slots)));
         let capture = !started.is(set, generation);
         let mut k = order.constants;
         k.map.z = u32::from(capture);
         k.map.w = set as u32;
+        k.dug.z = if water.is_some() { 1.0 } else { 0.0 };
+        let water = water.unwrap_or(d);
         let mut bytes = encase::UniformBuffer::new(Vec::<u8>::new());
         if bytes.write(&k).is_err() {
             return;
         }
         let offset = WINDOW * set as u64;
         queue.write_buffer(&pipes.uniform, offset, &bytes.into_inner());
-        let key = GroupKey { atlas: atlas.uid, textures: [d, a, p] };
+        let key = GroupKey { atlas: atlas.uid, textures: [d, a, p, water] };
         if !self.groups.contains_key(&key) {
             if self.groups.len() >= GROUP_CAP {
                 self.groups.clear();
@@ -217,6 +223,7 @@ impl DrawPass {
                     BindGroupEntry { binding: 8, resource: BindingResource::TextureView(&state_v) },
                     BindGroupEntry { binding: 9, resource: BindingResource::TextureView(&look_v) },
                     BindGroupEntry { binding: 10, resource: pipes.extent.as_entire_binding() },
+                    BindGroupEntry { binding: 11, resource: BindingResource::TextureView(&atlas.maps[water].view) },
                 ],
             );
             self.groups.insert(key, group);

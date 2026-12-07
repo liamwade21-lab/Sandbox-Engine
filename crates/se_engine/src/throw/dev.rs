@@ -36,6 +36,9 @@
 //!                                        crosshair and the preview follow it
 //!   throw click [MOVED_PX]               a press and release at the aimed point MOVED_PX apart (default 0: a short
 //!                                        click; 4 or more is a drag), through the overlay's click rule
+//! P9's arms (`sound.rs`, `shake.rs`):
+//!   throw sound                          logs every collision sound this run started (clip, volume, pitch, distance)
+//!   throw shake                          logs the last impact's shake (power, distance, strength, peak turn, decay)
 //! `throw state` also logs the panel: open, the choices, the hover, its buttons' centres (for `uiclick X Y`).
 //! A refused throw (a fifth target; a body that cannot be made; a start touching or inside the target or beyond the
 //! aimed point, or touching, inside or behind another body of its collision, with how far to back away; a number not
@@ -174,6 +177,8 @@ pub fn dev_command(world: &mut World, arg: &str) {
                 Err(e) => warn!("throw: trace: cannot write {path}: {e}"),
             }
         }
+        ["sound"] => super::sound::log_played(world),
+        ["shake"] => super::shake::log_last(world),
         ["suns", on @ ("on" | "off")] => {
             world.resource_mut::<ThrowWorlds>().suns = *on == "on";
             info!("throw: collisions started from now on get {} (suns {on})", if *on == "on" { "the system's suns" } else { "no sun" });
@@ -185,7 +190,7 @@ pub fn dev_command(world: &mut World, arg: &str) {
         }
         _ => warn!(
             "throw: unknown command '{arg}' (rock|iron|ice DIAM_KM SPEED_KMS [TARGET [LAT LON]] | star|whitedwarf|neutron|blackhole MASS_SUNS SPEED_KMS [TARGET [LAT LON]] | \
-             place KIND SIZE X Y Z VX VY VZ [TARGET] | reset [TARGET] | state | panel on|off | ui KIND SIZE SPEED_KMS | aim X Y|off | click [MOVED_PX] | trace FILE|off | quirks us|game | suns on|off | poison [TARGET] | override NAME scale S | ramp S0 S1 SECS | offset X Y Z | gone | \
+             place KIND SIZE X Y Z VX VY VZ [TARGET] | reset [TARGET] | state | panel on|off | ui KIND SIZE SPEED_KMS | aim X Y|off | click [MOVED_PX] | trace FILE|off | quirks us|game | suns on|off | sound | shake | poison [TARGET] | override NAME scale S | ramp S0 S1 SECS | offset X Y Z | gone | \
              star LUM TEMP | override off | camera)"
         ),
     }
@@ -510,6 +515,7 @@ pub(super) fn apply_dev_overrides(dev: Res<DevOverrides>, data: Res<SeData>, sim
                 orient: eph.orientation(obj, sim.jd),
                 radius_m: radius * e.scale.map_or(1.0, |s| s.at(now)),
                 shape: crate::system::catalog_shape(cat, obj),
+                shape_frame: bevy::math::DQuat::IDENTITY,
                 mass_kg: crate::ship::body_mass(&data, obj, radius),
                 gone: e.gone,
                 star: e.star,

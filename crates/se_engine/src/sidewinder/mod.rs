@@ -581,7 +581,7 @@ impl Plugin for SidewinderPlugin {
             .init_resource::<panels::Panels>()
             .add_systems(
                 PostUpdate,
-                (hyper::tunnel, pilot::fly, seat::seat_camera)
+                (pilot::follow_gone_body, hyper::tunnel, pilot::fly, seat::seat_camera)
                     .chain()
                     .run_if(resource_exists::<SidewinderAssets>)
                     .in_set(crate::universe::UniverseSet::Camera)

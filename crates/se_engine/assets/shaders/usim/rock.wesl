@@ -7,7 +7,8 @@
 // the height maps' normal and height stand; no liquid, ice, snow or vegetation: a fresh rock has none), and so is the
 // heat glow it reads from the tile (the marked hook below). Left out, inactive in play: data colouring, the tool
 // outline, the hologram and the cutaway (planet-shader.md §9), US's additional lights (its star point lights, none in a
-// world yet) and the eclipse ("blob") shadows. The deformation matrix is the identity (no tides drawn yet).
+// world yet) and the eclipse ("blob") shadows. The deformation matrix is the core's tidal shape (`stretched`): with none
+// (the identity frame, axes 1) every step of it is exact and the rock is drawn as before, bit for bit.
 //
 // Frames: the meshes were converted to the game's right-handed render space once, when loaded (`fragments.rs`
 // `convert_mesh`), so US's maths runs here unchanged; the records are camera-relative.
@@ -30,6 +31,9 @@ struct RockInstance {
     flips: vec4<f32>,
     // x, y the two maps' layers; z which collision's light lights it.
     maps: vec4<u32>,
+    // Its tidal shape: body frame to the ellipsoid's axes (x, y, z, w), and the semi-axes over its radius (xyz).
+    shape_frame: vec4<f32>,
+    shape: vec4<f32>,
 }
 
 // The frame (`throw/draw/gpu.rs` `RockFrameGpu`): what URP's globals and lights are to US's shader.
@@ -81,6 +85,14 @@ fn turn(q: vec4<f32>, v: vec3<f32>) -> vec3<f32> {
     return v + q.w * t + cross(q.xyz, t);
 }
 
+// A body-frame vector through the tidal shape: stretched by `d.shape` along the axes of `d.shape_frame` (a place or a
+// tangent with `power` 1; a normal with -1, the inverse transpose of the same stretch).
+fn stretched(d: RockInstance, v: vec3<f32>, power: f32) -> vec3<f32> {
+    let inv = vec4<f32>(-d.shape_frame.xyz, d.shape_frame.w);
+    let axes = select(1.0 / d.shape.xyz, d.shape.xyz, power > 0.0);
+    return turn(d.shape_frame, turn(inv, v) * axes);
+}
+
 // The two maps' UVs (VS0:47-60, PS0:283-290): q = flips (1 - 2 uv) + uv + offsets, for map A in xy and map B in zw.
 fn map_uvs(d: RockInstance, uv: vec2<f32>) -> vec4<f32> {
     let q = d.flips * (uv.xyxy * -2.0 + 1.0) + uv.xyxy;
@@ -107,12 +119,12 @@ fn vertex(v: Vertex) -> RockOut {
     let disp = exp2(log2(h) * DISPLACEMENT_EXPONENT);
     let k = 1.0 - d.mid.w * DISPLACEMENT_AMOUNT;
     let pd = disp * (v.position - k * v.position) + k * v.position;
-    let w = turn(d.rotation, pd) * d.scale + d.position;
+    let w = turn(d.rotation, stretched(d, pd, 1.0)) * d.scale + d.position;
     var out: RockOut;
     out.clip = rframe.clip_from_world * vec4<f32>(w, 1.0);
     out.world = w;
-    out.normal = normalize(turn(d.rotation, v.normal));
-    out.tangent = vec4<f32>(normalize(turn(d.rotation, v.tangent.xyz)), v.tangent.w);
+    out.normal = normalize(turn(d.rotation, stretched(d, v.normal, -1.0)));
+    out.tangent = vec4<f32>(normalize(turn(d.rotation, stretched(d, v.tangent.xyz, 1.0))), v.tangent.w);
     out.uv = v.uv;
     out.instance = v.instance;
     return out;

@@ -27,7 +27,7 @@ use super::anim::{BLEND_LAYERS, LEAN_LAYERS, Layer, Sampler};
 use super::camera;
 use super::controls::{self, SpaceEvent};
 use super::cape::CapeIn;
-use super::frames::{Frame, Ground, Motion, Outcome, Scene, height_over, to_local};
+use super::frames::{Frame, Ground, Motion, Outcome, Scene, Size, height_over, to_local};
 use super::fx::{self, FxState};
 use super::ground::{self, FastFeet, Footing, Landing, WalkEvent, WalkIn};
 use super::impact::{self, Blast, BlastKind, Style};
@@ -1767,6 +1767,15 @@ pub(crate) fn hero_move(
                 _ => Frame::Free { pos, vel: v + vel(b.obj), carrier: None },
             };
         }
+    }
+
+    // A body changed under him for a while (`throw::BodyOverrides`): he goes with its size, before the carry. The first frame
+    // anything is changed his body was still its own size the frame before.
+    if !overrides.is_empty() || hero.size.is_some() {
+        let catalog = |obj: ObjectRef| q.iter().find(|(b, _)| b.obj == obj).map(|(b, _)| Size { obj, radius: b.catalog_radius_m, shape: b.catalog_shape });
+        let was = hero.size.unwrap_or_else(|| hero.frame.body().and_then(catalog));
+        let now = hero.frame.follow_size(&scene, was);
+        hero.size = (!overrides.is_empty() || now.is_some_and(|z| Some(z) != catalog(z.obj))).then_some(now);
     }
 
     // What the bodies did since last frame. The view and his body turn with the frame.

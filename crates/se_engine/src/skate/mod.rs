@@ -33,7 +33,7 @@ use se_core::skate3::{self, Model};
 use skate_sim::{Hud, PoseFrame, PreparedWorld, RawPad, Sim};
 
 use crate::mods::ModControl;
-use crate::sandbox::world::{LocalFrame, SandboxWorld};
+use crate::sandbox::world::{LocalFrame, SandboxWorld, Size};
 use crate::sandbox::Sandbox;
 use input::{buttons, Controls, Device, Flick};
 
@@ -106,12 +106,20 @@ pub struct Skater {
     /// and he keeps his speed. `lift` goes with the collision now in, `next_lift` with the next one made.
     lift: f64,
     next_lift: f64,
+    /// A planet resized or stretched under him (`throw::BodyOverrides`; `Skater::frame` follows it): the body's size the
+    /// sandbox's world was at last frame; whether a body is changed now (`sync` sets it); while one is, the board's height
+    /// over the sandbox's field and `next_lift` as last frame left them; how far his collision has been moved with him.
+    size: Option<Size>,
+    watch: bool,
+    seen: Option<(f32, f64)>,
+    shift: f64,
     pub ctl: Controls,
     /// Seconds of the simulation's clock not yet ticked.
     accum: f32,
     /// The sandbox's statics count the simulation's collision was made from, and the one being made off this thread.
     built: u32,
-    building: Option<(u32, f64, std::thread::JoinHandle<Result<PreparedWorld, String>>, std::time::Instant)>,
+    /// (Its statics count, its lift, `shift` when it began, the job, when it began.)
+    building: Option<(u32, f64, f64, std::thread::JoinHandle<Result<PreparedWorld, String>>, std::time::Instant)>,
     /// How many times its collision was remade (for `skate state`), and when the last remake started.
     pub worlds: u32,
     last_build: std::time::Instant,
@@ -173,6 +181,10 @@ impl Skater {
             origin,
             lift: 0.0,
             next_lift: 0.0,
+            size: world.size(),
+            watch: false,
+            seen: None,
+            shift: 0.0,
             ctl: Controls::default(),
             accum: 0.0,
             built: world.statics_rev,
@@ -210,6 +222,11 @@ impl Skater {
         }
     }
 
+    /// The body he skates on.
+    pub fn body(&self) -> se_core::catalog::ObjectRef {
+        self.origin.obj
+    }
+
     /// A native direction into the sandbox's frame.
     pub fn dir_to_frame(&self, world: &SandboxWorld, n: [f32; 3]) -> Vec3 {
         let turn = (world.frame.axes.transpose() * self.origin.axes).as_mat3();
@@ -226,14 +243,39 @@ impl Skater {
         if self.failed.is_some() {
             return;
         }
+        // The body's size changed (`throw::BodyOverrides`, `sandbox::resize_world` this frame): `origin` goes with the ground
+        // as the sandbox's frame did (a stretch moves a point of it sideways too, tens of km for a tide), and his height over
+        // the sandbox's field as last frame left it is kept, the collision now in going with him (`shift`, which a
+        // collision being made meanwhile takes too): no remake waited for. What the sandbox told `ground_moved` this frame
+        // is in that measure, so `next_lift` is last frame's moved the same.
+        if let Some(now) = world.size() {
+            if let Some(was) = self.size.filter(|w| *w != now) {
+                // (Not measured last frame, the first of a change, or off the field: the sandbox's `ground_moved` alone, a
+                // remake as for new terrain.)
+                let carried = self.origin.anchor * ((now.shape * now.radius_m) / (was.shape * was.radius_m));
+                if let (true, Some((over, next))) = (carried.is_finite(), self.seen) {
+                    let anchor = std::mem::replace(&mut self.origin.anchor, carried);
+                    match self.over_field(world) {
+                        Some(over_now) => {
+                            let delta = f64::from(over_now - over);
+                            self.lift -= delta;
+                            self.shift -= delta;
+                            self.next_lift = next - delta;
+                        }
+                        None => self.origin.anchor = anchor,
+                    }
+                }
+            }
+            self.size = Some(now);
+        }
         // A new collision, made off this thread, put in once made.
-        if let Some((rev, lift, job, started)) = self.building.take() {
+        if let Some((rev, lift, shift, job, started)) = self.building.take() {
             if job.is_finished() {
                 match job.join() {
                     Ok(Ok(prepared)) => match self.sim.install_world(prepared) {
                         Ok(()) => {
                             self.built = rev;
-                            self.lift = lift;
+                            self.lift = lift + (self.shift - shift);
                             self.worlds += 1;
                             if self.log {
                                 info!("skate: new ground in {} ms", started.elapsed().as_millis());
@@ -245,7 +287,7 @@ impl Skater {
                     Err(_) => warn!("skate: making the new ground failed"),
                 }
             } else {
-                self.building = Some((rev, lift, job, started));
+                self.building = Some((rev, lift, shift, job, started));
             }
         }
         // (A ground move under him can't wait: he's drawn off the ground until it's in.)
@@ -256,7 +298,7 @@ impl Skater {
             let (v, t) = triangles(&self.origin, lift, world);
             let material = self.sim.floor_material();
             let rev = world.statics_rev;
-            self.building = Some((rev, lift, std::thread::spawn(move || skate_sim::prepare_world(&v, &t, material)), std::time::Instant::now()));
+            self.building = Some((rev, lift, self.shift, std::thread::spawn(move || skate_sim::prepare_world(&v, &t, material)), std::time::Instant::now()));
         }
         // The controller as this frame has it (upstream polls it once a drawn frame), then its own ticks at its own period
         // (60 Hz; slower while its camera asks for slow motion). A key's flick plays a sample a tick.
@@ -283,6 +325,14 @@ impl Skater {
             }
             self.take_events();
         }
+        // (Only while a body is changed: what a change of its size next frame is measured against.)
+        self.seen = if self.watch { self.over_field(world).map(|o| (o, self.next_lift)) } else { None };
+    }
+
+    /// The board's height over the sandbox's ground field under it (m; `None` off the field).
+    fn over_field(&self, world: &SandboxWorld) -> Option<f32> {
+        let p = self.board(world).0;
+        world.terrain().and_then(|g| g.height(p.x, p.y)).map(|h| p.z - h)
     }
 
     /// One tick's events into the sounds and the words on screen.
@@ -516,8 +566,27 @@ pub struct DevPad {
 
 /// The mod turned on or off: the skater stands on his board where the walker was (once the sandbox stands on ground), or
 /// the walker stands where he was.
-pub fn sync(mut sb: ResMut<Sandbox>, mut control: ResMut<ModControl>, assets: Option<Res<SkateAssets>>, windows: Query<&Window>) {
+pub fn sync(
+    mut sb: ResMut<Sandbox>,
+    mut control: ResMut<ModControl>,
+    assets: Option<Res<SkateAssets>>,
+    windows: Query<&Window>,
+    (overrides, bodies): (Res<crate::throw::BodyOverrides>, Query<&crate::system::SystemBody>),
+) {
     let sb = &mut *sb;
+    // His planet destroyed (`throw::BodyOverrides`): the session ends, the mod goes off (the sandbox puts him in free
+    // flight where he was, as for any walker on a gone body).
+    if let Some(sk) = sb.skate.as_ref().filter(|_| !overrides.is_empty()) {
+        if bodies.iter().any(|b| b.obj == sk.body() && b.gone) {
+            sb.skate = None;
+            control.request_off();
+            info!("skate: off the board: the body he skated on is gone, the session ends");
+            return;
+        }
+    }
+    if let Some(sk) = sb.skate.as_mut().filter(|sk| sk.watch != !overrides.is_empty()) {
+        sk.watch = !sk.watch;
+    }
     let want = control.skate && assets.is_some();
     // Put somewhere else (a place, `sbx walk`): his board comes back once the walker stands there.
     if sb.skate.is_some() && (!sb.placed || !sb.walking()) && want {
@@ -646,8 +715,9 @@ pub fn dev_command(world: &mut World, arg: &str) {
                 (Some(sk), Some(w)) => {
                     let (p, v) = sk.board(w);
                     let h = &sk.hud;
+                    let over = sk.over_field(w).map_or("off the field".to_string(), |o| format!("{o:.2} m over the field"));
                     info!(
-                        "skate: {}, {:.2} m/s, at {:.2} {:.2} {:.2}; trick {:?} ({}), sequence {:.0} x{:.1}, line {:.0}, landed {:?}; ground remade {} times{}",
+                        "skate: {}, {:.2} m/s, at {:.2} {:.2} {:.2} ({over}); trick {:?} ({}), sequence {:.0} x{:.1}, line {:.0}, landed {:?}; ground remade {} times{}",
                         sk.state_name(),
                         v.length(),
                         p.x,

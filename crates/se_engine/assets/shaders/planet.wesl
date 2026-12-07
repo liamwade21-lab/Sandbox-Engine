@@ -174,7 +174,8 @@ struct Biomes {
 // `cloud_map_smp` (ground_light.wesl `ship_shade_at` only gathers) and only while `cloud_sh.shade.live.x` is 1.
 @group(constants::MATERIAL_BIND_GROUP) @binding(34) var ship_moments: texture_2d<f32>;
 // Throw's draw maps (throw/surface/draw.rs), read only while `planet.surface.x` is set: x the displacement from the
-// tile's start (m, up), yzw US's glow, the last row the poles' means (x 0 south, 1 north); and the look: layer 0 the
+// tile's start (m, up), yzw the glow (US's colour at SE's brightness, times `GLOW_STORE` in the star's surface
+// radiance), the last row the poles' means (x 0 south, 1 north); and the look: layer 0 the
 // liquid's transmittance and wet mask, 1 the liquid's light and the weight, 2 ice and snow's colour and cover.
 @group(constants::MATERIAL_BIND_GROUP) @binding(35) var surf_state: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(36) var surf_look: texture_2d_array<f32>;
@@ -2389,7 +2390,11 @@ fn lit_ground(in: VertexOut, n_se: vec3<f32>, up: vec3<f32>, l: vec3<f32>, pos_k
         city_emit *= sg.alive.y;
         albedo = mix(albedo, albedo * sg.e1 + sg.m, sg.wet * sg.weight);
         albedo = mix(albedo, sg.cover.rgb, sg.cover.a * sg.weight);
-        emission += sg.glow * sg.weight;
+        // The glow is in the star's surface radiance (times 1 / `surface.w`, draw_maps.wesl `glow_of`; the weight is in
+        // it): made this light's units as SE's own thermal emission is (`thermal_emission`), and by its self-emission
+        // setting.
+        let star = luma(lit[planet.slot].sun_color.rgb * lit[planet.slot].sun_dir.w * planet.atm_flags.y) * planet.thermal2.x;
+        emission += sg.glow * (star * planet.surface.w * lit[planet.slot].levels.z);
     }
 
     // Sun light reaching the surface (reddened through the atmosphere) and sky light.

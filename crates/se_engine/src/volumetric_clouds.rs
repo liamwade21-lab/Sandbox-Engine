@@ -336,11 +336,29 @@ pub(crate) struct HeroSoil {
     pub end: Vec4,
 }
 
-/// The Viltrumite mod's camera shake this frame (`viltrumite/impact.rs` `apply_shake`): a turn after the camera's own, which the
-/// clouds' view takes too, so they shake with the scene (and the resolve reads the shaken depth along the same rays). Taken only in a
-/// frame it was written: the mod writes it while a shake lasts, and nothing else does.
+/// The camera shakes' turn this frame (the Viltrumite mod's, `viltrumite/impact.rs` `apply_shake`, and an impact's,
+/// `throw/shake.rs` `apply_shake`): a turn after the camera's own, which the clouds' view takes too, so they shake with the scene
+/// (and the resolve reads the shaken depth along the same rays). Each shake adds its turn ([`ViewShake::add`]), so two in one
+/// frame give the sum of both (of their rotation vectors, kept in the second field: the same whichever runs first); it is put
+/// back to none before the camera's transform is set each frame ([`clear_view_shake`], not counted as a change). Taken only in a
+/// frame it was written.
 #[derive(Resource, Default, Clone, Copy, PartialEq)]
-pub(crate) struct ViewShake(pub DQuat);
+pub(crate) struct ViewShake(pub DQuat, DVec3);
+
+impl ViewShake {
+    /// One shake's turn this frame, added to the others'.
+    pub fn add(&mut self, turn: DQuat) {
+        self.1 += turn.to_scaled_axis();
+        self.0 = DQuat::from_scaled_axis(self.1);
+    }
+}
+
+/// Before the shakes of a frame: none yet (without marking it changed, so a frame no shake writes is not taken).
+pub(crate) fn clear_view_shake(mut shake: ResMut<ViewShake>) {
+    if *shake != ViewShake::default() {
+        *shake.bypass_change_detection() = ViewShake::default();
+    }
+}
 
 fn shadow_buffer(s: &CloudShadow) -> ShaderBuffer {
     let mut bytes = encase::StorageBuffer::new(Vec::<u8>::new());
@@ -458,6 +476,8 @@ struct CloudBody {
     atm: Option<[Handle<Image>; 3]>,
     /// Its rings' texture, for their shadow (`CloudView::ring`), set as their material appears.
     ring: Option<Handle<Image>>,
+    /// A collision's draw maps' `state` on this giant (`throw::SurfaceDraw`; `CloudView::surf`): its heat on the decks.
+    surf: Option<Handle<Image>>,
 }
 
 /// The main camera's cloud pass inputs. Layout must match `volumetric_clouds.wesl` `CloudView`.
@@ -535,6 +555,12 @@ pub struct CloudView {
     /// rgb: SE's GlowColorAtmo (a glowing atmosphere's light in its haze, as the ground's), in the
     /// tables' scale.
     pub glow_atmo: Vec4,
+    /// Throw's draw maps of a collision on this giant (`throw::SurfaceDraw`; the trace's binding 32, a 1x1 stand-in
+    /// on every other body): x 1 while bound, y, z their size (texels), w what turns their glow into this pass's light
+    /// (the star's surface radiance as `glow.z` has it, over `GLOW_STORE`); all 0 otherwise. `surf_turn`: the turn from
+    /// the body frame to the tile's, as rows (`GroundMaps::uniform`).
+    pub surf: Vec4,
+    pub surf_turn: [Vec4; 3],
     /// The cloud bands, highest first: x bottom, y top (m above the radius), the layers' heights merged
     /// where they overlap (`cloud_bands`); unused ones y < x. The march spreads its steps over the ray's
     /// pieces inside them alone.
@@ -570,6 +596,7 @@ impl Plugin for VolumetricCloudsPlugin {
             .init_resource::<CloudBody>()
             .init_resource::<weather_sim::SimFrame>()
             .add_systems(Startup, init_cloud_assets)
+            .add_systems(PostUpdate, clear_view_shake.before(crate::camera::sync_camera_transform))
             .add_systems(Update, build_noise)
             // After the bodies, their lighting and the camera have moved this frame (a date jump's new
             // sun makes its weather maps).
@@ -1011,7 +1038,7 @@ fn update_cloud_view(
     (mut state, mut cloud_body, mut images): (ResMut<VolumetricClouds>, ResMut<CloudBody>, ResMut<Assets<Image>>),
     (assets, mut buffers, mut last_shadow): (Option<Res<CloudShadowAssets>>, ResMut<Assets<ShaderBuffer>>, Local<CloudShadow>),
     (mut detail_cover, mut detail_jobs): (ResMut<detail::DetailCover>, Local<detail::DetailJobs>),
-    (rings, ring_mats): (Query<&crate::rings::Rings>, Res<Assets<crate::rings::RingMaterial>>),
+    (rings, ring_mats, surface_draw): (Query<&crate::rings::Rings>, Res<Assets<crate::rings::RingMaterial>>, Res<crate::throw::SurfaceDraw>),
     bodies: Query<(Entity, &SystemBody, &Terrain, &BodyLighting)>,
     mut cams: Query<(Entity, &Projection, Option<&mut CloudView>), With<MainCamera>>,
     mut prev: Local<Option<PrevFrame>>,
@@ -1089,6 +1116,7 @@ fn update_cloud_view(
             mapped_pending: setup.job.is_some(),
             atm: active.and_then(|a| a.2.atmosphere.as_ref()).map(|a| [a.inscatter.clone(), a.transmittance.clone(), a.irradiance.clone()]),
             ring: None,
+            surf: None,
         };
         *setup = SetupState { specs: specs.clone(), body, atm, job: setup.job.take() };
     }
@@ -1111,7 +1139,7 @@ fn update_cloud_view(
             let cam_s = s * rel;
             let r = cam_s.length();
             let clip_from_view = proj.get_clip_from_view().as_dmat4();
-            // (The mod's shake, in a frame it shakes: the scene's view is turned by it after the camera's transform is set.)
+            // (The shakes, in a frame one shakes: the scene's view is turned by them after the camera's transform is set.)
             let view_rot = if shake.is_changed() && shake.0 != DQuat::IDENTITY { (cam.rot * shake.0).normalize() } else { cam.rot };
             let world_from_clip = DMat4::from_quat(view_rot) * clip_from_view.inverse();
             let (prev_clip_from_world, reset) = match prev.as_ref().filter(|p| p.body == e) {
@@ -1139,6 +1167,17 @@ fn update_cloud_view(
             if cloud_body.ring.as_ref() != ring.as_ref().map(|r| &r.0) {
                 cloud_body.ring = ring.as_ref().map(|r| r.0.clone());
             }
+            // A collision's heat on a giant's decks (Throw, architecture-throw.md B9): its draw maps, while one draws on it.
+            let surf_maps = surface_draw.ground(b.obj).filter(|_| giant);
+            if cloud_body.surf.as_ref() != surf_maps.map(|g| &g.state) {
+                cloud_body.surf = surf_maps.map(|g| g.state.clone());
+            }
+            let (surf, surf_turn) = surf_maps.map_or((Vec4::ZERO, [Vec4::ZERO; 3]), |g| {
+                let (u, turn) = g.uniform(true);
+                let d = light.star_pos.delta_m(b.pos).length().max(1.0);
+                let omega = (light.star_radius_m / d).powi(2).max(1e-30);
+                (Vec4::new(1.0, u.y, u.z, (1.0 / (std::f64::consts::PI * omega)) as f32 * emission.scale() * u.w), turn)
+            });
             // The shadow map: under the camera, kept still until the camera is a quarter of its
             // width away (its texels stay put on the ground, so its shadows don't crawl).
             let under = cam_s.normalize_or(DVec3::Y) * terrain.radius;
@@ -1219,6 +1258,8 @@ fn update_cloud_view(
                 glow,
                 bands: cloud_bands(&specs),
                 glow_atmo: (terrain.glow_atmo(emission.scale()) * ATM_SUN_SCALE).extend(0.0),
+                surf,
+                surf_turn,
                 detail: [Vec4::ZERO; MAX_LAYERS * detail::DETAIL_LEVELS],
                 atm: atm_u.unwrap_or_default(),
             };
@@ -1506,6 +1547,7 @@ fn init_pipelines(
                 (29, uniform_buffer::<LightFrame>(false)),
                 (30, uniform_buffer::<LightGen>(false)),
                 (31, filterable()),
+                (32, unfilterable()),
             ),
         ),
     );
@@ -2024,6 +2066,8 @@ fn draw_clouds(
         &BindGroupEntries::with_indices(((0, binding.clone()), (11, size_buf.as_entire_binding()), (1, &depth_view))),
     );
     let ring_view = body.ring.as_ref().and_then(|h| images.get(h)).map_or(&fallback.d2.texture_view, |i| &i.texture_view);
+    // (A collision's draw maps on a giant: its heat on the decks; elsewhere the stand-in, never read.)
+    let surf_view = body.surf.as_ref().and_then(|h| images.get(h)).map_or(&fallback.d2.texture_view, |i| &i.texture_view);
     let trace_group_with = |size_buf: &Buffer, low_depth: &TextureView, light_view: &TextureView, light_buf: &Buffer, gen_buf: &Buffer| device.create_bind_group(
         "vol_clouds_trace",
         &layout(&pipelines.trace_layout),
@@ -2048,6 +2092,7 @@ fn draw_clouds(
             (29, light_buf.as_entire_binding()),
             (30, gen_buf.as_entire_binding()),
             (31, ring_view),
+            (32, surf_view),
         )),
     );
     if let Some(light_gen) = cache.get_render_pipeline(pipelines.light_gen).filter(|_| !slices.is_empty()) {

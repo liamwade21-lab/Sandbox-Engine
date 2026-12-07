@@ -6,8 +6,9 @@
 //! `draw/gpu.rs`) and its thrown stars with SE's own star sphere and sprite (`stars.rs`), its surface grid's
 //! kernels run on the GPU (`surface/`); the
 //! Throw panel (`panel.rs`), aiming and the click (`aim.rs`, `click.rs`), the path preview (`preview.rs`) and the one way a
-//! throw from the camera is made (`launch.rs`); the `throw` dev command (`dev.rs`); Universe Sandbox's own files for the
-//! look and sound (`assets.rs`, made by the copy tool `copy.rs`). Our own numbers: `tune.rs`. Notes: `throw/CLAUDE.md`.
+//! throw from the camera is made (`launch.rs`); the collision sound (`sound.rs`) and the camera shake (`shake.rs`); the
+//! `throw` dev command (`dev.rs`); Universe Sandbox's own files for the look and sound (`assets.rs`, made by the copy tool
+//! `copy.rs`). Our own numbers: `tune.rs`. Notes: `throw/CLAUDE.md`.
 
 mod aim;
 mod assets;
@@ -24,6 +25,8 @@ mod frames;
 mod launch;
 mod panel;
 mod preview;
+mod shake;
+mod sound;
 mod stars;
 mod surface;
 mod tune;
@@ -63,6 +66,8 @@ impl Plugin for ThrowPlugin {
             .init_resource::<draw::RockFrame>()
             .init_resource::<fragments::FragmentFrame>()
             .init_resource::<fragments::FragTemperature>()
+            .init_resource::<sound::CollisionSounds>()
+            .init_resource::<shake::CameraShake>()
             .add_systems(Startup, (fragments::load_assets, draw::start_loading))
             .add_systems(Update, draw::finish_loading.run_if(resource_exists::<draw::RockLoading>))
             .init_resource::<ThrowUi>()
@@ -76,6 +81,18 @@ impl Plugin for ThrowPlugin {
                     .in_set(UniverseSet::Simulate),
             )
             .add_systems(PostUpdate, (draw::build_frame, fragments::build_frame, stars::draw_stars).in_set(UniverseSet::FloatingOrigin))
+            // The collision sound and the shake read each stepped world's impacts after the bridge.
+            .add_systems(PostUpdate, (sound::play_sounds, shake::take_kicks).after(bridge::step_worlds).in_set(UniverseSet::Simulate))
+            // The shake turns the view after its transform is set from the camera, before the view's matrices (as the
+            // Viltrumite mod's does).
+            .add_systems(
+                PostUpdate,
+                shake::apply_shake
+                    .after(crate::camera::sync_camera_transform)
+                    .before(bevy::camera::CameraUpdateSystems)
+                    .before(bevy::transform::TransformSystems::Propagate)
+                    .before(crate::capture::follow_main),
+            )
             // After the overlay's click hand-over (`overlay.rs` `pick_on_click`, in `Update`).
             .add_systems(PostUpdate, click::take_click)
             .add_systems(EguiPrimaryContextPass, (click::track_aim, panel::draw_panel).chain().in_set(crate::skin::UiSet::Draw));
@@ -246,7 +263,7 @@ Planet \"Gamma\" { ParentBody \"Sol\" Radius 2000 Mass 0.05 }
         let place = se_core::upos::UPos::from_meters(DVec3::new(0.0, 1.0e8, 0.0));
         let t = Throw { make: Make::Rock(RockMix::Rock, 1.0e4), place, velocity_ms: DVec3::ZERO, surface_temperature_k: 200.0 };
         worlds.throw(g, Some(&spec), &t, 1.0, se_core::upos::UPos::ZERO).unwrap();
-        let o = BodyOverride { pos: se_core::upos::UPos::ZERO, orient: DQuat::IDENTITY, radius_m: 1.0, shape: DVec3::ONE, mass_kg: 1.0, gone: false, star: None };
+        let o = BodyOverride { pos: se_core::upos::UPos::ZERO, orient: DQuat::IDENTITY, radius_m: 1.0, shape: DVec3::ONE, shape_frame: DQuat::IDENTITY, mass_kg: 1.0, gone: false, star: None };
         for x in [a, b, g] {
             overrides.set(x, o);
         }

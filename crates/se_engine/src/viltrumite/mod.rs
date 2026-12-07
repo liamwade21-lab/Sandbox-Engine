@@ -244,6 +244,10 @@ pub struct Hero {
     spawned: bool,
     /// Placed since the mod was turned on.
     pub placed: bool,
+    /// While a body is changed for a while (`throw::BodyOverrides`) or he stands on one not yet back to its catalog size:
+    /// `Some`, with the size of the body he was attached to last frame (`None` inside: not attached). `Frame::follow_size`
+    /// carries him from it.
+    pub size: Option<Option<frames::Size>>,
     /// `hero trace`: a test's log of every frame.
     trace: Option<Trace>,
     /// `hero orbit K`: a test puts him in orbit next frame, at K x the circular speed.
@@ -376,6 +380,7 @@ impl Default for Hero {
             carried: false,
             spawned: false,
             placed: false,
+            size: None,
             trace: None,
             dev_orbit: None,
             state_t: 0.0,

@@ -957,6 +957,47 @@ fn panel_pick(pilot: &mut Pilot, pick: Dest, catalog: &Catalog, msg: &mut crate:
     msg.show(text);
 }
 
+/// The ship's body destroyed (`throw::BodyOverrides`; one `is_empty` test a frame without): a parked ship with nobody in it
+/// goes with it (removed, as Clean up removes it); seated it flies on from where it was, in the frame of the nearest body
+/// left (by its surface, as supercruise picks its frame every frame), its velocity turned into that frame, flying (no longer
+/// landed, out of a glide). Before `fly`: nothing reads the gone body's frame after this.
+pub fn follow_gone_body(
+    overrides: Res<crate::throw::BodyOverrides>,
+    mut ship: ResMut<Sidewinder>,
+    mut pilot: ResMut<Pilot>,
+    seat: Res<Seat>,
+    mut control: ResMut<ModControl>,
+    bodies: Query<&SystemBody>,
+    data: Res<SeData>,
+) {
+    if overrides.is_empty() || pilot.jump.is_some() {
+        return;
+    }
+    let Some(obj) = ship.parked.as_ref().map(|p| p.obj) else { return };
+    let Some(old) = bodies.iter().find(|b| b.obj == obj && b.gone) else { return };
+    let name = data.catalog.display_name(old.obj);
+    if !seat.seated {
+        if control.ship_request.is_none() {
+            info!("sidewinder: {name} is gone: the parked ship goes with it");
+            control.remove_ship();
+        }
+        return;
+    }
+    let Some(p) = ship.parked.as_mut() else { return };
+    let (at, rot_u) = (old.pos.offset_m(old.orient * p.pos), (old.orient * p.rot).normalize());
+    let alt = |b: &SystemBody| b.pos.delta_m(at).length() - b.radius_m;
+    let Some(new) = bodies.iter().filter(|b| !b.gone && b.radius_m > 0.0).min_by(|a, b2| alt(a).total_cmp(&alt(b2))) else { return };
+    p.obj = new.obj;
+    p.pos = new.orient.inverse() * at.delta_m(new.pos);
+    p.rot = (new.orient.inverse() * rot_u).normalize();
+    let vel = new.orient.inverse() * (old.orient * from_sim_v(pilot.motion.vel));
+    pilot.motion.vel = to_sim_v(vel);
+    pilot.motion.rot = to_sim_q(p.rot);
+    pilot.landed = false;
+    pilot.glide = None;
+    info!("sidewinder: {name} is gone: the ship flies on in {}'s frame, {:.0} km from its centre", data.catalog.display_name(new.obj), p.pos.length() / 1000.0);
+}
+
 /// Seated in Pilot mode: the frame's controls, the ticks, the ground. The camera follows from the ship's pose (`seat_camera`,
 /// which runs after this).
 #[allow(clippy::too_many_arguments)]
@@ -976,7 +1017,17 @@ pub fn fly(
     mut air_cache: ResMut<crate::ship::air::AirCache>,
     mut air: Local<AirState>,
     mut panels: ResMut<super::panels::Panels>,
-    (mut ask, probe, lib, mut town, parts, frame, mouse, ui_live): (ResMut<crate::scatter::probe::ProbeAsk>, Res<crate::scatter::probe::BuildingProbe>, Option<Res<crate::scatter::library::ScatterLibrary>>, Local<(Option<u32>, Vec<super::solids::Obb>)>, Res<super::parts::Parts>, Res<bevy::diagnostic::FrameCount>, Res<MouseSetting>, Res<super::ui::UiLive>),
+    (mut ask, probe, lib, mut town, parts, frame, mouse, ui_live, overrides): (
+        ResMut<crate::scatter::probe::ProbeAsk>,
+        Res<crate::scatter::probe::BuildingProbe>,
+        Option<Res<crate::scatter::library::ScatterLibrary>>,
+        Local<(Option<u32>, Vec<super::solids::Obb>)>,
+        Res<super::parts::Parts>,
+        Res<bevy::diagnostic::FrameCount>,
+        Res<MouseSetting>,
+        Res<super::ui::UiLive>,
+        Res<crate::throw::BodyOverrides>,
+    ),
 ) {
     // The gear's real state, as the gear machines left it (`parts::update`, last frame).
     let gear = parts.gear();
@@ -1076,7 +1127,9 @@ pub fn fly(
     frame_switches(pilot, &mut keys, std::mem::take(&mut panels.actions), &data, &mut msg);
     let input = frame_input(pilot, &mut keys, &assets, seat.screen, mouse.sensitivity, dt);
 
-    let gm = se_core::units::G * crate::ship::body_mass(&data, b.obj, b.radius_m);
+    // (A body changed for a while, `throw::BodyOverrides`: its mass now; a gone body is in nothing below that pulls, heats,
+    // stands in the way, is glided into or targeted.)
+    let gm = se_core::units::G * crate::ship::body_mass_now(&data, &overrides, b);
     // Boarded: landed only if it stands on its gear by the touchdown's own test; else it flies from the pose it was left in
     // (hanging frozen in the air, tumbling, tilted), its thrusters from hover thrust as a liftoff starts them, at the velocity
     // it had. Getting out stays the landed ship's alone: the pilot flies it level and lands it.
@@ -1157,19 +1210,19 @@ pub fn fly(
             }
         }
     }
-    let others: Vec<(DVec3, f64)> = bodies.iter().map(|(sb, _)| (sb.pos.delta_m(ship_u), sb.radius_m)).collect();
+    let others: Vec<(DVec3, f64)> = bodies.iter().filter(|(sb, _)| !sb.gone).map(|(sb, _)| (sb.pos.delta_m(ship_u), sb.radius_m)).collect();
     if panels.open == Some(super::panels::Side::Left) && (panels.nav.is_empty() || pilot.ticks % 60 == 0) {
         panels.nav = nav_rows(&bodies, &data, &sim, pilot, ship_u, here);
     }
     // The locked destination's place and radius this frame (a body found among this system's, or another system's star by
     // the ephemeris): its mark and the HUD's line are made from it below, once the ticks have moved the ship.
     let dest_at = match pilot.locked() {
-        Some(Dest::Body(o)) => bodies.iter().find(|(sb, _)| sb.obj == o).map(|(sb, _)| (o, sb.pos, sb.radius_m, false)),
+        Some(Dest::Body(o)) => bodies.iter().find(|(sb, _)| sb.obj == o && !sb.gone).map(|(sb, _)| (o, sb.pos, sb.radius_m, false)),
         Some(Dest::System(t)) => Some((t, se_core::ephemeris::Ephemeris::new(&data.catalog).position(t, sim.jd), 0.0, true)),
         None => None,
     };
     // The stars' heat (step 5.4: A50's form, its numbers stand-ins), a share of the heat capacity a second.
-    let star_heat: f64 = bodies.iter().filter(|(sb, _)| sb.star).map(|(sb, _)| elite_sim::stars::heat_rate(sb.pos.delta_m(ship_u).length(), sb.radius_m)).sum();
+    let star_heat: f64 = bodies.iter().filter(|(sb, _)| sb.star && !sb.gone).map(|(sb, _)| elite_sim::stars::heat_rate(sb.pos.delta_m(ship_u).length(), sb.radius_m)).sum();
     pilot.star_heat = star_heat;
     if matches!(pilot.drive, Drive::JumpCharging(_) | Drive::Departing(_)) && pilot.jump_fuel.map(|j| j.0) != pilot.target {
         pilot.drive = if pilot.cruise.is_some() { Drive::Supercruise } else { Drive::Ready };
@@ -1231,7 +1284,8 @@ pub fn fly(
     let wells: Vec<(Well, UPos, f64, ObjectRef, DQuat)> = if pilot.cruise.is_some() || matches!(pilot.drive, Drive::Charging(_)) {
         bodies
             .iter()
-            .map(|(sb, _)| (well_of(class_of(&data.catalog, sb.obj), sb.radius_m, || crate::ship::body_mass(&data, sb.obj, sb.radius_m)), sb.pos, sb.radius_m, sb.obj, sb.orient))
+            .filter(|(sb, _)| !sb.gone)
+            .map(|(sb, _)| (well_of(class_of(&data.catalog, sb.obj), sb.radius_m, || crate::ship::body_mass_now(&data, &overrides, sb)), sb.pos, sb.radius_m, sb.obj, sb.orient))
             .collect()
     } else {
         Vec::new()
@@ -1244,7 +1298,7 @@ pub fn fly(
     // ground (the point in the body's frame).
     // (A gas giant's glide goes by its radius: F4, ours; so does a body without a terrain. None has an exclusion zone: C14.)
     let glidable: Vec<(ObjectRef, f64, DVec3, Option<&Terrain>)> = if pilot.cruise.is_some() {
-        bodies.iter().filter(|(sb, _)| !sb.star).map(|(sb, t)| (sb.obj, sb.radius_m, sb.shape, t.filter(|t| !t.proc.kind.is_giant()))).collect()
+        bodies.iter().filter(|(sb, _)| !sb.star && !sb.gone).map(|(sb, t)| (sb.obj, sb.radius_m, sb.shape, t.filter(|t| !t.proc.kind.is_giant()))).collect()
     } else {
         Vec::new()
     };
@@ -2041,6 +2095,7 @@ fn nav_rows(bodies: &Query<(&SystemBody, Option<&Terrain>)>, data: &SeData, sim:
     use se_core::catalog::{BodyTag, ObjectRef as O};
     let mut rows: Vec<super::panels::NavRow> = bodies
         .iter()
+        .filter(|(sb, _)| !sb.gone)
         .filter_map(|(sb, t)| {
             let kind = if sb.star {
                 "STAR"

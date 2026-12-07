@@ -68,11 +68,9 @@ pub fn footing(b: &BodyInfo, local: DVec3) -> Footing {
     if t.proc.kind.is_giant() {
         return Footing::Nothing;
     }
-    if t.has_ocean {
-        let dir = (local / b.shape).try_normalize().unwrap_or(DVec3::Y);
-        if t.ground_height(dir).is_some_and(|h| h < 0.0) {
-            return Footing::Sea;
-        }
+    // Where SE's sea is drawn: a dry crater a collision dug below its level is land (`Terrain::sea_at`).
+    if t.has_ocean && t.sea_at((local / b.shape).try_normalize().unwrap_or(DVec3::Y)) == Some(true) {
+        return Footing::Sea;
     }
     Footing::Land
 }

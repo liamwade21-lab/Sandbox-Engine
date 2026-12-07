@@ -24,6 +24,7 @@ import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
 import super::atmosphere_common::{AtmParams, ATM_AMBIENT_SCALE, atm_transmittance_sun, atm_irradiance, atm_path};
 import super::cloud_cover::{se_terra_clouds, proc_clouds, weather_cover, weather_shaped, fbm_aa, climb_dist};
 import super::gas_giant::{GiantParams, gas_giant_cloud};
+import super::usim::surface::dent::{dent_coord, dent_state, dent_bilinear};
 
 const PI: f32 = 3.14159265358979;
 const FAR: f32 = 1.0e30;
@@ -100,6 +101,10 @@ struct CloudView {
     // temperature (K); glow_atmo rgb a glowing atmosphere's light in its haze.
     glow: vec4<f32>,
     glow_atmo: vec4<f32>,
+    // Throw's draw maps of a collision on this giant (`surf_state`): x 1 while bound, y, z their size, w what turns
+    // their glow into this pass's light; `surf_turn` the body frame to the tile's, as rows (volumetric_clouds.rs).
+    surf: vec4<f32>,
+    surf_turn: array<vec4<f32>, 3>,
     // The cloud bands, highest first: x bottom, y top (m above the radius), the layers' heights merged
     // where they overlap; unused ones y < x (`ray_piece`).
     bands: array<vec4<f32>, 4>,
@@ -191,6 +196,9 @@ struct LightGen {
 @group(0) @binding(30) var<uniform> lgen: LightGen;
 // The body's rings' texture (its alpha their density), for their shadow (`ring_shadow`).
 @group(0) @binding(31) var ring_tex: texture_2d<f32>;
+// Throw's draw maps' `state` of a collision on this giant (x the dent, yzw the glow: throw/surface/draw.rs), read only
+// while `cv.surf.x` is 1; a 1x1 stand-in on every other body.
+@group(0) @binding(32) var surf_state: texture_2d<f32>;
 // The detail cover patches, a layer each (R: the cover after SE's 5% cut).
 @group(0) @binding(19) var detail_cover: texture_2d_array<f32>;
 // The cover map's passes.
@@ -936,6 +944,21 @@ fn deck_glow(depth: f32, mu: f32) -> vec3<f32> {
     let c = vec3<f32>(23587.0, 26160.0, 30942.0);
     let ratio = exp(c * (1.0 / ts - 1.0 / tk)) * (1.0 - exp(-c / ts)) / (1.0 - exp(-c / tk));
     return dot(cv.sun_light.rgb, vec3<f32>(0.2126, 0.7152, 0.0722)) * cv.glow.z * ratio;
+}
+
+// Throw: a collision's heat on a giant's deck at sphere-space point `x` (architecture-throw.md B9): the glow its tile's
+// draw maps hold there (draw_maps.wesl `glow_of`, the ONE function that turns a temperature into light, with its
+// knee; already 0 wherever the tile is as it started), in this pass's light as `deck_glow` scales the giant's own.
+fn deck_tile_glow(x: vec3<f32>) -> vec3<f32> {
+    if cv.surf.x < 0.5 {
+        return vec3<f32>(0.0);
+    }
+    let sz = cv.surf.yz;
+    let c = dent_coord(cv.surf_turn[0].xyz, cv.surf_turn[1].xyz, cv.surf_turn[2].xyz, sz, normalize(x));
+    let i = vec2<i32>(floor(c));
+    let k = dent_bilinear(c);
+    let g = dent_state(surf_state, sz, i.x, i.y).yzw * k.x + dent_state(surf_state, sz, i.x + 1, i.y).yzw * k.y + dent_state(surf_state, sz, i.x, i.y + 1).yzw * k.z + dent_state(surf_state, sz, i.x + 1, i.y + 1).yzw * k.w;
+    return g * (dot(cv.sun_light.rgb, vec3<f32>(0.2126, 0.7152, 0.0722)) * cv.surf.w);
 }
 
 // The weather's own cloud (storms, anvils, fronts: the weather cube's coarse cells) shaped by its
@@ -1799,7 +1822,13 @@ fn trace(in: FullscreenVertexOutput) -> Trace {
             let albedo = smp.albedo;
             last_k = albedo * (e_sun * ms + ambient + ground + (night_light(x, r, up, d, fp, vx, open, dense, e_sun, smp) + cv.sun_light.w / PI) * absorb + lightning_at(x));
             if cv.giant.x > 0.5 {
-                last_k += deck_glow(smp.wx.y, mu);
+                // (A collision's heat where its tile changed: the hotter of the two; without one, the giant's alone, as
+                // it always was.)
+                if cv.surf.x > 0.5 {
+                    last_k += max(deck_glow(smp.wx.y, mu), deck_tile_glow(x));
+                } else {
+                    last_k += deck_glow(smp.wx.y, mu);
+                }
             }
             }
             let src = last_k * smp.sigma;

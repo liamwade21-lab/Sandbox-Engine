@@ -4,8 +4,8 @@
 //! ground's material can bind them):
 //!
 //! - `state`, RGBA16F, the largest tile's size plus one row: x the ground's displacement from the start (m, up),
-//!   yzw US's glow (`SRP/Planet`'s emission, rendering-surface.md §5.11, worked out per texel with the bloom share of
-//!   the fragments: `tune::SOLID_GLOW_EXTRA`). The last row holds each pole's mean (x 0 the south, x 1 the north), so
+//!   yzw the glow (US's ramp colour, rendering-surface.md §5.11, at SE's brightness for ground that hot: [`GLOW_STORE`]
+//!   says why). The last row holds each pole's mean (x 0 the south, x 1 the north), so
 //!   the many vertices meeting at a pole all read one value. Half floats: metres to 0.5 m at a 1 km dent, 4 m at
 //!   5 km (a texel is 20 to 40 km); the glow is HDR. Metres and not the elevation range's units, because the range
 //!   follows the radius (a merge rescales the map) while the material is written only when a collision starts and
@@ -58,6 +58,22 @@ pub(super) const CITY_P_PA: [f32; 4] = [60000.0, 70000.0, 120000.0, 160000.0];
 /// on it, by the second none is left. A tree's roots and a building's foundations go a few metres down, so ground dug
 /// 10 m away took them and 30 m of ejecta buries them; a rim's last metres keep their trees, standing on the dent.
 pub(super) const DUG_M: (f32, f32) = (10.0, 30.0);
+/// Ours, presentation only (`draw_maps.wesl` `drawn_dent`): where the collision touched the ground, the dent is drawn as
+/// the median of the texels this far round (a 5×5 window), so the single texels a later small impact leaves a
+/// kilometre proud of a deep crater's floor (US's own ImpactArea blend) go, and the rim's edge stays. At most 2.
+pub(super) const SMOOTH_TEXELS: u8 = 2;
+
+/// The ground's glow (ours, architecture-throw.md B9, P8d): US's colour (its blackbody ramp) at the brightness SE itself
+/// gives glowing ground (planet.wesl `thermal_emission`, SE's THERM: Planck's law against the star's surface), so a hit
+/// planet's crater and a lava world agree at one temperature. US's own strength saturates at 866 K (a filter of
+/// `(T/364)^4`) and drew every floor from 870 K up equally bright, a flat disc far over sunlit ground for weeks. In SE's
+/// scale, against sunlit ground of albedo 0.3 at Earth's distance from the Sun: 2,000 K is 36 times as bright, 1,500 K
+/// half as bright, 1,200 K a hundredth, 1,000 K 1/6,500 (Planck's law, SE's three wavelengths, luminance). The draw
+/// maps hold it in the star's surface radiance times this number, so a half float keeps a glow as dim as 1e-11 of the
+/// star's (900 K; the ground divides it out: `GroundMaps::uniform`).
+pub(super) const GLOW_STORE: f32 = 1.0e4;
+/// The star's temperature the glow is weighed against when the body has no lighting record (K: the Sun's).
+pub(super) const GLOW_STAR_K: f32 = 5772.0;
 
 /// One set's draw maps (main world handles; the render world finds their textures by them).
 #[derive(Clone)]
@@ -115,11 +131,12 @@ pub struct GroundMaps {
 
 impl GroundMaps {
     /// The ground material's `surface` and `surface_turn` (`terrain.rs` `PlanetUniform`): x 1 to draw the maps (2 on
-    /// a giant: its heat only, no displacement), y, z the maps' size.
+    /// a giant: its heat only, no displacement), y, z the maps' size, w what turns the glow into the star's surface
+    /// radiance (1 / [`GLOW_STORE`]).
     pub fn uniform(&self, giant: bool) -> (Vec4, [Vec4; 3]) {
         let t = self.turn.transpose();
         (
-            Vec4::new(if giant { 2.0 } else { 1.0 }, self.size[0] as f32, self.size[1] as f32, 0.0),
+            Vec4::new(if giant { 2.0 } else { 1.0 }, self.size[0] as f32, self.size[1] as f32, 1.0 / GLOW_STORE),
             [t.x_axis.extend(0.0), t.y_axis.extend(0.0), t.z_axis.extend(0.0)],
         )
     }
@@ -196,6 +213,9 @@ impl DrawState {
 pub(super) struct DrawOrder {
     pub maps: DrawMaps,
     pub constants: super::draw_gpu::DrawConstants,
+    /// The tile's material slot that holds water (its map tells SE's sea where the ground changed: a melt of rock is a
+    /// liquid on the tile too, and not SE's sea); `None` when water has none.
+    pub water: Option<u8>,
 }
 
 /// US's snow colour (`PlanetAppearance.cs:167`, `SnowColor` (0.92, 0.96, 0.98)), as Unity hands it to a linear
@@ -221,7 +241,7 @@ mod tests {
         d.bind(earth, &maps, 12000.0);
         let (r, id) = (d.revision(), d.ground(earth).unwrap().id);
         let (flags, turn) = d.ground(earth).unwrap().uniform(false);
-        assert_eq!(flags, Vec4::new(1.0, 256.0, 128.0, 0.0));
+        assert_eq!(flags, Vec4::new(1.0, 256.0, 128.0, 1.0 / GLOW_STORE));
         assert_eq!(turn, [Vec4::X, Vec4::Y, Vec4::Z]);
         d.unbind(ObjectRef::Body(4));
         assert_eq!(d.revision(), r);
