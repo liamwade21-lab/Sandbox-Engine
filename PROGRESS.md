@@ -73,8 +73,8 @@ until the feature is complete unless you say so.
     in the hot zone has no buildings or lights, Boston outside is unchanged); the review's holes and the sea
     are repaired. Open: crater floors are lumpy; trees never come back where a collision touched; the first
     throw has one slow frame (48 ms); the hero's walk there was not tried.
-  - The game's set of fixes is ON (cbcd542): every fix of the spec's bug table but the boiling point (T3.6, the
-    black hole keeping what it swallows, is being switched on too). What it changes: a neutron star thrown at
+  - The game's set of fixes is ON (cbcd542, 8f0a9c7): every fix of the spec's bug table but the boiling point
+    (a black hole now keeps what it swallows). A tester is checking it against the table row by row. What it changes: a neutron star thrown at
     Earth survives (with Universe Sandbox's slip both vanish); an ice ball bigger than Earth no longer swallows
     Earth; a black hole inside a planet breaks it into 1,536 pieces, not 10; Earth and the Moon head-on leave
     1,465 fragments, not 1,592. What it does NOT change, because it is Universe Sandbox's own rule: a Sun
@@ -82,10 +82,13 @@ until the feature is complete unless you say so.
     after swallowing an Earth.
   - A physics step costs 1.9 ms in the Earth and Moon merge (2.4 at worst), 0.8 ms with a black hole and 1,429
     fragments, 0.014 ms for a quiet Earth. Two thirds of the merge's cost is Earth's 100-layer radius model
-    rebuilt each frame; the core's builder is making that faster without changing any result.
-  - Running: the core's builder (above); a builder on step 7 (the collision sound and the shake); two reviewers
-    on one build (walking in craters; thrown stars). After them: the rest of the look (a thrown star's light,
-    the black-hole lens, the supernova, the crater's glow and floor), step 5's third part, step 8.
+    rebuilt each frame; that model is now a third faster with every result unchanged (the merge: about 1.2 ms
+    a step). Going under 1 ms would need its results to change slightly (fewer iterations): not done.
+  - Running: a builder on step 7 (the collision sound and the shake); a builder on step 5's third part (a body
+    stretched by tides drawn stretched; the hero, Skate 3, the Sidewinder and waypoints following a changed
+    planet); two reviewers on one build (walking in craters; thrown stars); the tester. After them: the rest
+    of the look (a thrown star's light, the black-hole lens, the supernova, the crater's glow and floor),
+    step 8.
   - If a session ends mid-wave: `git status` shows a builder's unfinished files. Do not throw them away; start a
     fresh builder on the same step and tell it to carry on from what is there. The reviews' reports are kept as
     files in `.optimize\scratch\throw_briefs` (builders are pointed at them).
