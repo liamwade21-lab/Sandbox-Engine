@@ -23,7 +23,9 @@ out of it on 2026-11-29, word for word. Read it before working in this area; kee
   MB of it `usim`, 117 MB unpacked, its largest file `molten_01.ktx2` 11 MB); a throw at Earth from the unzipped copy read
   everything from its own `assets` (the log's "The port's own files" line is the only root: an exe outside the project
   never reads the source tree), decoded the three collision sounds and ran the surface map, with no error.
-- Publishing a release (only when the user asks for it; done this way for 1.1.0 to 1.4.1): `cargo build --release`;
+- Publishing a release (only when the user asks for it; done this way for 1.1.0 to 1.5.0; the site's publishing took
+  about 5 minutes for 1.5.0, not the usual one: `gh run list -R liamwade21-lab/wadeball-mod-collection -L 1` says
+  when it is done): `cargo build --release`;
   `bash .audit/tools/package_release.sh VERSION release` (the version is only the zip's and the tag's name: the code's
   own stays 0.1.0); test the zip as above with one short run; `git push origin main`; `gh release create vVERSION
   release/Sandbox-Engine-VERSION-windows.zip -R liamwade21-lab/Sandbox-Engine --target main --title "Sandbox Engine

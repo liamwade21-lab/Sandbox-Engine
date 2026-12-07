@@ -1,13 +1,49 @@
 # Progress
 
-## Now (2026-12-07): Throw is built, reviewed and in the release exe
+## Now (2026-12-07, later): version 1.5.0 is out, on GitHub and the Wadeball Mod Collection
+
+Your words: "simply fix this bug where the tree LOD keeps switching when im not even moving, then i want you to change
+the menu button from "throw" to "Universe Sandbox" then commit to github and upload to my wadeballs mod collection,
+then clean up your workspace". All of it is done.
+
+- **Released as 1.5.0:** it has Throw (the section below), the tree fix and the button's new name. The players' zip
+  is `release\Sandbox-Engine-1.5.0-windows.zip` (916.3 MiB), a GitHub Release (v1.5.0, the latest; its download
+  link answers with the right size), and the Wadeball Mod Collection's entry points at it (version, date, download,
+  changelog; its credits and its unofficial note now name Giant Army for Universe Sandbox's physics and files;
+  the live site was checked). Tested as a player gets it (unzipped outside the project, empty settings folders):
+  it found SpaceEngine through Steam, its files beside the exe and all three mods, and a Moon-sized rock thrown at Earth
+  merged with it, the three collision sounds decoded, no error in the log. All commits are pushed, in both projects.
+  Not changed on the site: the pitch, the nine feature cards and the pictures, which don't mention the collisions.
+- **The trees (your video):** in autumn, winter and spring the far broadleaf trees are part bare, their leaves drawn
+  in patches. Which patches a tree shows was picked by a number read off the tree's direction as the drawing sees
+  it, and that direction turns a little every frame as the planet turns. So every second or so a tree got a new set
+  of patches, a few trees at a time and whole groups on a steady beat (3.2 s in your video), with the camera still.
+  The number is now made from the tree's own place and stays with it. The fault was older than Throw (in since
+  2026-11-05, so in 1.4.1 too); it shows only where trees are part bare, which is why it turned up now.
+  - Checked by the builder and again by a tester at your spot (Tennessee, 2026-12-07, vegetation level 3, time
+    running): the count of changed leaf blocks over 11 s fell from 485 to 172, and the same pictures with time
+    paused (nothing but the wind's sway) give 161. Near trees are still bare and far ones part bare in winter, full
+    leaves in June, the south's seasons the other way round; grass, towns and street objects as before. 910 game
+    tests pass. Each tree now has one of 256 such numbers (65,536 before): no repeats were seen.
+  - Not settled: with the view moving, the tester could not tell a fade from a jump by eye (the counts are lower
+    than before there too). Seen and not looked into: Tasmania in December was nearly dark at every hour the tester
+    tried, before the fix as well.
+- **The button:** the free-flight toolbar's Throw button reads "Universe Sandbox" and the panel's heading UNIVERSE
+  SANDBOX. The tools toolbar is now as wide as its longest name, so the name sits on one line. The manual's section
+  is still headed "Throw", as are the code, the dev commands (`throw ...`) and the notes.
+- **Cleaned up:** my test exes, test pictures, the unzipped test package and the spare copy of the 1.4.1 exe (it is
+  inside `release\Sandbox-Engine-1.4.1-windows.zip`) went to the Recycle Bin (4.5 GB; empty the bin to get the space
+  back). Kept: the builders' reports in `.optimize\scratch\throw_briefs`, and the build cache in `target` (46 GB:
+  it saves a 15-minute rebuild, and may go whenever you want the space, all but `target\release\spaceengine-rs.exe`).
+- **Next:** nothing is owed. If you want it: the site's pitch and feature cards could mention the collisions.
+
+## Before (2026-12-07): Throw is built and reviewed (it went out in 1.5.0, above)
 
 Your goal: a "throw a body at a planet" tab in free flight, run by Universe Sandbox's physics ("do not stop until
-the feature is fully complete"). It is complete. `target\release\spaceengine-rs.exe` (built 2026-12-07 10:01 from
-commit 896fd41) holds all of it. Everything is committed; nothing is pushed. The run's detailed notes (every step,
+the feature is fully complete"). It is complete and went out in version 1.5.0. The run's detailed notes (every step,
 review and decision) moved to `docs/progress-archive.md`, "Throw: the build's notes".
 
-- **How to use it:** `docs/manual.md`, the "Throw" section. In free flight open Throw, pick what to throw (rock,
+- **How to use it:** `docs/manual.md`, the "Throw" section. In free flight press Universe Sandbox (named Throw until 1.5.0), pick what to throw (rock,
   iron, ice by size; a star, white dwarf, neutron star or black hole by mass), aim at a body, click. Up to four
   collisions at once; Reset puts everything back, and so does leaving the star system.
 - **What was built:** Universe Sandbox's physics ported one to one (`crates/se_core/src/usim`), with its known bugs
@@ -41,14 +77,12 @@ review and decision) moved to `docs/progress-archive.md`, "Throw: the build's no
     script's Go To still aim at a body's catalog place; one recorded scene (R4c) parts from Universe Sandbox's
     recording 13 frames early.
 - **The package:** `.audit/tools/package_release.sh` now includes Universe Sandbox's files (the zip grows from 827
-  to 918 MB); an unzipped package ran a throw by itself. No release was made.
+  to 918 MB); an unzipped package ran a throw by itself.
 - **Where things are:** what it does, `docs/spec-throw.md`; how the code is organised and every decision,
   `docs/architecture-throw.md`; the game side's notes, `crates/se_engine/src/throw/CLAUDE.md`; every builder's
-  report and every review, `.optimize\scratch\throw_briefs`; the last check's pictures and logs,
-  `.optimize\scratch\run\throw_last`; the decompile, `C:\Users\liamw\Desktop\us decomp`.
+  report and every review, `.optimize\scratch\throw_briefs`; the decompile, `C:\Users\liamw\Desktop\us decomp`.
 - **Cleaned up:** the run's old test exes, test pictures, a spare source copy and a trace build went to the Recycle
   Bin (about 25 GB). Empty the bin to get the space back.
-- **Next, if you want it:** try it and say what looks wrong; a release (version number, zip, GitHub) is not made.
 
 ## Before (2026-12-04): flying up with the arm out points him the way he goes; the arm only past 31 km/s
 
