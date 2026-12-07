@@ -286,6 +286,18 @@ is added to `se_core` without the orchestrator's yes (it has glam, libm, serde, 
       US's smallest on anything else, and a setting to choose (`tune.rs` holds the rule).
     - *A job that cannot run* (a missing binding: a programming error) ends that collision as the NaN safety net
       does: target restored, one line in the log. Textures are swapped only after the job that wrote them ran.
+  - **As built by P5c (ab329c1, ee3521e; reviewed):** all 35 kernels; the map on by default (`SE_THROW_SURFACE=0`
+    or the key `ThrowSurfaceGrid` in `settings.cfg` switch it off; `SE_THROW_SURFACE_RES` sets a size); the first
+    set's size is US's own rule on the card's real video memory (`graphics::video_memory_mb()` into the core's
+    `determine_best_atlas_size`); `SurfaceAtlases::maps(target)` hands out the textures and
+    `SurfaceGpu::draw_surface_maps(true)` switches the render-only kernels on. Open, for P10's speed pass: the
+    map's GPU time is 2 to 4 ms before contact, 9 ms around an impact, 3.3 ms after (no saving keeps every result;
+    one atlas size smaller is about 4 times cheaper at half US's resolution), and the frame in which the seed
+    lands takes about 20 ms more (6.5 ms of it in the core's `seed_surface`: being cut). Decided: a seeded Earth's
+    water is what SE's relief holds (6.8 % under the composition's; US's rule, left alone); its 2 K cool start and
+    25 m low sea are US's own behaviour and get the port's switches P2 and P3; a body without SE's relief (a
+    thrown rock, a target whose ground is not loaded) is to be seeded from US's own height maps once the core
+    carries a body's `Textures` (until then its tile is flat).
   - **Tasks.** P5a: the core's side. P5b: the game's atlas, the executor, the readbacks and the kernels a crater
     needs (clear, elevation seeding, starting and surface temperature, impact area and influence, ejecta heat, the
     reductions), with the tile seeded from SE's own terrain and sea level so that starting a collision changes

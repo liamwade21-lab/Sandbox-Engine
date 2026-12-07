@@ -7,46 +7,36 @@ until the feature is fully complete", then asked for a pause once the running ag
 of Claude usage) and a shutdown. On 2026-12-06 you said "Resume": the run is going again, and it does not stop
 until the feature is complete unless you say so.
 
-- **Running since the resume (wave 1; nothing of it is committed yet):**
-  - Built, committed (c8bcfe8) and reviewed (FAIL, five faults, all sent to the core's builder to repair inside its
-    current task: a step that never returns for a body of almost no mass inside an explosion's shell, which
-    Universe Sandbox itself would hang on; the fragment budget when an armed body dies early; three small ones):
-    the ten core chores and explosions (step 1). The Roche
-    scene R4a now matches the real game's recording birth for birth (1,179 fragments); Universe Sandbox's own
-    explosion tests pass. Open: one explosion test's temperature is 12.7 % above the game's, and the scene R4c
-    breaks up 12 frames early; both are being looked into. A slip of Universe Sandbox's own was found and got
-    a switch (P1 in the spec's bug table).
-  - Built and committed (13caf05), a reviewer is on it: step 4's first half in the core (radiation, atmospheres
-    and their loss, gas boiling off as fragments, the suns as light-only bodies), and the explosions review's
-    five repairs. The recorded Earth-into-Earth scene's mass loss now matches the real game frame by frame. Its
-    game side (the suns added to each collision) is not built yet.
-  - A builder: step 4's second half in the core (stars, black holes, supernovae, making them), and first a rule
-    for a world without the surface map (there a hit planet reads 100,000 K, and the new mass loss would blow
-    it away: such a body is kept out of it).
-  - Built, committed (0d4f9e0) and reviewed (pass with notes; depth, hiding behind the planet, object counts and
-    the rocks are right; left for step 6: fragments at 3,000 K are still flat cream shapes, the number behind
-    "a 1,000 K rock does not glow" in `tune.rs:56` is wrong (0.51, not 0.11: the ramp is an sRGB texture), and
-    one wrong line at `throw/CLAUDE.md:145`): thrown rocks drawn as Universe Sandbox draws them (small
-    ones lumpy, big ones round), gas at half resolution (9 ms down to 2.3 to 3.0 ms inside the cloud, 1.15 ms
-    from afar), the glow's fixes. Pictures: `.optimize\scratch\run\throw_p8c`.
-  - Built and committed (ab329c1), a reviewer is on it: step 3. All 35 of Universe Sandbox's surface kernels run
-    on the graphics card, the surface map is on by default (`SE_THROW_SURFACE=0` or `ThrowSurfaceGrid` in
-    settings.cfg switch it off), with fallbacks for small cards; 45 of 45 worked values pass. Its builder is on
-    follow-ups: the map costs 2.0 to 2.8 ms of graphics time against the 1.5 asked; the size by real video
-    memory; one test's bound. Known: a freshly started Earth reads 2 K cool, its sea 25 m low (the core's
-    seeding; being pinned down).
-  - Done: the surface map's review (step 2). On your card it works: 19 of 19 worked values, four collisions at
-    once, the texture sets reused, pause / reset / leaving the system clean, 0.4 to 1.0 ms of graphics time,
-    1.35 GB for the first set. To repair in step 3 (the list is `review_p5b_surface_gpu.txt` in the briefs folder,
-    the decisions in the architecture file's B5 "Corrections after P5b's review"): its 20 kernels are built at
-    every start even when it is off; no fallback when video memory runs out or the card cannot do it (the game
-    would quit); a 26 ms hitch when the seed lands; some smaller faults.
-  - Done: a tester re-tested the panel's fixes, all seven pass (a refused throw is not thrown, fast time, hidden
-    markers, the landing ring, a moving target, the arrival guard, reset). One thing to weigh in step 8: at
-    100,000x a fast rock is swallowed while still 30,000 km out, which is Universe Sandbox's own behaviour.
+- **Since the resume (2026-12-06). Everything listed as committed is in git; nothing is pushed.**
+  - Step 1, done and reviewed: the ten core chores and explosions (c8bcfe8). The review's five faults (one a step
+    that never returned) were repaired in 13caf05. The Roche scene R4a matches the real game's recording birth
+    for birth (1,179 fragments). Open: the scene R4c breaks up 14 frames early (the Moon runs 2.5 % large while
+    it sheds; cause not found yet).
+  - Steps 2 and 3, done and reviewed: the surface map (fbdfd63, ab329c1, ee3521e). All 35 of Universe Sandbox's
+    surface kernels run on the graphics card; the map is ON by default (`SE_THROW_SURFACE=0`, or
+    `ThrowSurfaceGrid` in settings.cfg, switch it off); a card that cannot do it, or runs out of video memory,
+    gets collisions without the map instead of a crash; 45 of 45 worked values pass; the gas puffs no longer fill
+    the screen. Open, for step 8: it costs 2 to 4 ms of graphics time (9 ms for the moments of an impact), and
+    the first throw has one slow frame (about 20 ms). A thrown rock's own surface, and a target seen from afar,
+    start flat until the core hands out Universe Sandbox's height maps (asked of the core's builder).
+  - Step 4, first half, built (13caf05), a reviewer is on it: radiation, atmospheres and their loss, gas boiling
+    off as fragments, the suns as light-only bodies. The recorded Earth-into-Earth scene's mass loss now matches
+    the real game frame by frame. A builder is adding the suns to each collision on the game's side.
+  - Step 4, second half, a builder is on it: stars, black holes, supernovae and making them; a rule for a
+    collision that runs without the surface map (the hit planet is kept out of the mass loss, which would blow
+    it away at the 100,000 K it reads there); switches P2 and P3 for two small slips of Universe Sandbox's
+    seeding (a started Earth reads 2 K cool, its sea 25 m low).
+  - From step 6, done and reviewed (0d4f9e0): thrown rocks drawn as Universe Sandbox draws them (small ones
+    lumpy, big ones round), gas at half resolution (9 ms down to 2 to 3 ms inside the cloud), the glow's fixes.
+    Left for step 6's rest: fragments at 3,000 K are still flat cream shapes; the number behind "a 1,000 K rock
+    does not glow" in `tune.rs:56` is wrong (0.51, not 0.11); one wrong line at `throw/CLAUDE.md:145`.
+  - The panel's fixes were re-tested: all seven pass. To weigh in step 8: at 100,000x a fast rock is swallowed
+    while still 30,000 km out, which is Universe Sandbox's own behaviour.
+  - Next up when a builder is free: step 5 in three parts (design B9 in the architecture file), then the game
+    side of stars, the rest of the look, sound and shake, and step 8.
   - If a session ends mid-wave: `git status` shows a builder's unfinished files. Do not throw them away; start a
-    fresh builder on the same step and tell it to carry on from what is there.
-  - The earlier reviews' reports are kept as files in `.optimize\scratch\throw_briefs` (builders are pointed at them).
+    fresh builder on the same step and tell it to carry on from what is there. The reviews' reports are kept as
+    files in `.optimize\scratch\throw_briefs` (builders are pointed at them).
 
 - **To resume:** open this project, type `/project-coordinator`, keep the session on Fable. Everything is committed
   (nothing pushed) and no agent is running. Carry on at "Next" below. The builders are Opus "executor" agents, the
