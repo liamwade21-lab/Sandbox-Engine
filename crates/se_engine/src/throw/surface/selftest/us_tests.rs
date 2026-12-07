@@ -17,7 +17,7 @@ use super::{Check, RES, Tester, compare, job, with_buffer, with_texture};
 const SPEED: f64 = 86400.0;
 
 /// Every simulated map of the self-test atlas cleared and the roles back to the start, as a fresh set.
-fn fresh(t: &mut Tester) -> Result<(), String> {
+pub(super) fn fresh(t: &mut Tester) -> Result<(), String> {
     t.roles = Roles::identity(4);
     let domain = t.domain();
     let all = [Map::Datamap, Map::TempSurface, Map::LiquidFlow, Map::GasFlow, Map::AccumulatedPhase, Map::Material(0), Map::Material(1), Map::Material(2), Map::Material(3)];

@@ -12,13 +12,19 @@ use crate::usim::materials::{DEGENERATE_MATTER, HELIUM, HYDROGEN};
 use crate::usim::quirks::Quirks;
 use crate::usim::radiation::Luminosity;
 use crate::usim::rng::DotNetRandom;
-use crate::usim::stars::lookup::{mass_age_gives_radius_temp_luminosity, Lookup, Table, CHANDRASEKHAR, SOLAR_MASS};
+use crate::usim::stars::lookup::{
+    adjust_property_fixed_mass, managed_mass_age_gives_radius_temp_luminosity, mass_age_gives_radius_temp_luminosity,
+    Lookup, Table, CHANDRASEKHAR, FIT_LUMINOSITY, FIT_RADIUS, FIT_TEMPERATURE, SOLAR_LUMINOSITY, SOLAR_MASS,
+};
 use crate::usim::stars::{schwarzschild_radius, StarType, StellarState, STAR_MASS_LINE};
 use crate::usim::tides::{spin_only_steady_state, DeformationState};
 use crate::usim::world::UsimError;
 
-/// kg: 11 Msun. A realistic star at or above it dies on its first evolution frame (BC §5.7): made non-realistic.
+/// kg: 11 Msun. `create_star` refuses a mass at or above it (US's star would be lowered to the table's top and die on
+/// its first evolution frame, BC §5.7 v21); a catalog star at or above it does not evolve (`database_to_star`).
 pub const REALISTIC_STAR_LIMIT: f64 = 11.0 * SOLAR_MASS;
+/// kg: 0.08 Msun, the lightest star `create_star` makes (the panel's range).
+const LIGHTEST_THROWN_STAR: f64 = 0.08 * SOLAR_MASS;
 /// kg: 0.1 Msun, below which `CreateStar` and `DatabaseToStar` make a `Regular` star a brown dwarf.
 const BROWN_DWARF_LINE: f64 = 1.9891E+29;
 /// s: `CreateStar`'s and `DatabaseToStar`'s 0.95 loop shrinks the age above this (3.98 yr), the mass below it.
@@ -26,12 +32,13 @@ const AGE_SHRINK_FLOOR: f64 = 125599248.0;
 /// s: `DatabaseToStar`'s age for a star whose row has none (`DatabaseToBody.cs:236`: 4 Gyr).
 pub const DEFAULT_STAR_AGE: f64 = 1.262304E+17;
 
-/// `MassAgeGivesRadiusTempLuminosity` with the 0.95 loop of `CreateStar` and `DatabaseToStar` (BC §5.7): the age shrinks
+/// The managed `MassAgeGivesRadiusTempLuminosity` with the 0.95 loop of `CreateStar` and `DatabaseToStar` (BC §5.7;
+/// `BodyTools.cs:319-333`, `DatabaseToBody.cs:238-252`): the age shrinks
 /// (above 3.98 yr), then the mass, until the lookup is not evolved. Ended by the table: below 3.98 yr every age is
 /// the first block's and every mass under its heaviest row lives; a non-finite start never gets here (`Err`s first).
 fn loop_until_alive(mut age: f64, mut mass: f64, table: &Table) -> (Lookup, f64, f64) {
     loop {
-        let r = mass_age_gives_radius_temp_luminosity(age, mass, table);
+        let r = managed_mass_age_gives_radius_temp_luminosity(age, mass, table);
         if !r.evolved {
             return (r, age, mass);
         }
@@ -76,16 +83,17 @@ fn star_body(mut m: Managed, extras: Extras, luminosity: f64, realistic: bool, t
 
 /// A star thrown by mass: US's `BodyTools.CreateStar(name, M)` (BC §5.7; `BodyTools.cs:301-346`, the "Random Main
 /// Sequence Star" path). The age is `StellarAgeFromMass` with `age_draw` as its `ThreadSafeRandom.NextDouble()` (in
-/// [0, 1); 0 gives log age 6.6, which every mass below 11 Msun survives), then the 0.95 loop keeps the star inside its
-/// row of the table; radius, luminosity and age are the lookup's, hydrogen its whole mass, a period of `2246400 R /
-/// 6.955e8` s about +Y; below 0.1 Msun it is a brown dwarf. At or above 11 Msun the loop brings the mass down to the
-/// table's top (12 and 20 Msun come back 11.400 and 11.376 Msun, as in US) and the star is made with `Realistic =
-/// false` (US's would die on its first evolution frame): it never evolves. Its surface temperature is US's: it snaps
-/// to its luminosity's on its first frame. `Err`: a mass not above the star line, or not finite; a draw outside [0, 1).
+/// [0, 1)), then the 0.95 loop over the managed lookup keeps the star inside its row of the table; radius, luminosity
+/// and age are the lookup's, hydrogen its whole mass, a period of `2246400 R / 6.955e8` s about +Y; below 0.1 Msun it
+/// is a brown dwarf; it is realistic and evolves. Its surface temperature is US's: it snaps to its luminosity's on its
+/// first frame. `Err`: a mass outside [0.08, 11) Msun or not finite (decided 2026-12-06: from 11 Msun US's star dies
+/// at once, and between 11.05 and 11.99 the managed lookup gives some draws a red dwarf's radius and light); a draw
+/// outside [0, 1); a (mass, draw) whose lookup gives a radius, luminosity or temperature that is not finite or not above
+/// 0 (the managed lookup has no zero-denominator guard).
 pub fn create_star(mass_kg: f64, age_draw: f64) -> Result<Body, UsimError> {
     let mass = positive(mass_kg, "mass")?;
-    if mass <= STAR_MASS_LINE {
-        return Err(UsimError::Rejected("mass", "a star must be above US's star line, 1.4898359e29 kg"));
+    if !(LIGHTEST_THROWN_STAR..REALISTIC_STAR_LIMIT).contains(&mass) {
+        return Err(UsimError::Rejected("mass", "a thrown star is 0.08 to 11 Msun (11 not included)"));
     }
     if !(0.0..1.0).contains(&age_draw) {
         return Err(UsimError::Rejected("age draw", "outside [0, 1)"));
@@ -93,30 +101,36 @@ pub fn create_star(mass_kg: f64, age_draw: f64) -> Result<Body, UsimError> {
     let ty = if mass < BROWN_DWARF_LINE { StarType::BrownDwarf } else { StarType::Regular };
     let table = Table::of(ty, &Quirks::universe_sandbox());
     let (r, _, mass_out) = loop_until_alive(stellar_age_from_mass(mass, age_draw), mass, &table);
+    if [r.radius, r.luminosity, r.temperature].iter().any(|v| !v.is_finite() || *v <= 0.0) {
+        return Err(UsimError::Rejected("mass", "the table gives this mass and age no finite star"));
+    }
     let radius = r.radius;
     let mut m = Managed::new(mass_out, radius, density(mass_out, radius));
     m.add_mass(HYDROGEN, mass_out);
     let mut extras = Extras { age: r.out_age, ..Extras::default() };
     extras.set_spin(Some(DVec3::Y), 2246400.0 * radius / 695500000.0);
-    star_body(m, extras, r.luminosity, mass < REALISTIC_STAR_LIMIT, ty)
+    star_body(m, extras, r.luminosity, true, ty)
 }
 
 /// A star of the catalog as a collision's target: US's `DatabaseToStar` (BC §5.7; `DatabaseToBody.cs:86-338`), the
-/// spec's "A star as a target". Below 11 Msun it evolves (`EvolveOnStart`): its age (`age_s`, or US's 4 Gyr default
-/// when the catalog has none; US first fits a missing age to the catalog radius with `AdjustRadiusFixedMass`, which is
-/// not ported) and mass go through the 0.95 loop, its luminosity and age are the table's, and a radius tuning factor
+/// spec's "A star as a target". Below 11 Msun it evolves (`EvolveOnStart`): its age (`age_s`; when the catalog has
+/// none, US's fit, `DatabaseToBody.cs:216-233`: from `temperature_k`, then (still none, or evolved) from `radius_m`,
+/// then from `luminosity_w`, each by `Adjust*FixedMass`, and 4 Gyr if all fail) and mass go through the 0.95 loop over
+/// the managed lookup, its luminosity and age are the table's, and a radius tuning factor
 /// keeps `radius_m` (the managed one: the ECS radius then eases to the table's at the sound speed, stars §5.4, as
 /// US's catalog stars do). At or above 11 Msun it is a catalog star that does not evolve (`EvolveOnStart = 0`, as
 /// US's Rigel and Betelgeuse): `radius_m`, `luminosity_w` and the age as given. Hydrogen and helium by
 /// `System.Random(SeedFromName(name)).NextRange(0.72, 0.78)` (the Sun: 0.7381); the spin `spin` or the period
 /// `2246400 R / 6.955e8` s about +Y; the spin-only steady shape with no cohesion. `Err`: a mass not above the star
-/// line, anything not finite or not above 0, or a non-evolving star without `luminosity_w`.
+/// line, anything not finite or not above 0, or a non-evolving star without `luminosity_w`. A non-evolving star with
+/// no age takes 4 Gyr (US fits it the same way; no game star uses the age of one).
 pub fn database_to_star(
     name: &str,
     mass_kg: f64,
     radius_m: f64,
     age_s: Option<f64>,
     luminosity_w: Option<f64>,
+    temperature_k: Option<f64>,
     spin: Option<Spin>,
 ) -> Result<Body, UsimError> {
     let mut mass = positive(mass_kg, "mass")?;
@@ -124,16 +138,21 @@ pub fn database_to_star(
     if mass <= STAR_MASS_LINE {
         return Err(UsimError::Rejected("mass", "a star must be above US's star line, 1.4898359e29 kg"));
     }
-    // `if (item.Age < 1.0 && outAge < 1.0)`: no age (or under a second) is the default.
-    let age = match age_s {
-        Some(a) if !a.is_finite() => return Err(UsimError::NotFinite("age")),
-        Some(a) if a >= 1.0 => a,
-        _ => DEFAULT_STAR_AGE,
-    };
+    for v in [age_s, luminosity_w, temperature_k].into_iter().flatten() {
+        if !v.is_finite() {
+            return Err(UsimError::NotFinite("age, luminosity or temperature"));
+        }
+    }
     let ty = if mass < BROWN_DWARF_LINE { StarType::BrownDwarf } else { StarType::Regular };
     let realistic = mass < REALISTIC_STAR_LIMIT;
+    let table = Table::of(ty, &Quirks::universe_sandbox());
+    // `if (item.Age < 1.0 && outAge < 1.0)`: no age (or under a second) is fitted, or 4 Gyr.
+    let age = match age_s {
+        Some(a) if a >= 1.0 => a,
+        _ if realistic => fit_age(mass, radius_given, luminosity_w, temperature_k, &table),
+        _ => DEFAULT_STAR_AGE,
+    };
     let (radius, luminosity, age, tuning_factor) = if realistic {
-        let table = Table::of(ty, &Quirks::universe_sandbox());
         let (r, _, m) = loop_until_alive(age, mass, &table);
         mass = m;
         let tf = radius_given / r.radius;
@@ -158,6 +177,36 @@ pub fn database_to_star(
     b.deformation_state = Some(Box::new(DeformationState::new(f)));
     b.tags.remove(Tags::STABILIZE_DEFORMATION);
     Ok(b)
+}
+
+/// `DatabaseToStar`'s age for a catalog star with none (`DatabaseToBody.cs:216-233`): the age fitted from the surface
+/// temperature, then from the radius, then from the luminosity (each only above 1 and while no age, or evolved), each
+/// fit at age 0; 4 Gyr if none gives one.
+fn fit_age(mass: f64, radius: f64, luminosity: Option<f64>, temperature: Option<f64>, table: &Table) -> f64 {
+    let (mut age, mut out_age, mut evolved) = (0.0, 0.0, false);
+    let fits = [
+        (temperature.unwrap_or(0.0), FIT_TEMPERATURE, true),
+        (radius, FIT_RADIUS, false),
+        (luminosity.unwrap_or(0.0), FIT_LUMINOSITY, false),
+    ];
+    for (value, col, first) in fits {
+        // `SurfaceTemperature >= 1.0`, `Radius > 1.0`, `Luminosity > 1.0`.
+        let given = if first { value >= 1.0 } else { value > 1.0 };
+        if given && (first || out_age < 1.0 || evolved) {
+            let v = match col {
+                FIT_TEMPERATURE => value.log10(),
+                FIT_LUMINOSITY => (value / SOLAR_LUMINOSITY).log10(),
+                _ => value,
+            };
+            (evolved, out_age) = adjust_property_fixed_mass(0.0, mass, v, col, table);
+            age = out_age;
+        }
+    }
+    if age < 1.0 {
+        DEFAULT_STAR_AGE
+    } else {
+        age
+    }
 }
 
 /// A white dwarf of a mass and an age: US has no factory; this is its pattern (BC §5.7, `TestSimulations2.cs:266-278`):
@@ -188,16 +237,18 @@ pub fn create_white_dwarf(mass_kg: f64, age_s: f64) -> Result<Body, UsimError> {
 
 /// A neutron star: US's `BodyTools.CreateNeutronStar(M, age)` (BC §5.7; `BodyTools.cs:424-453`): mass, radius,
 /// temperature and age from the neutron-star table (a mass under its lightest row is raised to it), `DayLength`
-/// `day_length_hours` (US draws `Random.Range(1, 500)`). Its luminosity is the table's with US's 10^-twice slip
-/// (stars §7; `Quirks::t3_5_neutron_star_luminosity` changes what it evolves to, not this first value). `Err` where US
-/// returns null (a NaN radius, or evolved: at or above 1.977 Msun), or for anything not finite or not above 0.
+/// `day_length_hours` (US draws `Random.Range(1, 500)`), from the managed lookup as US's. US never sets its
+/// `Celestial.Luminosity`, so it starts at 0 W and takes its light from its first evolution frame (with
+/// `Quirks::t3_5_neutron_star_luminosity` as that switch says). `Err` where US returns null (a NaN radius, or
+/// evolved: at or above 1.977 Msun), or for anything not finite or not above 0.
 pub fn create_neutron_star(mass_kg: f64, age_s: f64, day_length_hours: f64) -> Result<Body, UsimError> {
     let mass = positive(mass_kg, "mass")?;
     if !age_s.is_finite() || age_s < 0.0 {
         return Err(UsimError::Rejected("age", "not finite or below 0"));
     }
     let day = positive(day_length_hours, "day length")?;
-    let r = mass_age_gives_radius_temp_luminosity(age_s, mass, &Table::of(StarType::NeutronStar, &Quirks::universe_sandbox()));
+    let table = Table::of(StarType::NeutronStar, &Quirks::universe_sandbox());
+    let r = managed_mass_age_gives_radius_temp_luminosity(age_s, mass, &table);
     if r.radius.is_nan() || r.evolved || !(r.radius > 0.0) {
         return Err(UsimError::Rejected("mass", "the neutron-star table has no live star of this mass at this age"));
     }
@@ -205,7 +256,8 @@ pub fn create_neutron_star(mass_kg: f64, age_s: f64, day_length_hours: f64) -> R
     let mut extras = Extras { age: r.out_age, ..Extras::default() };
     // `Celestial.DayLength` = `RotationPeriod / 3600`; no axis: the orientation stays identity.
     extras.set_spin(None, day * 3600.0);
-    let mut b = star_body(m, extras, r.luminosity, true, StarType::NeutronStar)?;
+    // `CreateNeutronStar` (`BodyTools.cs:424-453`) leaves `Celestial.Luminosity` at 0.
+    let mut b = star_body(m, extras, 0.0, true, StarType::NeutronStar)?;
     if let Some(t) = b.temperature.as_mut() {
         t.surface = r.temperature as f32;
     }

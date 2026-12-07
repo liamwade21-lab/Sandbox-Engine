@@ -12,10 +12,12 @@
 //! it. US's files (the seven meshes, the 16 height maps and their normal maps, the materials' colours) are read on a
 //! thread at start: the maps become two texture arrays, level 0 only (US's shader reads level 0 alone).
 //!
-//! Ours, not US's: a body's look (its two maps, their mixes, offsets and flips, the contrast) is drawn from its id
-//! (`fragments::id_hash`) through .NET's generator in US's order (US draws it from one unseeded generator shared by
-//! every body: FR §2.1, port guide §9.2 row 8: seeded so runs repeat); the light and ambient as the fragments'; the pool
-//! `tune::ROCK_POOL`. US applies `Roughness` only to a body with a surface tile (every body in US has one); here it applies
+//! A body's two maps, their mixes, offsets and flips are its own, as the core made them (`Body::height_maps`, carried by
+//! `ThrownBody::height_maps`): the maps its surface tile was seeded from, so the rock looks like the ground its physics
+//! has. Ours, not US's: the contrast is drawn from its id (`fragments::id_hash`) through .NET's generator (the core does
+//! not hold a body's contrast; US draws it from one unseeded generator shared by every body: FR §2.1); a map the game
+//! does not ship is drawn with a mix of 0 (the physics binds Unity's grey there: flat); the light and ambient as the
+//! fragments'; the pool `tune::ROCK_POOL`. US applies `Roughness` only to a body with a surface tile (every body in US has one); here it applies
 //! with or without (`SE_THROW_SURFACE`), so the look does not depend on that switch.
 //!
 //! Places as the fragments': camera-relative in f64, reduced to f32, by the far-space factor of the collision's centre,
@@ -37,6 +39,7 @@ use bytemuck::{Pod, Zeroable};
 use se_core::upos::UPos;
 use se_core::usim::BodyId;
 use se_core::usim::rng::DotNetRandom;
+use se_core::usim::surface::{HeightMap, HeightMaps};
 
 use super::assets::{TextureFile, USIM_MESHES, USIM_TEXTURES, UsmMesh, load_usim_mesh, load_usim_texture, read_usim};
 use super::bridge::{ThrownBodies, ThrownBody};
@@ -132,49 +135,49 @@ impl RockFrame {
     }
 }
 
-/// A body's look, drawn once from its id in the order of US's `PlanetAppearance.Randomize` (FR §2.1: draws 1-10 and
-/// 12; draw 11, the sub-type, is not made, as on US's plain path, and has no visual effect).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Appearance {
-    /// The two maps, 1..16 (`planet<N>_height`).
-    pub maps: [u32; 2],
-    /// `_HeightMapMix`: (Mix0, Mix1 · UseHeightMap1), each in [-0.8, 0.8] (negative inverts the map).
+/// The layer of one of the 16 shipped height maps (`planet<N>_height`, layer N - 1) in the rocks' arrays and the surface
+/// kernels' views; `None` for a map the game does not ship (Unity's grey for an empty source, a catalog body's own map:
+/// not shipped, decided 2026-12-06).
+pub(super) fn height_map_layer(map: HeightMap) -> Option<u32> {
+    match map {
+        HeightMap::Planet(n) if (1..=MAPS as u8).contains(&n) => Some(u32::from(n) - 1),
+        _ => None,
+    }
+}
+
+/// A body's height maps as US's material reads them (`AppearanceComponent.cs:1658-1668`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Look {
+    /// The two maps' layers ([`height_map_layer`]; 0 for a map with a mix of 0).
+    pub layers: [u32; 2],
+    /// `_HeightMapMix`: (Mix0 · UseHeightMap0, Mix1 · UseHeightMap1), negative inverting its map; 0 for a map the game
+    /// does not ship.
     pub mix: [f32; 2],
     /// `_HeightMapOffsets`' longitudes (offset / 360).
     pub offsets: [f32; 2],
-    /// `_HeightMapFlips`.
+    /// `_HeightMapFlips`, 0 or 1.
     pub flips: [f32; 4],
-    /// `Contrast` = u³.
-    pub contrast: f32,
 }
 
-/// .NET's `Random.Next(min, max)`: `(int)(Sample() · (max - min)) + min`.
-fn next_in(r: &mut DotNetRandom, min: i32, max: i32) -> i32 {
-    (r.next_double() * (max - min) as f64) as i32 + min
+/// The look of a body's own height maps; with none (no appearance) both mixes are 0: a smooth body, as US draws it.
+pub fn look(maps: Option<&HeightMaps>) -> Look {
+    let Some(m) = maps else { return Look::default() };
+    let layer = |k: usize| height_map_layer(m.maps[k]).filter(|_| m.use_maps[k]);
+    let (l0, l1) = (layer(0), layer(1));
+    let f = |b: bool| f32::from(u8::from(b));
+    Look {
+        layers: [l0.unwrap_or(0), l1.unwrap_or(0)],
+        mix: [if l0.is_some() { m.mix[0] } else { 0.0 }, if l1.is_some() { m.mix[1] } else { 0.0 }],
+        offsets: [m.offset_degrees[0] / 360.0, m.offset_degrees[1] / 360.0],
+        flips: m.flips.map(f),
+    }
 }
 
-/// US's `RandomExtension.Float()`: `(float)NextDouble()`.
-fn float(r: &mut DotNetRandom) -> f32 {
-    r.next_double() as f32
-}
-
-pub fn appearance(id: BodyId) -> Appearance {
-    let mut r = DotNetRandom::new(id_hash(id) as i32);
-    let a = next_in(&mut r, 1, 17);
-    let b = next_in(&mut r, 1, 17);
-    let mut layer = || {
-        let mix = -0.8 + float(&mut r) * 1.6;
-        let offset = float(&mut r) * 360.0;
-        let flip_h = float(&mut r) > 0.5;
-        let flip_v = float(&mut r) > 0.5;
-        (mix, offset / 360.0, f32::from(u8::from(flip_h)), f32::from(u8::from(flip_v)))
-    };
-    let (mix0, off0, h0, v0) = layer();
-    let (mix1, off1, h1, v1) = layer();
-    // `UseHeightMap1 = (num2 != num)`.
-    let use1 = if b != a { 1.0 } else { 0.0 };
-    let u = 0.0 + float(&mut r) * (1.0 - 0.0);
-    Appearance { maps: [a as u32, b as u32], mix: [mix0, mix1 * use1], offsets: [off0, off1], flips: [h0, v0, h1, v1], contrast: u * u * u }
+/// `Contrast` = u³ (`PlanetAppearance.Randomize`, FR §2.1). The core does not hold a body's contrast, so it is ours:
+/// drawn from the body's id through .NET's generator (US's `RandomExtension.Float()`), stable for its life.
+pub fn contrast(id: BodyId) -> f32 {
+    let u = DotNetRandom::new(id_hash(id) as i32).next_double() as f32;
+    u * u * u
 }
 
 /// `Roughness` (`DetermineStateSystem.cs:99-123`): `InverseLerp(1e19, 1e17, M)`, by the CURRENT mass (FR §6.1).
@@ -229,7 +232,7 @@ fn record(b: &ThrownBody, view: View, k: f64, light: u32, colors: &[(i32, [f32; 
     let r = b.radius_m * k;
     let px = r / (view.inverse_height * d);
     let (scale, clamped_px) = if px < BODY_SCALE_MULTIPLIER { (BODY_SCALE_MULTIPLIER * view.inverse_height * d, BODY_SCALE_MULTIPLIER) } else { (r, px) };
-    let look = appearance(b.id);
+    let maps = look(b.height_maps.as_ref());
     // A material missing from the table (none of US's 13 is): white, US's third way of filling the palette.
     let solid = b.outer_material.and_then(|m| colors.iter().find(|c| c.0 == m)).map_or([1.0; 3], |c| c.1);
     let [high, mid, low] = palette(solid);
@@ -237,12 +240,12 @@ fn record(b: &ThrownBody, view: View, k: f64, light: u32, colors: &[(i32, [f32; 
         position: delta.as_vec3().to_array(),
         scale: scale as f32,
         rotation: b.orient.as_quat().normalize().to_array(),
-        high: [high[0], high[1], high[2], look.contrast],
+        high: [high[0], high[1], high[2], contrast(b.id)],
         mid: [mid[0], mid[1], mid[2], roughness(b.mass_kg)],
         low: [low[0], low[1], low[2], 0.0],
-        mix_offsets: [look.mix[0], look.mix[1], look.offsets[0], look.offsets[1]],
-        flips: look.flips,
-        maps: [look.maps[0] - 1, look.maps[1] - 1, light, 0],
+        mix_offsets: [maps.mix[0], maps.mix[1], maps.offsets[0], maps.offsets[1]],
+        flips: maps.flips,
+        maps: [maps.layers[0], maps.layers[1], light, 0],
     };
     (rec, level(clamped_px), r / d.max(f64::MIN_POSITIVE))
 }
@@ -325,8 +328,8 @@ struct Loaded {
 pub(super) struct RockLoading(Mutex<Option<JoinHandle<Result<Loaded, String>>>>);
 
 /// The 16 maps of one kind (`planet<N>_height` or `..._normals`) as one texture array, level 0 of each (all 2048 x
-/// 1024, one format: anything else is an `Err`).
-fn map_array(suffix: &str) -> Result<Image, String> {
+/// 1024, one format: anything else is an `Err`). The surface kernels' self-test reads the height maps through it too.
+pub(super) fn map_array(suffix: &str) -> Result<Image, String> {
     let files: Vec<&TextureFile> = (1..=MAPS)
         .map(|n| {
             let name = format!("planet{n}_height{suffix}");
@@ -478,26 +481,34 @@ mod tests {
         assert!((silicate.1[0] - 0.76078).abs() < 1e-5);
     }
 
-    /// A body keeps its look; the looks are spread as US's draws are (both maps over 1..16, the mixes over [-0.8, 0.8],
-    /// the offsets over [0, 1), the flips half the time, the contrast u³); one in 16 has one map only.
+    /// A rock's look is the core's own height maps: the two shipped maps' layers, `mix · use`, offsets / 360, flips. A
+    /// map the game does not ship (a catalog body's, Unity's grey) gets a mix of 0; no maps at all is a smooth body.
     #[test]
-    fn the_appearance_is_stable_and_spread() {
+    fn the_look_is_the_bodys_own_maps() {
+        let mut rock = se_core::usim::rock(10_000.0, se_core::usim::RockMix::Rock, true, Some(280.0)).unwrap();
+        se_core::usim::create::initialize_appearance(&mut rock, &mut se_core::usim::CreationRandom::new(11));
+        let m = rock.height_maps.unwrap();
+        let (HeightMap::Planet(a), HeightMap::Planet(b)) = (m.maps[0], m.maps[1]) else { panic!("{m:?}") };
+        let l = look(Some(&m));
+        assert_eq!(l.layers, [u32::from(a) - 1, u32::from(b) - 1]);
+        assert_eq!(l.mix, [m.mix[0], if m.use_maps[1] { m.mix[1] } else { 0.0 }]);
+        assert_eq!(l.offsets, [m.offset_degrees[0] / 360.0, m.offset_degrees[1] / 360.0]);
+        assert_eq!(l.flips, m.flips.map(|f| if f { 1.0 } else { 0.0 }));
+        let earth = HeightMaps { maps: [HeightMap::Named("Textures/Planets/earth_height"), HeightMap::Blank], ..HeightMaps::default() };
+        assert_eq!(look(Some(&earth)).mix, [0.0, 0.0]);
+        assert_eq!(look(None), Look::default());
+        assert_eq!([1, 16, 17].map(|n| height_map_layer(HeightMap::Planet(n))), [Some(0), Some(15), None]);
+    }
+
+    /// The contrast is stable for a body and spread as u³ (mean 1/4).
+    #[test]
+    fn the_contrast_is_stable_and_spread() {
         let id = |index: i32| BodyId { index, version: 1 };
-        assert_eq!(appearance(id(3)), appearance(id(3)));
-        let looks: Vec<Appearance> = (0..4000).map(|i| appearance(id(i))).collect();
-        for m in 1..=16 {
-            let share = looks.iter().filter(|l| l.maps[0] == m).count() as f64 / 4000.0;
-            assert!((share - 1.0 / 16.0).abs() < 0.02, "map {m}: {share}");
-        }
-        assert!(looks.iter().all(|l| l.maps.iter().all(|&m| (1..=16).contains(&m))));
-        assert!(looks.iter().all(|l| l.mix[0].abs() <= 0.8 && l.offsets.iter().all(|o| (0.0..1.0).contains(o)) && (0.0..1.0).contains(&l.contrast)));
-        let one_map = looks.iter().filter(|l| l.maps[0] == l.maps[1]).count() as f64 / 4000.0;
-        assert!((one_map - 1.0 / 16.0).abs() < 0.02, "{one_map}");
-        assert!(looks.iter().filter(|l| l.maps[0] == l.maps[1]).all(|l| l.mix[1] == 0.0));
-        let flipped = looks.iter().filter(|l| l.flips[0] == 1.0).count() as f64 / 4000.0;
-        assert!((flipped - 0.5).abs() < 0.03, "{flipped}");
-        let mean_contrast = looks.iter().map(|l| l.contrast as f64).sum::<f64>() / 4000.0;
-        assert!((mean_contrast - 0.25).abs() < 0.02, "{mean_contrast}");
+        assert_eq!(contrast(id(3)), contrast(id(3)));
+        let all: Vec<f32> = (0..4000).map(|i| contrast(id(i))).collect();
+        assert!(all.iter().all(|c| (0.0..1.0).contains(c)));
+        let mean = all.iter().map(|&c| f64::from(c)).sum::<f64>() / 4000.0;
+        assert!((mean - 0.25).abs() < 0.02, "{mean}");
     }
 
     /// The made tangents are those US's other levels carry (N16's, the poles aside).
@@ -533,6 +544,7 @@ mod tests {
             inverse_start_energy: 0.0,
             black_hole: false,
             outer_material: Some(-215752588),
+            height_maps: None,
         }
     }
 

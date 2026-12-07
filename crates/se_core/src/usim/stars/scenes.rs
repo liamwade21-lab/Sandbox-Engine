@@ -67,18 +67,13 @@ fn on_its_table(b: &Body, ty: StarType) {
 #[test]
 #[ignore = "about 15 s in a debug build: run with --release --include-ignored"]
 fn made_stars_are_stable_for_a_year() {
-    // Stars 0.08 to 50 Msun (the panel's range; from 11 Msun up not realistic, mass brought to the table's top).
-    for msun in [0.08, 0.2, 1.0, 5.0, 10.9, 11.0, 20.0, 50.0] {
+    // Stars 0.08 to 10.9 Msun (`create_star`'s range: from 11 Msun US's star dies at once).
+    for msun in [0.08, 0.2, 1.0, 5.0, 10.9] {
         let b = a_year_alone(create_star(msun * SOLAR_MASS, 0.0).unwrap());
         assert_eq!(StarKind::of(&b), Some(StarKind::Star));
         let s = b.stellar_state.unwrap();
-        if msun < 11.0 {
-            assert!(s.realistic && !s.evolved, "{msun}");
-            on_its_table(&b, s.ty);
-        } else {
-            assert!(!s.realistic, "{msun}");
-            assert!(b.mass.value < 11.6 * SOLAR_MASS && b.luminosity.unwrap().value > 0.0);
-        }
+        assert!(s.realistic && !s.evolved, "{msun}");
+        on_its_table(&b, s.ty);
     }
     // White dwarfs 0.2 to 1.35 Msun at 1 Gyr.
     for msun in [0.2, 0.6, 1.0, 1.35] {
@@ -105,7 +100,7 @@ fn made_stars_are_stable_for_a_year() {
 #[test]
 fn create_refuses_what_is_not_safe() {
     let m = SOLAR_MASS;
-    assert!(create_star(0.05 * m, 0.0).is_err(), "below the star line");
+    assert!(create_star(0.05 * m, 0.0).is_err() && create_star(11.0 * m, 0.0).is_err(), "outside 0.08 to 11 Msun");
     assert!(create_star(m, 1.0).is_err() && create_star(f64::NAN, 0.5).is_err());
     assert!(create_white_dwarf(1.4 * m, 1e9 * YEAR).is_err(), "above 1.39 Msun");
     assert!(create_neutron_star(2.0 * m, 1e3 * YEAR, 10.0).is_err(), "evolved at 2 Msun");
@@ -191,17 +186,41 @@ fn a_neutron_star_through_earth() {
 
 #[test]
 fn a_black_hole_of_5_msun_through_earth() {
-    // FR T3.6, N4: off and on. The hole stays a black hole, its radius its Schwarzschild radius; with N4 on the Earth
-    // breaks into more than 10 pieces when the hole is inside it.
-    for n4 in [false, true] {
-        let q = Quirks { n4_black_hole_budget_factor: n4, ..Quirks::universe_sandbox() };
-        let (mut w, earth, hole) = head_on(q, earth(), database_to_black_hole(5.0 * SOLAR_MASS).unwrap(), 1e7, 50_000.0);
-        assert_eq!(run(&mut w, 300, 60.0), 0);
+    // FR T3.6 and N4, each off and on. The hole stays a black hole, its radius its Schwarzschild radius. T3.6: US's
+    // hole keeps none of the Earth it swallows (no ImpactEvent, so its buckets are not moved and the rebuild undoes the
+    // gain); the fix keeps it. N4: inside the Earth, US's hole leaves the Earth's `BudgetFactor` at 0, so it breaks into
+    // at most 10 pieces; the fix lets it break into more.
+    let earth_mass = earth().mass.value;
+    let pass = |t3_6: bool, n4: bool, inside: bool| {
+        let q = Quirks { t3_6_black_hole_mass_gain: t3_6, n4_black_hole_budget_factor: n4, ..Quirks::universe_sandbox() };
+        let hole = database_to_black_hole(5.0 * SOLAR_MASS).unwrap();
+        let start = hole.mass.value;
+        // N4's case: the hole already inside the Earth (1,000 km from its centre, 1 km/s); T3.6's: thrown in at 50 km/s.
+        let (mut w, _, hole) = if inside { head_on(q, earth(), hole, -7.3e6, 1_000.0) } else { head_on(q, earth(), hole, 1e7, 50_000.0) };
+        // The Earth's total-fragmentation pieces (`SelfFragmentation`), each counted once.
+        let mut pieces = std::collections::HashSet::new();
+        for f in 0..300 {
+            step(&mut w, 60.0);
+            assert!(all_finite(&w), "frame {f}");
+            assert_eq!(supernovae(&w), 0);
+            let total = |b: &&Body| b.fragment_info.is_some_and(|i| i.origin == crate::usim::fragment::BodyOrigin::SelfFragmentation);
+            pieces.extend(w.bodies().filter(|(_, b)| total(b)).map(|(id, _)| id));
+        }
+        let pieces = pieces.len();
         let h = w.body(hole).expect("the hole stays");
         assert_eq!(StarKind::of(h), Some(StarKind::BlackHole));
         assert!((h.radius.value / 14770.8954 - 1.0).abs() < 1e-6, "FR T3.6: Rs 14770.8954 m, {}", h.radius.value);
-        let _ = earth;
-    }
+        eprintln!("t3_6 {t3_6} n4 {n4}: gained {:e} kg, at most {pieces} pieces", h.mass.value - start);
+        (h.mass.value - start, pieces)
+    };
+    let (us_gain, _) = pass(false, false, false);
+    let (fixed_gain, _) = pass(true, false, false);
+    let (_, us_pieces) = pass(false, false, true);
+    let (_, n4_pieces) = pass(false, true, true);
+    assert_eq!(us_gain, 0.0, "US (T3.6 off): the swallowed Earth's mass is undone by the bucket rebuild");
+    assert!(fixed_gain > 0.0 && fixed_gain <= earth_mass, "T3.6 on: the hole keeps what it swallowed, {fixed_gain:e}");
+    assert_eq!(us_pieces, 10, "US (N4 off): BudgetFactor 0, the floor of 10 pieces");
+    assert!(n4_pieces > 10, "N4 on: more than 10 pieces, {n4_pieces}");
 }
 
 #[test]

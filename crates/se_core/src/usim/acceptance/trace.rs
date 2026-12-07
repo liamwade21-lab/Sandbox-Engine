@@ -31,6 +31,8 @@ pub(super) const MASSCHANGE: &str = "masschange.csv";
 pub(super) const FRAGMENTS: &str = "fragments.csv";
 pub(super) const SCENE: &str = "scene.csv";
 pub(super) const REPEAT: &str = "repeat.csv";
+/// R8 only: the other bodies of frame 0, as recorded (`frames.csv`'s columns), which the replay rebuilds.
+pub(super) const INITIAL: &str = "initial.csv";
 
 /// Where the trimmed data lives (tests only: the game never reads it).
 pub(super) fn data_dir() -> PathBuf {
@@ -425,6 +427,8 @@ pub(super) struct Trace {
     pub masschange: Vec<MassChange>,
     pub fragments: Vec<FragmentStats>,
     pub values: BTreeMap<String, String>,
+    /// The other bodies present at frame 0 (`INITIAL`, R8 only; empty for every other scene).
+    pub initial: Vec<BodyRow>,
 }
 
 /// The lines of a trimmed file after its tool line and its column header.
@@ -465,6 +469,11 @@ impl Trace {
             masschange: data_lines(scene, MASSCHANGE).iter().map(|l| MassChange::from_csv(l)).collect(),
             fragments: data_lines(scene, FRAGMENTS).iter().map(|l| FragmentStats::from_csv(l)).collect(),
             values,
+            initial: if data_dir().join(scene).join(INITIAL).exists() {
+                data_lines(scene, INITIAL).iter().map(|l| BodyRow::parse(l)).collect()
+            } else {
+                Vec::new()
+            },
         }
     }
 

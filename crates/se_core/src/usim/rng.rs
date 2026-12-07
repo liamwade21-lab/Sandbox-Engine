@@ -455,6 +455,11 @@ impl DotNetRandom {
         self.internal_sample() as f64 * (1.0 / Self::MBIG as f64)
     }
 
+    /// `Random.Next(min, max)` for a range up to `int.MaxValue` (every caller's): `(int)(Sample() × (max − min)) + min`.
+    pub fn next_in(&mut self, min: i32, max: i32) -> i32 {
+        (self.next_double() * (max as i64 - min as i64) as f64) as i32 + min
+    }
+
     /// BC §5.2: US's `RandomExtension.NextRange(min, max) = NextDouble() × (max - min) + min`. US throws when
     /// `max <= min`; every caller in creation passes `max > min`.
     pub fn next_range(&mut self, min: f64, max: f64) -> f64 {

@@ -11,6 +11,7 @@ use bevy::render::renderer::{RenderDevice, RenderQueue};
 use se_core::usim::BodyId;
 use se_core::usim::surface::GpuJob;
 
+use super::super::draw::{RockLoading, height_map_layer};
 use super::atlas::{self, Roles};
 use super::draw::{self, DrawOrder, DrawState, SurfaceDraw};
 use super::draw_gpu::DrawConstants;
@@ -36,9 +37,26 @@ pub(super) fn skip_render_only(jobs: &mut Vec<GpuJob>) {
 }
 
 /// The seed line's end when the game's heights could not be had: the tile keeps the core's own start, US's
-/// `InitializeElevation` (SI §5.3), which is flat until the core gives a body its height maps (`init.rs`: no body has
-/// an appearance, so both maps are grey with a mix of 0).
-const OWN_SEED: &str = "the tile keeps US's own elevation seeding (InitializeElevation: flat, the core has no height maps for it)";
+/// `InitializeElevation` (SI §5.3) from the body's own height maps (`Body::height_maps`): the shipped `planet<N>_height`
+/// maps for a body US does not know; a catalog body's own map is not shipped, so its tile is flat (its own log line).
+fn own_seed(c: &mut Collision, id: Option<BodyId>) -> String {
+    let maps = id.and_then(|id| c.world().body(id)).and_then(|b| b.height_maps);
+    let words = match maps {
+        Some(m) => {
+            let shipped = |k: usize| if height_map_layer(m.maps[k]).is_some() { "" } else { ", not shipped: Unity's grey, flat" };
+            let used: Vec<String> = (0..2).filter(|&k| m.use_maps[k]).map(|k| format!("{} (mix {:.3}{})", m.maps[k].resource(), m.mix[k], shipped(k))).collect();
+            if used.is_empty() { "no height map (flat)".to_string() } else { used.join(" and ") }
+        }
+        None => "no height maps (Unity's grey at mix 0: flat)".to_string(),
+    };
+    format!("seeded by US's own InitializeElevation from {words}")
+}
+
+/// The names of the bodies whose tiles are `tiles` (atlas indices), for the log.
+fn tile_bodies(c: &mut Collision, tiles: &[i32]) -> String {
+    let ids: Vec<BodyId> = c.world().bodies().filter(|(_, b)| b.surface.is_some_and(|s| tiles.contains(&s.atlas_index))).map(|(id, _)| id).collect();
+    ids.into_iter().map(|id| c.label(id)).collect::<Vec<_>>().join(", ")
+}
 
 /// What the bridge does with a collision this frame.
 pub(in crate::throw) enum Gate {
@@ -59,6 +77,8 @@ pub(in crate::throw) struct SurfaceHook<'w, 's> {
     terrains: Query<'w, 's, (&'static SystemBody, &'static Terrain)>,
     images: ResMut<'w, Assets<Image>>,
     draw: ResMut<'w, SurfaceDraw>,
+    /// While the rocks' files are being read (`draw.rs`): the 16 height maps `InitializeElevation` binds are among them.
+    rocks_loading: Option<Res<'w, RockLoading>>,
 }
 
 impl SurfaceHook<'_, '_> {
@@ -97,6 +117,12 @@ impl SurfaceHook<'_, '_> {
         if let Some(f) = failed {
             return Gate::End(c.broken(&format!("its surface grid stopped ({})", f.why)));
         }
+        // A world with a grid waits for the shipped height maps (read on a thread at start, about 0.4 s): its first
+        // `InitializeElevation` binds them.
+        if self.rocks_loading.is_some() {
+            self.gpu.collisions[i].held_frames += 1;
+            return Gate::Hold;
+        }
         for (id, data) in self.gpu.inbox.take_for(set, generation) {
             let s = &mut self.gpu.collisions[i];
             s.answers += 1;
@@ -134,6 +160,17 @@ impl SurfaceHook<'_, '_> {
         let mut jobs = frame.jobs;
         if !self.gpu.render_maps {
             skip_render_only(&mut jobs);
+        }
+        for job in &mut jobs {
+            let missing = kernels::stand_in_missing_maps(job);
+            if !missing.is_empty() {
+                let bodies = tile_bodies(c, &kernels::seeded_tiles(job));
+                info!(
+                    "throw: surface: {}: the height map {} of {bodies} is not shipped: Unity's grey is bound in its place (a flat tile, unless the game seeds it from its own terrain)",
+                    c.name,
+                    missing.join(" and ")
+                );
+            }
         }
         let s = &mut self.gpu.collisions[i];
         let roles = s.roles.clone();
@@ -191,9 +228,9 @@ impl SurfaceHook<'_, '_> {
                         s.seed = SeedState::Sampling(SeedJob::start(t.ground_sampler(), [res, res / 2]));
                         s.seed_line = "seed being sampled from the terrain".to_string();
                     }
-                    None => s.seed_line = format!("not seeded from the terrain (it has none): {OWN_SEED}"),
+                    None => s.seed_line = format!("not seeded from the terrain (it has none): {}", own_seed(c, s.target_body)),
                 }
-                info!("throw: surface: {}'s collision {user} runs the surface grid on {}", c.name, s.status);
+                info!("throw: surface: {}'s collision {user} runs the surface grid on {}; {}", c.name, s.status, s.seed_line);
             }
             Err(e) => {
                 s.status = format!("no surface grid: {e}");
@@ -317,10 +354,10 @@ impl SurfaceHook<'_, '_> {
                         t1.elapsed().as_secs_f64() * 1000.0
                         )
                     }
-                    Err(e) => format!("not seeded from the terrain ({e}): {OWN_SEED}"),
+                    Err(e) => format!("not seeded from the terrain ({e}): {}", own_seed(c, Some(id))),
                 }
             }
-            Err(e) => format!("not seeded from the terrain ({e}): {OWN_SEED}"),
+            Err(e) => format!("not seeded from the terrain ({e}): {}", own_seed(c, Some(id))),
         };
         info!("throw: surface: {}: {}", c.name, s.seed_line);
     }
@@ -369,22 +406,27 @@ impl SurfaceHook<'_, '_> {
         Some(DrawOrder { maps, constants })
     }
 
-    /// `throw surface dump`'s copy of the target's datamap tile, for this collision if it is the one asked for.
+    /// `throw surface dump`'s copy of a datamap tile, for this collision if it is the one asked for: its target's (no
+    /// name, or the target's), or its first thrown body of the kind named (`rock`, `iron`, `ice`).
     fn dump_request(&mut self, i: usize, c: &mut Collision) -> Option<(PathBuf, [u32; 2], [u32; 2])> {
         let (path, body) = self.gpu.dump.clone()?;
-        if body.as_deref().is_some_and(|b| !b.eq_ignore_ascii_case(&c.name)) {
-            return None;
-        }
+        let id = match body.as_deref() {
+            Some(b) if !b.eq_ignore_ascii_case(&c.name) => {
+                let ids: Vec<BodyId> = c.world().bodies().map(|(id, _)| id).collect();
+                ids.into_iter().find(|&id| c.label(id).eq_ignore_ascii_case(b))?
+            }
+            _ => self.gpu.collisions[i].target_body?,
+        };
         self.gpu.dump = None;
-        let id = self.gpu.collisions[i].target_body?;
+        let label = c.label(id);
         let atlas = c.world().surface_atlas();
         let Some(&(_, a)) = atlas.tiles.iter().find(|t| t.0 == id) else {
-            warn!("throw: surface dump: {} has no tile", c.name);
+            warn!("throw: surface dump: {label} of {} has no tile", c.name);
             return None;
         };
         let (g, ts) = (atlas.grid_size as i32, atlas.tile_size);
         let origin = [(a % g) as u32 * ts[0], (a / g) as u32 * ts[1]];
-        info!("throw: surface dump: {}'s tile {a} (grid {g}, at {origin:?}, {ts:?}) to {}", c.name, path.display());
+        info!("throw: surface dump: {label}'s tile {a} in {}'s collision (grid {g}, at {origin:?}, {ts:?}) to {}", c.name, path.display());
         Some((path, origin, ts))
     }
 }

@@ -17,7 +17,7 @@ use super::trace::{
     self, col, int, num, rel, vec3, FragmentEvents, FragmentKind, FragmentSample, FragmentStats, MassChange,
     FRAGMENT_STATS_EVERY, HEADER,
 };
-use super::{ROCHE_SCENES, ROCHE_STARTING, SCENES};
+use super::{BLACK_HOLE_SCENE, BLACK_HOLE_STARTING, ROCHE_SCENES, ROCHE_STARTING, SCENES};
 
 /// The R5 run kept whole, and the other three (golden-traces §2, §4).
 const R5_KEPT: &str = "R5/R5_burst1/R5_earth_moon_10kms";
@@ -85,12 +85,14 @@ fn write(dir: &Path, name: &str, header: &str, rows: &[String]) -> u64 {
 }
 
 /// How one recording is trimmed: where its `scene.json` is, the frame the trimmed copy starts at (frame 0 of the copy;
-/// earlier frames are dropped and every frame number is shifted down by it), and the starting bodies' names (`None`:
-/// the bodies present on frame 0, `initial = 1`).
+/// earlier frames are dropped and every frame number is shifted down by it), the starting bodies' names (`None`: the
+/// bodies present on frame 0, `initial = 1`), and whether the other bodies of that first frame are kept whole in
+/// `initial.csv` (a scene whose frame 0 already holds fragments the replay must rebuild: R8).
 struct Trim<'a> {
     scene_json: PathBuf,
     first: i64,
     starting: Option<&'a [&'a str]>,
+    initial: bool,
 }
 
 /// A fragment's (index, version), as recorded (text).
@@ -327,6 +329,11 @@ fn trim_scene(source: &Path, out: &Path, trim: &Trim) -> u64 {
     for mut rows in frames.skip_while(|rows| rows.frame < first) {
         let recorded = rows.frame;
         rows.frame -= first;
+        if trim.initial && rows.frame == 0 {
+            // The other bodies of frame 0, every column as recorded: what the replay rebuilds them from.
+            let others: Vec<String> = rows.others.iter().map(|l| renumber(l, first)).collect();
+            bytes += write(out, trace::INITIAL, &header, &others);
+        }
         if let Some(born) = births.get(&rows.frame) {
             let born: HashSet<Key> = born.iter().map(|b| (b[3].clone(), b[4].clone())).collect();
             for l in &rows.others {
@@ -360,7 +367,7 @@ fn trim_scene(source: &Path, out: &Path, trim: &Trim) -> u64 {
 type Values = BTreeMap<(String, i64), [f64; 14]>;
 
 fn r5_values(source: &Path) -> (Values, usize) {
-    let trim = Trim { scene_json: source.to_path_buf(), first: 0, starting: None };
+    let trim = Trim { scene_json: source.to_path_buf(), first: 0, starting: None, initial: false };
     let (_, frames) = frames(&source.join("frames.csv"), starting_ids(&source.join("frames.csv"), &trim));
     let mut values = Values::new();
     for rows in frames {
@@ -446,17 +453,22 @@ fn trim_usim_traces() {
     let mut total = 0;
     for scene in SCENES {
         let source = root.join(scene.source);
-        let trim = Trim { scene_json: source.clone(), first: 0, starting: None };
+        let trim = Trim { scene_json: source.clone(), first: 0, starting: None, initial: false };
         let bytes = trim_scene(&source, &out_root.join(scene.name), &trim);
         total += bytes;
         writeln!(report, "{}: {bytes} bytes", scene.name).unwrap();
     }
     for scene in ROCHE_SCENES {
-        let trim = Trim { scene_json: root.join(scene.scene_json), first: scene.first, starting: Some(&ROCHE_STARTING) };
+        let trim = Trim { scene_json: root.join(scene.scene_json), first: scene.first, starting: Some(&ROCHE_STARTING), initial: false };
         let bytes = trim_scene(&root.join(scene.source), &out_root.join(scene.name), &trim);
         total += bytes;
         writeln!(report, "{}: {bytes} bytes", scene.name).unwrap();
     }
+    let source = root.join(BLACK_HOLE_SCENE.source);
+    let trim = Trim { scene_json: source.clone(), first: 0, starting: Some(&BLACK_HOLE_STARTING), initial: true };
+    let bytes = trim_scene(&source, &out_root.join(BLACK_HOLE_SCENE.name), &trim);
+    total += bytes;
+    writeln!(report, "{}: {bytes} bytes", BLACK_HOLE_SCENE.name).unwrap();
     let bytes = r5_repeat(&root, &out_root.join("R5"));
     total += bytes;
     writeln!(report, "R5 repeat: {bytes} bytes; total {total} bytes").unwrap();

@@ -15,6 +15,7 @@ use bevy::render::render_resource::*;
 use bevy::render::renderer::{RenderDevice, RenderQueue};
 use se_core::usim::surface::{Access, GpuJob, Kernel, Map};
 
+use super::super::draw::height_map_layer;
 use super::atlas::{AtlasSet, Roles, Tex, role_of};
 use super::kernels::{self, Bound, Kernels, Slot};
 use super::readback::{Answer, Pending, StagingPool, row_pitch};
@@ -74,12 +75,43 @@ impl Arena {
     }
 }
 
+/// What a texture slot binds: a texture of the job's set, or one of the 16 shipped height maps (`planet<N>_height`,
+/// layer N - 1: one view each of the rocks' array, shared by every set; `InitializeElevation`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum Source {
+    Set(Tex),
+    HeightMap(u32),
+}
+
+/// What a kernel slot binds (`None` for a buffer), given the roles now. A height map the game does not ship is a
+/// contract break here: the main world has already put Unity's grey in its place (`kernels::stand_in_missing_maps`).
+pub(super) fn source(slot: &Slot, bound: Bound, roles: &Roles, slots: u32) -> Result<Option<Source>, String> {
+    Ok(Some(match bound {
+        Bound::Buffer(_) => return Ok(None),
+        Bound::Texture(Map::HeightMap(m)) => {
+            Source::HeightMap(height_map_layer(m).ok_or_else(|| format!("the height map {} is not shipped", m.resource()))?)
+        }
+        Bound::Texture(map) => {
+            let access = if matches!(slot, Slot::Storage(..)) { Access::ReadWrite } else { Access::Read };
+            Source::Set(resolve(map, access, roles, slots)?)
+        }
+        Bound::ReadFallback => Source::Set(Tex::Black),
+        Bound::StorageFallback => Source::Set(Tex::Scratch),
+    }))
+}
+
+/// The 16 shipped height maps' views (one layer each of the array the rocks draw from), made once for its texture.
+struct HeightViews {
+    texture: TextureId,
+    views: Vec<TextureView>,
+}
+
 /// The bind group cache's key: the set, the kernel and every texture it binds.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct BindKey {
     set: u64,
     kernel: Kernel,
-    textures: Vec<Tex>,
+    textures: Vec<Source>,
 }
 
 /// Where a job's data sits in the frame's buffers.
@@ -105,6 +137,8 @@ pub(super) struct Executor {
     upload: Arena,
     bind_cache: HashMap<BindKey, (BindGroup, u64)>,
     clear_cache: HashMap<u64, BindGroup>,
+    /// The shipped height maps' views, once their texture is on the GPU ([`Executor::set_height_maps`]).
+    heights: Option<HeightViews>,
     /// Frames run, for the cache's least recently used order.
     tick: u64,
     pub staging: StagingPool,
@@ -118,6 +152,7 @@ impl Default for Executor {
             upload: Arena::new("usim_surface_upload", BufferUsages::COPY_SRC | BufferUsages::COPY_DST),
             bind_cache: HashMap::new(),
             clear_cache: HashMap::new(),
+            heights: None,
             tick: 0,
             staging: StagingPool::default(),
         }
@@ -169,6 +204,31 @@ fn straight_copy_origin(job: &GpuJob) -> Option<[u32; 2]> {
 }
 
 impl Executor {
+    /// The 16 shipped height maps, as the array texture the rocks draw from (`draw.rs` `RockAssets::heights`, R8, one
+    /// layer a map): one 2D view a layer, made the first time and again only if it is another texture (the cached bind
+    /// groups naming the old views are dropped then). No texture is made or copied: the rocks' own is bound.
+    pub(super) fn set_height_maps(&mut self, texture: &Texture) {
+        if self.heights.as_ref().is_some_and(|h| h.texture == texture.id()) {
+            return;
+        }
+        let views = (0..texture.depth_or_array_layers())
+            .map(|layer| {
+                texture.create_view(&TextureViewDescriptor {
+                    label: Some("usim_surface_height_map"),
+                    dimension: Some(TextureViewDimension::D2),
+                    base_array_layer: layer,
+                    array_layer_count: Some(1),
+                    mip_level_count: Some(1),
+                    ..Default::default()
+                })
+            })
+            .collect();
+        if self.heights.is_some() {
+            self.bind_cache.clear();
+        }
+        self.heights = Some(HeightViews { texture: texture.id(), views });
+    }
+
     /// Runs every world's frame, in order, on `encoder`; the readbacks' copies are added to `pending` (map them after
     /// the submit: `readback::map_pending`), a frame that stopped at a job that could not run to `failures`.
     #[allow(clippy::too_many_arguments)]
@@ -318,15 +378,11 @@ impl Executor {
         if dispatch {
             let mut textures = Vec::new();
             let mut offsets = vec![plan.uniform];
-            for (slot, b) in def.slots.iter().zip(&bounds) {
-                match *b {
-                    Bound::Buffer(i) => offsets.push(plan.buffers[i]),
-                    Bound::Texture(map) => {
-                        let access = if matches!(slot, Slot::Storage(..)) { Access::ReadWrite } else { Access::Read };
-                        textures.push(resolve(map, access, r.roles, r.atlas.slots)?);
-                    }
-                    Bound::ReadFallback => textures.push(Tex::Black),
-                    Bound::StorageFallback => textures.push(Tex::Scratch),
+            for (slot, &b) in def.slots.iter().zip(&bounds) {
+                match (source(slot, b, r.roles, r.atlas.slots)?, b) {
+                    (Some(s), _) => textures.push(s),
+                    (None, Bound::Buffer(i)) => offsets.push(plan.buffers[i]),
+                    (None, _) => {}
                 }
             }
             let key = BindKey { set: r.atlas.uid, kernel: job.kernel, textures };
@@ -379,7 +435,7 @@ impl Executor {
         Ok(())
     }
 
-    fn make_group(&self, device: &RenderDevice, pipe: &kernels::Pipe, def: &kernels::KernelDef, textures: &[Tex], atlas: &AtlasSet) -> Result<BindGroup, String> {
+    fn make_group(&self, device: &RenderDevice, pipe: &kernels::Pipe, def: &kernels::KernelDef, textures: &[Source], atlas: &AtlasSet) -> Result<BindGroup, String> {
         let uniform = self.uniform.buffer.as_ref().ok_or("no constants buffer")?;
         let storage = self.storage.buffer.as_ref().ok_or("no records buffer")?;
         let mut entries = vec![BindGroupEntry {
@@ -390,7 +446,13 @@ impl Executor {
         for (k, slot) in def.slots.iter().enumerate() {
             let resource = match slot {
                 Slot::Buffer(_) => BindingResource::Buffer(BufferBinding { buffer: storage, offset: 0, size: NonZeroU64::new(STORAGE_WINDOW) }),
-                _ => BindingResource::TextureView(&atlas.texture(*tex.next().ok_or("too few textures")?).view),
+                _ => BindingResource::TextureView(match *tex.next().ok_or("too few textures")? {
+                    Source::Set(t) => &atlas.texture(t).view,
+                    Source::HeightMap(layer) => {
+                        let heights = self.heights.as_ref().ok_or("the height maps are not loaded")?;
+                        heights.views.get(layer as usize).ok_or_else(|| format!("no height map layer {layer}"))?
+                    }
+                }),
             };
             entries.push(BindGroupEntry { binding: k as u32 + 1, resource });
         }

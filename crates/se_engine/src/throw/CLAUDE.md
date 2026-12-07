@@ -114,8 +114,9 @@ first part). This file: what is here, who must honour it, and the gotchas.
     up round); coloured High / Mid / Low = c^0.6, c, c^1.5 of the outer material's `solidColor` (sRGB-decoded) by the
     height maps and the slope with `Contrast` (`CUSTOM_COLOR_ON`); URP lit at roughness 1 by the collision's sun (as the
     fragments: `fragments::Collisions`) and SE's ambient.
-  - Ours: a body's look (its two of the 16 maps, mixes, offsets, flips, contrast) drawn in US's order from .NET's
-    generator seeded by its id (`fragments::id_hash`; US's is unseeded and shared); `Roughness` applied with or without
+  - Its two maps, mixes, offsets and flips are its own (`ThrownBody::height_maps`, below: "A body's height maps").
+    Ours: the contrast, drawn from .NET's generator seeded by its id (`fragments::id_hash`; the core holds no contrast,
+    US's generator is unseeded and shared); a map the game does not ship drawn at mix 0; `Roughness` applied with or without
     the surface grid (US applies it only to a body with a tile, which in US every body has); `N8`'s missing tangents
     made as the other levels have them. The outer material comes through `ThrownBody::outer_material` (the bridge: the
     radial profile's outermost point, else the most prevalent material); its colour from `tables/material_colors.json`.
@@ -336,19 +337,31 @@ first part). This file: what is here, who must honour it, and the gotchas.
   289.14 K profile), a sea level 25 m below the seeded one (US's 4-point curve) and 6.8 % less water (US sets the water
   mass from the ocean the seeded relief holds): core-side, `.optimize/scratch/throw_briefs/p5c_for_core.txt`. A target
   whose ground SE has not loaded (Mars thrown at from Earth's orbit) cannot be sampled (the game has no CPU height
-  generator: `GroundSampler` copies loaded grids only): its tile keeps US's own `InitializeElevation`, which is flat in
-  the core until the core gives bodies their height maps (the same brief); the seed's log line says which seed was used.
+  generator: `GroundSampler` copies loaded grids only): its tile keeps US's own `InitializeElevation` from its height maps
+  (below); the seed's log line says which seed was used and from which maps.
   The seed frame costs ~8 ms on the main thread, 6.5 of it in the core's `seed_surface`.
+- A body's height maps (P7c): the core makes them (`Body::height_maps`, `usim::surface::HeightMaps`; `usim::create`
+  as US's creation path does) and nothing in the game picks its own. A collision keeps the creation stream its target
+  was made with (`worlds.rs` `Collision::random`) and gives each thrown rock `initialize_appearance`'s draws from it, so
+  runs repeat. Readers: `InitializeElevation` (the core names the two maps in its job; `executor.rs` binds the 16
+  shipped `planet<N>_height` maps as one view a layer of the rocks' own array, `RockAssets::heights`: no texture is made
+  for it; a world waits while those files load), the rock look (`bridge.rs` copies them into `ThrownBody::height_maps`,
+  `draw.rs` `look`) and `throw maps` (logs them). The 13 catalog bodies' own maps (`Textures/Planets/earth_height`, ...)
+  are NOT shipped (decided 2026-12-06): `kernels::stand_in_missing_maps` binds Unity's grey there in the main world
+  with one log line naming map and body (a flat tile; it never ends the collision). A body US does not know (an
+  exoplanet, Triton) gets two of the 16 maps and a relief from them.
 - Kernels: one WESL file each in `assets/shaders/usim/surface/` (+ `grid.wesl`, `records.wesl` appended to each), ported
   op for op from the `.asm` (ChangeSeaLevel and ChangeMaterialVolume from their own folders' `.asm`; same-named kernels in
   `ComputeUtils` are older ones), constants from the naga literals. Every D3D `max`/`min`/`saturate` that drops a NaN is a
   `d3d_*` call. Quirk bits T2.2, T2.3, T2.7 (cap, boiling point), T2.9 (liquid, gas) beside US's code.
 - Tests: `cargo test -p se_engine --profile agent throw::surface` (two-file tests of every constants struct and record,
   bindings against the WESL, the core's jobs bind and split, the bind-group working set); `... throw::surface --
-  --ignored --nocapture` runs `throw selftest`'s 45 checks on this GPU (SI §8, STF §8, FR T2.7/T2.9's worked values,
-  US's LiquidDiffusionTest, GasDiffusionTest, MaterialTransferTest through the whole loop) and `r6b_replay_with_the_grid`
+  --ignored --nocapture` runs `throw selftest`'s 46 checks on this GPU (SI §8, STF §8, FR T2.7/T2.9's worked values,
+  US's LiquidDiffusionTest, GasDiffusionTest, MaterialTransferTest through the whole loop, InitializeElevation from two
+  shipped maps against the arithmetic by hand) and `r6b_replay_with_the_grid`
   (needs the decompile). `throw surface dump ["BODY"] FILE` writes a target's datamap tile (the rest of the line is the
-  path, spaces and all; a body name goes first, in double quotes); `throw state` lists each target's sea level, surface
+  path, spaces and all; a body name goes first, in double quotes; `"rock"`, `"iron"` or `"ice"` names the first thrown
+  body of that kind); `throw state` lists each target's sea level, surface
   temperature and surface materials as the core holds them.
 - Speed (3440×1440, one Earth collision at 4096×2048, `throw_surface/elapsed_gpu`, `timing frame`): 2.1 ms the first
   20 frames, 2.5-3.7 ms later before contact (more material slots in play: 10 then 14 jobs a frame, and a readback

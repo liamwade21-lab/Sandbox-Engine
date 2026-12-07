@@ -14,6 +14,7 @@ use bevy::render::texture::GpuImage;
 use bevy::shader::ShaderCacheError;
 use se_core::usim::surface::Kernel;
 
+use super::super::draw::RockAssets;
 use super::draw_gpu::{self, DrawAssets, DrawPass, DrawPipes, DrawStarted};
 use super::executor::{Executor, Run};
 use super::readback::{self, Pending};
@@ -151,7 +152,7 @@ pub(super) fn run_jobs(
     mut atlases: ResMut<SurfaceAtlases>,
     failures: Res<Failures>,
     groups: Res<GroupCount>,
-    (images, draw_assets, started): (Res<RenderAssets<GpuImage>>, Option<Res<DrawAssets>>, Res<DrawStarted>),
+    (images, draw_assets, started, rocks): (Res<RenderAssets<GpuImage>>, Option<Res<DrawAssets>>, Res<DrawStarted>, Option<Res<RockAssets>>),
 ) {
     if rs.works.is_empty() {
         return;
@@ -161,6 +162,10 @@ pub(super) fn run_jobs(
         works.clear();
         return;
     };
+    // The shipped height maps `InitializeElevation` binds: the rocks' own array texture, viewed layer by layer.
+    if let Some(heights) = rocks.as_deref().and_then(|r| images.get(&r.heights)) {
+        exec.set_height_maps(&heights.texture);
+    }
     let mut works = std::mem::take(works);
     for w in works.iter_mut() {
         w.jobs = std::mem::take(&mut w.jobs).into_iter().flat_map(kernels::expand).collect();

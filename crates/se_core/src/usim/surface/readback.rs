@@ -295,8 +295,9 @@ pub(crate) fn resolve_temperature(
         s.temperature_surface = xyz;
     }
     if quirks.p1_sea_level_readback_zero_kelvin && sea_level {
-        // P1's fix: only a surface answer sets `ReadbackReceived`, so the temperature system goes on keeping the
-        // body's seeded temperature (or the `Atmosphere` branch's seed of it) until the first one.
+        // P1's fix (STF §5.3; US's behaviour: `ResolveTemperatureReadbackJob.cs:118-132`, `TemperatureSystem.cs:1893`):
+        // only a surface answer sets `ReadbackReceived`, so the temperature system goes on keeping the body's seeded
+        // temperature (or the `Atmosphere` branch's seed of it) until the first one.
     } else {
         // quirk kept (P1; `ResolveTemperatureReadbackJob.cs:132`, `TemperatureSystem.cs:1893`): a sea-level answer
         // also sets `ReadbackReceived`. A body whose tile is handed out in a frame whose readback group resolves a
@@ -374,8 +375,9 @@ pub(crate) fn resolve_elevation(
         level
     };
     if let Some(seeded) = s.seeded_sea_level.as_mut() {
-        // P3 fix (`Quirks::p3_seeded_sea_level_kept`, which alone sets `seeded_sea_level`, in `seed_surface`): the
-        // seeded level stays while the tracked liquid volume is none yet or its first non-zero value (relative 1e-6).
+        // P3 fix (`Quirks::p3_seeded_sea_level_kept`, which alone sets `seeded_sea_level`, in `seed_surface`; US's
+        // behaviour: `ResolveElevationReadbackJob.cs:158-191`, the curve's lerp at :186 and `SeaLevel = level · ER` at
+        // :191, below): the seeded level stays while the tracked liquid volume is none yet or its first non-zero value (relative 1e-6).
         if volume == 0.0 || seeded.volume == 0.0 || (volume - seeded.volume).abs() <= 1e-6 * seeded.volume {
             if seeded.volume == 0.0 {
                 seeded.volume = volume;
@@ -385,7 +387,8 @@ pub(crate) fn resolve_elevation(
         }
         s.seeded_sea_level = None;
     }
-    // SI §5.9 (US): the level from the curve (quirk kept with P3 off: a seeded level is replaced on the first answer).
+    // SI §5.9 (US, `ResolveElevationReadbackJob.cs:158-191`): the level from the curve (quirk kept with P3 off: a
+    // seeded level is replaced on the first answer).
     s.sea_level = level * s.elevation_range;
 }
 

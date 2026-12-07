@@ -28,7 +28,7 @@ use crate::usim::radiation::Luminosity;
 use crate::usim::shedding::SurfaceFragmentation;
 use crate::usim::spin::AngularAcceleration;
 use crate::usim::stars::{CelestialStar, StellarState};
-use crate::usim::surface::{GeostrophicWind, Surface, SurfaceCleanup, SurfaceMaterial, SurfaceRequests};
+use crate::usim::surface::{GeostrophicWind, HeightMaps, Surface, SurfaceCleanup, SurfaceMaterial, SurfaceRequests};
 use crate::usim::thermal::{Albedo, Temperature};
 use crate::usim::tides::{DeformationState, TidalEffects};
 
@@ -334,6 +334,14 @@ pub struct Body {
     pub geostrophic_wind: Option<GeostrophicWind>,
     /// The surface signals and requests (`InitializeSurface`, `PendingSeaLevel`, the user edits).
     pub surface_requests: SurfaceRequests,
+    /// The height maps of the body's `AppearanceComponent` (seeding.md §4.2; `surface::HeightMaps`): what its tile's
+    /// `InitializeElevation` and its look use. `None`: no appearance (a body not made by `usim::create`, a fragment),
+    /// whose `Textures` keep their defaults (mix 0: a flat tile, `y = 0`). `usim::create` fills it as US's creation path
+    /// does; [`create::initialize_appearance`](crate::usim::create::initialize_appearance) makes its random draws
+    /// where the entry point had no session stream.
+    pub height_maps: Option<HeightMaps>,
+    /// `PlanetAppearance.Initialize` not yet run (its draws from `PlanetAppearance.Random` still to make).
+    pub(crate) appearance_pending: Option<crate::usim::create::PendingAppearance>,
     pub albedo: Albedo,
     pub age: Age,
     pub expansivity: Option<Expansivity>,
@@ -475,6 +483,8 @@ impl Body {
             surface_cleanup: None,
             geostrophic_wind: None,
             surface_requests: SurfaceRequests::default(),
+            height_maps: None,
+            appearance_pending: None,
             albedo: Albedo::default(),
             age: Age::default(),
             expansivity: (!celestial && !light).then(Expansivity::default),

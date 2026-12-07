@@ -580,6 +580,10 @@ pub enum Map {
     Black,
     /// Unity's `Texture2D.grayTexture` (4×4, 0.5 in every channel): the heightmap of a body without one.
     Gray,
+    /// One of US's height maps (never [`HeightMap::Blank`](super::HeightMap::Blank), which is bound as `Gray`): a
+    /// read-only texture the game loads (US samples its alpha; the game's R8 copies hold it in red). Bound by
+    /// `InitializeElevation`.
+    HeightMap(super::HeightMap),
     /// A texture the job uploads (`GpuJob::uploads`): a seeded tile.
     Seed(u32),
     /// A reduction's temporary target: pass `pass` (0 first) of material slot `slot` (0 for single-map reductions) of

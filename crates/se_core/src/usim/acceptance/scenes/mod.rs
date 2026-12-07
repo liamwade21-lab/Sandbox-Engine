@@ -224,6 +224,27 @@ fn own_ids_r3c() {
 }
 
 #[test]
+fn r8_whole() {
+    check("R8", 399, R8);
+}
+
+/// R8 with FR N4 on (`Quirks::n4_black_hole_budget_factor`): the hole's budget factor applies only to a planet it sits
+/// wholly inside, and R8's Earth broke up while loading, so nothing changes: every frame's black hole, fragment
+/// statistics, births, deaths and momentum are N4 off's, bit for bit.
+#[test]
+fn r8_with_n4_on_changes_nothing() {
+    let t = Trace::load("R8");
+    let off = run(&t, 399, Recorded);
+    let mut on = super::scene::Replay::with_quirks(&t, id_sets(&t)[0], crate::usim::quirks::Quirks { n4_black_hole_budget_factor: true, ..Default::default() });
+    on.surface = Recorded;
+    on.run_to(399);
+    assert_eq!(on.results.len(), 400);
+    for (a, b) in off.results.iter().zip(&on.results) {
+        assert_eq!((&a.bodies, &a.fragments, a.births, a.deaths.total(), a.momentum), (&b.bodies, &b.fragments, b.births, b.deaths.total(), b.momentum), "frame {}", a.frame);
+    }
+}
+
+#[test]
 fn own_ids_r6b() {
     own_ids("R6b", R6B);
 }

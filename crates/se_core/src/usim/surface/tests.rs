@@ -16,6 +16,7 @@ use crate::usim::quirks::Quirks;
 use crate::usim::world::{Command, CommandBuffer, PairEntity, UsWorld};
 
 mod edges;
+mod elevation;
 mod scene;
 mod seeding;
 

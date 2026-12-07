@@ -20,6 +20,10 @@
 //!   kept), so a seeded Earth carries 6.8 % less water than its catalog composition. Two of US's slips on a fresh
 //!   seed have the port's own switches: `Quirks::p2_seed_temperature_lapse` (the first answer reads the body colder
 //!   by its land's lapse) and `Quirks::p3_seeded_sea_level_kept` (the first answer moves the seeded sea level).
+//! - `InitializeElevation` (a new tile's heights) binds the body's own height maps (`Body::height_maps`, the same the
+//!   look reads): `Map::HeightMap(HeightMap::Planet(n))` is US's `planet<n>_height` (2048×1024; US samples alpha, the
+//!   game's R8 copy holds it in red), `Map::HeightMap(HeightMap::Named(path))` a catalog body's own map (Earth's
+//!   `Textures/Planets/earth_height`), `Map::Gray` an empty source. One job per map pair, all over one record buffer.
 //! - With `Settings::surface_grid` off (the default) none of this runs: no body gets a `Surface`, the job list stays
 //!   empty, and every body stays on the single-point temperature path (thermal §5.6), as US does without the surface
 //!   simulation; `Settings::trust_untiled_surface_temperature` (off) keeps a body that should have a tile out of mass
@@ -37,6 +41,7 @@ use crate::usim::world::{UsWorld, UsimError};
 mod advance;
 mod edits;
 mod geometry;
+mod height_maps;
 mod impacts;
 mod init;
 pub mod jobs;
@@ -49,6 +54,7 @@ mod tracking;
 pub(crate) use advance::*;
 pub(crate) use edits::*;
 pub use geometry::cell_area;
+pub use height_maps::{HeightMap, HeightMaps, Textures};
 pub(crate) use impacts::*;
 pub(crate) use init::*;
 pub use jobs::*;
@@ -549,10 +555,14 @@ impl SurfaceWorld {
         job
     }
 
-    /// The size of a named map: Unity's dummy textures are 4×4, every other one the atlas.
+    /// The size of a named map: Unity's dummy textures are 4×4, the 16 random height maps 2048×1024 (fresh-rock.md
+    /// §4.1), a catalog body's own height map 0×0 (its size is the game's texture's: not in the decompile's notes),
+    /// every other one the atlas.
     pub fn map_size(&self, map: Map) -> [u32; 2] {
         match map {
             Map::Black | Map::Gray => [4, 4],
+            Map::HeightMap(HeightMap::Planet(_)) => [2048, 1024],
+            Map::HeightMap(_) => [0, 0],
             _ => self.atlas_size(),
         }
     }

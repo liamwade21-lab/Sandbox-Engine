@@ -126,6 +126,43 @@ fn refusals_change_nothing() {
     assert_eq!(check_throw(5.0e11, DVec3::new(0.0, 1.0e13, 0.0), DVec3::new(0.0, 0.0, c)), Ok(()));
 }
 
+/// Thrown rocks get their height maps from the collision's creation stream, the one its target was made with,
+/// continued: two rocks in a row get the stream's next draws (two of the 16 maps each), and the same throws in a fresh
+/// collision get the same maps (runs repeat).
+#[test]
+fn thrown_rocks_get_the_streams_height_maps() {
+    use se_core::usim::surface::HeightMap;
+    let earth = spec(3, "Earth", 5.972e24, 6.371e6);
+    let throws = [rock_at(DVec3::new(-2.0e7, 0.0, 0.0), DVec3::ZERO), rock_at(DVec3::new(0.0, 3.0e7, 0.0), DVec3::ZERO)];
+    let maps_of = |w: &mut ThrowWorlds| {
+        let c = &mut w.collisions[0];
+        let ids: Vec<BodyId> = c.thrown.iter().map(|t| t.0).collect();
+        ids.into_iter().map(|id| c.world().body(id).and_then(|b| b.height_maps).expect("a thrown rock has height maps")).collect::<Vec<_>>()
+    };
+    let run = || {
+        let mut w = ThrowWorlds::default();
+        for t in &throws {
+            w.throw(earth.obj, Some(&earth), t, 600.0, UPos::ZERO).unwrap();
+        }
+        maps_of(&mut w)
+    };
+    let first = run();
+    assert_eq!(first.len(), 2);
+    for m in &first {
+        assert!(m.maps.iter().all(|h| matches!(h, HeightMap::Planet(1..=16))), "{m:?}");
+    }
+    assert_ne!(first[0], first[1], "each rock takes the stream's next draws");
+    assert_eq!(run(), first, "the same throws give the same maps");
+    // The stream is the target's, continued: the target made first, then each rock's draws.
+    let mut random = CreationRandom::new(usim::create::seed_from_name(&earth.name));
+    usim::from_mass_and_radius(&earth.name, earth.mass_kg, earth.radius_m, Some(frames::us_spin(earth.orient, earth.spin)), Some(288.0), &mut random).unwrap();
+    for (t, want) in throws.iter().zip(&first) {
+        let mut rock = usim::rock(t.radius_m, t.mix, true, Some(t.surface_temperature_k)).unwrap();
+        usim::create::initialize_appearance(&mut rock, &mut random);
+        assert_eq!(rock.height_maps.as_ref(), Some(want));
+    }
+}
+
 #[test]
 fn reset_restores() {
     let mut w = ThrowWorlds::default();

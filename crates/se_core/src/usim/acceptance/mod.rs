@@ -51,6 +51,16 @@
 //! 5 m/s) are my reading too: §4 gives them no tolerance. Surface temperature is checked in every range (§4: rel 1e-4
 //! before contact, 1e-3 after); with the recorded surface it is fed, so it only proves the feed.
 //!
+//! Five rows compare later phases' births whose measured value is exactly 1 (the port makes none where US makes some:
+//! R3c's volatile births with the port's surface, R3f's shed births and R5's volatile births with both): `trace::rel`
+//! never passes 1, so no bound can make them fail (found by P7b's review); they are kept to show the gap.
+//!
+//! Height maps (P7c): a recorded body of US's database now carries its catalog appearance's height maps (`scene.rs`
+//! `catalog`: R6b's Earth `earth_height` at mix 1, its asteroid none). No replay here runs the surface grid, so no number
+//! above moves; with the grid on (the game's `r6b_replay_with_the_grid`, a GPU) Earth's first surface-temperature answer
+//! should fall from 287.00 K (a flat tile, no land above sea level) towards the recording's 281.18 K of frame 10 (the
+//! lapse over `earth_height`'s land).
+//!
 //! | scene | quantity | golden | measured (recorded surface; port surface) | cause |
 //! |---|---|---|---|---|
 //! | R3a | Births | 3e-2 | recorded 3.73e-2 (id sets: median 8.29e-3, the port's own spread 4.29e-2) | none: own ids |
@@ -212,6 +222,8 @@
 //! | R6b | SpeedQuantiles | 3e-2 | port 1.123e-1 (through contact) | none: own ids |
 //! | R6b | 0, Merge, SurfaceTemperature | 1e-3 | port 2.129e-2 (through contact) | P5: surface temperature |
 //! | R6b | 0, After, SurfaceTemperature | 1e-3 | port 2.145e-2 (through contact) | P5: surface temperature |
+//! | R8 | every quantity (black hole: merge = frames 1-60, after = 61-399; fragments, momentum, births, deaths) | golden | recorded and port: masses, radii, temperatures 0, place 1.8e-15 m, velocity 1.3e-18 m/s, fragment rows ≤ 5.0e-16, momentum 9.5e-12 m/s | none: at golden (R8's "contact" is the hole's `Mass` falling to its bucket sum at frame 1, golden-traces §2; no frame lies before it) |
+//! | R8 | N4 on | - | every frame's hole, fragment statistics, births, deaths and momentum N4 off's, bit for bit (`r8_with_n4_on_changes_nothing`) | none: the Earth broke up while loading, so the hole sits inside no planet |
 //! | R5 | SolidDeathCurve | 3e-2 | recorded 5.34e-2 (id sets: median 5.34e-2, the port's own spread 5.66e-2) | none: own ids |
 //! | R5 | GasDeathCurve | 3e-2 | recorded 8.90e-2 (id sets: median 9.42e-2, the port's own spread 1.78e-1) | none: own ids |
 //! | R5 | SolidFragments | 3e-2 | recorded 5.99e-2 (id sets: median 4.77e-2, the port's own spread 1.06e-1) | none: own ids |
@@ -375,6 +387,12 @@ pub(super) const ROCHE_SCENES: [RocheInfo; 3] = [
 
 /// The Roche scenes' starting bodies, by name (R4c's frame 0 also holds ten fragments marked `initial`).
 pub(super) const ROCHE_STARTING: [&str; 2] = ["Earth", "Moon"];
+
+/// The black-hole scene (golden-traces §2): R8, a 1 Msun black hole among the 1,429 pieces of an Earth that broke up
+/// while loading, 400 frames. Its one starting body is the black hole; the pieces of frame 0 are kept whole
+/// (`initial.csv`) and rebuilt as fragments.
+pub(super) const BLACK_HOLE_SCENE: SceneInfo = SceneInfo { name: "R8", source: "R8/R8_blackhole_earth" };
+pub(super) const BLACK_HOLE_STARTING: [&str; 1] = ["Black Hole 1 Solar Mass"];
 
 /// golden-traces §2: R3a to R3f, R5's run kept whole, and R6b (R3e's scene again, recorded after the R6a test with the
 /// readbacks logged: other ids and starting surface temperatures, golden-traces §2 table).

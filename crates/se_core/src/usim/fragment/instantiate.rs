@@ -3,7 +3,7 @@
 //! the next `CompositionSystem`). A fragment whose source is gone or whose mass is not above 0 is destroyed at once.
 
 use super::{InstantiateFragment, Lifetime};
-use crate::usim::body::{BudgetContext, ManagedBody};
+use crate::usim::body::{Body, BudgetContext, ManagedBody};
 use crate::usim::collide::equations::sqr;
 use crate::usim::ids::BodyId;
 use crate::usim::materials::{materials, transfer_material_to_fragment};
@@ -81,25 +81,40 @@ fn instantiate(w: &mut UsWorld, id: BodyId, request: InstantiateFragment) -> boo
     };
     let Some(b) = w.body_mut(id) else { return false };
     b.material_buckets = buckets;
+    finish(b, start_energy, &taken, request.budget);
+    true
+}
+
+/// The managed particle body and `Lifetime` `instantiate` gives a fragment with `start_energy` and the masses `taken`.
+fn finish(b: &mut Body, start_energy: f64, taken: &[(i32, f64)], budget: BudgetContext) {
     let particle = ParticleComponent {
         energy: start_energy,
         start_energy,
         inverse_start_energy: 1.0 / start_energy,
         decay_mode: ParticleDecayMode::Budget,
-        materials: particle_materials(&taken),
+        materials: particle_materials(taken),
         allow_transition: false,
         ..Default::default()
     };
     b.managed = Some(Box::new(ManagedBody {
         time_step_scalar: PARTICLE_TIME_STEP_SCALAR,
-        budget_type: request.budget,
+        budget_type: budget,
         particle: Some(particle),
         surface_grid: Default::default(),
         is_ghost: false,
         celestial_star: Default::default(),
     }));
-    b.lifetime = Some(Lifetime { energy: start_energy, start_energy, budget: request.budget });
-    true
+    b.lifetime = Some(Lifetime { energy: start_energy, start_energy, budget });
+}
+
+/// The acceptance harness's: a fragment instantiated before a recording's frame 0 (R8's), finished as `instantiate`
+/// finishes one, `ParticleCreator.Create`'s draws included, with its recorded buckets as the masses taken.
+#[cfg(test)]
+pub(crate) fn instantiate_recorded(w: &mut UsWorld, b: &mut Body, budget: BudgetContext) {
+    let seed = w.settings.random_seed;
+    let start_energy = particle_creator_draws(w.budget.thread_safe_random(seed));
+    let taken: Vec<(i32, f64)> = b.material_buckets.iter().map(|k| (k.material_id, k.mass)).collect();
+    finish(b, start_energy, &taken, budget);
 }
 
 /// frag §5.6: `InstantiateFragmentSystem.OnUpdate` (`:363-458`): skipped while `AdvanceTime <= 0` (the fragments wait).

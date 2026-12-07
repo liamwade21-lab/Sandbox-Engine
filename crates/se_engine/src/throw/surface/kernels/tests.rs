@@ -249,16 +249,19 @@ fn imports_are_composed_once() {
     assert!(text.contains("fn z()") && text.contains("fn main()"));
 }
 
-/// A short collision of the core (a rock into a planet with the grid on, US's smallest atlas): its frames' jobs.
+/// A short collision of the core (a rock into a planet with the grid on, US's smallest atlas): its frames' jobs. Earth
+/// names its own height map (not shipped), the rock two of the 16 (its appearance drawn as the game's collisions do).
 fn core_jobs(frames: usize) -> Vec<Vec<GpuJob>> {
     use bevy::math::DVec3;
     use se_core::usim::{self, CreationRandom, FrameInput, Quirks, RockMix, Settings, SubstepBudget, UsWorld};
 
     let settings = Settings { surface_grid: true, surface_resolution: 256, ..Settings::default() };
     let mut w = UsWorld::new(settings, Quirks::universe_sandbox(), 600.0);
-    let planet = usim::from_mass_and_radius("Earth", 5.972e24, 6.371e6, None, Some(288.0), &mut CreationRandom::new(7)).unwrap();
+    let mut random = CreationRandom::new(7);
+    let planet = usim::from_mass_and_radius("Earth", 5.972e24, 6.371e6, None, Some(288.0), &mut random).unwrap();
     w.add_body(planet).unwrap();
     let mut rock = usim::rock(1.7e6, RockMix::Rock, true, Some(250.0)).unwrap();
+    usim::create::initialize_appearance(&mut rock, &mut random);
     rock.position.value = DVec3::new(0.0, 0.0, 1.2e7);
     rock.velocity.value = DVec3::new(0.0, 0.0, -9.0e3);
     w.add_body(rock).unwrap();
@@ -344,26 +347,18 @@ fn jobs_are_split_as_the_game_runs_them() {
 /// over its frames, the roles following every swap as the render world does, times the four sets a pool has.
 #[test]
 fn the_bind_group_cache_holds_a_collisions_working_set() {
-    use super::super::atlas::{Roles, Tex};
-    use super::super::executor::{BIND_CACHE_CAP, resolve};
+    use super::super::atlas::Roles;
+    use super::super::executor::{BIND_CACHE_CAP, Source, source};
     let mut roles = Roles::identity(4);
     let mut keys = std::collections::HashSet::new();
-    for job in core_jobs(400).into_iter().flatten().flat_map(expand) {
+    let mut height_maps = 0;
+    for mut job in core_jobs(400).into_iter().flatten().flat_map(expand) {
+        // As the main world sends it (`hook.rs`): Earth's own map is not shipped, Unity's grey goes in its place.
+        stand_in_missing_maps(&mut job);
         let def = kernel_def(job.kernel).unwrap();
-        let textures: Vec<Tex> = def
-            .slots
-            .iter()
-            .zip(bind(def, &job).unwrap())
-            .filter_map(|(slot, b)| match b {
-                Bound::Texture(map) => {
-                    let access = if matches!(slot, Slot::Storage(..)) { se_core::usim::surface::Access::ReadWrite } else { se_core::usim::surface::Access::Read };
-                    Some(resolve(map, access, &roles, 4).unwrap())
-                }
-                Bound::ReadFallback => Some(Tex::Black),
-                Bound::StorageFallback => Some(Tex::Scratch),
-                Bound::Buffer(_) => None,
-            })
-            .collect();
+        let bounds = bind(def, &job).unwrap();
+        let textures: Vec<Source> = def.slots.iter().zip(bounds).filter_map(|(slot, b)| source(slot, b, &roles, 4).unwrap()).collect();
+        height_maps += textures.iter().filter(|s| matches!(s, Source::HeightMap(_))).count();
         keys.insert((job.kernel, textures));
         if let Some((a, b)) = job.swap_after {
             roles.swap(a, b, 4);
@@ -371,4 +366,25 @@ fn the_bind_group_cache_holds_a_collisions_working_set() {
     }
     println!("{} bind groups for one collision over 400 frames", keys.len());
     assert!(keys.len() <= BIND_CACHE_CAP / super::super::atlas::MAX_SETS, "{} a collision", keys.len());
+    assert!(height_maps >= 2, "the rock's two shipped maps are bound ({height_maps})");
+}
+
+/// A height map the game does not ship (Earth's own) is replaced by Unity's grey and named, with the tiles its job
+/// seeds; the 16 shipped maps are kept.
+#[test]
+fn missing_height_maps_are_stood_in_for() {
+    use se_core::usim::surface::HeightMap;
+    let mut seen = 0;
+    for mut job in core_jobs(3).into_iter().flatten().filter(|j| j.kernel == Kernel::InitializeElevation) {
+        let before = job.clone();
+        let missing = stand_in_missing_maps(&mut job);
+        let named = before.textures.iter().any(|t| t.map == Map::HeightMap(HeightMap::Named("Textures/Planets/earth_height")));
+        assert_eq!(missing, if named { vec!["Textures/Planets/earth_height".to_string()] } else { Vec::new() });
+        assert!(job.textures.iter().all(|t| !matches!(t.map, Map::HeightMap(HeightMap::Named(_)))));
+        let planets = |j: &GpuJob| j.textures.iter().filter(|t| matches!(t.map, Map::HeightMap(HeightMap::Planet(_)))).count();
+        assert_eq!(planets(&job), planets(&before));
+        assert_eq!(seeded_tiles(&job).len(), job.groups[2] as usize);
+        seen += 1;
+    }
+    assert!(seen >= 1, "no InitializeElevation job");
 }

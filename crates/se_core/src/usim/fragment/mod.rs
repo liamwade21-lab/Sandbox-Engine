@@ -38,6 +38,8 @@ use crate::usim::world::{Command, CommandBuffer, UsWorld};
 pub(crate) use budget::update_budget_system;
 pub(crate) use impact::impact_event_fragmentation_system;
 pub(crate) use instantiate::instantiate_fragment_system;
+#[cfg(test)]
+pub(crate) use instantiate::instantiate_recorded;
 pub(crate) use total::total_fragmentation_system;
 pub(crate) use volatilization::volatilization_system;
 

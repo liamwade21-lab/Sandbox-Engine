@@ -20,6 +20,7 @@
 //! prototypes, `PropertyEstimate`, the estimators), `known` and the tool-written `known_bodies` (US's database
 //! rows), `orientation` (axis and spin), `launch` (BC §5.8).
 
+mod appearance;
 mod estimate;
 mod known;
 mod known_bodies;
@@ -30,10 +31,14 @@ mod managed;
 mod orientation;
 mod stellar;
 #[cfg(test)]
+mod stellar_tests;
+#[cfg(test)]
 mod tests;
 
 use glam::DVec3;
 
+pub use appearance::initialize_appearance;
+pub(crate) use appearance::PendingAppearance;
 pub use estimate::seed_from_name;
 pub use known::{known_body, KnownBody, KnownKind};
 pub use stellar::{
@@ -41,6 +46,7 @@ pub use stellar::{
     REALISTIC_STAR_LIMIT,
 };
 
+use appearance::Look;
 use estimate::{
     density, estimate_albedo, estimate_composition_and_mass_from_radius, estimate_composition_and_radius_from_mass,
     estimate_composition_from_mass_and_radius, estimate_rotation_period, PlanetPrototype, PlanetTypeHint,
@@ -107,24 +113,35 @@ pub struct Spin {
 
 /// US's session-wide random streams that catalog creation draws from where a row lacks a value (BC §5.1, §7):
 /// `PropertyEstimate.Random` (albedo, spin) and `MathS.Random` (the elevation ratio, a planet's 290-300 K). Keep one
-/// per session: the n-th body gets the n-th draws.
+/// per session: the n-th body gets the n-th draws. `planet_appearance` is `PlanetAppearance.Random`, which a rocky
+/// body's height maps are drawn from (fresh-rock.md §2.1; [`initialize_appearance`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CreationRandom {
     pub property_estimate: DotNetRandom,
     pub maths: DotNetRandom,
+    pub planet_appearance: DotNetRandom,
 }
 
 impl CreationRandom {
-    /// After `ThreadSafeRandom.Seed = seed` (12345 in the golden captures): `Reseed` makes both streams
+    /// After `ThreadSafeRandom.Seed = seed` (12345 in the golden captures): `Reseed` makes every stream
     /// `new System.Random(seed)` (`ThreadSafeRandom.cs:54-63`). US treats a seed of 0 as unset (a clock value).
     pub fn new(seed: i32) -> CreationRandom {
-        CreationRandom { property_estimate: DotNetRandom::new(seed), maths: DotNetRandom::new(seed) }
+        CreationRandom {
+            property_estimate: DotNetRandom::new(seed),
+            maths: DotNetRandom::new(seed),
+            planet_appearance: DotNetRandom::new(seed),
+        }
     }
 
-    /// Before any reseed: `PropertyEstimate.Random = new System.Random(42)` (`PropertyEstimate.cs:6`) and
-    /// `MathS.Random = new System.Random()` (`MathS.cs:44`), which .NET seeds from `Environment.TickCount`: passed in.
+    /// Before any reseed: `PropertyEstimate.Random = new System.Random(42)` (`PropertyEstimate.cs:6`), and
+    /// `MathS.Random = new System.Random()` (`MathS.cs:44`) and `PlanetAppearance.Random = new System.Random()`
+    /// (`PlanetAppearance.cs:274`), which .NET seeds from `Environment.TickCount`: passed in.
     pub fn unseeded(tick_count: i32) -> CreationRandom {
-        CreationRandom { property_estimate: DotNetRandom::new(42), maths: DotNetRandom::new(tick_count) }
+        CreationRandom {
+            property_estimate: DotNetRandom::new(42),
+            maths: DotNetRandom::new(tick_count),
+            planet_appearance: DotNetRandom::new(tick_count),
+        }
     }
 }
 
@@ -154,6 +171,8 @@ struct Extras {
     /// A catalog row's `MeanMolecularWeightDryAir`, `DegreesOfFreedom` and `MagneticField` (0 = the defaults).
     gas: (f64, f64),
     magnetic_field: f64,
+    /// The appearance `AddBodyAppearance` gives (or none: a plain path's).
+    look: Look,
 }
 
 impl Extras {
@@ -206,7 +225,9 @@ fn not_stellar(mass: f64, radius: f64) -> Result<(), UsimError> {
 /// radius and mix has (`EstimateCompositionAndMassFromRadius`'s loop), then `Body.Initialize`. With `keep_radius`
 /// the tuning factor is set from the radius (`NeedsSetTuningFactor`, as catalog moons have it), so the model's
 /// radius equals `radius_m` and nothing eases; without it a small body starts at its uncompressed radius and eases
-/// to the model's (BC §5.6). Spin, albedo, age and the elevation ratio are a code-made body's: 0.
+/// to the model's (BC §5.6). Spin, albedo, age and the elevation ratio are a code-made body's: 0. Its appearance is
+/// the plain path's (no textures): its two random height maps come from [`initialize_appearance`] with the session's
+/// stream (this function has none).
 pub fn rock(radius_m: f64, mix: RockMix, keep_radius: bool, surface_temperature: Option<f32>) -> Result<Body, UsimError> {
     let radius = positive(radius_m, "radius")?;
     let temperature = starting_temperature(surface_temperature)?;
@@ -232,7 +253,9 @@ pub fn rock(radius_m: f64, mix: RockMix, keep_radius: bool, surface_temperature:
 /// spin-only steady shape (`catalog_deformation`), so the body is not stabilised on its first frame.
 /// With `surface_temperature: None` a planet (or an unknown name) starts at its row's temperature or 290-300 K; a
 /// moon or SSO snaps (US gives a moon `(3.846e26 / (2.85e-6 a²))^¼` from its parent planet's semi-major axis `a`,
-/// which the decoded tables do not carry, so a game that wants it passes it).
+/// which the decoded tables do not carry, so a game that wants it passes it). A known row's height map is its
+/// `Texture3` (Earth: `earth_height` at mix 1); a rocky body with no `Texture1` (a moon, an SSO, an unknown name) also
+/// gets `Randomize`'s draws from `random.planet_appearance` ([`initialize_appearance`], done here).
 pub fn from_mass_and_radius(
     name: &str,
     mass_kg: f64,
@@ -249,7 +272,11 @@ pub fn from_mass_and_radius(
     let mut extras = Extras::default();
     let given = spin.map(|s| (Some(s.axis), s.rotation_period_s));
     // The (mass, radius, density) the catalog path's `SteadyStateDeformation` reads (`catalog_deformation`).
-    let shape_at = match known_body(name) {
+    let known = known_body(name);
+    if let Some(k) = known {
+        extras.look = Look::catalog(k);
+    }
+    let shape_at = match known {
         Some(k) if k.kind == KnownKind::Planet => {
             extras.age = k.age;
             extras.set_atmosphere(k);
@@ -305,6 +332,7 @@ pub fn from_mass_and_radius(
     m.initialize();
     let mut b = hand_off(m, extras)?;
     catalog_deformation(&mut b, shape_at);
+    initialize_appearance(&mut b, random);
     Ok(b)
 }
 
@@ -344,7 +372,8 @@ fn elevation_ratio(row: f32, random: &mut CreationRandom) -> f32 {
 /// harness rebuilds a recording's bodies with it): the depots are `buckets` (material id, kg) in the given order (a
 /// recording's bucket order; `SetKnownComposition` adds them in `MaterialsByDensityDescending` order, which a caller
 /// gets by passing them so), and the radius is kept as a loaded save keeps it (`NeedsSetTuningFactor`, BC §3).
-/// Albedo and age are 0, as for a code-made body: set them on the returned body if needed.
+/// Albedo and age are 0, as for a code-made body, and it has no appearance (`height_maps: None`: a recorded body's
+/// comes with its save): set them on the returned body if needed.
 pub fn from_known_composition(
     mass_kg: f64,
     radius_m: f64,
@@ -373,12 +402,16 @@ pub fn from_known_composition(
     }
     m.starting_temperature = temperature;
     m.initialize();
-    hand_off(m, extras)
+    let mut b = hand_off(m, extras)?;
+    b.height_maps = None;
+    b.appearance_pending = None;
+    Ok(b)
 }
 
 /// A body of a mass and a mix (BC §5.3: `MakeBodyCompositionMass`, `MakeBodyComposition`, `MakeBodyMass`): made at
 /// `radius(M, 2800)`, then `Body.Initialize` (a small body takes its uncompressed radius) and, in its first frames,
-/// the model's radius. `name` seeds `MassMix::Estimated` only. Spin, albedo, age and elevation ratio are 0.
+/// the model's radius. `name` seeds `MassMix::Estimated` only. Spin, albedo, age and elevation ratio are 0. Its
+/// sub-type is `Auto`, so its [`initialize_appearance`] makes one draw more than a rock's (draw 11).
 pub fn from_mass_and_mix(name: &str, mass_kg: f64, mix: MassMix, surface_temperature: Option<f32>) -> Result<Body, UsimError> {
     let mass = positive(mass_kg, "mass")?;
     let temperature = starting_temperature(surface_temperature)?;
@@ -400,7 +433,7 @@ pub fn from_mass_and_mix(name: &str, mass_kg: f64, mix: MassMix, surface_tempera
     }
     m.starting_temperature = temperature;
     m.initialize();
-    hand_off(m, Extras::default())
+    hand_off(m, Extras { look: Look::code_made(), ..Extras::default() })
 }
 
 /// `StarSystem`'s line (`StarSystem.cs:135, :436`): a body of this mass or less loses its `Luminosity` and
@@ -504,5 +537,7 @@ fn hand_off(m: Managed, extras: Extras) -> Result<Body, UsimError> {
     if let Some(managed) = b.managed.as_mut() {
         managed.surface_grid = m.surface_grid;
     }
+    // `AddBodyAppearance`, then `Body.Initialize`'s `AppearanceComponent.Initialize` (fresh-rock.md §2).
+    appearance::give(&mut b, &m, extras.look);
     Ok(b)
 }

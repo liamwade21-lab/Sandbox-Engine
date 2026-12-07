@@ -16,6 +16,7 @@ use bevy::prelude::*;
 use se_core::catalog::ObjectRef;
 use se_core::ephemeris::Ephemeris;
 use se_core::upos::UPos;
+use se_core::usim::surface::HeightMaps;
 use se_core::usim::{Body, BodyId, FrameOutput, SubstepBudget, Tags};
 
 use super::surface::{Gate, SurfaceHook};
@@ -56,6 +57,9 @@ pub struct ThrownBody {
     /// §5.18): its radial profile's outermost layer, else its most prevalent material; `None` for a fragment or a body
     /// with no material.
     pub outer_material: Option<i32>,
+    /// For a thrown body, its own height maps as the core made them (`Body::height_maps`: the maps its surface tile is
+    /// seeded from), which the drawing uses; `None` for a fragment or a body without an appearance.
+    pub height_maps: Option<HeightMaps>,
 }
 
 /// This frame's thrown bodies and fragments of every collision.
@@ -252,6 +256,7 @@ pub(super) fn step_worlds(
                 inverse_start_energy: particle.map_or(0.0, |p| p.inverse_start_energy),
                 black_hole: b.tags.contains(Tags::BLACK_HOLE),
                 outer_material: if kind == Kind::Thrown { outer_material(b) } else { None },
+                height_maps: if kind == Kind::Thrown { b.height_maps } else { None },
             }
         }));
     }

@@ -248,7 +248,7 @@ fn earth_volatilization_test() {
 /// The Sun of the catalog as `create` makes a star target (`DatabaseToStar`, BC §5.7; 4.6 Gyr), alone, run `frames`
 /// frames at `speed`.
 fn the_sun(frames: usize, speed: f64) -> Body {
-    let sun = crate::usim::create::database_to_star("Sun", 1.9891E+30, 695500000.0, Some(4.6e9 * 31557600.0), None, None).unwrap();
+    let sun = crate::usim::create::database_to_star("Sun", 1.9891E+30, 695500000.0, Some(4.6e9 * 31557600.0), None, None, None).unwrap();
     let mut w = UsWorld::new(Settings::default(), Quirks::universe_sandbox(), speed);
     let id = w.add_body(sun).unwrap();
     for _ in 0..frames {

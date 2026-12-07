@@ -1,5 +1,6 @@
 //! The golden scenes' interim rows (`mod.rs`'s table gives each one's evidence): the quantity, the surface source, the
-//! bound (the measured value × 1.5, rounded up) and the cause.
+//! bound (the measured value × 1.5, rounded up; where that reaches 1, which `trace::rel` never passes, halfway from the
+//! measured value to 1, rounded up) and the cause.
 
 use super::super::compare::Q::*;
 use super::super::compare::Range::*;
@@ -52,15 +53,15 @@ pub(super) const R3A: &[Row] = &[
     // GasFragmentMass: golden 3e-2; port 4.693e-1 (through contact since P7b).
     (GasFragmentMass, Port, 7.1e-1, OwnIds),
     // MassQuantiles: golden 3e-2; port 7.148e-1 (through contact since P7b).
-    (MassQuantiles, Port, 1.1e0, OwnIds),
+    (MassQuantiles, Port, 8.58e-1, OwnIds),
     // SpeedQuantiles: golden 3e-2; port 3.520e-1 (through contact since P7b).
     (SpeedQuantiles, Port, 5.3e-1, OwnIds),
     // Body(0, Merge, SurfaceTemperature): golden 1e-3; port 9.924e-1 (through contact since P7b).
-    (Body(0, Merge, SurfaceTemperature), Port, 1.5e0, P5Surface),
+    (Body(0, Merge, SurfaceTemperature), Port, 9.962e-1, P5Surface),
     // Body(0, After, SurfaceTemperature): golden 1e-3; port 9.864e-1 (through contact since P7b).
-    (Body(0, After, SurfaceTemperature), Port, 1.5e0, P5Surface),
+    (Body(0, After, SurfaceTemperature), Port, 9.932e-1, P5Surface),
     // Body(1, Merge, SurfaceTemperature): golden 1e-3; port 9.996e-1 (through contact since P7b).
-    (Body(1, Merge, SurfaceTemperature), Port, 1.5e0, P5Surface),
+    (Body(1, Merge, SurfaceTemperature), Port, 9.998e-1, P5Surface),
 ];
 
 pub(super) const R3B: &[Row] = &[
@@ -101,9 +102,9 @@ pub(super) const R3B: &[Row] = &[
     // Momentum: golden 5e0; port 6.625e0 (through contact since P7b).
     (Momentum, Port, 10.0e0, P5Surface),
     // Body(0, Merge, SurfaceTemperature): golden 1e-3; port 9.978e-1 (through contact since P7b).
-    (Body(0, Merge, SurfaceTemperature), Port, 1.5e0, P5Surface),
+    (Body(0, Merge, SurfaceTemperature), Port, 9.989e-1, P5Surface),
     // Body(0, After, SurfaceTemperature): golden 1e-3; port 9.853e-1 (through contact since P7b).
-    (Body(0, After, SurfaceTemperature), Port, 1.5e0, P5Surface),
+    (Body(0, After, SurfaceTemperature), Port, 9.927e-1, P5Surface),
     // Body(1, Merge, Mass): golden 2e-2; port 2.282e-2 (through contact since P7b).
     (Body(1, Merge, Mass), Port, 3.5e-2, P5Surface),
     // Body(1, Merge, Radius): golden 1e-3; port 1.331e-3 (through contact since P7b).
@@ -190,7 +191,7 @@ pub(super) const R3C: &[Row] = &[
     // Body(0, Merge, Position): golden 1e2; port 1.254e2 (through contact since P7b).
     (Body(0, Merge, Position), Port, 1.9e2, OwnIds),
     // Body(0, Merge, SurfaceTemperature): golden 1e-3; port 9.980e-1 (through contact since P7b).
-    (Body(0, Merge, SurfaceTemperature), Port, 1.5e0, P5Surface),
+    (Body(0, Merge, SurfaceTemperature), Port, 9.990e-1, P5Surface),
     // Body(0, After, Mass): golden 1e-3; port 6.161e-3 (through contact since P7b).
     (Body(0, After, Mass), Port, 9.3e-3, OwnIds),
     // Body(0, After, Radius): golden 5e-4; port 1.778e-3 (through contact since P7b).
@@ -202,11 +203,11 @@ pub(super) const R3C: &[Row] = &[
     // Body(0, After, CoreTemperature): golden 1e-3; port 1.618e-3 (through contact since P7b).
     (Body(0, After, CoreTemperature), Port, 2.5e-3, P5Surface),
     // Body(0, After, SurfaceTemperature): golden 1e-3; port 9.972e-1 (through contact since P7b).
-    (Body(0, After, SurfaceTemperature), Port, 1.5e0, P5Surface),
+    (Body(0, After, SurfaceTemperature), Port, 9.986e-1, P5Surface),
     // Body(1, Merge, Velocity): golden 2e0; port 2.121e0 (through contact since P7b).
     (Body(1, Merge, Velocity), Port, 3.2e0, OwnIds),
     // Body(1, Merge, SurfaceTemperature): golden 1e-3; port 7.050e-1 (through contact since P7b).
-    (Body(1, Merge, SurfaceTemperature), Port, 1.1e0, P5Surface),
+    (Body(1, Merge, SurfaceTemperature), Port, 8.53e-1, P5Surface),
     // Body(1, After, Mass): golden 1e-3; port 1.089e-2 (through contact since P7b).
     (Body(1, After, Mass), Port, 1.7e-2, OwnIds),
     // Body(1, After, SurfaceTemperature): golden 1e-3; port 2.026e-2 (through contact since P7b).
@@ -322,7 +323,7 @@ pub(super) const R3F: &[Row] = &[
     // ShedBirths: golden 3e-2; port 1.000e0 (through contact since P7b).
     (ShedBirths, Port, 1.5e0, ShedDraws),
     // Body(0, Merge, SurfaceTemperature): golden 1e-3; port 9.996e-1 (through contact since P7b).
-    (Body(0, Merge, SurfaceTemperature), Port, 1.5e0, P5Surface),
+    (Body(0, Merge, SurfaceTemperature), Port, 9.998e-1, P5Surface),
     // Body(0, After, Mass): golden 1e-3; port 1.780e-3 (through contact since P7b).
     (Body(0, After, Mass), Port, 2.7e-3, P5Surface),
     // Body(0, After, Position): golden 2e4; port 1.095e5 (through contact since P7b).
@@ -330,11 +331,11 @@ pub(super) const R3F: &[Row] = &[
     // Body(0, After, Velocity): golden 5e0; port 3.396e1 (through contact since P7b).
     (Body(0, After, Velocity), Port, 5.1e1, P5Surface),
     // Body(0, After, SurfaceTemperature): golden 1e-3; port 9.884e-1 (through contact since P7b).
-    (Body(0, After, SurfaceTemperature), Port, 1.5e0, P5Surface),
+    (Body(0, After, SurfaceTemperature), Port, 9.942e-1, P5Surface),
     // Body(1, Merge, Position): golden 1e2; port 1.055e2 (through contact since P7b).
     (Body(1, Merge, Position), Port, 1.6e2, P5Surface),
     // Body(1, Merge, SurfaceTemperature): golden 1e-3; port 9.989e-1 (through contact since P7b).
-    (Body(1, Merge, SurfaceTemperature), Port, 1.5e0, P5Surface),
+    (Body(1, Merge, SurfaceTemperature), Port, 9.995e-1, P5Surface),
 ];
 
 pub(super) const R5: &[Row] = &[
@@ -384,9 +385,13 @@ pub(super) const R5: &[Row] = &[
     // VolatileBirths: golden 3e-2; port 1.000e0 (through contact since P7b).
     (VolatileBirths, Port, 1.5e0, P7Volatiles),
     // Body(0, Merge, SurfaceTemperature): golden 1e-3; port 9.978e-1 (through contact since P7b).
-    (Body(0, Merge, SurfaceTemperature), Port, 1.5e0, P5Surface),
+    (Body(0, Merge, SurfaceTemperature), Port, 9.989e-1, P5Surface),
     // Body(0, After, SurfaceTemperature): golden 1e-3; port 9.852e-1 (through contact since P7b).
-    (Body(0, After, SurfaceTemperature), Port, 1.5e0, P5Surface),
+    (Body(0, After, SurfaceTemperature), Port, 9.926e-1, P5Surface),
     // Body(1, Merge, SurfaceTemperature): golden 1e-3; port 6.115e-1 (through contact since P7b).
     (Body(1, Merge, SurfaceTemperature), Port, 9.2e-1, P5Surface),
 ];
+
+// R8 (P7c): a 1 Msun black hole among the 1,429 pieces of an Earth that broke up while loading, 400 frames. Every
+// quantity at golden in both surface sources (`mod.rs`'s table): no interim bound.
+pub(super) const R8: &[Row] = &[];

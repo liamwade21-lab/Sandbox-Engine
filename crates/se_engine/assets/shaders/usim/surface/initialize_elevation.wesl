@@ -1,5 +1,8 @@
 // `InitializeElevation/InitializeElevation` (SI §5.3; InitializeElevation__v0.asm): `datamap.y = h − datamap.z` from two
-// heightmaps' alpha (a linear repeat sampler).
+// heightmaps' alpha (a linear repeat sampler, `samplerLinearRepeatSampler`).
+// The channel: US's height maps are Alpha8 textures and the kernel samples `.a`; the game's copies are R8 (one
+// channel, `assets.rs`), so the value is in `.r` here and `.a` would read 1. Unity's grey stand-in (RGBA8, 0.5 in every
+// channel) reads the same in either. Do not "repair" this back to `.a`.
 import super::grid::{tile_texel, inside, atlas_skip};
 import super::records::{HeightSampleData};
 
@@ -47,11 +50,11 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     let k = uv * -2.0 + 1.0;
     let uv1 = vec2<f32>(d.flip_0 * k.x + uv.x + d.offset_0, d.flip_1 * k.y + uv.y);
     let uv2 = vec2<f32>(d.flip_2 * k.x + uv.x + d.offset_1, d.flip_3 * k.y + uv.y);
-    let h2 = textureSampleLevel(heightmap2, height_sampler, uv2, 0.0).a;
+    let h2 = textureSampleLevel(heightmap2, height_sampler, uv2, 0.0).r;
     let r2 = 1.0 - h2;
     let v2 = select(0.0, 1.0, 0.0 < d.mix_1) * (h2 - r2) + r2;
     let w2 = abs(d.mix_1) * v2;
-    let h1 = textureSampleLevel(heightmap1, height_sampler, uv1, 0.0).a;
+    let h1 = textureSampleLevel(heightmap1, height_sampler, uv1, 0.0).r;
     let r1 = 1.0 - h1;
     let v1 = select(0.0, 1.0, 0.0 < d.mix_0) * (h1 - r1) + r1;
     let h = v1 * abs(d.mix_0) + w2;

@@ -511,3 +511,37 @@ fn every_body_has_buckets_and_heats() {
         assert!(t.impact_power > 0.0 && t.heating_rate > 0.0 && t.surface > 100.0, "{t:?}");
     }
 }
+
+#[test]
+fn known_bodies_get_their_rows_height_maps() {
+    use crate::usim::surface::{HeightMap, HeightMaps};
+    // `ubox.db` `Texture3` through `AddBodyAppearance`: map 1 at the default mix 1, offset 0, no flips; map 2 empty
+    // and unused (`useHeightMap1 = false`). A planet with a `Texture1` (Earth, Mars) gets no `Randomize`; the Moon
+    // does, but its source is set, so its maps are not drawn (fresh-rock.md §2.1).
+    let catalog = |name: &'static str| HeightMaps { maps: [HeightMap::Named(name), HeightMap::Blank], ..HeightMaps::default() };
+    for (body, mass, radius, map) in [
+        ("Earth", 5.97219e24, 6.371e6, "Textures/Planets/earth_height"),
+        ("Moon", 7.342e22, 1.7374e6, "Textures/Planets/moon_height"),
+        ("Mars", 6.4171e23, 3.3895e6, "Textures/Planets/mars_height"),
+    ] {
+        let b = from_mass_and_radius(body, mass, radius, None, None, &mut CreationRandom::new(12345)).unwrap();
+        let maps = b.height_maps.unwrap();
+        assert_eq!(maps, catalog(map), "{body}");
+        assert_eq!((maps.use_maps, maps.mix), ([true, false], [1.0, 1.0]));
+    }
+    // A row with no `Texture3` but a moon's `AutoGenerate` (Triton) is drawn as a rock is.
+    let triton = from_mass_and_radius("Triton", 2.139e22, 1.3534e6, None, None, &mut CreationRandom::new(12345)).unwrap();
+    assert!(matches!(triton.height_maps.unwrap().maps[0], HeightMap::Planet(1..=16)));
+    // The harness's bodies carry none (a recorded body's appearance comes with its save).
+    let known = from_known_composition(1e20, 2e5, &[(SILICATE, 1e20)], None, Some(250.0)).unwrap();
+    assert!(known.height_maps.is_none());
+    // The appearance's stream is its own: shifting it changes no creation draw (albedo, spin, ratio, temperature).
+    let mut a = CreationRandom::new(12345);
+    let mut b = CreationRandom::new(12345);
+    b.planet_appearance.next();
+    let made_a = from_mass_and_radius("A rocky planet", 3e24, 6e6, None, None, &mut a).unwrap();
+    let made_b = from_mass_and_radius("A rocky planet", 3e24, 6e6, None, None, &mut b).unwrap();
+    assert_eq!((a.property_estimate, a.maths), (b.property_estimate, b.maths));
+    assert_eq!((made_a.albedo, made_a.angular_velocity, made_a.temperature), (made_b.albedo, made_b.angular_velocity, made_b.temperature));
+    assert_ne!(made_a.height_maps, made_b.height_maps);
+}

@@ -278,6 +278,9 @@ pub struct Collision {
     /// Which world bodies stand for which stars of the system, the suns that only shine (`suns.rs`); `None` until they
     /// are added, before the world's first frame.
     suns: Option<Vec<suns::Lit>>,
+    /// The creation stream the target was made with, continued for every body made in the collision, as US's session
+    /// streams are (`CreationRandom`): a thrown body's height maps are `PlanetAppearance.Random`'s next draws.
+    random: CreationRandom,
 }
 
 impl Collision {
@@ -321,6 +324,7 @@ impl Collision {
             last_turn: spec.orient,
             guard_since: None,
             suns: None,
+            random,
         })
     }
 
@@ -399,13 +403,20 @@ impl Collision {
         self.thrown.iter().find(|t| t.0 == id).map_or_else(|| "fragment".to_string(), |t| mix_name(t.1).to_string())
     }
 
-    /// Adds a made body at a world place and velocity (US's add path: it joins at the next frame).
-    fn add(&mut self, mut body: Body, mix: RockMix, place: DVec3, velocity: DVec3) -> Result<BodyId, String> {
+    /// Makes `t`'s body and adds it at a world place and velocity (US's add path: it joins at the next frame). Made as US
+    /// makes a rock (`usim::rock`), then `PlanetAppearance.Initialize`'s draws, which run inside its `Body.Initialize`
+    /// right after (`create/appearance.rs`), from the collision's creation stream: its height maps. The stream moves on
+    /// only once the body is in, so a refused throw changes nothing.
+    fn add(&mut self, t: &Throw, place: DVec3, velocity: DVec3) -> Result<BodyId, String> {
+        let mut body = usim::rock(t.radius_m, t.mix, true, Some(t.surface_temperature_k)).map_err(|e| format!("the {} cannot be made: {e}", mix_name(t.mix)))?;
+        let mut random = self.random.clone();
+        usim::create::initialize_appearance(&mut body, &mut random);
         body.position.value = place;
         body.velocity.value = velocity;
         let first_frame = self.stats.frames == 0;
         let id = self.world().add_body(body).map_err(|e| format!("the thrown body was refused: {e}"))?;
-        self.thrown.push((id, mix));
+        self.random = random;
+        self.thrown.push((id, t.mix));
         self.thrown_total += 1;
         if first_frame {
             self.initial.push(id);
@@ -788,7 +799,7 @@ impl ThrowWorlds {
             };
             let at = shown.to_world(t.place);
             ready(t, at - shown.main_m, radius, &c.others_round(), &name)?;
-            let id = c.add(make_rock(t)?, t.mix, at, vel + t.velocity_ms)?;
+            let id = c.add(t, at, vel + t.velocity_ms)?;
             c.last_throw = words;
             return Ok(format!("a {what} ({id:?}) joins the collision at {name}"));
         }
@@ -798,9 +809,8 @@ impl ThrowWorlds {
         let spec = spec.ok_or_else(|| "the target is in no collision and was not given".to_string())?;
         let at = Shown { centre: anchor, main_m: DVec3::ZERO }.to_world(t.place);
         ready(t, at, spec.radius_m, &[], &spec.name)?;
-        let rock = make_rock(t)?;
         let mut c = Collision::start(spec, self.quirks, speed)?;
-        let id = c.add(rock, t.mix, at, t.velocity_ms)?;
+        let id = c.add(t, at, t.velocity_ms)?;
         c.last_throw = words;
         info!(
             "throw: a collision at {} starts: {:.4e} kg, radius {:.1} km, {:.1} K, spin {:.6e} rad/s, quirks {}",
@@ -874,10 +884,6 @@ fn ready(t: &Throw, rel: DVec3, radius: f64, others: &[(DVec3, f64)], name: &str
         return Err(format!("the {what} would start touching or inside another body of {name}'s collision: back away {:.0} km", -worst / 1000.0 + 1.0));
     }
     Ok(())
-}
-
-fn make_rock(t: &Throw) -> Result<Body, String> {
-    usim::rock(t.radius_m, t.mix, true, Some(t.surface_temperature_k)).map_err(|e| format!("the {} cannot be made: {e}", mix_name(t.mix)))
 }
 
 pub fn mix_name(mix: RockMix) -> &'static str {

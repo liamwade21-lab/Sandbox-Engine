@@ -555,6 +555,7 @@ mod tests {
             inverse_start_energy: 1.0 / 3600.0,
             black_hole: false,
             outer_material: None,
+            height_maps: None,
         }
     }
 

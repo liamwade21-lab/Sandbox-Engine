@@ -70,6 +70,8 @@ fn check_job(job: &GpuJob, atlas: &AtlasInfo) {
     for t in &job.textures {
         match t.map {
             Map::Black | Map::Gray => assert_eq!(t.size, [4, 4]),
+            Map::HeightMap(crate::usim::surface::HeightMap::Planet(_)) => assert_eq!(t.size, [2048, 1024]),
+            Map::HeightMap(_) => assert_eq!(t.size, [0, 0]),
             Map::Reduction { .. } => assert!(t.size[0] >= 2 * g && t.size[1] >= g),
             Map::Seed(_) => assert!(job.uploads.iter().any(|u| u.map == t.map && u.size == t.size)),
             Map::Material(s) => {

@@ -19,6 +19,7 @@
 //!                                        body, the target or what swallowed it (m, m/s)
 //!   throw reset [TARGET]                 ends one collision or all
 //!   throw state                          logs every collision
+//!   throw maps                           logs each thrown body's own height maps (its tile's seed and its look)
 //!   throw trace FILE | off               appends one row per world body per frame (the recordings' `frames.csv`)
 //!   throw quirks us|game                 the fixes collisions started afterwards use
 //!   throw suns on|off                    whether collisions started afterwards get the system's suns (on; off shows
@@ -45,10 +46,10 @@ use se_core::catalog::{Catalog, ObjectRef};
 use se_core::ephemeris::Ephemeris;
 use se_core::usim::RockMix;
 
-use super::bridge::{ThrowTrace, state_line};
+use super::bridge::{ThrowTrace, ThrownBodies, state_line};
 use super::launch::{self, Launch, Spot};
 use super::panel::{self, ThrowUi};
-use super::worlds::{QuirkSet, Throw, ThrowWorlds, check_throw};
+use super::worlds::{Kind, QuirkSet, Throw, ThrowWorlds, check_throw};
 use super::{BodyOverride, BodyOverrides, RecordId, StarLight, tune};
 use crate::camera::FlyCamera;
 use crate::data::SeData;
@@ -134,6 +135,7 @@ pub fn dev_command(world: &mut World, arg: &str) {
         ["place", kind, diam, x, y, z, vx, vy, vz, rest @ ..] => throw_place(world, kind, diam, [x, y, z, vx, vy, vz], rest),
         ["reset", rest @ ..] => reset(world, &rest.join(" ")),
         ["state"] => log_state(world),
+        ["maps"] => log_maps(world),
         ["panel", on @ ("on" | "off")] => {
             world.resource_mut::<crate::hud::HudState>().show_throw = *on == "on";
             info!("throw: panel {on}");
@@ -306,6 +308,36 @@ fn set_choices(world: &mut World, kind: &str, diam: &str, speed: &str) {
 
 /// `throw state`: the panel, then every collision, with how far its target's turn is from the catalog's for the date,
 /// and a line of the suns lighting it.
+/// `throw maps`: each thrown body's own height maps as the core made them (what its tile is seeded from and the drawing
+/// uses), one line each.
+fn log_maps(world: &mut World) {
+    let bodies = &world.resource::<ThrownBodies>().0;
+    let thrown: Vec<_> = bodies.iter().filter(|b| b.kind == Kind::Thrown).collect();
+    if thrown.is_empty() {
+        info!("throw: maps: no thrown body");
+    }
+    for b in thrown {
+        let words = match b.height_maps {
+            Some(m) => format!(
+                "{} (mix {:.3}, offset {:.1} deg, flips {}{}) and {} (mix {:.3}{}, offset {:.1} deg, flips {}{})",
+                m.maps[0].resource(),
+                m.mix[0],
+                m.offset_degrees[0],
+                u8::from(m.flips[0]),
+                u8::from(m.flips[1]),
+                m.maps[1].resource(),
+                m.mix[1],
+                if m.use_maps[1] { "" } else { ", not used" },
+                m.offset_degrees[1],
+                u8::from(m.flips[2]),
+                u8::from(m.flips[3]),
+            ),
+            None => "none (drawn smooth)".to_string(),
+        };
+        info!("throw: maps: {:?} of {:.1} km: {words}", b.id, b.radius_m / 500.0);
+    }
+}
+
 fn log_state(world: &mut World) {
     let jd = world.resource::<SimTime>().jd;
     let open = world.resource::<crate::hud::HudState>().show_throw;

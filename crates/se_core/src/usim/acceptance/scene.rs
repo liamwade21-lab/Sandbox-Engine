@@ -15,8 +15,10 @@ use glam::DVec3;
 use super::trace::{FragmentKind, FragmentStats, SummaryRow, Trace, FRAGMENT_STATS_EVERY};
 use crate::usim::body::{Body, BodyKind, Tags};
 use crate::usim::config::{OrbitalSafeTimestepMode, Settings, G_LITERAL};
-use crate::usim::create::{from_known_composition, from_mass_and_radius, known_body, CreationRandom};
-use crate::usim::fragment::BodyOrigin;
+use crate::usim::body::BudgetContext;
+use crate::usim::create::{database_to_black_hole, from_known_composition, from_mass_and_radius, known_body, CreationRandom};
+use crate::usim::fragment::{fragment_body, instantiate_recorded, BodyOrigin, NewFragment};
+use crate::usim::materials::{MaterialBucket, DEGENERATE_MATTER};
 use crate::usim::frame::{FrameInput, SubstepBudget};
 use crate::usim::world::CommandBuffer;
 use crate::usim::{frame, gravity, shedding, tides};
@@ -50,6 +52,9 @@ fn catalog(row: &super::trace::BodyRow, b: &mut Body) {
         .unwrap_or_else(|e| panic!("{}: {e}", row.name));
     b.rotation = c.rotation;
     b.deformation_state = c.deformation_state.clone();
+    // Its appearance's height maps (`AddBodyAppearance`: its row's `Texture3`), which its tile's `InitializeElevation`
+    // reads; the session's random maps of a body without one are not in the recording (none of the golden scenes').
+    b.height_maps = c.height_maps;
     for tag in [Tags::STABILIZE_DEFORMATION, Tags::DETERMINE_TUNING_FACTOR] {
         b.tags.set(tag, c.tags.contains(tag));
     }
@@ -331,12 +336,24 @@ fn settings(t: &Trace) -> Settings {
     }
 }
 
-/// A starting body from its frame-0 row (golden-traces §2).
+/// A starting body from its frame-0 row (golden-traces §2). R8's black hole (all its buckets `Degenerate Matter`) is
+/// made by `DatabaseToBlackHole` (BC §5.7) with its recorded buckets (its `Mass` is 1.5e21 kg above their sum on frames
+/// 0-2, golden-traces §2) and temperatures.
 fn starting_body(t: &Trace, k: usize) -> Body {
     let row = t.starting()[k];
     let tsurf = row.tsurf.unwrap_or_else(|| panic!("{}: {} has no surface temperature", t.scene, row.name));
-    let mut b = from_known_composition(row.mass, row.radius, &row.comp, None, Some(tsurf))
-        .unwrap_or_else(|e| panic!("{}: {}: {e}", t.scene, row.name));
+    let black_hole = !row.comp.is_empty() && row.comp.iter().all(|&(id, _)| id == DEGENERATE_MATTER);
+    let mut b = if black_hole {
+        let mut b = database_to_black_hole(row.mass).unwrap_or_else(|e| panic!("{}: {}: {e}", t.scene, row.name));
+        b.material_buckets = row.comp.iter().map(|&(material_id, mass)| MaterialBucket { material_id, mass, ..Default::default() }).collect();
+        let temperature = b.temperature.as_mut().expect("a black hole has a temperature");
+        temperature.surface = tsurf;
+        temperature.needs_initialization = false;
+        b
+    } else {
+        from_known_composition(row.mass, row.radius, &row.comp, None, Some(tsurf))
+            .unwrap_or_else(|e| panic!("{}: {}: {e}", t.scene, row.name))
+    };
     b.mass.value = row.mass;
     b.radius.value = row.radius;
     // US's `Density` stays at its load value (golden-traces §4).
@@ -350,26 +367,76 @@ fn starting_body(t: &Trace, k: usize) -> Body {
     b
 }
 
+/// R8's pieces of frame 0 (`Trace::initial`): the 1,429 pieces of the Earth's total break-up during loading (frag
+/// §5.5: `SelfFragmentation`, budget `ExplosionFragmentation`), each rebuilt as `TotalFragmentationJob` and
+/// `InstantiateFragmentSystem` made it, with its recorded mass, radius, density, place, velocity, spin, temperatures
+/// and buckets. Not recorded, so the port's: the turn (identity), the source (gone: no id, so no collision mask) and
+/// `MaxSpeed` (the speed from the pieces' barycentre, standing in for the Earth's velocity).
+fn initial_fragments(w: &mut UsWorld, t: &Trace) -> Vec<(BodyId, Body)> {
+    let rows = &t.initial;
+    let total: f64 = rows.iter().map(|r| r.mass).sum();
+    let barycentre = rows.iter().map(|r| r.v * r.mass).sum::<DVec3>() / total;
+    let gone = BodyId { index: -1, version: 0 };
+    let quirks = w.quirks;
+    rows.iter()
+        .map(|row| {
+            let new = NewFragment {
+                position: row.p,
+                velocity: row.v,
+                rotation: glam::Quat::IDENTITY,
+                angular_velocity: row.w,
+                mass: row.mass,
+                radius: row.radius,
+                density: row.density,
+                origin: gone,
+                origin_kind: BodyOrigin::SelfFragmentation,
+                softness: 0.0,
+                temperature: row.tsurf.map_or(f64::NAN, f64::from),
+                max_speed: (row.v - barycentre).length() as f32,
+                budget: BudgetContext::ExplosionFragmentation,
+                mask: [None, None],
+            };
+            let mut b = fragment_body(&new, &quirks);
+            b.instantiate_fragment = None;
+            b.material_buckets = row.comp.iter().map(|&(material_id, mass)| MaterialBucket { material_id, mass, ..Default::default() }).collect();
+            if let (Some(t), Some(core)) = (b.temperature.as_mut(), row.tcore) {
+                t.core = core;
+            }
+            instantiate_recorded(w, &mut b, BudgetContext::ExplosionFragmentation);
+            (BodyId { index: row.index, version: row.version }, b)
+        })
+        .collect()
+}
+
 impl<'t> Replay<'t> {
     /// The scene at its recorded frame 0, primed, with the port's surface temperature and the entity-id set `ids`
     /// (`ID_SETS[0]` is the port's own). US seeds its random streams from entity ids (the impact
     /// fragments' from the collision pair's, frag §5.0), so the id sets show how much a result owes to the ids alone
     /// (golden-traces §4: "a port with its own IDs").
     pub(super) fn with_ids(trace: &'t Trace, ids: IdSet) -> Replay<'t> {
+        Replay::with_quirks(trace, ids, Quirks::universe_sandbox())
+    }
+
+    /// `with_ids` under `quirks`.
+    pub(super) fn with_quirks(trace: &'t Trace, ids: IdSet, quirks: Quirks) -> Replay<'t> {
         let s0: &SummaryRow = &trace.summary[0];
         assert!(trace.summary.iter().all(|r| r.unbudgeted), "{}: a budgeted frame", trace.scene);
-        let mut w = UsWorld::new(settings(trace), Quirks::universe_sandbox(), s0.target_speed);
+        let mut w = UsWorld::new(settings(trace), quirks, s0.target_speed);
+        let n = trace.starting().len();
+        let fragments = initial_fragments(&mut w, trace);
         let starting: Vec<BodyId> = if ids.recorded {
             let rows = trace.starting();
-            let bodies = (0..rows.len())
+            let mut bodies: Vec<(BodyId, Body)> = (0..rows.len())
                 .map(|k| (BodyId { index: rows[k].index, version: rows[k].version }, starting_body(trace, k)))
                 .collect();
-            add_at_recorded_ids(&mut w, bodies)
+            bodies.extend(fragments);
+            add_at_recorded_ids(&mut w, bodies)[..n].to_vec()
         } else {
             let placeholders: Vec<BodyId> = (0..ids.shift).map(|_| placeholder(&mut w)).collect();
-            let starting = (0..trace.starting().len())
-                .map(|k| w.add_body(starting_body(trace, k)).expect("a valid starting body"))
-                .collect();
+            let starting = (0..n).map(|k| w.add_body(starting_body(trace, k)).expect("a valid starting body")).collect();
+            for (_, b) in fragments {
+                w.add_body(b).expect("a valid piece");
+            }
             for id in placeholders {
                 drop_placeholder(&mut w, id);
             }
@@ -389,7 +456,7 @@ impl<'t> Replay<'t> {
         // The Hermite intermediates as US's final corrector leaves them after frame 0: the state's own a and j.
         w.try_init_bodies();
         gravity::gravity_validation(&mut w, true);
-        for &id in &ids {
+        for id in w.live_ids() {
             let b = w.body_mut(id).expect("joined");
             b.acceleration.intermediate_value = b.acceleration.value;
             b.jerk.intermediate_value = b.jerk.value;

@@ -54,7 +54,8 @@ pub use body::{Body, BodyKind, Tags};
 pub use config::Settings;
 pub use create::{
     create_neutron_star, create_star, create_white_dwarf, database_to_black_hole, database_to_star, from_known_composition,
-    from_mass_and_mix, from_mass_and_radius, launch, light_only_sun, rock, CreationRandom, MassMix, RockMix, Spin,
+    from_mass_and_mix, from_mass_and_radius, initialize_appearance, launch, light_only_sun, rock, CreationRandom, MassMix,
+    RockMix, Spin,
 };
 pub use frame::{FrameInput, FrameOutput, SubstepBudget};
 pub use ids::{BodyId, KillReason, PairId};
@@ -62,6 +63,7 @@ pub use quirks::Quirks;
 pub use report::{FrameReport, ReportEvent};
 pub use stars::{StarKind, SupernovaType};
 pub use surface::{
-    AtlasInfo, GpuJob, Kernel, Map, ReadbackId, ReadbackKind, ReadbackRequest, SurfaceFrame, SurfaceSeed,
+    AtlasInfo, GpuJob, HeightMap, HeightMaps, Kernel, Map, ReadbackId, ReadbackKind, ReadbackRequest, SurfaceFrame,
+    SurfaceSeed,
 };
 pub use world::{BodyEdit, UsWorld, UsimError};

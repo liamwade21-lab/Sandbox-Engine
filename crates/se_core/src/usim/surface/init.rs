@@ -4,44 +4,71 @@
 use super::geometry::{index_table, sort_by_atlas};
 use super::records::{records_bytes, GpuFloat2, GpuFloat4, GpuInt2, GpuVolumeChange, HeightSampleData};
 use super::{
-    Access, Constants, GpuJob, GridConstants, InitializeElevationConstants, Kernel, Map, MapOffsetConstants,
-    PendingSeaLevel, SeededSeaLevel, SurfaceSeed, TextureUpload,
+    Access, Constants, GpuJob, GridConstants, HeightMap, InitializeElevationConstants, Kernel, Map, MapOffsetConstants,
+    PendingSeaLevel, SeededSeaLevel, SurfaceSeed, TextureUpload, Textures,
 };
 use crate::usim::body::Tags;
 use crate::usim::ids::BodyId;
 use crate::usim::materials::{determine_celestial_type, material, WATER};
 use crate::usim::world::{Command, CommandBuffer, UsWorld, UsimError};
 
-/// SI §5.3: `SurfaceInitElevationSystem.OnUpdate`: bodies with `InitializeSurface` or `InitializeElevation` (and
-/// `Textures`) bump `ScaleEpoch` and get a `HeightSampleData`. No body here has an `AppearanceComponent`, so both
-/// heightmaps are Unity's grey texture and `Textures.heightMapMix` keeps its default 0: the kernel writes
-/// `y = 0·v1 + 0·v2 − z`.
+/// SI §5.3, seeding.md §4.2: `SurfaceInitElevationSystem.OnUpdate` (`SurfaceInitElevationSystem.cs:243-281`): bodies
+/// with `InitializeSurface` or `InitializeElevation` (and `Textures`) bump `ScaleEpoch` and get a `HeightSampleData`
+/// from their appearance's height maps (`Body::height_maps`; [`HeightMaps::textures`] with the type now). A body with
+/// no appearance keeps `Textures`' defaults (mix 0, no flips, offset 0) and Unity's grey maps: `y = 0·v1 + 0·v2 − z`.
 pub(crate) fn surface_init_elevation_system(w: &mut UsWorld) {
-    let mut records = Vec::new();
+    let g = w.config.g;
+    let mut pending: Vec<(HeightSampleData, [Map; 2])> = Vec::new();
     for id in w.live_ids() {
         let Some(b) = w.body_mut(id) else { continue };
         let r = b.surface_requests;
         if !b.tags.contains(Tags::TEXTURES) || !(r.initialize_surface || r.initialize_elevation) {
             continue;
         }
+        let ty = determine_celestial_type(b.mass.value, b.radius.value, b.composition.gas_thickness, g);
+        let maps = b.height_maps;
         let Some(s) = b.surface.as_mut() else { continue };
         s.scale_epoch += 1;
-        // `Textures` defaults: mix (0, 0), no flips, offset 0 (`HeightMapOffset / 360`).
-        records.push(HeightSampleData { atlas_index: s.atlas_index, ..Default::default() });
+        let (textures, bound) = match maps {
+            Some(m) => (m.textures(ty), m.maps.map(bound_map)),
+            None => (Textures::default(), [Map::Gray; 2]),
+        };
+        pending.push((textures.sample_data(s.atlas_index), bound));
     }
-    if records.is_empty() {
+    if pending.is_empty() {
         return;
     }
-    // `DispatchWork`: records grouped by heightmap pair (one pair here), one dispatch per pair with `_BaseIndex`.
+    // `DispatchWork`: the records grouped by heightmap pair in first-seen order, all in one buffer, then one dispatch
+    // per pair with its maps and `_BaseIndex`.
+    let mut pairs: Vec<([Map; 2], Vec<HeightSampleData>)> = Vec::new();
+    for (record, bound) in pending {
+        match pairs.iter_mut().find(|(p, _)| *p == bound) {
+            Some((_, group)) => group.push(record),
+            None => pairs.push((bound, vec![record])),
+        }
+    }
+    let records: Vec<HeightSampleData> = pairs.iter().flat_map(|(_, group)| group.iter().copied()).collect();
+    let bytes = records_bytes(&records);
     let size = w.surface.atlas_size();
-    let gray = w.surface.map_size(Map::Gray);
-    let constants = Constants::InitializeElevation(InitializeElevationConstants { base_index: 0, ..Default::default() });
-    let job = GpuJob::new(Kernel::InitializeElevation, constants, records.len() as u32)
-        .texture("heightmap1", Map::Gray, Access::Read, gray)
-        .texture("heightmap2", Map::Gray, Access::Read, gray)
-        .buffer("dataBuffer", records_bytes(&records))
-        .texture("target", Map::Datamap, Access::ReadWrite, size);
-    w.surface.add(job);
+    let mut base_index = 0;
+    for ([hm1, hm2], group) in pairs {
+        let constants = Constants::InitializeElevation(InitializeElevationConstants { base_index, ..Default::default() });
+        let job = GpuJob::new(Kernel::InitializeElevation, constants, group.len() as u32)
+            .texture("heightmap1", hm1, Access::Read, w.surface.map_size(hm1))
+            .texture("heightmap2", hm2, Access::Read, w.surface.map_size(hm2))
+            .buffer("dataBuffer", bytes.clone())
+            .texture("target", Map::Datamap, Access::ReadWrite, size);
+        w.surface.add(job);
+        base_index += group.len() as i32;
+    }
+}
+
+/// The texture a height map is bound as: an empty source is `ResourceDB`'s `blank_elevation`, Unity's grey texture.
+fn bound_map(map: HeightMap) -> Map {
+    match map {
+        HeightMap::Blank => Map::Gray,
+        other => Map::HeightMap(other),
+    }
 }
 
 /// STF §5.2.1: `SurfaceInitTemperatureSystem.OnUpdate`: `CollectSignalSeedsJob` (bodies with `InitializeSurface`:
@@ -295,7 +322,9 @@ pub(crate) fn seed_surface(w: &mut UsWorld, id: BodyId, seed: SurfaceSeed) -> Re
     let level = sea_level_m.map(|level| ((level - base_m) / er) as f32);
     let mut temperature = b.temperature.map_or(0.0, |t| t.surface);
     if w.quirks.p2_seed_temperature_lapse {
-        // P2 fix: the profile from `t + L`, `L` the reductions' area mean of `lapse · max(y·ER − seaLevel, 0)` (the
+        // P2 fix (US's behaviour: `SurfaceInitTemperatureSystem.cs:142, :439` seed `StartingTemperature` with
+        // `Temperature.Surface` as the sea-level temperature; `ReduceTemperatureSelectChannel` with `useLapse = 1` then
+        // reads `max(T_sl − lapse·max(y·ER − seaLevel, 0), 0)`): the profile from `t + L`, `L` the reductions' area mean of `lapse · max(y·ER − seaLevel, 0)` (the
         // kernel's f32 terms) over the seed, with the lapse `SurfaceSharedDataSystem` will give the body.
         let mut tile_now = s;
         if !tile_now.readback_received {
@@ -320,7 +349,8 @@ pub(crate) fn seed_surface(w: &mut UsWorld, id: BodyId, seed: SurfaceSeed) -> Re
             temperature += (lapse * land / area) as f32;
         }
     }
-    // quirk kept with the switch off (P2): the seed's sea-level profile is built from `Temperature.Surface` itself.
+    // quirk kept with the switch off (P2; `SurfaceInitTemperatureSystem.cs:142, :439`): the seed's sea-level profile is
+    // built from `Temperature.Surface` itself.
     w.surface.saved_data.retain(|saved| saved.body != id);
     w.surface.saved_data.push(SavedSeed {
         body: id,
@@ -337,7 +367,8 @@ pub(crate) fn seed_surface(w: &mut UsWorld, id: BodyId, seed: SurfaceSeed) -> Re
             b.surface_requests.pending_sea_level_enabled = true;
             if let Some(s) = b.surface.as_mut() {
                 s.sea_level = l * s.elevation_range;
-                // P3 fix: the elevation answers keep this level until the tracked liquid volume changes.
+                // P3 fix (US's behaviour: `ResolveElevationReadbackJob.cs:158-191` replaces it on the first answer):
+                // the elevation answers keep this level until the tracked liquid volume changes.
                 s.seeded_sea_level = keep.then_some(SeededSeaLevel { level: s.sea_level, volume: 0.0 });
             }
         }

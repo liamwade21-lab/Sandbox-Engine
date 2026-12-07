@@ -7,7 +7,10 @@
 use std::collections::HashMap;
 use bevy::render::render_resource::*;
 use bevy::render::renderer::RenderDevice;
-use se_core::usim::surface::{Access, BufferBinding, GpuJob, Kernel, Map, TextureBinding};
+use se_core::usim::surface::records::{GpuRecord, HeightSampleData};
+use se_core::usim::surface::{Access, BufferBinding, Constants, GpuJob, Kernel, Map, TextureBinding};
+
+use super::super::draw::height_map_layer;
 
 /// Where the kernels' sources sit under the game's assets.
 pub(super) const SHADER_DIR: &str = "shaders/usim/surface";
@@ -484,6 +487,38 @@ pub(super) fn swaps_of(job: &GpuJob) -> Vec<(Map, Map)> {
             .collect(),
         _ => job.swap_after.into_iter().collect(),
     }
+}
+
+/// A height map the game does not ship (a catalog body's own, `Textures/Planets/earth_height` and the rest: not shipped,
+/// decided 2026-12-06) is bound as Unity's grey texture, as US binds it for an empty source, so that body's tile is
+/// seeded flat; the 16 shipped maps stay. Returns the resources stood in for (none: the job is unchanged).
+pub(super) fn stand_in_missing_maps(job: &mut GpuJob) -> Vec<String> {
+    let mut missing = Vec::new();
+    for t in &mut job.textures {
+        if let Map::HeightMap(m) = t.map
+            && height_map_layer(m).is_none()
+        {
+            missing.push(m.resource());
+            // Unity's grey texture, 4×4 (the core's `map_size` of `Map::Gray`).
+            t.map = Map::Gray;
+            t.size = [4, 4];
+        }
+    }
+    missing
+}
+
+/// The atlas indices an `InitializeElevation` job seeds: its records from `_BaseIndex`, one a dispatch
+/// (`HeightSampleData`, the index first).
+pub(super) fn seeded_tiles(job: &GpuJob) -> Vec<i32> {
+    let Constants::InitializeElevation(c) = &job.constants else { return Vec::new() };
+    let Some(records) = job.buffers.iter().find(|b| b.name == "dataBuffer") else { return Vec::new() };
+    records
+        .bytes
+        .chunks_exact(HeightSampleData::SIZE)
+        .skip(c.base_index.max(0) as usize)
+        .take(job.groups[2] as usize)
+        .map(|r| i32::from_le_bytes([r[0], r[1], r[2], r[3]]))
+        .collect()
 }
 
 /// The batch textures' names in the core's jobs.

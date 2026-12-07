@@ -21,6 +21,7 @@ use super::executor::{Executor, Run};
 use super::kernels::{self, Kernels};
 use super::readback::{self, Inbox, row_pitch, unpad};
 
+mod elevation;
 mod materials;
 mod us_tests;
 
@@ -127,9 +128,13 @@ impl Tester<'_> {
         self.atlas.domain()
     }
 
-    /// Runs the jobs (one frame, each as the game splits it) and waits for the GPU; readbacks land in the inbox.
+    /// Runs the jobs (one frame, each as the game sends and splits it: a height map not shipped stood in for) and waits
+    /// for the GPU; readbacks land in the inbox.
     fn run(&mut self, jobs: &[GpuJob]) -> Result<(), String> {
-        let jobs: Vec<GpuJob> = jobs.iter().cloned().flat_map(kernels::expand).collect();
+        let mut jobs: Vec<GpuJob> = jobs.iter().cloned().flat_map(kernels::expand).collect();
+        for j in &mut jobs {
+            kernels::stand_in_missing_maps(j);
+        }
         let mut encoder = self.device.create_command_encoder(&CommandEncoderDescriptor { label: Some("usim_selftest") });
         let mut pending = Vec::new();
         let mut failures = Vec::new();
@@ -214,7 +219,7 @@ pub(super) fn run_all(device: &RenderDevice, queue: &RenderQueue, read: &dyn Fn(
     let mut t = Tester { device, queue, kernels, atlas, roles: Roles::identity(4), exec: Executor::default(), inbox: Inbox::default() };
     let mut out = Vec::new();
     type Step = fn(&mut Tester) -> Result<Vec<Check>, String>;
-    let steps: [(&str, Step); 24] = [
+    let steps: [(&str, Step); 25] = [
         ("CopyFromArray", copy_round_trip),
         ("ClearData", clear_data),
         ("StartingTemperature", starting_temperature),
@@ -239,6 +244,7 @@ pub(super) fn run_all(device: &RenderDevice, queue: &RenderQueue, read: &dyn Fn(
         ("LiquidDiffusionTest", us_tests::liquid_diffusion_test),
         ("GasDiffusionTest", us_tests::gas_diffusion_test),
         ("MaterialTransferTest", us_tests::material_transfer_test),
+        ("InitializeElevation", elevation::initialize_elevation),
     ];
     for (name, step) in steps {
         match step(&mut t) {
