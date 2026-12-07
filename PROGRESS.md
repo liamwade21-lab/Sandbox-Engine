@@ -105,14 +105,17 @@ until the feature is complete unless you say so.
     stretches toward it; Earth under a black hole stretches 14 to 25% with no gaps and is exactly itself again
     after Reset; the hero, the skater, the Sidewinder and waypoints all cope with a planet that shrinks, moves
     or is destroyed.
-  - A FAULT FOUND, being hunted next: in 4 of 7 heavy runs the physics produced a broken number and the
-    collision ended by itself (Earth simply went back to normal), though the same throw worked another time.
-    It is older than the 2026-12-06 changes (logs from 12-05 show it too) and is not the shape work. RUNNING:
-    a builder finding the cause in the physics.
+  - THE FAULT that ended collisions by themselves (4 of 7 heavy runs) is FOUND AND REPAIRED (dc78975; IN
+    REVIEW): one of the bug fixes divided by the mass of a body that had just been swallowed, which is 0.
+    13 heavy runs clean afterwards. The physics now also says exactly which number of which body went wrong
+    if it ever happens again. Found on the way, RUNNING: when the game made up lost time it handed the
+    physics one giant step right at the impact, which flung fragments away at absurd speeds; the lost time
+    is now made up over several frames.
   - The drawn things for stars are built and committed (706c3b3), NOT reviewed yet (the review waits for the
     fault hunt, so both are checked on one build): two Suns meeting give two supernovae of 60 glowing blobs;
     a rock into the Sun leaves a ring; a black hole is a lens that bends the picture behind it, no longer a
-    black ball; small glow marks where fragments land; hot fragments are no longer a flat cream. Decided, to
+    black ball; small glow marks where fragments land; hot fragments are no longer a flat cream. IN REVIEW
+    since the fault's repair. Decided, to
     build after its review: three oddities of Universe Sandbox's lens are fixed (the hole vanishing when the
     camera is within 4 radii, a planet in front of it bent too, the pull toward the middle of the screen).
   - RUNNING: a builder making thrown stars, supernovae and hot bodies light the scene, with the stars review's
