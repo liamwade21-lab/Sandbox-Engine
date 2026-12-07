@@ -81,8 +81,9 @@ until the feature is complete unless you say so.
   - The game's set of fixes is ON (cbcd542, 8f0a9c7; tested: all 35 switches agree with the spec's table, the
     speed-up changed no result): every fix of the spec's bug table but the boiling point (a black hole now
     keeps what it swallows).
-  - THE RELEASE EXE IS STALE: it fails on the current shaders (the ground's shader changed after it was
-    built). It is rebuilt at the next moment no builder is mid-edit. What it changes: a neutron star thrown at
+  - THE RELEASE EXE was rebuilt on 2026-12-07 03:45 from 4fdde4c and smoke-tested (it loads, a thrown
+    Moon-sized rock starts a collision, no errors). Builders are changing shaders again since, and an exe
+    can fail on shaders newer than itself: it is rebuilt once more at the end. What the fix set changes: a neutron star thrown at
     Earth survives (with Universe Sandbox's slip both vanish); an ice ball bigger than Earth no longer swallows
     Earth; a black hole inside a planet breaks it into 1,536 pieces, not 10; Earth and the Moon head-on leave
     1,465 fragments, not 1,592. What it does NOT change, because it is Universe Sandbox's own rule: a Sun
