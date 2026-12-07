@@ -164,14 +164,19 @@ first part). This file: what is here, who must honour it, and the gotchas.
   `system.rs` lends `star_sprite_mesh`, `star_noise_image` and `disc_tint` (made `pub(crate)` for this).
 - What a collision lights (P8d-A1; port guide §9.2 row 10; architecture-throw.md B8 "P8d-A"). SE's lighting takes its
   suns from ONE list, `system.rs` `sun_list` (`system/suns.rs`): the system's star bodies that are not gone, then the
-  loose lights (`LooseLights`, `body_override.rs`); both `update_lighting` (every `BodyLighting`, so the ground, sky,
-  clouds, rings, ships, far spheres) and `viltrumite/light.rs` `free_light` (the hero, the props, the free camera) read
-  it, so the two copies cannot drift. With no loose light it is the old star list exactly (`suns.rs`'s test compares the
+  loose lights (`LooseLights`, `body_override.rs`); `update_lighting` (every `BodyLighting`, so the ground, sky, clouds,
+  rings, stations, far spheres), `viltrumite/light.rs` `free_light` (the hero, the props, the free camera) and `ship.rs`
+  `update_ship_visuals` (SE's own ships) read it, and take their lights and intensities through `suns::shown`, so the
+  copies cannot drift. With no loose light it is the old star list exactly (`suns.rs`'s test compares the
   old expressions bit for bit). A `full` light is a sun like any other (it can be the main light and the `(F/max)^0.35`
-  reference); one that is not (a hot body) never leads (`lights_at` puts the brightest full sun first), never sets the
-  scale and is capped at the main light's intensity (`intensities`), so a glowing rock cannot dim the daylight; one with
+  reference); one that is not (a hot body) never leads while a full sun lights the place (`lights_at`, `main_light`),
+  never sets the scale and is capped at the main light's intensity (`shown`), so a glowing rock cannot dim the daylight;
+  with no full sun at all (the Sun gone, a rogue planet) the brightest hot body leads, measured against the scale's
+  floor and capped at 1, a main sun's brightness (the P8d-A1 review: the Moon stayed dark beside a glowing Earth, and
+  the hero showed 51 times too bright); a loose light with a non-finite or negative number is dropped; one with
   `on` does not light that body (and is no occluder of its own light in `free_light`: `system::disc_tint_except`). A
-  loose main light casts eclipses from its place and radius (`eclipse.rs`, two lines); a loose extra light casts none.
+  loose main light casts eclipses from its place and radius (`eclipse.rs`, only while it lights); a loose extra light
+  casts none; the ground's own eclipses (`terrain.rs`) go by the main light's place and radius, a thrown star's too.
   `update_lighting` is in `SystemSteps::Lighting`: whoever writes `LooseLights` runs before it.
   - `lights.rs` (after the bridge and the supernovae): every star, white dwarf and neutron star of `ThrownStars` with a
     luminosity (`full`, its `ThrownBodies` place, radius and temperature); the hot bodies by US's rule
@@ -392,8 +397,12 @@ first part). This file: what is here, who must honour it, and the gotchas.
     the sunlit Earth into a small hole's disc, (39, 50, 65) at 31 radii; now (0, 0, 0) at 100 and 30 radii), through the
     post-process copy (its two bind groups kept) and the scene's depth (read at the solids' corner size), the holes
     farthest first, at least 2 px (US's minimum, which stands in for its 2-px dot). US's three slips (§5.1 lines 266-277;
-    architecture-throw.md B8, "The lens's three slips") are fixed behind `tune::LENS_FROM_WITHIN` (a camera within 4
-    radii: the far root of a ray heading toward the hole, so the hole stays black and the pull stays; US shows nothing),
+    architecture-throw.md B8, "The lens's three slips") are fixed behind `tune::LENS_FROM_WITHIN` (US shows nothing of
+    a hole within 4 radii; here the pull is US's re-expressed in the angle θ between the ray and the hole, `lens.wesl`
+    `angle_pull`: `s = (D/4R) sin θ` from outside, US's own on the view axis, and `sin θ` toward the hole, none away,
+    from inside, so the picture is the same at 4 radii from either side and the pull fades smoothly to nothing by 90
+    degrees; black where the ray meets the horizon, all black inside it; checked at 0.4, 1.14, 2, 3.9 and 4.1 radii
+    looking at, beside and away from a 1,000-sun hole: `.optimize/scratch/run/throw_p8da2/lens3/sheet.png`),
     `LENS_DEPTH` (the scene nearer than the hole's centre is left alone) and `LENS_PULL_AT_HOLE` (the pull round the
     hole's place on the screen, US's `1 - tgt` becoming the mirror about it); off, US's own exactly (pictures of both:
     `.optimize/scratch/run/throw_p8da2/lens2/on_sheet.png`, `us_sheet.png`, `edge_pair.png`). Cost 0.05 ms at

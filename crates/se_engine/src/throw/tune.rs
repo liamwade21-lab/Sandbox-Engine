@@ -67,7 +67,9 @@ pub const NOVA_LIGHT_ENDS: bool = true;
 /// The black-hole lens's three slips (architecture-throw.md B8, "The lens's three slips"; the spec's "Look" row for a
 /// black hole), each fixed in the game; `false` is US's own (the decompile's `rendering-stars/compact-objects.md` §5.1,
 /// lines 266-277, `lens.wesl`). A camera within 4 of a hole's radii still sees it black inside and the pull round it
-/// (US: the lens sphere's near root lies behind the camera, so nothing of the hole is drawn, lines 276-277).
+/// (US: the lens sphere's near root lies behind the camera, so nothing of the hole is drawn, lines 276-277): the pull
+/// is US's re-expressed in the angle between the ray and the hole (`lens.wesl` `angle_pull`), the same at 4 radii from
+/// either side and gone smoothly by 90 degrees; inside the hole's radius the whole view is black.
 pub const LENS_FROM_WITHIN: bool = true;
 /// The scene nearer than the hole (a planet or a fragment in front of it) is left alone, neither bent nor blacked (US
 /// reads no depth, lines 274-275).
