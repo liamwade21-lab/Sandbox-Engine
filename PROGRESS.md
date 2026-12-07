@@ -124,8 +124,8 @@ until the feature is complete unless you say so.
     black) and on what was decided: three oddities of Universe Sandbox's lens are fixed (the hole vanishing when the
     camera is within 4 radii, a planet in front of it bent too, the pull toward the middle of the screen).
   - Thrown stars, supernovae and hot bodies now LIGHT the scene (built and committed, f850c7a; REVIEWED: passes
-    with notes. RUNNING: its builder on the review's repairs: the game's own ships stayed dark beside a
-    thrown star; a glowing body with no sun at all lit nothing on moons and far too much on the hero): a Sun thrown past Earth's
+    with notes; its repairs are in, 4ef6300: the game's own ships are lit by a thrown star too, and a glowing
+    body with no sun at all lights its neighbours by one capped rule): a Sun thrown past Earth's
     night side lights the ground, the sky, the clouds and the hero; a red dwarf lights it orange and dimmer;
     a glowing 3,000 K rock reddens the ground under it without dimming the daylight; Earth glowing after a
     big hit lights the Moon's facing side; a supernova lights the planets for about four weeks. With no

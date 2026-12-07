@@ -511,6 +511,16 @@ is added to `se_core` without the orchestrator's yes (it has glam, libm, serde, 
       90 degrees, the same at 4 radii as what the lens draws from just outside (no pop on crossing), and with
       the camera inside the hole's radius the whole view is black. Low: a stale eclipse caster after the main
       star is lost; a non-finite luminosity let through (`suns.rs:65`); a stale line in `viltrumite/CLAUDE.md`.
+      *All repaired (4ef6300, 72ac0d9):* `update_ship_visuals` reads the shared list; with no full sun the
+      brightest hot body leads, measured against the scale's floor and capped at 1, by one rule in
+      `system/suns.rs` that `update_lighting`, `free_light` and the ships use (rings take only full suns); a
+      loose light with a non-finite or negative luminosity, temperature or radius is dropped. `update_lighting`
+      costs 0.39 ms a frame against 0.37 before the task (0.67 with 3 loose lights). A thrown white dwarf on the
+      Earth-Moon line casts the Moon's shadow on Earth. The lens from within: the pull's measure is
+      `sin(theta)` of the angle between the ray and the hole (US's impact parameter over 4R, equal at exactly
+      4R), its weight `cos^16(theta)` (`lens.wesl` `angle_pull`); with `LENS_FROM_WITHIN` on, the outside
+      measure is the true `(D/4R) sin(theta)` over the whole screen too (US's is shorter off the view axis,
+      which left a seam at the lens's edge for a hole off to the side): accepted.
     - *P8d-A2's review (2026-12-07): passes with notes.* Every number checked against US; all three lens slips
       are US's own (compact-objects §5.1, lines 266-277). To repair (sent to the builder with the three
       switches): a small hole is not black (SE's bloom has no threshold and fills a 34 px disc: the lens goes
