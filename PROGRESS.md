@@ -172,8 +172,22 @@ until the feature is complete unless you say so.
     collision; the panel changes width when a star is picked; clumsy wording; whether a rock in a close orbit
     should break up at slow time speeds too; a black hole thrown straight at Earth swallowing it whole; a
     leftover body after two stars meet.
-  - RUNNING: the builder on the surface running hot; a last speed task (only changes that leave every result
-    bit for bit the same).
+  - WHAT THE "SERIOUS FAULT" TURNED OUT TO BE (329b46a): mostly not a fault. The reviewer's rock hit Earth
+    at 12.8 km/s, not the recorded 10 (thrown from far, it speeds up on the way), which is 1.6 times the
+    energy; a molten Earth that sheds gas for a very long time is what Universe Sandbox itself does (its own
+    recording of a harder hit shows it). Started exactly as Universe Sandbox's recording starts, the game
+    matches it to about 1% in temperature, and there is now a test that holds the real surface maths against
+    that recording. The gas piling up at normal time speed (thousands of puffs, the frame rate dropping) is
+    Universe Sandbox's own rule as well: the manual will say to raise the time speed or Reset.
+    What IS a real difference: the rock in a close orbit at very high time speed. There a fragment skimming
+    the planet is given far more heat than it carries. Decided: a new fix (the heat an impact gives is never
+    more than the energy it brings). RUNNING: its builder.
+  - The last speed task is DONE (601073e), every result unchanged: several collisions are now computed at the
+    same time (four collisions' physics 5.3 ms down to about 2), and three smaller costs are gone. Nothing
+    more can be cut from the physics without changing results.
+  - RUNNING: a builder on the physics' open questions and test gaps
+    (`.optimize/scratch/throw_briefs/brief_repairs_core.txt`). WAITING for a free builder: the game-side
+    repairs (`brief_repairs_game.txt`).
   - The final pass's brief: `.optimize/scratch/throw_briefs/brief_p10_final.txt`. After it: a release build,
     the scratch exes to the Recycle Bin, and both reviewers over the whole feature.
   - The ground's look (built, committed 4fdde4c, REVIEWED: passes; small repairs queued for the same builder,

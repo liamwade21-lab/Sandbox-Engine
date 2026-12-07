@@ -567,6 +567,34 @@ is added to `se_core` without the orchestrator's yes (it has glam, libm, serde, 
       and dead code the review lists. Accepted: seeding the grid moves Earth's mass by 1.6e-5 before anything
       touches it (invisible at the panel's four digits); steps 14 to 16 of Verification 1 are checked only by
       `throw selftest`; 13 of US's 28 self-tests cannot run without parts that are not ported.
+  - **What the two HIGHs turned out to be (task surface-heat, 329b46a; decided 2026-12-07).**
+    - *Part 1's hot Earth was a faster hit, not a fault.* `throw rock 3244 10 Earth` starts at 10 km/s from
+      21,510 km and so hits at 12.8 km/s: 1.63 times R3b's energy. An Earth at 2,450 K that sheds gas for ever
+      is US's own: in its R3c recording Earth sits at 2,000 to 3,670 K and sheds 5 gas fragments a frame to the
+      end (the shedding line is about 2,400 K and a hot Earth cools about 5 K an hour). From R3b's OWN start the
+      game matches the recording: 1,726 / 1,776 / 1,811 K against 1,730 / 1,789 / 1,825 K at 3,000 / 4,000 /
+      5,000 s, 1,506 births against 1,595 (1,602 under US's set). The real kernels are now held against the
+      recording (`r3b_replay_with_the_grid_holds_the_surface_temperature`, `surface/selftest/us_tests.rs`:
+      within 10% while heating, 3.6% on the plateau, US's own spread between its two recordings times 1.5).
+      Neither the SE-terrain seed nor a kernel is at fault. `throw state` logs each target's heat inputs.
+    - *The gas piling up at slow time speeds is US's own too:* its puffs are born a FRAME and die by simulated
+      time and by how full the budget is (`fragment/volatilization.rs`, `particles.rs`, both US's rules), so at
+      1x a molten planet gathers thousands (5,700 seen, a 20.8 ms frame). Kept; the manual says so (raise the
+      time speed, or Reset).
+    - *Part 2's Roche pair is a real difference at long frames: switch P4 (decided).* At 300 s frames a fragment
+      that skims Earth for several frames has US's impact heat put 20,000 to 34,000 K a frame over a hemisphere
+      (US's own code from those inputs; in US's recording no fragment happened to skim). The fix,
+      `p4_impact_heat_bounded`, on in the game's set: over its whole life one impact puts into the surface at
+      most the energy it brings; below that bound US's rule bit for bit. Being built by the same builder.
+    - *Speed-2 as built (601073e):* `UsWorld` is `Send` and the worlds of several collisions step side by side on
+      Bevy's compute pool (four collisions' physics 5.3 ms to 1.8-2.9; a test steps two collisions both ways and
+      compares every body every frame); the surface hook's `before_step` now runs for every world before any
+      steps and `after_step` in order (to be looked at by the last check); each world still gets 1/N of the
+      frame's real-time budget. The finite watch tests a body once and skips two groups that write nothing it
+      reads (0.19 to 0.09 ms). `marks.rs` looks a host up once a frame, not once a mark. The sounds are decoded
+      on their own thread from the first frame. Nothing else in the step can be cut bit for bit: the radius
+      model (0.6 ms) is rebuilt each frame because Earth's mass changes each frame. The cost test prints every
+      system's share (`acceptance/cost.rs`).
   - **The final review, part 2: the game as played (2026-12-07): FAIL on Verification 8.** Passing: the panel,
     Reset, four collisions, leaving the system, nothing visible changing at a collision's start, the package
     (only its own assets read), the manual (accurate but for its time-speed advice), Verification 6, 7, 10, 11.
