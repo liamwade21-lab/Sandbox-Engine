@@ -476,6 +476,34 @@ is added to `se_core` without the orchestrator's yes (it has glam, libm, serde, 
     ellipsoid's lengths along the body's own axes): a truly turned planet would need the scatter's body matrix,
     `ship::ground_on` and its 25 callers, the sandbox's carry, the camera's and the hero's `shape` maths and the
     cloud decks changed together (found by P6c's builder; listed in `throw/CLAUDE.md`). Not done.
+  - *As built by P8d-B (2026-12-07; not reviewed yet):* the camera is put back where it was asked to be once a
+    dent's copy arrives (`keep_camera_above_ground` remembers the asked place; it stands aside if the camera
+    moved or the sandbox walker is on). The CPU copy's window goes all the way round at a pole and widens with
+    latitude (up to 3.7 MB a copy near a pole). The twin test has absolute bounds: 3 mm two rows or more from a
+    pole, 20 cm nearer one on a 2048 tile with a turned frame (the GPU's f32 maths). The glow is US's ramp
+    colour at the brightness SE's own lava uses (Planck against the star); US's own brightness filter tops out
+    at 866 K, which is why every hot floor drew equally bright before. For drawing only, touched ground's dent
+    goes through a 5x5 median (the 95th-percentile step between neighbouring texels 1,169 m to 38 m); the
+    lumps are US's own crater blend, also under the game's fix set. SE's sea follows the tile's WATER slot
+    (lava no longer counts). Trees and towns do return on cooled ground (Earth's tile seeds at 0.99 bar and
+    passes US's tests at 14 and 90 days; the old finding did not reproduce). Dev: `throw surface dump` also
+    writes `acc` and `mat0` to `mat3`. Measured floor temperatures after an R3b-like hit: 5,300 K minutes
+    after, 2,170 K at 3 days, 1,320 K at 14 days, 720 K at 90 days.
+  - *The glow's brightness (decided 2026-12-07).* Planck's scale is right by day 14 (red, with structure) but
+    turns the whole view white from 250 km while the floor is above about 2,000 K, for days. US never gets
+    brighter above 866 K, so a limit is US's own idea; only its place moves. A soft knee, in the one function
+    that turns a temperature into emitted light: below `GLOW_KNEE_K` the brightness is as built; above it each
+    doubling of the physical brightness adds only `GLOW_STEP` of the knee's brightness, up to `GLOW_MAX` times
+    the knee. The colour keeps following US's ramp. So hotter is still brighter and whiter, the structure
+    stays, and the view never whites out. The three numbers live in `tune.rs` and are set by pictures (start:
+    1,500 K, 0.25, 3). The cloud decks' glow uses the same function.
+  - *Gas giants' heat (P8d-B, continuing):* the draw maps are bound where the volumetric decks are drawn
+    (`volumetric_clouds.rs`, 1x1 stand-ins for every other planet, no pipeline compiled at a throw) and
+    `deck_glow` reads the tile's temperature at the point instead of the planet's one temperature, wherever the
+    weight says the tile differs from its start.
+  - *Glow marks (US's row 11)* are separate marks, one per fragment landing, lasting 1,500 to 3,000 simulated
+    seconds: not the tile's heat. They are drawn with the other drawn things of a collision (the fragments'
+    passes), fed from the core's impact events through one pooled buffer: P8d-A2's.
   - *Three tasks.* P6a: the draw maps and the ground's shader. P6b: walking and the scatter. P6c (other files,
     can run beside them): the tidal shape into `BodyOverride.shape` (from the core's deformation eigenvectors and
     eigenvalues), and the hero, the Skate 3 mod, the Sidewinder and waypoints following a changed or gone body

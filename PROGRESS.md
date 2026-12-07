@@ -97,15 +97,20 @@ until the feature is complete unless you say so.
     Its files sit in the working folder together with the next item's unfinished ones, so both are committed
     together.
   - Step 5's third part (a stretched body drawn stretched; the hero, Skate 3, the Sidewinder and waypoints
-    following a changed planet) was STOPPED BY ACCIDENT part-way (2026-12-07): its unfinished edits are in the
-    working folder (`body_override.rs`, `system.rs`, `bridge.rs`, `frames.rs`, `draw.rs`, `rock.wesl`, the six
-    one-line `shape_frame` edits); the crate builds. A stopped agent cannot be woken by the coordinator: the
-    user wakes it from the Background tasks pane, or a fresh builder carries on from those files (decisions
-    taken: the architecture file's "P6c's interface change").
-  - Running: a builder on the ground's look and the walking review's repairs (the camera after a jump, the
-    pole, the crater's glow, lumpy floors, trees returning, lava against water, gas giants). After it: the
-    look for stars (a thrown star's light, the black-hole lens, the supernova, the stars review's repairs),
-    step 8.
+    following a changed planet) was stopped by accident part-way; a fresh builder carries on from its files
+    (started 2026-12-07 with a short hand-over; RUNNING). Its files and step 7's are committed together when
+    it ends.
+  - The ground's look, first round (built, NOT committed, NOT reviewed): the camera is no longer left high
+    above a crater floor after a jump; the dent is right at the poles; crater floors are much smoother (the
+    lumps are Universe Sandbox's own; they are smoothed for drawing only); lava no longer counts as sea; trees
+    and towns do come back on cooled ground. The glow is now red with detail from day 14 on, but it turned the
+    whole view white for the first days after a hit. Decided: a soft limit (hotter is still brighter and
+    whiter, but never a white screen). RUNNING: the same builder adds that limit and the crater heat on gas
+    giants' cloud decks.
+  - After those two: the look for stars in two parts that can run side by side. Lights (a thrown star lighting
+    planets, hot bodies lighting neighbours, the supernova's light, the stars review's repairs) and drawn
+    things (the supernova's blobs, the ring on a hit star, the black-hole lens, the small glow marks where
+    fragments land). Then step 8.
   - If a session ends mid-wave: `git status` shows a builder's unfinished files. Do not throw them away; start a
     fresh builder on the same step and tell it to carry on from what is there. The reviews' reports are kept as
     files in `.optimize\scratch\throw_briefs` (builders are pointed at them).
