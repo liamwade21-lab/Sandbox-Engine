@@ -47,10 +47,17 @@ until the feature is complete unless you say so.
     does not glow" in `tune.rs:56` is wrong (0.51, not 0.11); one wrong line at `throw/CLAUDE.md:145`.
   - The panel's fixes were re-tested: all seven pass. To weigh in step 8: at 100,000x a fast rock is swallowed
     while still 30,000 km out, which is Universe Sandbox's own behaviour.
-  - Step 5, first of three parts, a builder is on it (design B9 in the architecture file): craters as real dents
-    in the ground, hot ground glowing, Universe Sandbox's lava, water, ice and snow colours over the ground
-    wherever the collision changed it. Then: walking in craters and trees and cities gone there; the game side
-    of stars; the rest of the look; sound and shake; step 8.
+  - Step 5, first of three parts, built (c00ca97), NOT reviewed yet: a hit planet shows a crater as a real dent
+    in the ground, glowing where it is hot, on the night side too; untouched ground looks as before; no hitch
+    at the first throw. Pictures: `.optimize\scratch\run\throw_p6a`. Known: the glow is a flat pink disc
+    from orbit and outshines sunlit ground for weeks; trees and buildings do not follow the dent yet and the
+    camera does not know it is there (next part); gas giants only partly.
+  - The surface map's crash is repaired: its out-of-memory net is removed (it could not be made safe beside
+    Bevy's own); 60 runs without a panic.
+  - RIGHT NOW the game cannot run a collision from the working tree: the core's builder is half-way through
+    giving bodies their height maps, and a builder is making the game bind them. Everything committed is
+    consistent. After that: the review of the craters, walking in them, the game side of stars, the rest of
+    the look, sound and shake, step 8.
   - If a session ends mid-wave: `git status` shows a builder's unfinished files. Do not throw them away; start a
     fresh builder on the same step and tell it to carry on from what is there. The reviews' reports are kept as
     files in `.optimize\scratch\throw_briefs` (builders are pointed at them).

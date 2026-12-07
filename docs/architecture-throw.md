@@ -278,10 +278,13 @@ is added to `se_core` without the orchestrator's yes (it has glam, libm, serde, 
       (when the game starts, so the first throw has no hitch). Switched off, or on an adapter that cannot:
       nothing of the surface module is made at all, every collision runs without a grid, and the panel says why.
       The `tempSurface` ping-pong fallback is dropped (it cannot serve the four-map kernels).
-    - *A set of textures is made before its world,* inside a wgpu error scope. If it cannot be made, one size
-      smaller is tried, down to US's smallest; then that collision's world is made with `surface_grid` off and the
-      panel says so. The game never leaves a world with the grid on whose jobs nobody runs (as built, such a
-      world's surface temperatures stay frozen at their seed; it does NOT fall back by itself).
+    - *A set of textures is made before its world.* NOT inside a wgpu error scope (tried, removed 2026-12-06:
+      wgpu keeps one scope stack per thread for a device, Bevy's pipeline cache pushes its own scopes while it
+      compiles in the background, the two interleaved and the game panicked in 3 of 12 runs). What guards a set
+      is the adapter check and a size taken from the card's real video memory by US's own rule. If the map is off
+      or the adapter cannot do it, the world is made with `surface_grid` off and the panel says so. The game never
+      leaves a world with the grid on whose jobs nobody runs (as built, such a world's surface temperatures stay
+      frozen at their seed; it does NOT fall back by itself).
     - *The size* is ours (wgpu cannot tell the video memory): US's size for an 8 GB card on a discrete adapter,
       US's smallest on anything else, and a setting to choose (`tune.rs` holds the rule).
     - *A job that cannot run* (a missing binding: a programming error) ends that collision as the NaN safety net
@@ -419,6 +422,17 @@ is added to `se_core` without the orchestrator's yes (it has glam, libm, serde, 
     stand on the changed ground; the ground near the player is rebuilt when the copy changes under them. The
     scatter leaves out trees and buildings where US's own tests say they are gone (temperature, pressure, liquid:
     row 5), and city lights fade by the same tests. Read `scatter/CLAUDE.md` first.
+  - *As built by P6a (c00ca97; not reviewed yet):* `throw/surface/draw.rs`, `draw_gpu.rs`, `mapping.rs` and
+    `usim/surface/draw_maps.wesl`. Three draw maps a set (72 MB on the largest): `state` (half float: the dent in
+    METRES, because a merge rescales the elevation range while the material is written only at start and end, and
+    US's glow; one extra row holds each pole's mean so a pole's vertices agree), `look` (8-bit, three layers:
+    liquid, the weight, ice and snow), `start` (full float, never bound by the ground). US's per-pixel maths is
+    done per texel. Every other planet binds 1x1 stand-ins, so no pipeline is compiled at a throw. The pass costs
+    0.05 to 0.08 ms. Dev: `throw surface glow off`. Left for P6b: trees and buildings on dented ground (the maps
+    must be bound in `scatter.rs`), the camera and `surface_height` (they ignore the dent: marked `P6b:`); the
+    CPU copy attaches at `DrawOrder`. Left open: gas giants' volumetric decks (the heat shows only through
+    `planet.wesl`'s flat bands), a resized planet untested, and the glow's look (a flat pink disc from orbit that
+    outshines sunlit ground for weeks: for P8d).
   - *Three tasks.* P6a: the draw maps and the ground's shader. P6b: walking and the scatter. P6c (other files,
     can run beside them): the tidal shape into `BodyOverride.shape` (from the core's deformation eigenvectors and
     eigenvalues), and the hero, the Skate 3 mod, the Sidewinder and waypoints following a changed or gone body
