@@ -53,21 +53,37 @@ pub const FRAGMENT_POOL: usize = MAX_COLLISIONS * (2048 + 64);
 /// RF §4, so they blend in insertion order). `false` is US's own order.
 pub const SORT_GAS: bool = true;
 
-/// The glow of solid fragments (`fragments.wesl`): US's emission is ported exactly and drawn as it is; this engine's
-/// bloom (`bloom.rs`) has no threshold and adds 0.5 of the blurred frame, where US's (port guide §9.4; the decompile's
-/// `rendering-stars/post-processing.md` §2) blooms only what passes its threshold, 2.5 times. So a solid adds, on top of
-/// its emission E, this many times US's bloom prefilter of it, `Pf(E)` (the light above [`BLOOM_THRESHOLD`], with
-/// [`BLOOM_KNEE`]): nothing below the knee (a 1,000 K rock, E ≈ 0.11, glows no more than in US), and the colour kept, so
-/// the hotter cracks keep their detail. The number makes a hot surface filling the screen as bright as US's: US shows
-/// E + 2.5 Pf(E), we show 1.5 (E + k Pf(E)), so k = (2.5 Pf - 0.5 E) / (1.5 Pf), 1.26 at E = 3.5 (any fragment above
-/// about 870 K: ln 33 times the ramp's brightest channel) and 1.33 for E far above. A small rock's halo stays about half
-/// of US's (our bloom spreads 0.5 (E + k Pf) round it where US's spreads 2.5 Pf). Gas takes US's emission as it is
-/// (factor 0): puffs are big, so bloom is not what makes them bright, and layered puffs blend towards the emission.
-pub const SOLID_GLOW_EXTRA: f32 = 1.26;
-/// US's bloom threshold, linear (sRGB 0.8 decoded: SpaceGoggles, port guide §9.4), and its soft knee (half of it).
-/// Universe Sandbox's numbers, kept here beside the one of ours that uses them.
-pub const BLOOM_THRESHOLD: f32 = 0.603_827_3;
-pub const BLOOM_KNEE: f32 = 0.301_913_7;
+// The glow of solid fragments (`fragments.wesl`) is the hit ground's (`GLOW_KNEE_K` below and its rule, `blackbody.wesl`
+// `knee_glow`; P8d): US's emission (its radiated power through its brightness filter, flat above about 870 K, with a
+// bloom stand-in on top) came out one flat cream above about 2,000 K, every channel clipped. Gas takes US's emission
+// as it is: puffs are big and blend towards it.
+
+/// A supernova's light ends with its shell (`ShellDissipated`; the fix of the spec's "Look" row for a supernova, B8 P8d-A:
+/// US copies the shell's luminosity only while the shell exists, so its light stays at its last value until the next
+/// load, the decompile's `rendering-impacts.md` §5.9, `Nova.cs:269-279`). `false` is US's own: the light stays on at
+/// its last luminosity for as long as the collision runs.
+pub const NOVA_LIGHT_ENDS: bool = true;
+
+/// The supernovae drawn at once (`nova.rs`): their blobs are one pooled buffer, made once at start, [`NOVA_POOL`] novas
+/// of US's 60 blobs each (its High setting). A fifth nova replaces the oldest (four collisions, one star each).
+pub const NOVA_POOL: usize = MAX_COLLISIONS;
+
+/// The shockwave rings drawn at once (`marks.rs`): one pooled buffer made once at start; a new ring past it replaces the
+/// oldest (US pools its rings without a cap; a ring lives for days of simulated time on a star, so a few at once).
+pub const RING_POOL: usize = 16;
+
+/// The glow marks drawn at once (`marks.rs`): one pooled buffer made once at start; a new mark past it replaces the
+/// oldest. US's R3b leaves 46 alive in its first second (the decompile's `rendering-impacts.md` §8); four such
+/// collisions with room to spare.
+pub const MARK_POOL: usize = 512;
+
+/// A glow mark's ground is asked of the struck body's `Terrain` only while the camera is within this many of the body's
+/// radii (the brief: "from afar the body's radius is enough"); further, the mark lies on the body's radius.
+pub const MARK_GROUND_RADII: f64 = 3.0;
+
+/// The thrown black holes US's lens draws at once (`lens.rs`; US's own buffer has no cap). More are not lensed (the
+/// nearest kept).
+pub const LENS_POOL: usize = 8;
 
 /// Gas puffs are drawn at this fraction of the solids' resolution (each way) into one target, then laid over the scene
 /// (`fragments/gpu.rs`; architecture-throw.md B7, ours: US draws them at full size). From inside the cloud every puff's

@@ -3,7 +3,9 @@
 //! while; up to four collisions, each a `se_core::usim` world run round its target (`worlds.rs`), stepped every frame by
 //! the bridge (`bridge.rs`, its clock `clock.rs`, the conversions in `frames.rs`), its fragments drawn as Universe Sandbox
 //! draws them (`fragments.rs`, `fragments/gpu.rs`), its thrown bodies as it draws a fresh rock (`draw.rs`,
-//! `draw/gpu.rs`) and its thrown stars with SE's own star sphere and sprite (`stars.rs`), its surface grid's
+//! `draw/gpu.rs`), its thrown stars with SE's own star sphere and sprite (`stars.rs`), its black holes as US's lens
+//! (`lens.rs`), the shockwave rings and glow marks an impact leaves (`marks.rs`) and its supernovae (`nova.rs`, both
+//! drawn by `draw/effects.rs`), its surface grid's
 //! kernels run on the GPU (`surface/`); the
 //! Throw panel (`panel.rs`), aiming and the click (`aim.rs`, `click.rs`), the path preview (`preview.rs`) and the one way a
 //! throw from the camera is made (`launch.rs`); the collision sound (`sound.rs`) and the camera shake (`shake.rs`); the
@@ -23,6 +25,9 @@ mod draw;
 mod fragments;
 mod frames;
 mod launch;
+mod lens;
+mod marks;
+mod nova;
 mod panel;
 mod preview;
 mod shake;
@@ -36,7 +41,7 @@ use bevy::prelude::*;
 use bevy_egui::EguiPrimaryContextPass;
 use se_core::catalog::{Catalog, ObjectRef};
 
-pub use body_override::{BodyOverride, BodyOverrides, RecordId, StarLight, TEMPERATURE_STEP, star_redraw};
+pub use body_override::{BodyOverride, BodyOverrides, LooseLights, RecordId, StarLight, TEMPERATURE_STEP, star_redraw};
 pub use bridge::ThrownBodies;
 pub use panel::ThrowUi;
 // (`SurfaceAtlases` is read by the surface's drawing, a later task.)
@@ -57,6 +62,7 @@ pub struct ThrowPlugin;
 impl Plugin for ThrowPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<BodyOverrides>()
+            .init_resource::<LooseLights>()
             .init_resource::<dev::DevOverrides>()
             .init_resource::<ThrowWorlds>()
             .init_resource::<ThrownBodies>()
@@ -68,6 +74,8 @@ impl Plugin for ThrowPlugin {
             .init_resource::<fragments::FragTemperature>()
             .init_resource::<sound::CollisionSounds>()
             .init_resource::<shake::CameraShake>()
+            .init_resource::<marks::ImpactMarks>()
+            .init_resource::<nova::Novas>()
             .add_systems(Startup, (fragments::load_assets, draw::start_loading))
             .add_systems(Update, draw::finish_loading.run_if(resource_exists::<draw::RockLoading>))
             .init_resource::<ThrowUi>()
@@ -80,9 +88,15 @@ impl Plugin for ThrowPlugin {
                     .before(SystemSteps::Bodies)
                     .in_set(UniverseSet::Simulate),
             )
-            .add_systems(PostUpdate, (draw::build_frame, fragments::build_frame, stars::draw_stars).in_set(UniverseSet::FloatingOrigin))
+            .add_systems(
+                PostUpdate,
+                (draw::build_frame, fragments::build_frame, stars::draw_stars, marks::build_impact_look, nova::build_nova_look, lens::build_frame)
+                    .in_set(UniverseSet::FloatingOrigin),
+            )
             // The collision sound and the shake read each stepped world's impacts after the bridge.
             .add_systems(PostUpdate, (sound::play_sounds, shake::take_kicks).after(bridge::step_worlds).in_set(UniverseSet::Simulate))
+            // The rings, glow marks and supernovae read each stepped world's report after the bridge too.
+            .add_systems(PostUpdate, (marks::take_impacts, nova::take_novas).after(bridge::step_worlds).in_set(UniverseSet::Simulate))
             // The shake turns the view after its transform is set from the camera, before the view's matrices (as the
             // Viltrumite mod's does).
             .add_systems(
@@ -98,6 +112,7 @@ impl Plugin for ThrowPlugin {
             .add_systems(EguiPrimaryContextPass, (click::track_aim, panel::draw_panel).chain().in_set(crate::skin::UiSet::Draw));
         fragments::build_render(app);
         draw::build_render(app);
+        lens::build(app);
         surface::build(app);
     }
 }

@@ -4,8 +4,10 @@
 //! while it is light (lumpy below 1e17 kg, round from 1e19 kg: `Roughness`), coloured by its outer material's solid
 //! colour as a ramp over the height maps (`SRP/Planet` with `CUSTOM_COLOR_ON`), lit by its collision's sun as the
 //! fragments are. Every thrown body but the stars, white dwarfs and neutron stars (SE's own star sphere and sprite draw
-//! them: `stars.rs`). A black hole is a black ball of its true radius here until its lens comes (P8d). The shader is
-//! `assets/shaders/usim/rock.wesl`; the render world's half is `draw/gpu.rs`.
+//! them: `stars.rs`) and the black holes (US's screen-space lens takes their place: `lens.rs`). The shader is
+//! `assets/shaders/usim/rock.wesl`; the render world's half is `draw/gpu.rs`. The effects of a collision with a star (the
+//! shockwave rings, the glow marks, the supernovae's blobs) are drawn by `draw/effects.rs`, whose files are read on the
+//! same thread.
 //!
 //! This half runs in the main world after the camera has moved: it turns this frame's thrown bodies of
 //! [`ThrownBodies`] into [`RockInstance`] records grouped by mesh, in one [`RockFrame`] the render world copies. With no
@@ -26,6 +28,7 @@
 //! (`fragments::convert_mesh`). US's `N8` has no tangents: they are made as the other levels have them
 //! ([`quad_sphere_tangents`]).
 
+pub(super) mod effects;
 pub(super) mod gpu;
 
 use std::sync::{Arc, Mutex};
@@ -39,7 +42,7 @@ use bevy::render::render_resource::{Extent3d, TextureViewDescriptor, TextureView
 use bytemuck::{Pod, Zeroable};
 use se_core::upos::UPos;
 use se_core::usim::rng::DotNetRandom;
-use se_core::usim::{BodyId, StarKind};
+use se_core::usim::BodyId;
 use se_core::usim::surface::{HeightMap, HeightMaps};
 
 use super::assets::{TextureFile, USIM_MESHES, USIM_TEXTURES, UsmMesh, load_usim_mesh, load_usim_texture, read_usim};
@@ -51,7 +54,11 @@ use crate::camera::{FlyCamera, MainCamera};
 use crate::system::{AmbientLighting, BodyLighting, SystemBody};
 use crate::universe::ScaledSpace;
 
-pub(super) use gpu::build as build_render;
+/// The render world's halves: the thrown bodies' pass and the effects' pass.
+pub(super) fn build_render(app: &mut App) {
+    gpu::build(app);
+    effects::build(app);
+}
 
 /// US's quad-sphere levels (`SphereLoD`, FR §5), coarsest first: one draw each.
 const SPHERES: [&str; 7] = [
@@ -231,21 +238,18 @@ struct View {
 /// A thrown body's record, its level and how big it is on screen (true radius over distance: the pool keeps the
 /// biggest). Its size (`TransformToRenderSpaceSystem.cs:101-115`, rendering-stars.md §5.1): `px = H / (HFoV d) · R`,
 /// and under 4 a 4 px sphere.
-///
-/// A black hole (P8d: US's screen-space lens takes its place, port guide §9.2 row 15) is a black ball of its true
-/// radius: black in every colour, smooth, round, never grown to 4 px (sub-pixel from afar, as its lens's black core is).
 fn record(b: &ThrownBody, view: View, k: f64, light: u32, colors: &[(i32, [f32; 3])]) -> (RockInstance, usize, f64) {
     let delta = b.pos.delta_m(view.cam) * k;
     let d = delta.length();
     let r = b.radius_m * k;
     let px = r / (view.inverse_height * d);
-    let grown = px < BODY_SCALE_MULTIPLIER && !b.black_hole;
+    let grown = px < BODY_SCALE_MULTIPLIER;
     let (scale, clamped_px) = if grown { (BODY_SCALE_MULTIPLIER * view.inverse_height * d, BODY_SCALE_MULTIPLIER) } else { (r, px) };
-    let maps = if b.black_hole { Look::default() } else { look(b.height_maps.as_ref()) };
+    let maps = look(b.height_maps.as_ref());
     // A material missing from the table (none of US's 13 is): white, US's third way of filling the palette.
     let solid = b.outer_material.and_then(|m| colors.iter().find(|c| c.0 == m)).map_or([1.0; 3], |c| c.1);
-    let [high, mid, low] = if b.black_hole { [[0.0; 3]; 3] } else { palette(solid) };
-    let rough = if b.black_hole { 0.0 } else { roughness(b.mass_kg) };
+    let [high, mid, low] = palette(solid);
+    let rough = roughness(b.mass_kg);
     let rec = RockInstance {
         position: delta.as_vec3().to_array(),
         scale: scale as f32,
@@ -263,9 +267,10 @@ fn record(b: &ThrownBody, view: View, k: f64, light: u32, colors: &[(i32, [f32; 
 }
 
 /// Whether a body (`star`: its star-like entry, if it has one) is drawn here: thrown (a main body after a takeover too),
-/// and not a star, white dwarf or neutron star (`stars.rs` draws those); a black hole as its black ball.
+/// and not a star, white dwarf, neutron star (`stars.rs` draws those) or black hole (US draws no body for one: its lens
+/// takes its place, `lens.rs`; port guide §9.2 row 15).
 fn drawn(b: &ThrownBody, star: Option<&ThrownStar>) -> bool {
-    b.kind == Kind::Thrown && star.is_none_or(|s| s.kind == StarKind::BlackHole)
+    b.kind == Kind::Thrown && !b.black_hole && star.is_none()
 }
 
 /// The frame's records: at most `cap` (the biggest on screen kept; `true` when some were left out), grouped by level.
@@ -325,7 +330,7 @@ pub(super) fn build_frame(
         warn!("throw: {n} thrown bodies to draw, more than the pool's {}: the largest on screen are drawn", tune::ROCK_POOL);
         *warned = true;
     }
-    *frame = RockFrame { instances: Arc::new(instances), draws, lights: collisions.lights, ambient: ambient.0 };
+    *frame = RockFrame { instances: Arc::new(instances), draws, lights: collisions.lights.map(|l| [l[0], l[1]]), ambient: ambient.0 };
 }
 
 /// What the loading thread hands over: the meshes, the two arrays' images and the colours.
@@ -336,6 +341,7 @@ struct Loaded {
     heights: Image,
     normals: Image,
     colors: Vec<(i32, [f32; 3])>,
+    effects: effects::EffectFiles,
 }
 
 /// The thread reading US's files for the rocks (until it is done).
@@ -407,7 +413,15 @@ fn load() -> Result<Loaded, String> {
         vertices.extend(v);
         indices.extend(i);
     }
-    Ok(Loaded { vertices, indices, meshes, heights: map_array("")?, normals: map_array("_normals")?, colors: material_colors()? })
+    Ok(Loaded {
+        vertices,
+        indices,
+        meshes,
+        heights: map_array("")?,
+        normals: map_array("_normals")?,
+        colors: material_colors()?,
+        effects: effects::load_files()?,
+    })
 }
 
 /// Starts reading US's files for the rocks on a thread (about 100 MB: the start does not wait for it).
@@ -435,9 +449,10 @@ pub(super) fn finish_loading(mut commands: Commands, loading: Res<RockLoading>, 
                 normals: images.add(l.normals),
                 colors: Arc::new(l.colors),
             });
+            commands.insert_resource(l.effects.into_assets(&mut images));
         }
-        Some(Ok(Err(e))) => warn!("throw: Universe Sandbox's rock files did not load ({e}): thrown bodies are not drawn"),
-        _ => warn!("throw: the thread reading Universe Sandbox's rock files failed: thrown bodies are not drawn"),
+        Some(Ok(Err(e))) => warn!("throw: Universe Sandbox's rock and effect files did not load ({e}): thrown bodies and effects are not drawn"),
+        _ => warn!("throw: the thread reading Universe Sandbox's rock and effect files failed: thrown bodies and effects are not drawn"),
     }
 }
 
@@ -446,6 +461,7 @@ mod tests {
     use bevy::ecs::system::RunSystemOnce;
     use bevy::math::{DQuat, DVec3};
     use se_core::catalog::ObjectRef;
+    use se_core::usim::StarKind;
 
     use super::*;
     use crate::shader_text::{assert_same_bytes, shader, source};
@@ -580,12 +596,6 @@ mod tests {
         assert_eq!(lvl, 5);
         assert_eq!((near.scale, near.mid[3]), (1.5e6, 0.0));
         assert_eq!(near.position, [0.0, 0.0, -5.0e6]);
-        // A black hole of 5 solar masses (14.8 km) 10,000 km away: black, smooth, round, its true radius (under a pixel).
-        let hole = ThrownBody { black_hole: true, height_maps: Some(HeightMaps::default()), ..body(Kind::Thrown, 1.4768e4, 9.95e30, -1.0e7) };
-        let (ball, lvl, _) = record(&hole, view, 1.0, 1, &colors);
-        assert_eq!((ball.scale, lvl, ball.mid[3]), (1.4768e4, 0, 0.0));
-        assert_eq!([ball.high, ball.mid, ball.low].map(|c| [c[0], c[1], c[2]]), [[0.0; 3]; 3]);
-        assert_eq!([ball.mix_offsets[0], ball.mix_offsets[1]], [0.0, 0.0]);
     }
 
     fn world(bodies: Vec<ThrownBody>) -> World {
@@ -608,8 +618,8 @@ mod tests {
         w
     }
 
-    /// With no thrown body nothing is written (so nothing is extracted or drawn); fragments and stars are not rocks, a
-    /// black hole is its black ball; the frame that loses the last rock empties it once.
+    /// With no thrown body nothing is written (so nothing is extracted or drawn); fragments, stars and black holes are not
+    /// rocks (a black hole's lens is `lens.rs`); the frame that loses the last rock empties it once.
     #[test]
     fn no_thrown_body_writes_nothing() {
         let mut w = world(vec![body(Kind::SolidFragment, 1.0e3, 1.0e13, -1.0e7), body(Kind::GasFragment, 1.0e3, 1.0e13, -1.0e7)]);
@@ -628,8 +638,8 @@ mod tests {
             ThrownStar { index: 2, kind: StarKind::Star, luminosity_w: 3.8e26 },
         ];
         assert!(changed(&mut w));
-        assert_eq!(w.resource::<RockFrame>().instances.len(), 2);
-        assert_eq!(w.resource::<RockFrame>().draws.iter().map(|d| d[1]).sum::<u32>(), 2);
+        assert_eq!(w.resource::<RockFrame>().instances.len(), 1);
+        assert_eq!(w.resource::<RockFrame>().draws.iter().map(|d| d[1]).sum::<u32>(), 1);
         // Only the star left: nothing for this pass.
         w.resource_mut::<ThrownBodies>().0.drain(..2);
         w.resource_mut::<ThrownStars>().0 = vec![ThrownStar { index: 0, kind: StarKind::Star, luminosity_w: 3.8e26 }];

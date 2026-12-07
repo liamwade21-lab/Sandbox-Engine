@@ -121,7 +121,7 @@ fn fragment(in: GasOut) -> @location(0) vec4<f32> {
     let v = normalize(pframe.camera.xyz - in.world.xyz);
     let diffuse = base * 0.96;
     // GI: the SH ambient and the glossy environment at mip 6 (l.243-366).
-    let gi = vec3<f32>(pframe.glow.y) * diffuse + ENVIRONMENT * (0.04 * 0.5);
+    let gi = vec3<f32>(pframe.ambient.x) * diffuse + ENVIRONMENT * (0.04 * 0.5);
     // The main light (l.367-386).
     let l4 = main_light_dir(in.instance);
     let l = l4.xyz;

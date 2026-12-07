@@ -123,9 +123,93 @@ impl BodyOverrides {
     }
 }
 
+/// A light that is not one of the system's bodies (architecture-throw.md B8, "P8d-A, the stars' look"): a thrown star, a
+/// supernova, a hot body. SE's lighting reads [`LooseLights`] beside the system's star bodies.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LooseLight {
+    /// Where it is, as [`BodyOverride::pos`].
+    pub pos: UPos,
+    pub radius_m: f64,
+    /// Its luminosity and temperature: what `system::star_light` gives for a star.
+    pub light: StarLight,
+    /// `true`: a sun like any other (a thrown star, a supernova), which can be the main light and the reference; `false`
+    /// (a hot body): never the reference, never brighter on screen than the main sun.
+    pub full: bool,
+    /// The system body it sits on, which it does not light.
+    pub on: Option<ObjectRef>,
+}
+
+/// Who writes a list of [`LooseLights`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LooseSource {
+    #[allow(dead_code, reason = "written by P8d-A1's thrown stars, which are not built yet")]
+    ThrownStars,
+    #[allow(dead_code, reason = "written by P8d-A1's hot bodies, which are not built yet")]
+    HotBodies,
+    Novas,
+}
+
+impl LooseSource {
+    const ALL: usize = 3;
+
+    fn slot(self) -> usize {
+        match self {
+            LooseSource::ThrownStars => 0,
+            LooseSource::HotBodies => 1,
+            LooseSource::Novas => 2,
+        }
+    }
+}
+
+/// The loose lights of this frame, one list per [`LooseSource`]; each writer replaces its own list every frame.
+#[derive(Resource, Default, Debug)]
+pub struct LooseLights {
+    lists: [Vec<LooseLight>; LooseSource::ALL],
+}
+
+impl LooseLights {
+    /// Replaces `who`'s list (the others are kept); the list's memory is reused.
+    pub fn set(&mut self, who: LooseSource, lights: impl IntoIterator<Item = LooseLight>) {
+        let list = &mut self.lists[who.slot()];
+        list.clear();
+        list.extend(lights);
+    }
+
+    /// Every loose light, the sources in [`LooseSource`]'s order.
+    pub fn iter(&self) -> impl Iterator<Item = &LooseLight> {
+        self.lists.iter().flatten()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Each source replaces only its own list; `iter` gives them all.
+    #[test]
+    fn loose_lights_set_replaces_only_its_own_list() {
+        let light = |r: f64| LooseLight {
+            pos: UPos::ZERO,
+            radius_m: r,
+            light: StarLight { luminosity_w: 3.8e26, temperature_k: 5772.0 },
+            full: true,
+            on: None,
+        };
+        let radii = |l: &LooseLights| l.iter().map(|x| x.radius_m).collect::<Vec<_>>();
+        let mut l = LooseLights::default();
+        assert_eq!(l.iter().count(), 0);
+        l.set(LooseSource::Novas, [light(1.0), light(2.0)]);
+        l.set(LooseSource::ThrownStars, [light(3.0)]);
+        assert_eq!(radii(&l), [3.0, 1.0, 2.0]);
+        l.set(LooseSource::Novas, [light(4.0)]);
+        assert_eq!(radii(&l), [3.0, 4.0]);
+        l.set(LooseSource::HotBodies, [light(5.0)]);
+        l.set(LooseSource::ThrownStars, []);
+        assert_eq!(radii(&l), [5.0, 4.0]);
+        l.set(LooseSource::Novas, std::iter::empty());
+        l.set(LooseSource::HotBodies, []);
+        assert_eq!(l.iter().count(), 0);
+    }
 
     #[test]
     fn set_get_remove_clear() {

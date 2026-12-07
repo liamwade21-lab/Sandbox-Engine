@@ -45,14 +45,17 @@ struct FrameGpu {
     camera: vec4<f32>,
     // The view's projection as view depth from the depth buffer: d = y / (raw + x) (`fragments/gpu.rs`); zw unused.
     depth: vec4<f32>,
-    // x how much of US's bloom prefilter of a solid's emission it adds (ours, `tune::SOLID_GLOW_EXTRA`), y the ambient
-    // light (SE's `AmbientLighting`: US's SH ambient), z US's bloom threshold, w its soft knee (`tune::BLOOM_THRESHOLD`,
-    // `tune::BLOOM_KNEE`).
-    glow: vec4<f32>,
+    // x the ambient light (SE's `AmbientLighting`: US's SH ambient); yzw unused.
+    ambient: vec4<f32>,
+    // The hit ground's glow knee (`tune::GLOW_KNEE_K`, `GLOW_STEP`, `GLOW_MAX`; `blackbody.wesl` `knee_glow`); w unused.
+    knee: vec4<f32>,
     // Per collision: towards its target's sun (w 1 when lit) and the sun's colour times its intensity: US's main light
     // (`_MainLightPosition`, `_MainLightColor`).
     light_dir: array<vec4<f32>, 4>,
     light_color: array<vec4<f32>, 4>,
+    // Per collision: x its sun's surface temperature (K), y its sun's surface radiance in the light's units (what a
+    // glow from `knee_glow` is multiplied by: `fragments::Collisions`); zw unused.
+    light_star: array<vec4<f32>, 4>,
 }
 
 @group(0) @binding(0) var<uniform> pframe: FrameGpu;
@@ -164,4 +167,9 @@ fn main_light_dir(i: u32) -> vec4<f32> {
 
 fn main_light_color(i: u32) -> vec3<f32> {
     return pframe.light_color[light_index[i]].rgb;
+}
+
+// The instance's collision's sun: its surface temperature and radiance (`pframe.light_star`).
+fn main_light_star(i: u32) -> vec2<f32> {
+    return pframe.light_star[light_index[i]].xy;
 }

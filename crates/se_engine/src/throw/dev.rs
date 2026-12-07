@@ -179,6 +179,7 @@ pub fn dev_command(world: &mut World, arg: &str) {
         }
         ["sound"] => super::sound::log_played(world),
         ["shake"] => super::shake::log_last(world),
+        ["effects"] => log_effects(world),
         ["suns", on @ ("on" | "off")] => {
             world.resource_mut::<ThrowWorlds>().suns = *on == "on";
             info!("throw: collisions started from now on get {} (suns {on})", if *on == "on" { "the system's suns" } else { "no sun" });
@@ -520,6 +521,29 @@ pub(super) fn apply_dev_overrides(dev: Res<DevOverrides>, data: Res<SeData>, sim
                 gone: e.gone,
                 star: e.star,
             },
+        );
+    }
+}
+
+/// `throw effects`: the rings, glow marks and supernovae alive, the thrown black holes lensed, and every loose light
+/// (`LooseLights`, which SE's lighting reads).
+fn log_effects(world: &mut World) {
+    info!("throw: effects: {}", world.resource::<super::marks::ImpactMarks>().summary());
+    for line in world.resource::<super::nova::Novas>().summary() {
+        info!("throw: effects: {line}");
+    }
+    info!("throw: effects: {} black hole(s) lensed", world.resource::<super::lens::LensFrame>().holes.len());
+    let lights = world.resource::<super::LooseLights>();
+    info!("throw: effects: {} loose light(s)", lights.iter().count());
+    for l in lights.iter() {
+        info!(
+            "throw: effects:   a {} light of {:.3e} W at {:.0} K, radius {:.0} km{}, at {:?}",
+            if l.full { "full" } else { "hot body's" },
+            l.light.luminosity_w,
+            l.light.temperature_k,
+            l.radius_m / 1000.0,
+            l.on.map_or(String::new(), |o| format!(", on {o:?}")),
+            l.pos
         );
     }
 }

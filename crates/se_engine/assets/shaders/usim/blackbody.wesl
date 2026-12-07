@@ -1,6 +1,7 @@
 // Universe Sandbox's glow from temperature (RF §5.4; the decompile's `data/t16/shader_solid_gas.md` §3.1-3.2): the
 // blackbody ramp's lookup and the brightness filter's curve, as `SRP/Particles` (`p0_ps_dx_e2.asm` l.157-210) and
-// `SRP/Transparent Particles` (l.83-145) do them. The same texture and curve serve the planet's surface glow and the
+// `SRP/Transparent Particles` (l.83-145) do them; and the hit ground's brightness rule with its knee (`knee_glow`), which
+// the solid fragments use. The same texture and curve serve the planet's surface glow and the
 // stars (port guide §9.2 rows 5, 9, 10): no bindings here, the callers sample the ramp
 // (`LDR_Blackbody_Temperature_Ramp`, column 0, linear clamp).
 
@@ -60,14 +61,35 @@ fn blackbody_emission(ramp: vec3<f32>, custom: vec4<f32>, custom_intensity: f32,
     return brightness_filter(blackbody_intensity(custom_intensity, t_eff)) * blackbody_color(ramp, custom);
 }
 
-// US's bloom prefilter (URP's Gaussian bloom, pass 0; the decompile's `rendering-stars/post-processing.md` §2): the
-// light of `c` above the threshold `t` with the soft knee `knee`, by its brightest channel, its colour kept. The solids
-// add a share of it to their emission (`tune::SOLID_GLOW_EXTRA`), standing in for US's bloom over this engine's.
-fn bloom_prefilter(c: vec3<f32>, t: f32, knee: f32) -> vec3<f32> {
-    let b = max(c.r, max(c.g, c.b));
-    let s = clamp(b - t + knee, 0.0, 2.0 * knee);
-    let soft = s * s / (4.0 * knee + 1e-4);
-    return max(c * (max(b - t, soft) / max(b, 1e-4)), vec3<f32>(0.0));
+// SE's own blackbody brightness (planet.wesl `thermal_emission`, SE's planet.glsl THERM): the luminance of a surface at
+// `t` against the surface of its star at `ts` (Planck's law at 610, 550 and 465 nm, as SE weighs it). (The surface
+// kernels' composer, `surface/kernels.rs` `compose`, pastes this whole file into `draw_maps.wesl`: no name here may be
+// one of that file's, which has its own `planck_luminance`.)
+fn star_relative_luminance(t: f32, ts: f32) -> f32 {
+    if t < 1.0 {
+        return 0.0;
+    }
+    let c = vec3<f32>(23587.0, 26160.0, 30942.0);
+    let ratio = exp(c * (1.0 / ts - 1.0 / t)) * (1.0 - exp(-c / ts)) / (1.0 - exp(-c / t));
+    return dot(ratio, vec3<f32>(0.2126, 0.7152, 0.0722));
+}
+
+// The glow of a surface at `tp` whose ramp colour is `c`, in its star's surface radiance (architecture-throw.md B9, "The
+// glow's brightness"): US's colour at SE's brightness for a surface that hot, up to the knee (`knee`: x its temperature,
+// `tune::GLOW_KNEE_K`), above it each doubling of that brightness adding only `knee.y` (`GLOW_STEP`) of the knee's, up
+// to `knee.z` (`GLOW_MAX`) times it. The hit ground's rule (`surface/draw_maps.wesl` `glow_of`, the same maths with its
+// own storage scale), here for the solid fragments, so a hot fragment glows as the ground it fell from does.
+fn knee_glow(c: vec3<f32>, tp: f32, ts: f32, knee: vec4<f32>) -> vec3<f32> {
+    let y = dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
+    if y < 1e-6 {
+        return vec3<f32>(0.0);
+    }
+    var l = star_relative_luminance(tp, ts);
+    let lk = star_relative_luminance(knee.x, ts);
+    if l > lk && lk > 0.0 {
+        l = lk * min(1.0 + knee.y * log2(l / lk), knee.z);
+    }
+    return c / y * l;
 }
 
 // "Colour by data" (`_ColorBodyByData`, shader_solid_gas.md §3.3; asm l.211-257): off in US's default Realistic body

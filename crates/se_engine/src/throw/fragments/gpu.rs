@@ -70,10 +70,14 @@ struct FrameGpu {
     camera: Vec4,
     /// The scene's view depth from the depth buffer: d = y / (raw + x) ([`depth_params`]).
     depth: Vec4,
-    /// x `tune::SOLID_GLOW_EXTRA`, y the ambient light, z `tune::BLOOM_THRESHOLD`, w `tune::BLOOM_KNEE`.
-    glow: Vec4,
+    /// x the ambient light.
+    ambient: Vec4,
+    /// The hit ground's glow knee: `tune::GLOW_KNEE_K`, `GLOW_STEP`, `GLOW_MAX`.
+    knee: Vec4,
     light_dir: [Vec4; COLLISIONS],
     light_color: [Vec4; COLLISIONS],
+    /// x the sun's surface temperature, y its surface radiance times SE's self-emission setting.
+    light_star: [Vec4; COLLISIONS],
 }
 
 /// A main-world entity whose id names the solids' phase item (bins are keyed by main entity).
@@ -432,9 +436,11 @@ fn prepare(
         clip_from_world,
         camera,
         depth: depth_params(&view.clip_from_view),
-        glow: Vec4::new(tune::SOLID_GLOW_EXTRA, frame.ambient, tune::BLOOM_THRESHOLD, tune::BLOOM_KNEE),
+        ambient: Vec4::new(frame.ambient, 0.0, 0.0, 0.0),
+        knee: Vec4::new(tune::GLOW_KNEE_K, tune::GLOW_STEP, tune::GLOW_MAX, 0.0),
         light_dir: frame.lights.map(|l| l[0]),
         light_color: frame.lights.map(|l| l[1]),
+        light_star: frame.lights.map(|l| l[2] * Vec4::new(1.0, frame.self_emission, 0.0, 0.0)),
     };
     let mut bytes = encase::UniformBuffer::new(Vec::<u8>::new());
     if bytes.write(&f).is_err() {

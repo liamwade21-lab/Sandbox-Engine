@@ -131,13 +131,13 @@ first part). This file: what is here, who must honour it, and the gotchas.
   `ThrownBodies` with its kind and luminosity. Drawn (`stars.rs`): SE's star sphere (`StarSurfaceMaterial`, a surface
   from SE's generator, seeded by the body's id) and its sun sprite (`SunSpriteMaterial`, `anchor.w = 2`: drawn at
   infinity along its `Transform`'s translation in pc, tinted by `system::disc_tint`), from a pool of 8 made on the first
-  star and kept; components written per frame, a material only on a visible change. No light on anything yet; a black
-  hole is a black ball of its true radius through the rock pass (`draw.rs`); both marked `P8d:`.
+  star and kept; components written per frame, a material only on a visible change. No light on anything yet (marked
+  `P8d:`); a black hole is drawn as US's lens (`lens.rs`, below), never as a body.
   `system.rs` lends `star_sprite_mesh`, `star_noise_image` and `disc_tint` (made `pub(crate)` for this).
 - Thrown bodies (P8c, `draw.rs` main world, `draw/gpu.rs` render world, shader `assets/shaders/usim/rock.wesl`): drawn as
   Universe Sandbox draws a fresh rock (port guide §9.2 row 8; the decompile's `rendering-surface.md` §5.2-§5.7, §5.18 and
   `rendering-surface/fresh-rock.md`). Every thrown body but a star, white dwarf or neutron star (`stars.rs`), a main
-  body after a takeover too; a black hole is a black ball here.
+  body after a takeover too; a black hole is not drawn here (its lens is, `lens.rs`).
   - US's: the quad-sphere `QuadSphere_N2`..`N128` picked by its size on screen (`LoDHelper`), at least 4 px (US's
     `TransformToRenderSpaceSystem` rule: `px = H / (tan(fov/2) d) R`, under 4 a 4 px sphere); pushed in by the normal
     maps' alpha by `Roughness` (1 below 1e17 kg, 0 from 1e19 kg, by the current mass: a 10 km rock is a potato, 100 km and
@@ -171,12 +171,16 @@ first part). This file: what is here, who must honour it, and the gotchas.
   - What is ours (`tune.rs` or said in `fragments.rs`): the light is the collision target's `BodyLighting` (the sun as
     the planet is lit; US's main light, its `ExaggeratedLighting` point-light falloff not ported: no US lights exist in a
     world yet), the ambient is SE's `AmbientLighting` (US's SH ambient; the glossy environment is black space), the
-    glow (P8c): gas takes US's emission as it is; a solid adds `SOLID_GLOW_EXTRA` (1.26) times US's bloom prefilter of
-    its emission (`blackbody.wesl` `bloom_prefilter`: the light above US's threshold 0.6038 with its knee), because this
-    engine's bloom has no threshold (1.26 makes a hot surface filling the screen as bright as US's; the reason is in
-    `tune.rs`), so a 1,000 K rock gets almost nothing extra. Measured: even US's emission alone (factor 0) shows the
-    hot cracks at 3,000 K only as a faint blue-channel pattern through this engine's bloom and ACES (blue 156-182 up
-    close; 187-208 at 1.26; 212-228 at the old x4). The gas drawn at half resolution (`GAS_DIVISOR`, below),
+    glow (P8d-A2): gas takes US's emission as it is; a SOLID takes US's ramp colour (its hotter cracks included) at the
+    hit ground's brightness for that temperature, with the ground's knee (`blackbody.wesl` `knee_glow`, `tune::GLOW_KNEE_K`,
+    `GLOW_STEP`, `GLOW_MAX`; in its collision's sun's surface radiance, `fragments::Collisions`, times SE's self-emission
+    setting), so it stands to its sunlit side as the hit ground's glow does. Why: US's emission (radiated power through
+    its brightness filter, flat from about 870 K) plus the old bloom stand-in (`SOLID_GLOW_EXTRA`, gone) put every
+    channel on ACES's shoulder: at 3,000 K every fragment was one cream (green 236-240, blue 195-204 over all its
+    pixels; now green 178-194, blue 114-137: `.optimize/scratch/run/throw_p8da2/frag_pair.png`). `draw_maps.wesl`
+    `glow_of` is the same maths with its own copy: it should call `knee_glow` (not this task's file). The surface
+    kernels' composer pastes all of `blackbody.wesl` into `draw_maps.wesl`: no name there may repeat one of that file's.
+    The gas drawn at half resolution (`GAS_DIVISOR`, below),
     `SORT_GAS` (the gas drawn back to front: US computes the sort and throws it away, RF §4), the pool
     (`FRAGMENT_POOL`, 8,448: over it the biggest on screen are drawn, one warning), each fragment's birth look (mesh,
     dull brown/grey colour, gas noise offset) drawn from its `BodyId` with SplitMix64 (`birth_look`: a fragment keeps it
@@ -301,6 +305,41 @@ first part). This file: what is here, who must honour it, and the gotchas.
   interface, as a real press there is), `uiclick X Y` for its buttons. `throw state` logs the panel first: open, the
   choices, the hover (body, lat / lon, distance, arrival or misses or the refusal, the previewed first contact and its
   place) and every button's centre for `uiclick`. `SE_UI_OPEN=throw` opens it at start.
+
+- A collision with a star's look (P8d-A2; port guide §9.2 rows 11, 12, 14, 15; the decompile's
+  `rendering-impacts.md` "RI" and `rendering-stars/compact-objects.md`). All from the core's report in a frame its
+  world was stepped, aged by the world's `simulation().time_delta` (frozen while paused), random draws from .NET's
+  generator seeded by a body's id (`marks::Draws`; US's are unseeded), dropped with their collision.
+  - Shockwave rings and glow marks (`marks.rs`, RI §5.2-§5.4): from `ImpactStarted` (with its pair's `impact_event`), US's
+    gates (hardness 0.02; a ring when the struck body is a star, white dwarf or neutron star and the impactor a body,
+    both generations at most 1; a mark when the impactor is a fragment, type None or generation-0 ice). A ring's reach,
+    speed of sound (by the most prevalent material, `data/t08/materials.json`), 1.01 shell, `T x 1.5` and brightness
+    `(1 - ext/max) 10 hardness` are US's; small impacts give a filled disc (US's formula: the front's falloff is wider
+    than the reach). A mark: size `clamp(r/R, 0.01, 0.1) U(2, 4)`, life U(1500, 3000) s, US's envelope; it lies on the
+    struck body's ground as drawn (`ship::ground_on`, the dent included) within `tune::MARK_GROUND_RADII`, else on its
+    radius. A struck catalog target is drawn from its `SystemBody`, a struck thrown body from `ThrownBodies` (what is
+    not in `ThrownBodies` is the target). Measured: a rock of 800 km into Earth at 15 km/s left 786 marks over its
+    fragments' fall, all gone some 3,000 s later; a 2,000 km rock into the Sun a ring living 32,000 s (faint against
+    SE's blown-out solar disc: SE's star is far brighter than US's ring scale assumes).
+  - Supernovae (`nova.rs`, RI §5.9): 60 blobs (US's High) from `Supernova`, moved in closed form (US's per-frame sum
+    of its slow-down, tested), drawn with US's `Cube` and `SRP/NovaGalaxyParticle` maths, back to front; the nova's
+    `cb0[132].x` is taken as `_Time.x` (real seconds / 20, the decompile's likelier reading). The light goes to
+    `LooseLights::set(LooseSource::Novas, ..)`, `full`, at the star's place, its luminosity the shell's
+    (`SupernovaLight`), ended at `ShellDissipated` (`tune::NOVA_LIGHT_ENDS`; US leaves it on); its temperature (SE's
+    lighting wants one) the blackbody whose colour (US's 1x512 ramp) points the nearest way to US's crab-lookup light
+    colour. Nobody reads `LooseLights` yet (P8d-A1). Two Suns meeting both go Type Ia: two novas, shells gone after
+    27 and 29 days (`.optimize/scratch/run/throw_p8da2/novafar_sheet.png`).
+  - Drawn by `draw/effects.rs` (`usim/effects.wesl`): one pass after the clouds, over the solids' corner (`LoadOp::Load`),
+    before the upscale and bloom, depth tested in the shader against the scene's depth (no attachment); one pooled
+    buffer a kind (`tune::RING_POOL`, `MARK_POOL`, `NOVA_POOL` x 60), pipelines queued at start, the meshes
+    (`QuadSphere_N8`, `Cube`) and bind group on the first effect; the files are read on the rocks' loading thread.
+    Cost at 3440x1440: 0.77 ms inside a nova's cloud, 0.07 ms from 5 AU, marks under 0.05 ms.
+  - Black holes (`lens.rs`, `usim/lens.wesl`, compact-objects §5.1): US's screen-space lens over the finished scene
+    after the upscale and SE's own lens, before bloom, through the post-process copy (its two bind groups kept), the
+    holes farthest first, at least 2 px (US's minimum, which stands in for its 2-px dot). US's quirks kept: the pull
+    points are the screen centre, depth is ignored, and a camera within 4 radii sees nothing of the hole (from 3 radii
+    the hole vanishes, as in US). Cost 0.05 ms at 3440x1440.
+  - `throw effects` logs the rings, marks, novas, lensed holes and every loose light.
 
 ## Universe Sandbox's files (`assets/usim`, P8a)
 

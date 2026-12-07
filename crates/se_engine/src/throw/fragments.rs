@@ -11,8 +11,9 @@
 //! it writes nothing (so nothing is extracted, written to the GPU or drawn), but the one frame that empties it.
 //!
 //! Ours, not US's (each in `tune.rs` or said here): the light is the collision's target's `BodyLighting` (US's main
-//! light), the ambient SE's `AmbientLighting` (US's SH ambient), the solids' extra light above US's bloom threshold
-//! `tune::SOLID_GLOW_EXTRA` (this engine's bloom has none), the gas drawn at `1 / tune::GAS_DIVISOR` resolution, the gas
+//! light), the ambient SE's `AmbientLighting` (US's SH ambient), the solids' glow at the hit ground's brightness with its
+//! knee (US's ramp colour, `tune::GLOW_KNEE_K`; US's own brightness clipped to one flat cream above about 2,000 K: P8d),
+//! the gas drawn at `1 / tune::GAS_DIVISOR` resolution, the gas
 //! sort's fix `tune::SORT_GAS`, the pool's size `tune::FRAGMENT_POOL`, and each fragment's birth look drawn from its id
 //! ([`birth_look`]; US draws it from `UnityEngine.Random`).
 //!
@@ -42,6 +43,7 @@ use super::tune;
 use super::worlds::Kind;
 use crate::camera::{FlyCamera, MainCamera};
 use crate::system::{AmbientLighting, BodyLighting, SystemBody};
+use crate::terrain::SelfEmission;
 use crate::universe::ScaledSpace;
 
 pub(super) use gpu::build as build_render;
@@ -137,10 +139,12 @@ pub(super) struct FragmentFrame {
     pub light_index: Arc<Vec<u32>>,
     /// Per draw, its first record and how many.
     pub draws: [[u32; 2]; DRAWS],
-    /// Per collision (in order of first appearance this frame): towards its target's sun (w 1 when lit) and the sun's
-    /// colour times its intensity.
-    pub lights: [[Vec4; 2]; tune::MAX_COLLISIONS],
+    /// Per collision (in order of first appearance this frame): towards its target's sun (w 1 when lit), the sun's
+    /// colour times its intensity, and its sun's surface temperature and radiance ([`Collisions`]).
+    pub lights: [[Vec4; 3]; tune::MAX_COLLISIONS],
     pub ambient: f32,
+    /// SE's self-emission setting (`terrain::SelfEmission`: the ground's glow takes it too).
+    pub self_emission: f32,
 }
 
 impl FragmentFrame {
@@ -222,19 +226,25 @@ pub(super) fn inverse_screen_height(windows: &Query<&Window>, projections: &Quer
 
 /// The collisions met in a frame's [`ThrownBodies`], in order of first appearance (at most four): each one's light
 /// (towards its target's sun, w 1 when lit, and the sun's colour times its intensity: US's main light, ours the target's
-/// `BodyLighting`) and its far-space factor (`ScaledSpace` at its centre, `ThrownBody::centre`: a collision is scaled
-/// into the far space as a whole, as a planet's parts share their centre's factor).
+/// `BodyLighting`; then x the sun's surface temperature and y its surface radiance in the light's units, `luma(E) / ω`
+/// times URP's diffuse share 0.96 for a sun of solid angle π ω: a glow at the ground's brightness, `knee_glow`, stands
+/// to a fragment's sunlit side as the ground's glow, `planet.wesl`, to the sunlit ground) and its far-space factor
+/// (`ScaledSpace` at its centre, `ThrownBody::centre`: a collision is scaled into the far space as a whole, as a planet's
+/// parts share their centre's factor).
 pub(super) struct Collisions {
     targets: Vec<ObjectRef>,
     factors: [f64; tune::MAX_COLLISIONS],
-    pub lights: [[Vec4; 2]; tune::MAX_COLLISIONS],
+    pub lights: [[Vec4; 3]; tune::MAX_COLLISIONS],
 }
 
 impl Default for Collisions {
     fn default() -> Self {
-        Collisions { targets: Vec::new(), factors: [1.0; tune::MAX_COLLISIONS], lights: [[Vec4::Y, Vec4::ZERO]; tune::MAX_COLLISIONS] }
+        Collisions { targets: Vec::new(), factors: [1.0; tune::MAX_COLLISIONS], lights: [[Vec4::Y, Vec4::ZERO, Vec4::ZERO]; tune::MAX_COLLISIONS] }
     }
 }
+
+/// URP's diffuse share of a non-metal (`SRP/Particles`: albedo × 0.96).
+const URP_DIFFUSE: f32 = 0.96;
 
 impl Collisions {
     /// The slot of `b`'s collision and its far-space factor; `None` past the fourth collision.
@@ -246,9 +256,13 @@ impl Collisions {
         if s >= tune::MAX_COLLISIONS {
             return None;
         }
-        if let Some((_, l)) = lit.iter().find(|(sb, _)| sb.obj == b.collision) {
+        if let Some((sb, l)) = lit.iter().find(|(sb, _)| sb.obj == b.collision) {
             let on = if l.sun_intensity > 0.0 { 1.0 } else { 0.0 };
-            self.lights[s] = [l.sun_dir.extend(on), (l.sun_color * l.sun_intensity).extend(0.0)];
+            let e = l.sun_color * l.sun_intensity;
+            // The sun's solid angle over π (`terrain.rs`'s `thermal2`, the ground's same scale).
+            let omega = (l.star_radius_m / l.star_pos.delta_m(sb.pos).length().max(1.0)).powi(2).max(1e-30);
+            let radiance = e.dot(Vec3::new(0.2126, 0.7152, 0.0722)) * URP_DIFFUSE / omega as f32;
+            self.lights[s] = [l.sun_dir.extend(on), e.extend(0.0), Vec4::new(l.star_teff, radiance, 0.0, 0.0)];
         }
         self.factors[s] = space.factor(b.centre.delta_m(cam.pos).length());
         self.targets.push(b.collision);
@@ -353,6 +367,7 @@ pub(super) fn build_frame(
     space: Res<ScaledSpace>,
     forced: Res<FragTemperature>,
     ambient: Res<AmbientLighting>,
+    emission: Res<SelfEmission>,
     windows: Query<&Window>,
     projections: Query<&Projection, With<MainCamera>>,
     lit: Query<(&SystemBody, &BodyLighting)>,
@@ -380,7 +395,7 @@ pub(super) fn build_frame(
         warn!("throw: {n} fragments to draw, more than the pool's {}: the largest on screen are drawn", tune::FRAGMENT_POOL);
         *warned = true;
     }
-    *frame = FragmentFrame { instances: Arc::new(instances), light_index: Arc::new(light_index), draws, lights, ambient: ambient.0 };
+    *frame = FragmentFrame { instances: Arc::new(instances), light_index: Arc::new(light_index), draws, lights, ambient: ambient.0, self_emission: emission.scale() };
 }
 
 /// US's mesh in this engine's right-handed space: z negated (positions, normals, tangents), the tangents' w negated (the
@@ -569,6 +584,7 @@ mod tests {
         w.init_resource::<ScaledSpace>();
         w.init_resource::<FragTemperature>();
         w.init_resource::<AmbientLighting>();
+        w.init_resource::<SelfEmission>();
         w
     }
 

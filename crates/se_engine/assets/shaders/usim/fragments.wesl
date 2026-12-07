@@ -5,10 +5,15 @@
 //
 // Left out, inactive for particles: the hologram (dither, clip, rim and stripes: `_HoloOpacity` is 0, so alpha is 1;
 // asm l.258-343, 366-379) and US's additional lights (asm l.551-641: its star point lights, none in a world yet).
+//
+// Ours: the glow's brightness. US's (the radiated power through its brightness filter) is flat above about 870 K and
+// several times what this engine's exposure shows unclipped, so every fragment above about 2,000 K came out one flat
+// cream; a solid takes US's ramp colour at the hit ground's brightness for that temperature instead (`knee_glow`, the
+// ground's rule and knee), so it shows the ramp's colours and the hotter cracks.
 
 import super::particle::{InstanceData, instances, pframe, instance_rows, world_of, tangent_of, normal_of, data_a, color,
-    custom_blackbody_color, main_light_dir, main_light_color, diffuse_map, normal_map, ramp_map, clamp_sampler, ENVIRONMENT};
-import super::blackbody::{ramp_uv, blackbody_emission, bloom_prefilter, data_color, data_emission, COLOR_BODY_BY_DATA};
+    main_light_dir, main_light_color, main_light_star, diffuse_map, normal_map, ramp_map, clamp_sampler, ENVIRONMENT};
+import super::blackbody::{ramp_uv, knee_glow, data_color, data_emission, COLOR_BODY_BY_DATA};
 
 struct Vertex {
     @location(0) position: vec3<f32>,
@@ -26,11 +31,9 @@ struct SolidOut {
     @location(1) uv: vec2<f32>,
     @location(2) color: vec4<f32>,
     @location(3) data_a: vec4<f32>,
-    @location(4) custom_color: vec4<f32>,
-    // (W, customBlackbodyIntensity)
-    @location(5) world: vec4<f32>,
-    @location(6) normal: vec3<f32>,
-    @location(7) @interpolate(flat) instance: u32,
+    @location(4) world: vec3<f32>,
+    @location(5) normal: vec3<f32>,
+    @location(6) @interpolate(flat) instance: u32,
 }
 
 // p0_vs_dx_e2.asm: the rock blended towards a unit sphere by dataA.w (l.56-64), then M and the place (l.67-105), the
@@ -49,8 +52,7 @@ fn vertex(v: Vertex) -> SolidOut {
     out.uv = v.uv;
     out.color = color(d);
     out.data_a = a;
-    out.custom_color = custom_blackbody_color(d);
-    out.world = vec4<f32>(w, d.custom_blackbody_intensity);
+    out.world = w;
     out.normal = normal_of(r, v.normal);
     out.instance = v.instance;
     return out;
@@ -74,10 +76,12 @@ fn fragment(in: SolidOut) -> @location(0) vec4<f32> {
     let tex = textureSample(diffuse_map, clamp_sampler, in.uv);
     let c = in.color.rgb;
     let albedo_raw = overlay(c, tex.rgb);
-    // The glow: dark cracks hotter (l.157-210), then colour by data (l.211-257, off).
+    // The glow: dark cracks hotter (l.157-210) in the ramp's colour, at the ground's brightness (ours, above), then colour
+    // by data (l.211-257, off).
     let t_eff = (tex.r * -0.4 + 1.15) * in.data_a.x;
     let ramp = textureSample(ramp_map, clamp_sampler, ramp_uv(t_eff)).rgb;
-    let emission = data_emission(blackbody_emission(ramp, in.custom_color, in.world.w, t_eff), c);
+    let star = main_light_star(in.instance);
+    let emission = data_emission(knee_glow(ramp, t_eff, star.x, pframe.knee) * star.y, c);
     // (The hologram's `saturate(lerp(albedo, 0.95 holoLum, saturate(2 _HoloOpacity)))` is a plain saturate at opacity 0.)
     let albedo = saturate(mix(albedo_raw, data_color(c, albedo_raw), COLOR_BODY_BY_DATA));
     // The normal: the full map on rocks, high-passed on spheres (l.344-365), in the interpolated, unnormalised frame
@@ -96,7 +100,7 @@ fn fragment(in: SolidOut) -> @location(0) vec4<f32> {
     // GI: the SH ambient and the glossy environment at mip 5.98 (l.403-527).
     let fres1 = 1.0 - saturate(dot(n, v));
     let fres = fres1 * fres1 * fres1 * fres1;
-    let gi = vec3<f32>(pframe.glow.y) * diffuse + ENVIRONMENT * ((fres * 0.01 + 0.04) * 0.510049);
+    let gi = vec3<f32>(pframe.ambient.x) * diffuse + ENVIRONMENT * ((fres * 0.01 + 0.04) * 0.510049);
     // The main light (l.528-550).
     let l4 = main_light_dir(in.instance);
     let l = l4.xyz;
@@ -108,9 +112,7 @@ fn fragment(in: SolidOut) -> @location(0) vec4<f32> {
     let dterm = (noh * noh) * -0.039404 + 1.00001;
     let spec = 0.960596 / (dterm * dterm * max(loh * loh, 0.1) * 5.9204) - 0.000061;
     let direct = (spec * 0.04 + diffuse) * radiance;
-    // (l.642-647; the emission as US's, plus ours: a share of the light US's bloom would take from it,
-    // `tune::SOLID_GLOW_EXTRA`.)
-    let glow = emission + pframe.glow.x * bloom_prefilter(emission, pframe.glow.z, pframe.glow.w);
-    let rgb = min(gi * occlusion + direct + glow, vec3<f32>(65504.0));
+    // (l.642-647.)
+    let rgb = min(gi * occlusion + direct + emission, vec3<f32>(65504.0));
     return vec4<f32>(rgb, 1.0);
 }
