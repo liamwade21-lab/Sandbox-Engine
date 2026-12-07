@@ -346,6 +346,42 @@ is added to `se_core` without the orchestrator's yes (it has glam, libm, serde, 
     atmosphere into the made target. P7b-game: the panel's star row and making thrown stars (`panel.rs`,
     `launch.rs`), a star target's `StarLight` written each frame, thrown stars drawn with SE's own star sphere,
     sprite and light (`throw/stars.rs`). The rest of their look (the lens, nova blobs, the ring, glow marks) is P8d.
+- **B9 The changed ground (P6): craters and heat drawn on the planet, and walked on.**
+  - *What the surface module hands out* (as built by P5c): `SurfaceAtlases::maps(target)` gives a collision's
+    `datamap` and `accumulated_phase` (RGBA32F), `normalmap` (RGBA8: xy the ground's normal, zw the water's) and
+    `phase_colors` (RGBA8, three layers: solid, liquid, gas); the tile's place in them comes from
+    `UsWorld::surface_atlas()`; rows start at the south pole and u = 0.5 is the body's +Z. Those textures swap
+    roles from frame to frame, so nothing outside the module may bind them.
+  - *The draw maps: the one thing the ground reads.* Each texture set of the pool gets, made with it and counted in
+    it, a fixed group of "draw maps" that never swap: what the ground's shader needs of the tile now (displacement,
+    temperature, the crater mark, the phase colours, the normals), and a copy of the same taken when seeding
+    finished ("the start"). The surface module fills them after its frame's jobs, only for a target whose ground
+    is being drawn; this is presentation, so it may lag the physics by a frame or two and may be skipped on frames
+    when nothing changed. A resource of the module, `SurfaceDraw`, tells the ground for each target `ObjectRef`:
+    the draw maps, the tile's rectangle, the elevation range in metres, and the body's turn that maps a tile's
+    u, v to the planet's own longitude and latitude. The ground's material is written when a collision starts and
+    when it ends, never per frame (the project's rule on Bevy material assets).
+  - *The ground's shader* (`planet.wesl`, material in `terrain.rs`): the vertex stage moves a vertex along its
+    normal by the tile's displacement in metres, smoothly filtered; the pixel stage takes its normal from the
+    map's slope and lays US's look over SE's ground (port guide §9.2 row 5; `rendering-surface.md`): phase
+    colours (lava, water, ice, snow), heat glow, crater shading, each weighted by how far the tile is from its
+    start, so ground the collision has not touched is the same picture as before, bit for bit where the weight is
+    zero. No `discard`. The same displacement goes into `terrain::node_vertices` and `scatter.wesl`'s
+    `drawn_vertex` together (the top `CLAUDE.md`'s "things that change together"). No new pipeline may be compiled
+    at the first throw: either the maps are always bound (1x1 dummies and a zero weight for every other planet) or
+    the variant is warmed where the ground's are; the builder picks by measuring, and with no collision the frame
+    costs the same as today.
+  - *Gas giants:* heat is drawn on their cloud deck, displacement is not.
+  - *Walking* (P6b): the surface module keeps a CPU copy of each target's displacement, temperature and mark (one
+    readback in flight, stale ones dropped by generation, asked for only while the tile changes), and
+    `Terrain::surface_height` adds the displacement, so the player, props, the hero and the sandbox's ground physics
+    stand on the changed ground; the ground near the player is rebuilt when the copy changes under them. The
+    scatter leaves out trees and buildings where US's own tests say they are gone (temperature, pressure, liquid:
+    row 5), and city lights fade by the same tests. Read `scatter/CLAUDE.md` first.
+  - *Three tasks.* P6a: the draw maps and the ground's shader. P6b: walking and the scatter. P6c (other files,
+    can run beside them): the tidal shape into `BodyOverride.shape` (from the core's deformation eigenvectors and
+    eigenvalues), and the hero, the Skate 3 mod, the Sidewinder and waypoints following a changed or gone body
+    (the list in `throw/CLAUDE.md`).
 - **B3 The bridge (P2b): collisions that run and ride their target.**
   - **Files, one job each** (`crates/se_engine/src/throw/`): `worlds.rs` (the resource `ThrowWorlds`: up to four
     `Collision`s, starting one, adding a thrown body, ending one), `bridge.rs` (the system that steps every world

@@ -24,7 +24,12 @@ until the feature is complete unless you say so.
     one wrong line at `throw/CLAUDE.md:145`): thrown rocks drawn as Universe Sandbox draws them (small
     ones lumpy, big ones round), gas at half resolution (9 ms down to 2.3 to 3.0 ms inside the cloud, 1.15 ms
     from afar), the glow's fixes. Pictures: `.optimize\scratch\run\throw_p8c`.
-  - A builder: step 3 (the surface map's repairs, the remaining kernels, on by default).
+  - Built and committed (ab329c1), a reviewer is on it: step 3. All 35 of Universe Sandbox's surface kernels run
+    on the graphics card, the surface map is on by default (`SE_THROW_SURFACE=0` or `ThrowSurfaceGrid` in
+    settings.cfg switch it off), with fallbacks for small cards; 45 of 45 worked values pass. Its builder is on
+    follow-ups: the map costs 2.0 to 2.8 ms of graphics time against the 1.5 asked; the size by real video
+    memory; one test's bound. Known: a freshly started Earth reads 2 K cool, its sea 25 m low (the core's
+    seeding; being pinned down).
   - Done: the surface map's review (step 2). On your card it works: 19 of 19 worked values, four collisions at
     once, the texture sets reused, pause / reset / leaving the system clean, 0.4 to 1.0 ms of graphics time,
     1.35 GB for the first set. To repair in step 3 (the list is `review_p5b_surface_gpu.txt` in the briefs folder,
