@@ -196,7 +196,7 @@ pub(super) fn draw_panel(
                 buttons.push((label.to_string(), r.rect.center()));
                 r.clicked()
             };
-            ui.label(egui::RichText::new("THROW").strong());
+            ui.label(egui::RichText::new("UNIVERSE SANDBOX").strong());
             let same = |a: f64, b: f64| (a - b).abs() < 1e-9;
             row(ui, "Rock", |ui| {
                 let mix = match state.launch.pick {

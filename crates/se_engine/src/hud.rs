@@ -622,7 +622,9 @@ fn draw_hud(
     if panels {
         egui::Area::new(egui::Id::new("toolbar_main")).anchor(egui::Align2::LEFT_BOTTOM, [4.0, -44.0]).show(ctx, |ui| {
             bar_frame.show(ui, |ui| {
-                ui.vertical(|ui| {
+                ui.with_layout(egui::Layout::top_down_justified(egui::Align::Min), |ui| {
+                    // One line each: the column is as wide as its longest label, every button the full width.
+                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                     let tool = |ui: &mut egui::Ui, label: &str, hint: &str, on: bool| {
                         let r = ui.add(egui::Button::selectable(on, i18n.tr(label)).min_size(egui::vec2(72.0, 0.0))).on_hover_text(i18n.tr(hint));
                         crate::script_gui::mark(ui, "Main toolbar", label, &r); // script HighlightWidget (script_gui.rs)
@@ -657,7 +659,7 @@ fn draw_hud(
                     if crate::mods::mods_enabled() && tool(ui, "Mods", "Mods", hud.show_mods) {
                         hud.show_mods = !hud.show_mods;
                     }
-                    if sandbox.mode == crate::sandbox::Mode::Fly && tool(ui, "Throw", "Throw a rock at a body", hud.show_throw) {
+                    if sandbox.mode == crate::sandbox::Mode::Fly && tool(ui, "Universe Sandbox", "Throw a rock at a body", hud.show_throw) {
                         hud.show_throw = !hud.show_throw;
                     }
                 });

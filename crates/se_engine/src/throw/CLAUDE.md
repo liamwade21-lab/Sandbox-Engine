@@ -317,7 +317,7 @@ first part). This file: what is here, who must honour it, and the gotchas.
   collision the collision's override wins (the command says so). The log says `throw: override ...`. `throw camera` logs where the
   camera is on the nearest body to the centimetre (for round trips of size).
 
-- The Throw panel (P3, the spec's "try-point B"). In free flight a Throw button in the main toolbar (after Mods; `hud.rs`,
+- The Throw panel (P3, the spec's "try-point B"). Since 2026-12-07 the button and the panel's title read "Universe Sandbox" (the user: "change the menu button from 'throw' to 'Universe Sandbox'"); the code and these notes still call the feature Throw. In free flight the button in the main toolbar (after Mods; `hud.rs`,
   `HudState::show_throw`) opens a panel docked top right, left of the filters toolbar (`panel.rs`, 260 px; at 3440x1440 it
   stays that size in the top right). It shows only when the button is on, in free flight (`sandbox::Mode::Fly`), with the
   interface shown (not `hud.hidden`, not `ModControl::panels_hidden()`) and not in photo mode (B: `PhotoMode` Manual or

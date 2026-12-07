@@ -267,7 +267,7 @@ The interface follows SE's layout: the selection's info table as text in the upp
 apparent size, the ground under the camera; brief or full, saved as `TextMode`), and four toolbars:
 tools (Find object, **Places** with SpaceEngine's own saved places, **Scripts** for the shipped `.se`
 scripts, Search, Wiki, **Settings**, **Graphics** for quality presets, bloom and lens flares, Help, **Mods**, and in free
-flight **Throw**, below) bottom left, filters (orbits, labels, markers, selection pointer, full info, FPS) on the right,
+flight **Universe Sandbox**, below) bottom left, filters (orbits, labels, markers, selection pointer, full info, FPS) on the right,
 navigation (date, time rate, Go to, Center, Clear) and camera (nearest body, velocity, FOV, and SE's
 "Mag limit": the star limit raised by the zoom, which typing sets back) along the bottom. They stay pinned (SE can auto-hide them) and use text, not SE's icons.
 The interface wears SE's skins (Settings, "Interface skin"; default Flat Blue, all 25 of `Skins.pak`): each sets
@@ -288,7 +288,7 @@ with Universe Sandbox's craters and glowing melt on it, and the ground you walk 
 
 ### Opening it
 
-In free flight (V) a **Throw** button sits in the tools toolbar, after Mods. It opens a narrow panel at the top right,
+In free flight (V) a **Universe Sandbox** button sits in the tools toolbar, after Mods. It opens a narrow panel at the top right,
 left of the filters toolbar. The panel hides with the rest of the interface (Ctrl+`), in photo mode (B) and while a mod
 is playing; collisions already running carry on whatever you do. If the panel would cover an open window (Settings, for
 example) it moves below it, or waits until the window is closed.
