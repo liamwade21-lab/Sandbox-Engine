@@ -43,7 +43,7 @@ fn world() -> Result<UsWorld, String> {
     world_at(RES, settings, SPEED)
 }
 
-fn world_at(res: u32, settings: Settings, speed: f64) -> Result<UsWorld, String> {
+pub(super) fn world_at(res: u32, settings: Settings, speed: f64) -> Result<UsWorld, String> {
     let mut w = UsWorld::new(settings, Quirks::universe_sandbox(), speed);
     w.set_surface_resolution(res as i32).map_err(|e| e.to_string())?;
     w.set_surface_grid(true).map_err(|e| e.to_string())?;
@@ -55,7 +55,7 @@ fn drive(t: &mut Tester, w: &mut UsWorld, frames: usize) -> Result<(), String> {
     drive_at(t, w, frames, SPEED)
 }
 
-fn drive_at(t: &mut Tester, w: &mut UsWorld, frames: usize, speed: f64) -> Result<(), String> {
+pub(super) fn drive_at(t: &mut Tester, w: &mut UsWorld, frames: usize, speed: f64) -> Result<(), String> {
     for _ in 0..frames {
         let dt = 1.0 / 60.0;
         w.step_frame(FrameInput { delta_time: dt, smooth_delta_time: dt, speed, budget: SubstepBudget::Unbudgeted, fps: 60.0, tick_count: 0 });

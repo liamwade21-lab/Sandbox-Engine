@@ -745,6 +745,76 @@ mod tests {
         }
     }
 
+    /// Where the grid's GPU time goes (`throw_surface/elapsed_gpu` in the game): an Earth collision at US's largest atlas
+    /// (a 3,475 km rock at 9 km/s, 600 s/s), each job of a frame before and one after contact run 20 times in one
+    /// submit, the wall time per run less an empty submit's, summed by kernel; and every 10th frame whole. Needs a
+    /// Vulkan GPU: ignored.
+    #[test]
+    #[ignore]
+    fn surface_kernel_costs() {
+        use bevy::math::DVec3;
+        use se_core::usim::{self, CreationRandom, RockMix, Settings};
+        let RenderResources(device, queue, ..) =
+            bevy::tasks::block_on(bevy::render::renderer::initialize_renderer(Backends::VULKAN, None, &WgpuSettings::default()));
+        let kernels = kernels::build_direct(&device, &shader_file).expect("the kernels");
+        let atlas = atlas::make_set(&device, &queue, 2048, 4).expect("a 4096×2048 set");
+        let mut t = Tester { device: &device, queue: &queue, kernels, atlas, roles: Roles::identity(4), exec: Executor::default(), inbox: Inbox::default() };
+        let mut w = us_tests::world_at(2048, Settings::default(), 600.0).unwrap();
+        w.add_body(usim::from_mass_and_radius("Earth", 5.972e24, 6.371e6, None, Some(288.0), &mut CreationRandom::new(7)).unwrap()).unwrap();
+        let mut rock = usim::rock(1.7375e6, RockMix::Rock, true, Some(250.0)).unwrap();
+        rock.position.value = DVec3::new(0.0, 0.0, 1.4e7);
+        rock.velocity.value = DVec3::new(0.0, 0.0, -9.0e3);
+        w.add_body(rock).unwrap();
+        let repeat = 20;
+        let time = |t: &mut Tester, jobs: &[GpuJob]| -> f64 {
+            let t0 = std::time::Instant::now();
+            t.run(jobs).unwrap();
+            t0.elapsed().as_secs_f64() * 1000.0
+        };
+        let base = (0..5).map(|_| time(&mut t, &[])).fold(f64::INFINITY, f64::min);
+        for frame in 0..200 {
+            let mut jobs = w.take_surface_frame().jobs;
+            super::super::hook::skip_render_only(&mut jobs);
+            // The whole frame every 10 frames (its cost grows with the materials in play and the impact records).
+            if frame % 10 == 0 {
+                let one: Vec<GpuJob> = jobs
+                    .iter()
+                    .cloned()
+                    .map(|mut j| {
+                        j.readback = None;
+                        j.uploads.clear();
+                        j
+                    })
+                    .collect();
+                let all: Vec<GpuJob> = one.iter().cycle().take(one.len() * repeat).cloned().collect();
+                println!("frame {frame}: {} jobs, {:.3} ms", one.len(), (time(&mut t, &all) - base) / repeat as f64);
+            }
+            if (40..44).contains(&frame) || (150..153).contains(&frame) {
+                let mut cost: std::collections::BTreeMap<&str, (f64, usize)> = std::collections::BTreeMap::new();
+                for job in &jobs {
+                    let mut one = job.clone();
+                    one.readback = None;
+                    one.uploads.clear();
+                    let ms = (time(&mut t, &vec![one; repeat]) - base) / repeat as f64;
+                    let e = cost.entry(job.kernel.kernel_name()).or_default();
+                    e.0 += ms;
+                    e.1 += 1;
+                }
+                let total: f64 = cost.values().map(|c| c.0).sum();
+                println!("frame {frame} ({} tiles, grid {}): {total:.3} ms a frame", w.surface_atlas().tiles.len(), w.surface_atlas().grid_size);
+                for (k, (ms, n)) in &cost {
+                    println!("  {k}: {ms:.3} ms ({n} jobs)");
+                }
+            }
+            t.run(&jobs).unwrap();
+            for (id, data) in t.inbox.take_for(0, 1) {
+                let _ = w.give_surface_readback(id, &data);
+            }
+            let dt = 1.0 / 60.0;
+            w.step_frame(se_core::usim::FrameInput { delta_time: dt, smooth_delta_time: dt, speed: 600.0, budget: se_core::usim::SubstepBudget::Unbudgeted, fps: 60.0, tick_count: 0 });
+        }
+    }
+
     #[test]
     fn a_chain_ends_at_two_texels_a_tile() {
         let jobs = chain(Kernel::ReduceElevation, Kernel::ReduceElevationSecondPass, &[Map::Datamap], &|_, s| {

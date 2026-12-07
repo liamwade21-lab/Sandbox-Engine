@@ -1,0 +1,314 @@
+//! The bridge's hook (`bridge.rs` `step_worlds`): each new collision's set and seed, readbacks given back before each
+//! step, the frame's jobs sent to the render world after it.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use bevy::ecs::system::SystemParam;
+use bevy::prelude::*;
+use bevy::render::renderer::{RenderDevice, RenderQueue};
+use se_core::usim::BodyId;
+use se_core::usim::surface::GpuJob;
+
+use super::atlas::{self, Roles};
+use super::kernels;
+use super::seed::SeedJob;
+use super::{CollisionSurface, Grid, KernelState, Message, SeedState, SurfaceGpu, Work};
+use crate::system::SystemBody;
+use crate::terrain::Terrain;
+use crate::throw::worlds::{Collision, End, ThrowWorlds};
+
+/// The render-only jobs (normals, phase colours: SI §3.2) skipped while nothing draws the surface (the core: the game
+/// may): a skipped job's clear of the influence map still runs (its dispatch emptied), its swap does not.
+pub(super) fn skip_render_only(jobs: &mut Vec<GpuJob>) {
+    jobs.retain_mut(|j| {
+        if !j.render_only {
+            return true;
+        }
+        j.groups = [0, 0, 0];
+        j.swap_after = None;
+        j.clear_after.is_some()
+    });
+}
+
+/// The seed line's end when the game's heights could not be had: the tile keeps the core's own start, US's
+/// `InitializeElevation` (SI §5.3), which is flat until the core gives a body its height maps (`init.rs`: no body has
+/// an appearance, so both maps are grey with a mix of 0).
+const OWN_SEED: &str = "the tile keeps US's own elevation seeding (InitializeElevation: flat, the core has no height maps for it)";
+
+/// What the bridge does with a collision this frame.
+pub(in crate::throw) enum Gate {
+    /// Step it.
+    Step,
+    /// Hold it (its seed is being sampled; its clock makes the time up afterwards).
+    Hold,
+    /// End it, as the NaN safety net does.
+    End(End),
+}
+
+/// The bridge's hook (`bridge.rs` `step_worlds`).
+#[derive(SystemParam)]
+pub(in crate::throw) struct SurfaceHook<'w, 's> {
+    gpu: ResMut<'w, SurfaceGpu>,
+    device: Option<Res<'w, RenderDevice>>,
+    queue: Option<Res<'w, RenderQueue>>,
+    terrains: Query<'w, 's, (&'static SystemBody, &'static Terrain)>,
+}
+
+impl SurfaceHook<'_, '_> {
+    /// Gives back the sets of collisions that ended (every frame, also with no collision left).
+    pub(in crate::throw) fn begin(&mut self, worlds: &ThrowWorlds) {
+        while let Some(i) = self.gpu.collisions.iter().position(|c| !worlds.contains(c.target)) {
+            self.gpu.release(i);
+        }
+    }
+
+    /// Before a collision's step: a new collision gets its set (before its world's first step); a job of it the render
+    /// world could not run ends it; arrived readbacks are given to its world; it is held while its seed is sampled.
+    pub(in crate::throw) fn before_step(&mut self, c: &mut Collision, fixed: bool) -> Gate {
+        let fresh = c.stats.frames == 0;
+        if let Some(i) = self.gpu.collisions.iter().position(|s| s.target == c.target)
+            && fresh
+            && self.gpu.collisions[i].frames > 0
+        {
+            self.gpu.release(i);
+        }
+        if !self.gpu.collisions.iter().any(|s| s.target == c.target) {
+            self.start(c, fresh);
+        }
+        let Some(i) = self.gpu.collisions.iter().position(|s| s.target == c.target) else { return Gate::Step };
+        let Some((set, generation)) = self.gpu.collisions[i].set else { return Gate::Step };
+        let failed = self.gpu.failures.0.lock().ok().and_then(|f| f.iter().find(|x| x.set == set && x.generation == generation).cloned());
+        if let Some(f) = failed {
+            return Gate::End(c.broken(&format!("its surface grid stopped ({})", f.why)));
+        }
+        for (id, data) in self.gpu.inbox.take_for(set, generation) {
+            let s = &mut self.gpu.collisions[i];
+            s.answers += 1;
+            s.failed_answers += u64::from(data.is_empty());
+            if let Err(e) = c.world().give_surface_readback(id, &data) {
+                debug!("throw: surface: readback {id:?} not taken: {e}");
+            }
+        }
+        if c.stats.frames >= 1 && matches!(self.gpu.collisions[i].seed, SeedState::Sampling(_)) {
+            self.try_seed(i, c, fixed);
+            if matches!(self.gpu.collisions[i].seed, SeedState::Sampling(_)) {
+                self.gpu.collisions[i].held_frames += 1;
+                return Gate::Hold;
+            }
+        }
+        Gate::Step
+    }
+
+    /// After a collision's step: its jobs go to the render world; after its first frame its target is seeded.
+    pub(in crate::throw) fn after_step(&mut self, c: &mut Collision, fixed: bool) {
+        let Some(i) = self.gpu.collisions.iter().position(|s| s.target == c.target) else { return };
+        self.gpu.collisions[i].frames = c.stats.frames;
+        let Some((set, generation)) = self.gpu.collisions[i].set else { return };
+        let frame = c.world().take_surface_frame();
+        if c.stats.frames == 1 && matches!(self.gpu.collisions[i].seed, SeedState::Sampling(_)) {
+            self.try_seed(i, c, fixed);
+        }
+        let dump = self.dump_request(i, c);
+        let slots = self.gpu.pool.get(set).map_or(4, |p| p.item.slots);
+        let mut jobs = frame.jobs;
+        if !self.gpu.render_maps {
+            skip_render_only(&mut jobs);
+        }
+        let s = &mut self.gpu.collisions[i];
+        let roles = s.roles.clone();
+        for job in &jobs {
+            *s.ran.entry(job.kernel.kernel_name()).or_default() += 1;
+            for (a, b) in kernels::swaps_of(job) {
+                s.roles.swap(a, b, slots);
+            }
+        }
+        if jobs.is_empty() && dump.is_none() {
+            return;
+        }
+        let Some(atlas) = self.gpu.pool.get(set).map(|p| p.item.clone()) else { return };
+        let work = Work { target: c.target, set, generation, atlas, roles, jobs, dump };
+        if let Ok(mut o) = self.gpu.outbox.0.lock() {
+            o.push(Message::Work(Box::new(work)));
+        }
+    }
+
+    /// A new collision: a set if one can be had (only before its world's first step), and its seed started.
+    fn start(&mut self, c: &mut Collision, fresh: bool) {
+        let user = self.gpu.next_user;
+        self.gpu.next_user += 1;
+        let mut s = CollisionSurface {
+            target: c.target,
+            name: c.name.clone(),
+            user,
+            frames: c.stats.frames,
+            set: None,
+            roles: Roles::identity(4),
+            status: String::new(),
+            target_body: None,
+            seed: SeedState::Idle,
+            seed_line: "not seeded by the game".to_string(),
+            ran: BTreeMap::new(),
+            answers: 0,
+            failed_answers: 0,
+            held_frames: 0,
+        };
+        let got = if fresh { self.grid_for(c, user) } else { Err("the collision started before the surface could run".to_string()) };
+        match got {
+            Ok((set, generation, res, made)) => {
+                let atlas = &self.gpu.pool.slots[set].item;
+                s.roles = Roles::identity(atlas.slots);
+                s.set = Some((set, generation));
+                s.status = format!("set {set} ({}×{res}, {})", res * 2, if made { "made now" } else { "reused: no texture made" });
+                let ids: Vec<BodyId> = c.world().bodies().map(|(id, _)| id).collect();
+                s.target_body = ids.into_iter().find(|&id| c.label(id) == c.name);
+                // The seed is sampled for the tile of a 2×2 grid (two bodies with a surface: the target and the rock);
+                // a later throw that makes the grid bigger before the seed lands samples again.
+                match self.terrains.iter().find(|(b, _)| b.obj == c.target) {
+                    Some((_, t)) => {
+                        s.seed = SeedState::Sampling(SeedJob::start(t.ground_sampler(), [res, res / 2]));
+                        s.seed_line = "seed being sampled from the terrain".to_string();
+                    }
+                    None => s.seed_line = format!("not seeded from the terrain (it has none): {OWN_SEED}"),
+                }
+                info!("throw: surface: {}'s collision {user} runs the surface grid on {}", c.name, s.status);
+            }
+            Err(e) => {
+                s.status = format!("no surface grid: {e}");
+                info!("throw: surface: {}'s collision {user} runs without a surface grid: {e}", c.name);
+            }
+        }
+        self.gpu.collisions.push(s);
+    }
+
+    /// A set for a new collision, then its world switched to the grid at the set's size (the world has not stepped:
+    /// no body has a tile yet): (set, generation, resolution, made now). A set that cannot be made at its size is tried
+    /// one size smaller, down to US's smallest; failing that, the world keeps the grid off.
+    fn grid_for(&mut self, c: &mut Collision, user: u64) -> Result<(usize, u32, u32, bool), String> {
+        let first = match &self.gpu.grid {
+            Grid::On(r) => *r,
+            Grid::Off(why) => return Err(why.clone()),
+            Grid::Undecided => return Err("the surface grid is not decided yet".to_string()),
+        };
+        match self.gpu.status.get() {
+            KernelState::Ready => {}
+            KernelState::Building => return Err("the kernels are still being built".to_string()),
+            KernelState::Failed(e) => return Err(format!("the kernels failed: {e}")),
+        }
+        let (Some(device), Some(queue)) = (self.device.as_deref(), self.queue.as_deref()) else { return Err("no GPU".to_string()) };
+        let slots = match c.world().settings().surface_material_slots {
+            s if s <= 0 => 4,
+            s => s as u32,
+        };
+        if slots != 4 {
+            return Err(format!("{slots} material slots (this game makes 4)"));
+        }
+        let (set, generation, made) = self.gpu.pool.acquire(user, |i| {
+            let mut res = atlas::set_resolution(i, first);
+            loop {
+                let t0 = std::time::Instant::now();
+                match atlas::make_set(device, queue, res, slots) {
+                    Ok(made) => {
+                        info!(
+                            "throw: surface: set {i} made: {}×{res}, {:.0} MB of video memory, in {:.1} ms",
+                            res * 2,
+                            made.bytes as f64 / 1048576.0,
+                            t0.elapsed().as_secs_f64() * 1000.0
+                        );
+                        return Ok((Arc::new(made), res));
+                    }
+                    Err(e) if res > atlas::SMALLEST => {
+                        warn!("throw: surface: set {i}: {e}; trying one size smaller");
+                        res /= 2;
+                    }
+                    Err(e) => return Err(format!("no surface set could be made ({e})")),
+                }
+            }
+        })?;
+        let res = self.gpu.pool.slots[set].res;
+        if !made {
+            info!("throw: surface: set {set} ({}×{res}) reused from the pool: no texture made", res * 2);
+        }
+        let switched = c.world().set_surface_resolution(res as i32).and_then(|()| c.world().set_surface_grid(true));
+        if let Err(e) = switched {
+            self.gpu.pool.release(user);
+            return Err(format!("the world refused the grid: {e}"));
+        }
+        Ok((set, generation, res, made))
+    }
+
+    /// Seeds the target when its seed is ready (or at once, waiting for it, in a test run's fixed frames, so runs
+    /// repeat), at the grid's tile size (the core takes it once the body has its `Surface`, before its seeding frame);
+    /// a seed sampled for another tile size is sampled again.
+    fn try_seed(&mut self, i: usize, c: &mut Collision, fixed: bool) {
+        let s = &mut self.gpu.collisions[i];
+        let SeedState::Sampling(job) = &s.seed else { return };
+        if !fixed && !job.ready() {
+            return;
+        }
+        let Some(id) = s.target_body else {
+            s.seed = SeedState::Idle;
+            s.seed_line = "not seeded: the target's body was not found".to_string();
+            return;
+        };
+        let atlas = c.world().surface_atlas();
+        let Some(surface) = c.world().body(id).and_then(|b| b.surface) else {
+            s.seed = SeedState::Idle;
+            s.seed_line = "not seeded: the target has no surface".to_string();
+            return;
+        };
+        if job.size != atlas.tile_size {
+            if let Some((_, t)) = self.terrains.iter().find(|(b, _)| b.obj == c.target) {
+                s.seed = SeedState::Sampling(SeedJob::start(t.ground_sampler(), atlas.tile_size));
+                s.seed_line = format!("sampled again for a {:?} tile", atlas.tile_size);
+            }
+            return;
+        }
+        let SeedState::Sampling(job) = std::mem::replace(&mut s.seed, SeedState::Idle) else { return };
+        let er = f64::from(surface.elevation_range);
+        let t0 = std::time::Instant::now();
+        s.seed_line = match job.finish(er) {
+            Ok((seed, r)) => {
+                let (base, sea) = (seed.base_m, seed.sea_level_m);
+                let t1 = std::time::Instant::now();
+                match c.world().seed_surface(id, seed) {
+                    Ok(()) => format!(
+                        "seeded from the terrain at {:?}: ground {:.0}..{:.0} m, datum {base:.0} m, sea {}, elevation range {er:.0} m, \
+                         {} texels unloaded, {} clamped, {:.1} ms on the main thread ({:.1} of it in the core's seed_surface)",
+                        atlas.tile_size,
+                        r.lowest_m,
+                        r.highest_m,
+                        sea.map_or("none".to_string(), |v| format!("{v:.0} m")),
+                        r.missing,
+                        r.clamped,
+                        t0.elapsed().as_secs_f64() * 1000.0,
+                        t1.elapsed().as_secs_f64() * 1000.0
+                    ),
+                    Err(e) => format!("not seeded from the terrain ({e}): {OWN_SEED}"),
+                }
+            }
+            Err(e) => format!("not seeded from the terrain ({e}): {OWN_SEED}"),
+        };
+        info!("throw: surface: {}: {}", c.name, s.seed_line);
+    }
+
+    /// `throw surface dump`'s copy of the target's datamap tile, for this collision if it is the one asked for.
+    fn dump_request(&mut self, i: usize, c: &mut Collision) -> Option<(PathBuf, [u32; 2], [u32; 2])> {
+        let (path, body) = self.gpu.dump.clone()?;
+        if body.as_deref().is_some_and(|b| !b.eq_ignore_ascii_case(&c.name)) {
+            return None;
+        }
+        self.gpu.dump = None;
+        let id = self.gpu.collisions[i].target_body?;
+        let atlas = c.world().surface_atlas();
+        let Some(&(_, a)) = atlas.tiles.iter().find(|t| t.0 == id) else {
+            warn!("throw: surface dump: {} has no tile", c.name);
+            return None;
+        };
+        let (g, ts) = (atlas.grid_size as i32, atlas.tile_size);
+        let origin = [(a % g) as u32 * ts[0], (a / g) as u32 * ts[1]];
+        info!("throw: surface dump: {}'s tile {a} (grid {g}, at {origin:?}, {ts:?}) to {}", c.name, path.display());
+        Some((path, origin, ts))
+    }
+}

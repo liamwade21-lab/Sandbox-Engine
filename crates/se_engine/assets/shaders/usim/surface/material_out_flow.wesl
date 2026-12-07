@@ -134,8 +134,9 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     let held_g = area * tot_p.y;
     var s_l = select(0.0, d3d_min(held_l / out_l, 1.0), 0.0 < out_l);
     if (c.quirks & QUIRK_T2_9_FLOW_LIMITER_LIQUID) != 0u {
-        // FR T2.9 (liquid): `sL = (0 < ΣLf) ? min(A·liq / (max(dtL, 1)·ΣLf), 1) : 0`.
-        s_l = select(0.0, min(held_l / (max(dt_l, 1.0) * sum_l), 1.0), 0.0 < sum_l);
+        // FR T2.9 (liquid): `sL = (0 < ΣLf) ? min(A·liq / (max(dtL, 1)·ΣLf), 1) : 0` (a NaN dropped as D3D's
+        // min and max drop it, as US's own limiter above).
+        s_l = select(0.0, d3d_min(held_l / (d3d_max(dt_l, 1.0) * sum_l), 1.0), 0.0 < sum_l);
     }
     textureStore(liquidflowmap, p, lf * s_l);
     // Gas.
@@ -151,7 +152,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         // FR T2.9 (gas): `sG = (0 < ΣGf) ? min((A·gas/g)·(1 − f) / ΣGf, 1) : 0`, f MaterialInFlow's wind fraction
         // (computed as it does: `material_in_flow.wesl` `wind_fraction`).
         let f = wind_fraction(o, dx);
-        s_g = select(0.0, min(((held_g / g) * (1.0 - f)) / sum_g, 1.0), 0.0 < sum_g);
+        s_g = select(0.0, d3d_min(((held_g / g) * (1.0 - f)) / sum_g, 1.0), 0.0 < sum_g);
     }
     textureStore(gasflowmap, p, gf * s_g);
 }

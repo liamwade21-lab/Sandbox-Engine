@@ -83,7 +83,7 @@ impl Plugin for ThrowPlugin {
 
 /// The `throw` dev command (`camera.rs` hands it the rest of the line): `throw fragtemp K|off` here (every fragment's drawn
 /// temperature forced, for comparing the glow with US's pictures: `fragments::FragTemperature`), the surface grid's
-/// `throw selftest` and `throw surface dump FILE [BODY]` (`surface/`), and `throw state`'s surface lines after
+/// `throw selftest` and `throw surface dump ["BODY"] FILE` (`surface/`), and `throw state`'s surface lines after
 /// `dev.rs`'s; every other arm in `dev.rs`.
 pub fn dev_command(world: &mut World, arg: &str) {
     match arg.split_whitespace().collect::<Vec<_>>().as_slice() {
@@ -99,8 +99,11 @@ pub fn dev_command(world: &mut World, arg: &str) {
             _ => warn!("throw: fragtemp wants a temperature in K (0 or more) or off, not {k:?}"),
         },
         ["selftest"] => surface::selftest_command(world),
-        ["surface", "dump", file] => surface::dump_command(world, file, None),
-        ["surface", "dump", file, body @ ..] => surface::dump_command(world, file, Some(&body.join(" "))),
+        // (The rest of the line after `dump` is the path, spaces and all.)
+        ["surface", "dump", ..] => {
+            let rest = arg.trim_start().strip_prefix("surface").map(str::trim_start).and_then(|r| r.strip_prefix("dump"));
+            surface::dump_command(world, rest.unwrap_or_default());
+        }
         ["state"] => {
             dev::dev_command(world, arg);
             surface::log_state(world);

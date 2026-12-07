@@ -151,20 +151,21 @@ pub fn equilibrium_temperature(heat: f64) -> f32 {
 
 // ---- The surface grid on the GPU (P5b, P5c, `surface/`) -----------------------------------------------------------
 
-/// The video memory US's atlas-size rule (SI §3.1 `DetermineBestAtlasSize`, `usim::surface::determine_best_atlas_size`)
-/// is given for a discrete graphics card: wgpu cannot tell the video memory, and 8 GB is the least that gets US's
-/// largest atlas (2048 × 4096, about 1.6 GB for the first collision's set, ~400 MB for each of the others), which is
+/// The video memory assumed for a discrete graphics card when the card's own cannot be read (`graphics::video_memory_mb`
+/// reads Windows' registry; elsewhere, or when that fails, it is unknown): 8 GB, the least that gets US's largest atlas,
 /// what a discrete card of the last years has.
 pub const SURFACE_DISCRETE_VIDEO_MEMORY: u64 = 8 << 30;
 
-/// The first collision's atlas height (`settings.cfg`'s `ThrowSurfaceGrid auto`): US's size for 8 GB on a discrete
-/// adapter; US's smallest (256 × 512, about 30 MB a set) on any other (an integrated card shares the system's memory
-/// and its speed, a software one has neither to spare). A set that cannot be made is tried one size smaller anyway.
-pub fn surface_resolution(discrete: bool) -> u32 {
-    if discrete {
-        se_core::usim::surface::determine_best_atlas_size(SURFACE_DISCRETE_VIDEO_MEMORY) as u32
-    } else {
-        se_core::usim::surface::ATLAS_RESOLUTIONS[0] as u32
+/// The first collision's atlas height (`settings.cfg`'s `ThrowSurfaceGrid auto`): US's own rule (SI §3.1
+/// `DetermineBestAtlasSize`, `usim::surface::determine_best_atlas_size`) on the card's video memory (MB). Unknown, a
+/// discrete card is taken to have 8 GB (2048: 4096 × 2048, about 1.6 GB for the first set) and any other adapter gets
+/// US's smallest (256 × 512, about 30 MB a set). A set that cannot be made is tried one size smaller anyway.
+pub fn surface_resolution(video_memory_mb: Option<u64>, discrete: bool) -> u32 {
+    use se_core::usim::surface::{ATLAS_RESOLUTIONS, determine_best_atlas_size};
+    match (video_memory_mb, discrete) {
+        (Some(mb), _) => determine_best_atlas_size(mb * 1024 * 1024) as u32,
+        (None, true) => determine_best_atlas_size(SURFACE_DISCRETE_VIDEO_MEMORY) as u32,
+        (None, false) => ATLAS_RESOLUTIONS[0] as u32,
     }
 }
 
@@ -188,7 +189,12 @@ mod tests {
     #[test]
     fn surface_sizes() {
         // SI §3.1: > 6051 MB gives 2048; US's smallest is 256.
-        assert_eq!(surface_resolution(true), 2048);
-        assert_eq!(surface_resolution(false), 256);
+        assert_eq!(surface_resolution(Some(16303), false), 2048);
+        assert_eq!(surface_resolution(Some(6051), true), 1024);
+        assert_eq!(surface_resolution(Some(4000), true), 512);
+        assert_eq!(surface_resolution(Some(1024), true), 256);
+        // Unknown: 8 GB for a discrete card, US's smallest otherwise.
+        assert_eq!(surface_resolution(None, true), 2048);
+        assert_eq!(surface_resolution(None, false), 256);
     }
 }

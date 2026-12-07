@@ -64,7 +64,8 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     cand[3] = select(d3d_max(value, t_ref), value, abs(t_ref - bounds.value_0) < 0.1);
     cand[4] = select(d3d_min(value, t_ref), value, abs(t_ref - bounds.value_1) < 0.1);
     cand[5] = d3d_max(value + t_ref, 0.0);
-    let mode = clamp(d3d_ftoi(min(rec.w, 5.0)), 0, 5);
+    // (D3D's min drops a NaN: a NaN mode is 5, as US's `min r1.w, r1.w, l(5.0)`, `ftoi`, `x0[r1.w]`.)
+    let mode = clamp(d3d_ftoi(d3d_min(rec.w, 5.0)), 0, 5);
     d.x = off * sc_on + cand[mode];
     textureStore(datamap, p, d);
 }

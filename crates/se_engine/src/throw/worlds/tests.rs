@@ -225,7 +225,9 @@ fn the_main_body_stays_on_its_orbit_through_a_takeover() {
         assert_eq!(main, heir, "frame {frame}");
         let v = c.main_body().unwrap().velocity.value.length();
         let jump = shown.centre.delta_m(before).length();
-        assert!(jump <= v * 10.0 + 1.0, "frame {frame}: the survivor jumped {jump} m (moving {v} m/s)");
+        // The survivor accelerates during the frame (about 0.3 m/s² near a Moon's mass), so its 10 s of motion at the
+        // frame's end speed is a bound only with a margin: 1 % and 100 m.
+        assert!(jump <= v * 10.0 * 1.01 + 100.0, "frame {frame}: the survivor jumped {jump} m (moving {v} m/s)");
         let gone = c.target_override(&shown);
         assert!(gone.gone && gone.pos == anchor, "a gone target stays at its orbit's place");
         assert!(moved > 0.0);

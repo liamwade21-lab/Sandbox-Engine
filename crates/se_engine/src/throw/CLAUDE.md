@@ -291,14 +291,17 @@ first part). This file: what is here, who must honour it, and the gotchas.
   kernel, texture or buffer of this module is made (the log says so once), every collision uses the single-point
   temperature and the panel shows one line why. The decision is made on the first frame (after the settings load):
   switch, then the adapter, then the shaders, whose pipelines Bevy's cache builds in the background.
-- Size (`tune::surface_resolution`): a discrete card gets US's size for 8 GB (the first collision's set 4096×2048, 1.6
-  GB; the other three sets 2048×1024, ~400 MB each); any other card US's smallest (512×256, ~30 MB a set): a small or
-  integrated card runs the same physics on a coarser map. `SE_THROW_SURFACE_RES=N` (a US size) overrides. A set that
-  cannot be made (out of memory: it is made inside wgpu error scopes) is tried one size smaller down to 256; failing
-  that the collision runs without a grid. The set is made, and the world's grid switched on at its size
-  (`set_surface_resolution`, `set_surface_grid`), before the world's first step.
-- Runs: the bridge's hook (`surface/mod.rs` `SurfaceHook`) gives each new collision a set, readbacks back before each
-  step, the frame's jobs to the render world after it. The render world (`executor.rs`) runs them in the render graph,
+- Size (`tune::surface_resolution`): US's own rule (`determine_best_atlas_size`) on the card's video memory
+  (`graphics::video_memory_mb`, read once at start): over 6 GB the first collision's set is 4096×2048 (1.6 GB), over 4
+  GB 2048×1024, over 1.5 GB 1024×512, else 512×256 (~30 MB); the other three sets one step smaller. Unknown video memory:
+  8 GB on a discrete card, US's smallest on any other: a small or integrated card runs the same physics on a coarser
+  map. `SE_THROW_SURFACE_RES=N` (a US size) overrides. A set that cannot be made (out of memory: it is made inside wgpu
+  error scopes) is tried one size smaller down to 256; failing that the collision runs without a grid. The set is made,
+  and the world's grid switched on at its size (`set_surface_resolution`, `set_surface_grid`), before the world's first
+  step.
+- Runs: the bridge's hook (`surface/hook.rs` `SurfaceHook`; the switch and size in `setting.rs`, the render world's
+  systems in `render.rs`) gives each new collision a set, readbacks back before each step, the frame's jobs to the
+  render world after it. The render world (`executor.rs`) runs them in the render graph,
   each as `kernels::expand` splits it (MaterialInFlow one slot at a time from the slot's map into tempSurface, then a
   swap: the core asks for old-value neighbour reads, US races in place; a CopyFromArray of several seeds one seed each),
   and maps readbacks after the submit (`readback.rs`). A swap happens only after its job ran; a job that cannot run
@@ -314,7 +317,11 @@ first part). This file: what is here, who must honour it, and the gotchas.
   off the main thread) and the game's sea level; the world waits for it (in a test run's fixed frames on the spot).
   Starting a collision on Earth is NOT invisible yet: the readbacks give 286.95 K (the lapse-corrected mean of the
   289.14 K profile), a sea level 25 m below the seeded one (US's 4-point curve) and 6.8 % less water (US sets the water
-  mass from the ocean the seeded relief holds): core-side questions, reported 2026-12-06.
+  mass from the ocean the seeded relief holds): core-side, `.optimize/scratch/throw_briefs/p5c_for_core.txt`. A target
+  whose ground SE has not loaded (Mars thrown at from Earth's orbit) cannot be sampled (the game has no CPU height
+  generator: `GroundSampler` copies loaded grids only): its tile keeps US's own `InitializeElevation`, which is flat in
+  the core until the core gives bodies their height maps (the same brief); the seed's log line says which seed was used.
+  The seed frame costs ~8 ms on the main thread, 6.5 of it in the core's `seed_surface`.
 - Kernels: one WESL file each in `assets/shaders/usim/surface/` (+ `grid.wesl`, `records.wesl` appended to each), ported
   op for op from the `.asm` (ChangeSeaLevel and ChangeMaterialVolume from their own folders' `.asm`; same-named kernels in
   `ComputeUtils` are older ones), constants from the naga literals. Every D3D `max`/`min`/`saturate` that drops a NaN is a
@@ -323,10 +330,16 @@ first part). This file: what is here, who must honour it, and the gotchas.
   bindings against the WESL, the core's jobs bind and split, the bind-group working set); `... throw::surface --
   --ignored --nocapture` runs `throw selftest`'s 45 checks on this GPU (SI §8, STF §8, FR T2.7/T2.9's worked values,
   US's LiquidDiffusionTest, GasDiffusionTest, MaterialTransferTest through the whole loop) and `r6b_replay_with_the_grid`
-  (needs the decompile). `throw surface dump FILE [BODY]` writes a target's datamap tile; `throw state` lists each
-  target's sea level, surface temperature and surface materials as the core holds them.
-- Speed (3440×1440, one Earth collision at 4096×2048): the grid's GPU time 2.0 ms before contact, 2.8 ms after
-  (`throw_surface/elapsed_gpu`); its CPU time ~0.1 ms.
+  (needs the decompile). `throw surface dump ["BODY"] FILE` writes a target's datamap tile (the rest of the line is the
+  path, spaces and all; a body name goes first, in double quotes); `throw state` lists each target's sea level, surface
+  temperature and surface materials as the core holds them.
+- Speed (3440×1440, one Earth collision at 4096×2048, `throw_surface/elapsed_gpu`, `timing frame`): 2.1 ms the first
+  20 frames, 2.5-3.7 ms later before contact (more material slots in play: 10 then 14 jobs a frame, and a readback
+  chain every other frame, +1.5 ms by the test's wall clock), ~9 ms around a Moon-sized impact (ImpactArea, ImpactInfluence, MaterialTransfer loop
+  over every impact record per texel, as US's do), 3.3 ms after; its CPU time ~0.1 ms. Where it goes kernel by kernel:
+  the ignored test `surface_kernel_costs`. The kernels are bandwidth-bound over two 2048×1024 tiles; nothing further can
+  be cut without changing a result (dispatching the reductions over the tiles in use only changes a new body's first
+  readback, which reads its tile from before it had it, as in US).
 - Gotchas: the `.asm` text can misprint a swizzle (check the `.dxbc` or naga); `target`, `common`, `filter`, `out` are
   reserved in WGSL; Vulkan may round 0.5 to 127 or 128 in an RGBA8 write; area sums move ~1e-4 relative with the GPU's
   sine (as on D3D).
