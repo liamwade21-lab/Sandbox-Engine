@@ -62,10 +62,16 @@ until the feature is complete unless you say so.
   - A release exe was built at 21:35 on 2026-12-06 from de3e702 and smoke-tested (yesterday's is kept as
     `.optimize\scratch\restore_141\spaceengine-rs-throw-1205.exe`). While builders edit shaders the exe may
     show broken ground: it reads the shaders from this folder as it runs.
+  - The game side of stars is built (c5efeae), NOT reviewed yet: the panel's star row throws a red dwarf, a Sun,
+    a giant, a white dwarf, a neutron star or a black hole; a star can be the target and its sphere and light
+    follow the simulation; reset puts the Sun back exactly. Thrown stars cast no light yet and a black hole is
+    a black ball. With Universe Sandbox's slips all still on: a Sun thrown into the Sun makes it go supernova
+    and vanish; the Sun reads up to 160,000 K for two seconds after swallowing an Earth.
   - Two builders are on: step 5's second part (walking in craters, trees and cities there, the review's
-    repairs), and the game side of stars (the panel's star row, throwing and drawing stars). After them: the
-    rest of the look (a thrown star's light, the black-hole lens, the supernova, the crater's glow), sound and
-    shake, step 8.
+    repairs), and in the core the game's set of fixes switched on (the spec's bug table), what it changes in
+    the scenes above, and what a physics step costs. After them: the reviews of both game tasks, the rest of
+    the look (a thrown star's light, the black-hole lens, the supernova, the crater's glow), sound and shake,
+    step 8.
   - If a session ends mid-wave: `git status` shows a builder's unfinished files. Do not throw them away; start a
     fresh builder on the same step and tell it to carry on from what is there. The reviews' reports are kept as
     files in `.optimize\scratch\throw_briefs` (builders are pointed at them).
