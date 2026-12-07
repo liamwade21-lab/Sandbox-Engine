@@ -19,7 +19,7 @@ use se_core::catalog::ObjectRef;
 use se_core::ephemeris::Ephemeris;
 use se_core::upos::UPos;
 use se_core::usim::surface::HeightMaps;
-use se_core::usim::{Body, BodyId, FrameOutput, StarKind, SubstepBudget, Tags};
+use se_core::usim::{Body, BodyId, FrameOutput, StarKind, Tags};
 
 use super::surface::{Gate, SurfaceHook};
 use super::worlds::{Collision, End, GameFrame, Kind, ThrowWorlds};
@@ -290,16 +290,16 @@ pub(super) fn step_worlds(
     let mut ended = Vec::new();
     thrown.0.clear();
     stars.0.clear();
-    for c in worlds.iter_mut() {
-        // Each world takes its share of the frame's real time: its clock runs N times fast for N worlds.
-        let mut clock = || origin.elapsed().as_secs_f64() * n;
-        let budget = if mode.real_time { SubstepBudget::RealTime(&mut clock) } else { SubstepBudget::Unbudgeted };
-        // The surface grid's hook: readbacks given back before the step, the frame's GPU jobs sent after it; a world
-        // waiting for its target's seed is not stepped (its clock makes the time up afterwards); a world whose surface
-        // job could not run ends as the safety net ends one.
-        match surface.before_step(c, !mode.real_time) {
-            Gate::Step => {
-                let (out, end) = c.run_frame(&g, budget);
+    // The surface grid's hook: readbacks given back before the step, the frame's GPU jobs sent after it; a world waiting
+    // for its target's seed is not stepped (its clock makes the time up afterwards); a world whose surface job could not
+    // run ends as the safety net ends one.
+    let gates: Vec<Gate> = worlds.iter_mut().map(|c| surface.before_step(c, !mode.real_time)).collect();
+    let step: Vec<bool> = gates.iter().map(|gate| matches!(gate, Gate::Step)).collect();
+    // The worlds step side by side; each takes its share of the frame's real time (its clock runs N times fast for N).
+    let frames = worlds.run_frames(&step, &g, mode.real_time.then_some((origin, n)));
+    for ((c, gate), frame) in worlds.iter_mut().zip(gates).zip(frames) {
+        match (gate, frame) {
+            (Gate::Step, Some((out, end))) => {
                 trace.rows(c, &out);
                 if let Some(end) = end {
                     ended.push((c.target, end));
@@ -307,11 +307,12 @@ pub(super) fn step_worlds(
                 }
                 surface.after_step(c, !mode.real_time);
             }
-            Gate::Hold => {}
-            Gate::End(end) => {
+            (Gate::End(end), _) => {
                 ended.push((c.target, end));
                 continue;
             }
+            // Held while its seed is sampled: not stepped this frame.
+            _ => {}
         }
         let shown = c.shown(eph.position(c.target, sim.jd));
         let mut o = c.target_override(&shown);

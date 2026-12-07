@@ -323,6 +323,7 @@ pub(super) fn take_impacts(mut marks: ResMut<ImpactMarks>, mut worlds: ResMut<Th
 }
 
 /// Where a host is drawn this frame: its centre, turn, drawn radius and shape, and its `Terrain` (the target's).
+#[derive(Clone, Copy)]
 struct Placed<'a> {
     pos: UPos,
     orient: DQuat,
@@ -340,6 +341,20 @@ fn placed<'a>(collision: ObjectRef, host: Host, thrown: &ThrownBodies, bodies: &
             .find(|t| t.collision == collision && t.id == id)
             .map(|t| Placed { pos: t.pos, orient: t.orient, radius_m: t.radius_m, shape: DVec3::ONE, terrain: None }),
     }
+}
+
+/// The hosts placed so far this frame: each is looked up once, not once for each of its rings and marks (a search of
+/// every body for each of 786 marks cost 0.6 ms a frame).
+type Hosts<'a> = Vec<((ObjectRef, Host), Option<Placed<'a>>)>;
+
+/// [`placed`], found in `hosts` when it was placed already this frame.
+fn placed_once<'a>(hosts: &mut Hosts<'a>, key: (ObjectRef, Host), thrown: &ThrownBodies, bodies: &'a Query<(&SystemBody, Option<&Terrain>)>) -> Option<Placed<'a>> {
+    if let Some((_, p)) = hosts.iter().find(|(k, _)| *k == key) {
+        return *p;
+    }
+    let p = placed(key.0, key.1, thrown, bodies);
+    hosts.push((key, p));
+    p
 }
 
 /// Builds this frame's [`ImpactLook`]; writes nothing while there is no ring or mark (only the frame that empties it).
@@ -362,9 +377,10 @@ pub(super) fn build_impact_look(
         let k = space.factor(p.pos.delta_m(cam.pos).length());
         ((at.delta_m(cam.pos) * k).as_vec3(), k)
     };
+    let mut hosts = Hosts::new();
     let mut rings = Vec::with_capacity(marks.rings.len());
     for r in &marks.rings {
-        let Some(p) = placed(r.collision, r.host, &thrown, &bodies) else { continue };
+        let Some(p) = placed_once(&mut hosts, (r.collision, r.host), &thrown, &bodies) else { continue };
         let (centre, k) = render(&p, p.pos);
         let n = p.orient * r.dir;
         let intensity = (1.0 - r.extents / r.max_extents) * RING_BRIGHTNESS * r.multiplier;
@@ -379,7 +395,7 @@ pub(super) fn build_impact_look(
     }
     let mut out = Vec::with_capacity(marks.marks.len());
     for m in &marks.marks {
-        let Some(p) = placed(m.collision, m.host, &thrown, &bodies) else { continue };
+        let Some(p) = placed_once(&mut hosts, (m.collision, m.host), &thrown, &bodies) else { continue };
         let env = envelope((m.energy * m.inverse_start_energy).clamp(0.0, 1.0));
         if env <= 0.0 {
             continue;

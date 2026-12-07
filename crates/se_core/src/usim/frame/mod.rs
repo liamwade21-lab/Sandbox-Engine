@@ -323,47 +323,54 @@ impl UsWorld {
         // arch §4.3: the substep list runs `maxSteps` times; idle substeps (no time left) do nothing.
         for _ in 0..self.state.step_context.max_steps {
             timestep_system(self);
+            lap!("substeps: timestep");
             spin::orientation_integrator_system(self);
+            lap!("substeps: orientation integrator");
             hermite::hermite_predictor_system(self);
-            lap!("substeps: timestep, orientation, predictor");
+            lap!("substeps: hermite predictor");
             for _ in 0..self.hermite.iterations {
                 gravity::adaptive_gravity_system(self);
                 lap!("substeps: adaptive gravity");
                 hermite::hermite_adaptive_corrector_system(self);
-                lap!("substeps: correctors");
+                lap!("substeps: adaptive corrector");
             }
             gravity::gravity_effects_system(self);
             lap!("substeps: gravity effects");
             hermite::hermite_final_corrector_system(self);
             orbit::mathematical_point_substep_system(self);
             self.state.step_context.steps_scheduled += 1;
-            lap!("substeps: correctors");
+            lap!("substeps: final corrector");
         }
         post_integrator_substep_system_timer(self, now().filter(|_| budget_started));
         self.watch_point("substeps (integrator)");
 
         // PostIntegratorGroup
         simulation_properties_system(self);
+        lap!("post: simulation properties");
         explosion::explosion_drag_system(self);
         blackhole::black_hole_system(self);
         explosion::global_drag_system(self);
         lap!("post: explosions, black holes");
         self.watch_point("post: explosions, black holes");
         tides::deformation_heating_system(self);
+        lap!("post: deformation heating");
         radiation::radiation_system(self);
-        lap!("post: deformation heating, radiation");
+        lap!("post: radiation");
         self.watch_point("post: deformation heating, radiation");
         tides::tidal_locking_system(self);
+        lap!("post: tidal locking");
         stars::star_system(self);
         stars::stellar_evolution_system(self);
-        lap!("post: tidal locking, stars");
+        lap!("post: stars");
         self.watch_point("post: tidal locking, stars");
         // `LuminosityTargetSystem`: no work (therm §5.8: only the UI's luminosity edit enables a `LuminosityTarget`).
         tides::tidal_effect_system(self);
+        lap!("post: tidal effect");
         tides::deformation_system(self);
-        lap!("post: tides, deformation");
+        lap!("post: deformation");
         self.watch_point("post: tides, deformation");
         explosion::expand_explosion_system(self);
+        lap!("post: expand explosion");
         thermal::temperature_system(self);
         lap!("post: temperature");
         self.watch_point("post: temperature");
@@ -387,44 +394,56 @@ impl UsWorld {
 
         // CollisionGroup
         collide::collision_detection_system(self);
-        collide::collision_mask_system(self);
-        self.play_command_buffer(CommandBuffer::CollisionDetection);
         lap!("collision detection");
-        self.watch_point("collision detection");
+        collide::collision_mask_system(self);
+        lap!("collision mask");
+        self.play_command_buffer(CommandBuffer::CollisionDetection);
+        lap!("collision detection command buffer");
+        // Bounding spheres, collision masks and pairs only.
+        self.watch_point_unchanged("collision detection");
         collide::collision_pair_overlap_system(self);
         self.play_command_buffer(CommandBuffer::CollisionPairOverlap);
+        lap!("collision pair overlap");
         collide::collision_friction_system(self);
+        lap!("collision friction");
         collide::transfer_mass_system(self);
+        lap!("transfer mass");
         collide::collision_events_system(self);
         self.play_command_buffer(CommandBuffer::CollisionEvents);
+        lap!("collision events");
         collide::impact_event_system(self);
+        lap!("impact events");
         collide::transfer_material_system(self);
         self.play_command_buffer(CommandBuffer::PostCollisionEvents);
-        lap!("collision overlap, transfer, events");
+        lap!("transfer material");
         self.watch_point("collision overlap, transfer, events");
 
         // Ungrouped
         materials::polytrope_system(self);
         lap!("polytropes");
-        self.watch_point("polytropes");
+        // Polytrope layers only.
+        self.watch_point_unchanged("polytropes");
 
         // FragmentationGroup
         stars::stellar_collision_system(self);
+        lap!("stellar collisions");
         self.watch_point("stellar collisions");
         fragment::volatilization_system(self);
-        lap!("stellar collisions, volatilization");
+        lap!("volatilization");
         self.watch_point("volatilization");
         explosion::explosion_fragmentation_system(self);
         fragment::total_fragmentation_system(self);
+        lap!("explosion, total fragmentation");
         fragment::impact_event_fragmentation_system(self);
-        lap!("explosion, total and impact fragmentation");
+        lap!("impact fragmentation");
         self.watch_point("explosion, total and impact fragmentation");
         shedding::surface_fragmentation_system(self);
+        lap!("shedding");
         self.play_command_buffer(CommandBuffer::Fragmentation);
 
         // PostFragmentationGroup
         fragment::instantiate_fragment_system(self);
-        lap!("shedding, instantiating fragments");
+        lap!("fragmentation command buffer, instantiating fragments");
         self.watch_point("shedding, instantiating fragments");
 
         // SurfaceSystemGroup (SI §4, STF §4): only with the surface grid on (`Settings::surface_grid`).
@@ -436,6 +455,7 @@ impl UsWorld {
             surface::surface_elevation_range_system(self);
             surface::surface_init_custom_data_system(self);
             surface::surface_shared_data_system(self);
+            lap!("surface init group");
             // SurfaceReactiveGroup
             surface::surface_ejection_heat_system(self);
             surface::surface_change_temperature_system(self);
@@ -449,6 +469,7 @@ impl UsWorld {
             surface::surface_replace_material_system(self);
             surface::surface_instant_phase_change_system(self);
             surface::surface_redist_gas_system(self);
+            lap!("surface reactive group");
             // SurfaceSimulationGroup
             surface::surface_simulation_configuration_system(self);
             surface::surface_eligibility_system(self);
@@ -461,12 +482,14 @@ impl UsWorld {
             surface::surface_change_sea_level_system(self);
             surface::surface_advance_sim_system(self);
             surface::surface_cell_inspector_system(self);
+            lap!("surface simulation group");
             // SurfaceReadbackGroup
             surface::surface_simulation_dispatch_system(self);
             surface::surface_readback_temperature_system(self);
             surface::surface_readback_sea_level_system(self);
             surface::surface_readback_material_sums_system(self);
             surface::surface_readback_elevation_system(self);
+            lap!("surface readback group");
         }
 
         // OrderLast, LateSimulationSystemGroup, end of frame
@@ -478,7 +501,7 @@ impl UsWorld {
             surface::surface_signal_removal(self);
         }
         self.play_command_buffer(CommandBuffer::EndSimulation);
-        lap!("surface group, end of frame");
+        lap!("end of frame");
         self.watch_point("surface group, end of frame");
 
         FrameOutput { advance_time: self.state.advance_time, step_count: self.state.step_count }

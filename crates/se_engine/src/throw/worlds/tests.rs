@@ -659,3 +659,34 @@ fn the_suns_keep_a_planet_warm() {
         assert!(lit >= earth.surface_temperature_k && unlit < earth.surface_temperature_k - 0.05, "{rate}: lit {lit} K, unlit {unlit} K");
     }
 }
+
+/// Two collisions stepped side by side (`ThrowWorlds::run_frames`, on Bevy's compute pool) are the same, bit for bit,
+/// as the same two stepped one after another: every body of both worlds and every frame's output, through both contacts
+/// and their fragments.
+#[test]
+fn worlds_stepped_side_by_side_are_worlds_stepped_in_turn() {
+    let world = || {
+        let mut w = ThrowWorlds::default();
+        for (target, rock) in [
+            (spec(3, "Earth", 5.972e24, 6.371e6), sized_rock(1.0e5, DVec3::new(0.0, 0.0, 9.0e6), DVec3::new(0.0, 0.0, -1.0e4))),
+            (spec(4, "Mars", 6.42e23, 3.39e6), sized_rock(1.0e5, DVec3::new(6.0e6, 0.0, 0.0), DVec3::new(-8.0e3, 0.0, 0.0))),
+        ] {
+            w.throw(target.obj, Some(&target), &rock, 600.0, UPos::ZERO).unwrap();
+        }
+        w
+    };
+    let bodies = |w: &mut ThrowWorlds| -> Vec<String> { w.iter_mut().flat_map(|c| c.world().bodies().map(|(id, b)| format!("{id:?} {b:?}")).collect::<Vec<_>>()).collect() };
+    let (mut in_turn, mut side_by_side) = (world(), world());
+    let mut jd = JD0;
+    for frame in 0..60 {
+        jd += 600.0 / 60.0 / 86_400.0;
+        let g = GameFrame { jd, rate: 600.0, frozen: false, dt: 1.0 / 60.0, real_dt: 1.0 / 60.0, fps: 60.0, wall_ms: None };
+        let one: Vec<_> = in_turn.iter_mut().map(|c| Some(c.run_frame(&g, SubstepBudget::Unbudgeted))).collect();
+        let both = side_by_side.run_frames(&[true, true], &g, None);
+        assert_eq!(one, both, "frame {frame}");
+        assert!(bodies(&mut in_turn) == bodies(&mut side_by_side), "frame {frame}: the worlds differ");
+    }
+    let fragments = |w: &mut ThrowWorlds| w.iter_mut().map(|c| c.counts()).collect::<Vec<_>>();
+    let counts = fragments(&mut side_by_side);
+    assert!(counts.iter().all(|c| c[1] > 0), "both rocks hit and broke up: {counts:?}");
+}

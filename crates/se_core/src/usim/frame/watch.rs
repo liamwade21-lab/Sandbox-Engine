@@ -56,10 +56,32 @@ impl UsWorld {
     pub(super) fn watch_point(&mut self, after: &'static str) {
         #[cfg(test)]
         probe::call(self, after);
+        self.watch_bodies(after);
+        // The step-cost test's laps: the watch is a part of its own (every checkpoint follows a lap).
+        #[cfg(test)]
+        super::laps::lap("finite watch");
+    }
+
+    /// The checkpoint after a group of systems that writes none of the numbers the watch looks at (said at each call;
+    /// `acceptance::cost`'s `the_unwatched_groups_write_no_watched_field` holds them to it over a whole collision):
+    /// nothing can have turned non-finite since the last checkpoint, so the bodies are not looked at again.
+    pub(super) fn watch_point_unchanged(&mut self, _after: &'static str) {
+        #[cfg(test)]
+        probe::call(self, _after);
+        #[cfg(test)]
+        super::laps::lap("finite watch");
+    }
+
+    /// The watch's look at the bodies after `after`.
+    fn watch_bodies(&mut self, after: &'static str) {
         if !self.watch.on || self.watch.fault.is_some() {
             return;
         }
-        let found = self.bodies().find_map(|(id, b)| b.first_non_finite_watched().map(|field| (id, field, b)));
+        // Nearly every body passes the one-test check; only one that fails is asked which field it is.
+        let found = self
+            .bodies()
+            .filter(|(_, b)| !b.watched_all_finite())
+            .find_map(|(id, b)| b.first_non_finite_watched().map(|field| (id, field, b)));
         if let Some((body, field, b)) = found {
             let fault = FiniteFault { frame: self.watch.frames, after, body, field, dump: format!("{b:?}") };
             self.watch.fault = Some(fault);
@@ -104,10 +126,49 @@ pub(crate) mod probe {
 mod tests {
     use glam::DVec3;
 
+    use crate::usim::body::Body;
     use crate::usim::config::Settings;
     use crate::usim::quirks::Quirks;
     use crate::usim::stars::scenes::{earth, step};
     use crate::usim::world::UsWorld;
+
+    /// The watch's one-test check answers as the field-by-field one: for each watched field made NaN, +inf or -inf (and
+    /// one made huge, which must still pass), on a body with and without a temperature and a luminosity.
+    #[test]
+    fn the_one_test_check_agrees_with_the_field_by_field_one() {
+        type Set = fn(&mut Body, f64);
+        let sets: [(&str, Set); 15] = [
+            ("position", |b, x| b.position.value.y = x),
+            ("velocity", |b, x| b.velocity.value.z = x),
+            ("angular_velocity", |b, x| b.angular_velocity.value.x = x),
+            ("rotation", |b, x| b.rotation.value.w = x as f32),
+            ("mass", |b, x| b.mass.value = x),
+            ("radius", |b, x| b.radius.value = x),
+            ("temperature.surface", |b, x| b.temperature.as_mut().unwrap().surface = x as f32),
+            ("temperature.core", |b, x| b.temperature.as_mut().unwrap().core = x as f32),
+            ("luminosity", |b, x| b.luminosity.as_mut().unwrap().value = x),
+            ("acceleration", |b, x| b.acceleration.value.x = x),
+            ("jerk", |b, x| b.jerk.value.y = x),
+            ("force", |b, x| b.force.value.z = x),
+            ("torque", |b, x| b.torque.value.x = x),
+            ("density", |b, x| b.density.value = x),
+            ("previous acceleration", |b, x| b.acceleration.previous_value.x = x),
+        ];
+        let mut base = earth();
+        base.luminosity = Some(Default::default());
+        assert!(base.temperature.is_some());
+        let bare = Body { temperature: None, luminosity: None, ..base.clone() };
+        for b in [&base, &bare] {
+            assert!(b.watched_all_finite() && b.first_non_finite_watched().is_none());
+        }
+        for (name, set) in sets {
+            for x in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, f64::MAX, -f64::MAX, 1e300] {
+                let mut b = base.clone();
+                set(&mut b, x);
+                assert_eq!(b.watched_all_finite(), b.first_non_finite_watched().is_none(), "{name} = {x}");
+            }
+        }
+    }
 
     #[test]
     fn the_watch_names_the_first_non_finite_field_and_where_it_came_from() {

@@ -112,5 +112,17 @@ out of it on 2026-11-29, word for word. Read it before working in this area; kee
 - GPU objects: peak 833 bind groups, 943 buffers before a throw; 460 textures and 494 views from round 1 (the set) and
   the same after five throw-and-reset rounds; the live counts are flat from round 2 (round 1 is 5 bind groups and 5
   buffers under: the bind-group cache's working set).
+- Speed-2 (2026-12-07): the core's own cost test `cargo test -p se_core --release moon_cost -- --ignored --nocapture
+  --test-threads=1` (`usim/acceptance/cost.rs`) rebuilds the bench's `moon` scene in the core (the game's settings,
+  quirks and finite watch) and prints every system's share at two states, just after contact and an hour after, with
+  the grid (its readbacks unanswered) and with Earth's surface fed 1,780 K (the recording) or 2,470 K (the grid's fault
+  of 2026-12-07, which sheds gas puffs for ever: 2,400 bodies an hour after). `moon_fingerprint` folds every body and
+  report of those whole collisions into numbers printed every 100 frames: a speed change must leave every line the same.
+  The step is 0.9-1.5 ms (Earth's 100-layer radius model, rebuilt whenever its mass changes, about half; the finite
+  watch next) and 2.4 ms with the gas, where everything that walks the bodies grows. The watch went from 0.73 to 0.38 ms
+  there (one test a body, and no look after two groups that write nothing it watches). The game: several collisions
+  step side by side (row (g)'s physics 5.3 ms in turn, 1.8-2.9 ms side by side), `marks.rs` 0.35-0.9 ms to under 0.1
+  (each host placed once a frame, not once a mark), the sounds decoded from the first frame. Agent-build runs share the
+  machine with builds and reviewers: a segment's CPU wanders by 2 ms between runs, so compare the parts, not the totals.
 - The package (`.audit/tools/package_release.sh`) carries `assets/usim` since P10 (it did not before: a player's throw
   would have found no textures, meshes, sounds or stellar tables). The zip 918 MB (91 MB of it `usim`).

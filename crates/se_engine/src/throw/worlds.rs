@@ -16,11 +16,12 @@ use std::time::Instant;
 
 use bevy::math::{DQuat, DVec3};
 use bevy::prelude::*;
+use bevy::tasks::{ComputeTaskPool, TaskPool};
 use se_core::catalog::{Catalog, ObjectRef};
 use se_core::upos::UPos;
 use se_core::usim::rng::NRandom;
 use se_core::usim::world::BodyEdit;
-use se_core::usim::{BodyId, Quirks};
+use se_core::usim::{BodyId, FrameOutput, Quirks, SubstepBudget};
 
 use super::frames::{self, Shown};
 use super::{BodyOverrides, tune};
@@ -231,6 +232,36 @@ impl ThrowWorlds {
 
     pub fn iter_mut(&mut self) -> impl Iterator<Item = &mut Collision> {
         self.collisions.iter_mut()
+    }
+
+    /// One frame of every collision whose `step` is set (one flag a collision, in order), each world on a thread of
+    /// Bevy's compute pool when more than one runs: the worlds share nothing, so this is stepping them one after another,
+    /// bit for bit (`worlds/tests.rs`). `real_time`: US's real-time budget on the wall clock since this instant, running
+    /// that many times fast (each world takes its share of the frame's real time); `None` unbudgeted (a test run's fixed
+    /// frames). The frames' results in the collisions' order, `None` for one not stepped.
+    pub fn run_frames(&mut self, step: &[bool], g: &GameFrame, real_time: Option<(Instant, f64)>) -> Vec<Option<(FrameOutput, Option<End>)>> {
+        let run = |c: &mut Collision| match real_time {
+            Some((origin, n)) => {
+                let mut clock = || origin.elapsed().as_secs_f64() * n;
+                c.run_frame(g, SubstepBudget::RealTime(&mut clock))
+            }
+            None => c.run_frame(g, SubstepBudget::Unbudgeted),
+        };
+        let mut out: Vec<Option<(FrameOutput, Option<End>)>> = self.collisions.iter().map(|_| None).collect();
+        let mut jobs: Vec<_> = self.collisions.iter_mut().zip(out.iter_mut()).zip(step).filter(|x| *x.1).map(|x| x.0).collect();
+        if jobs.len() < 2 {
+            for (c, o) in jobs {
+                *o = Some(run(c));
+            }
+        } else {
+            let run = &run;
+            ComputeTaskPool::get_or_init(TaskPool::default).scope(|s| {
+                for (c, o) in jobs.drain(..) {
+                    s.spawn(async move { *o = Some(run(c)) });
+                }
+            });
+        }
+        out
     }
 
     /// What a throw at `target` aims at when it is in a collision (its main body as drawn now, `anchor` being the

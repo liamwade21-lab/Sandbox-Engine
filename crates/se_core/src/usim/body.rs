@@ -408,6 +408,26 @@ impl Body {
         })
     }
 
+    /// Whether every number [`Body::first_non_finite_watched`] looks at is finite, in one test instead of one a field:
+    /// `x * 0` is ±0 for a finite `x` and NaN for an infinite or NaN one, so the sum of them all is 0 exactly when every
+    /// one is finite (a sum of zeros cannot overflow). The same answer as `first_non_finite_watched().is_none()`, for
+    /// the finite watch, which looks at every body after every group of systems.
+    pub(crate) fn watched_all_finite(&self) -> bool {
+        let zero3 = |v: glam::DVec3| v * 0.0;
+        let v = zero3(self.position.value)
+            + zero3(self.velocity.value)
+            + zero3(self.angular_velocity.value)
+            + zero3(self.acceleration.value)
+            + zero3(self.jerk.value)
+            + zero3(self.force.value)
+            + zero3(self.torque.value);
+        let q = self.rotation.value * 0.0;
+        let scalars = self.mass.value * 0.0 + self.radius.value * 0.0 + self.density.value * 0.0;
+        let temperature = self.temperature.map_or(0.0, |t| t.surface * 0.0);
+        let luminosity = self.luminosity.map_or(0.0, |l| l.value * 0.0);
+        v.x + v.y + v.z + scalars + luminosity + f64::from(q.x + q.y + q.z + q.w + temperature) == 0.0
+    }
+
     /// A body of `kind` with the components and default tags US gives it (arch §3.1, §3.6; frag §3), every value at
     /// its default. `LockPosition` is the caller's (`Tags::LOCK_POSITION`); a body made with it uses `Body.LockPosition`.
     pub fn new(kind: BodyKind) -> Body {

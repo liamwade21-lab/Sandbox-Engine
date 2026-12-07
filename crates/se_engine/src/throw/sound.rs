@@ -18,9 +18,11 @@
 //! Played through `pitched_audio.rs` (two clips are at 6,210 Hz, a rate rodio's own converter is not safe at), heard by
 //! the sandbox's ears (`sandbox/audio.rs` `spawn_ears`, the game's one listener, made with or without the sandbox and
 //! turned with the view by `audio::play_cues`, or without the sandbox by `sandbox::ears_follow_view`). With no collision
-//! and no sound playing the system returns after one test; the clips are decoded at the first collision.
+//! and no sound playing the system returns after two tests; the clips are decoded on a thread of their own from its first
+//! run (the game's first frame: 5.7 ms the first throw's frame used to spend on them).
 
 use std::f64::consts::PI;
+use std::thread::JoinHandle;
 
 use bevy::audio::{AudioPlayer, AudioSinkPlayback, PlaybackSettings, SpatialAudioSink, Volume};
 use bevy::math::{DQuat, DVec3};
@@ -110,16 +112,37 @@ impl Clip {
     }
 }
 
-/// The clips, decoded at the first collision.
+/// The clips, decoded on a thread from the game's first frame.
 #[derive(Default)]
 enum Clips {
     #[default]
     NotYet,
+    Decoding(JoinHandle<Clips>),
     Ready([Wave; 3]),
     Failed,
 }
 
 impl Clips {
+    /// Starts decoding them off the main thread, the first time it is asked.
+    fn start(&mut self) {
+        if matches!(self, Clips::NotYet) {
+            *self = Clips::Decoding(std::thread::spawn(Clips::load));
+        }
+    }
+
+    /// Takes the decoded clips, waiting for the thread if it is not done yet (at a collision in the first few
+    /// milliseconds of the run): the sounds are the same whenever they finished.
+    fn finish(&mut self) {
+        if matches!(self, Clips::Decoding(_))
+            && let Clips::Decoding(thread) = std::mem::take(self)
+        {
+            *self = thread.join().unwrap_or_else(|_| {
+                warn!("throw: no collision sound this run: decoding the clips failed");
+                Clips::Failed
+            });
+        }
+    }
+
     /// Decodes the three clips (one log line each, as `mods sound` logs a sound); a missing or damaged one is one warning
     /// and no collision sound for the rest of the run.
     fn load() -> Clips {
@@ -622,12 +645,11 @@ pub(super) fn play_sounds(
     mut commands: Commands,
 ) {
     let s = &mut *sounds;
+    s.clips.start();
     if worlds.is_empty() && s.watch.is_empty() && s.mixer.active() == 0 {
         return;
     }
-    if matches!(s.clips, Clips::NotYet) {
-        s.clips = Clips::load();
-    }
+    s.clips.finish();
     // (As the bridge's `GameFrame`: paused or running backwards, the worlds are frozen.)
     let frozen = sim.paused || !(sim.rate > 0.0);
     let view = View { pos: cam.pos, rot: cam.rot, tan_half: tan_half(projection.single().ok()) };
