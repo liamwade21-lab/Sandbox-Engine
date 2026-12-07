@@ -93,18 +93,25 @@ until the feature is complete unless you say so.
     fragments, 0.014 ms for a quiet Earth. Two thirds of the merge's cost is Earth's 100-layer radius model
     rebuilt each frame; that model is now a third faster with every result unchanged (the merge: about 1.2 ms
     a step). Going under 1 ms would need its results to change slightly (fewer iterations): not done.
-  - Step 7 is built and committed (4fdde4c), IN REVIEW: the collision sound as Universe Sandbox plays it (every
+  - Step 7 is built, committed (4fdde4c) and TESTED (passes; one small fault: started without the sandbox,
+    the sound's direction does not turn with the view: on the small list): the collision sound as Universe Sandbox plays it (every
     live impact re-heard each frame, a train of hits; small impacts nearly silent, as there) and the camera
     shake.
   - Step 5's third part (a stretched body drawn stretched; the hero, Skate 3, the Sidewinder and waypoints
-    following a changed planet) is built and committed (4fdde4c), IN REVIEW. A Moon-sized rock grazing Earth
+    following a changed planet) is built, committed (4fdde4c) and REVIEWED (passes; three small repairs
+    queued: a stretched planet drawn slightly too big when the bulge points between its axes, a Sidewinder
+    ship handed to a new body losing the speed between the two, two tuning numbers in the wrong file). A
+    Moon-sized rock grazing Earth
     stretches toward it; Earth under a black hole stretches 14 to 25% with no gaps and is exactly itself again
     after Reset; the hero, the skater, the Sidewinder and waypoints all cope with a planet that shrinks, moves
     or is destroyed.
   - A FAULT FOUND, being hunted next: in 4 of 7 heavy runs the physics produced a broken number and the
     collision ended by itself (Earth simply went back to normal), though the same throw worked another time.
-    A builder is to find the cause in the physics.
-  - The ground's look (built and committed, 4fdde4c; IN REVIEW): the camera is no longer left high
+    It is older than the 2026-12-06 changes (logs from 12-05 show it too) and is not the shape work. RUNNING:
+    a builder finding the cause in the physics.
+  - RUNNING: a builder on the drawn things for stars (below).
+  - The ground's look (built, committed 4fdde4c, REVIEWED: passes; small repairs queued for the same builder,
+    listed in `.optimize/scratch/throw_briefs/review_p8db_ground_look.txt`): the camera is no longer left high
     above a crater floor after a jump; the dent is right at the poles; crater floors are much smoother (the
     lumps are Universe Sandbox's own; they are smoothed for drawing only); lava no longer counts as sea; trees
     and towns do come back on cooled ground. The glow is now red with detail from day 14 on, but it turned the
