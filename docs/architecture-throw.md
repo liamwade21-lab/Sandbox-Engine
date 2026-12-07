@@ -342,6 +342,16 @@ is added to `se_core` without the orchestrator's yes (it has glam, libm, serde, 
     mass loss), `Albedo` on made bodies, the light-only sun; the recorded scenes R3d, R4c and R6b are replayed
     again. P7b: stars, black holes, the supernova, drag heating, nova flux; the recorded scene R8 and the
     self-tests they unlock join the acceptance.
+  - As built by P7a (13caf05): `create::light_only_sun(mass_kg: f64, radius_m: f64, luminosity_w: f64,
+    temperature_k: f64, position: DVec3) -> Result<Body, UsimError>` (the mass must be above
+    `create::STAR_MASS_LINE`) and `BodyEdit::LightOnlySunPosition(DVec3)` (applied at once; an `Err` on any other
+    body). Every made body gets an atmosphere and a magnetic field; albedo, air and field come from US's own table
+    by name in `from_mass_and_radius`, else from US's creation path. `_MaterialColors` is filled.
+  - *A world without the surface map* (decided 2026-12-06): without a tile a hit planet reads about 100,000 K,
+    and US's atmospheric mass loss would then blow it away. `Settings::trust_untiled_surface_temperature`
+    (default `false`) keeps a body that should have a tile but has none out of atmospheric mass loss and
+    volatilization. Only the acceptance's "fed" replays set it. It is the port's own rule, not a quirk: US has
+    no such body.
   - *The game's side, after each:* P7a-game: the suns in the bridge (`worlds.rs`, `bridge.rs`), catalog albedo and
     atmosphere into the made target. P7b-game: the panel's star row and making thrown stars (`panel.rs`,
     `launch.rs`), a star target's `StarLight` written each frame, thrown stars drawn with SE's own star sphere,
