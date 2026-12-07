@@ -470,9 +470,12 @@ is added to `se_core` without the orchestrator's yes (it has glam, libm, serde, 
   - *P6c's interface change (decided 2026-12-07):* `BodyOverride` gains `shape_frame: DQuat`, the turn from the
     body's own frame to the principal axes of its ellipsoid (identity for the catalog's flattening about the
     spin axis), because a tidal stretch points at the other body, not along the body's axes. `SystemBody`
-    carries it and `to_drawn` / `from_drawn` compose it; a reader that cannot take a turned ellipsoid uses the
-    nearest shape it can. A thrown body's stretch goes through the `ThrownBodies` record into the rock's
-    instance transform.
+    carries it and `to_drawn` / `from_drawn` compose it. A thrown body's stretch goes through the
+    `ThrownBodies` record into the rock's instance transform (`rock.wesl`), truly turned. For a collision's
+    TARGET the frame stays at identity for now and the bridge writes the nearest diagonal shape (the turned
+    ellipsoid's lengths along the body's own axes): a truly turned planet would need the scatter's body matrix,
+    `ship::ground_on` and its 25 callers, the sandbox's carry, the camera's and the hero's `shape` maths and the
+    cloud decks changed together (found by P6c's builder; listed in `throw/CLAUDE.md`). Not done.
   - *Three tasks.* P6a: the draw maps and the ground's shader. P6b: walking and the scatter. P6c (other files,
     can run beside them): the tidal shape into `BodyOverride.shape` (from the core's deformation eigenvectors and
     eigenvalues), and the hero, the Skate 3 mod, the Sidewinder and waypoints following a changed or gone body
