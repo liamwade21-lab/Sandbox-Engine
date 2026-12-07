@@ -225,10 +225,13 @@ pub(crate) fn volatilization_system(w: &mut UsWorld) {
             }
             bodies.push(fragment);
         }
+        // FR T3.3 fix: the parent's recoil, `ΔV = −Σ m dv / M` with `M` already less the lost mass. A parent that
+        // `TransferMassSystem` emptied earlier this frame (`M` = 0, its `DestroyEntity` queued: `collide/transfer.rs`) has
+        // nothing left to recoil; FR's division would make its velocity infinite (found in the game, 2026-12-07).
         if quirks.t3_3_volatile_fragment_materials
+            && parent_mass > 0.0
             && let Some(b) = w.body_mut(id)
         {
-            // FR T3.3 fix: the parent's recoil, `ΔV = −Σ m dv / M` with `M` already less the lost mass.
             b.velocity.value -= momentum / parent_mass;
         }
         // quirk kept (port guide §6.3): without the fix the fragments copy the parent's whole mix at instantiation and

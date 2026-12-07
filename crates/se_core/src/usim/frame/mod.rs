@@ -144,6 +144,10 @@ use crate::usim::{
 };
 
 mod clock;
+mod watch;
+
+pub use watch::FiniteFault;
+pub(crate) use watch::FiniteWatch;
 
 pub(crate) use clock::*;
 
@@ -275,6 +279,7 @@ impl UsWorld {
         let mut now = || clock.as_mut().map(|c| (*c)()).filter(|t| t.is_finite());
 
         lap!("");
+        self.watch_frame_start();
         // InitializationSystemGroup
         configuration_system(self);
         frame_start_system_timer(self, now());
@@ -290,6 +295,7 @@ impl UsWorld {
         // `ParticleTransitionSystem`: no work (expl §5.11: only a loaded save sets `AllowTransition`).
         particles::particle_lifetime_system(self);
         lap!("start of frame");
+        self.watch_point("start of frame");
         // `TriggerNovaSystem`: no work (only the UI's supernova tool makes a `TimedSupernova`).
         // `SmoothObliquitySystem`: no work (tidal §5.10: only the UI's smoothed spin and obliquity edits).
         // `MagneticJetSystem`: no work (pulsar jets are particles for the look).
@@ -299,12 +305,16 @@ impl UsWorld {
         world::pending_destruction_system(self);
         world::write_ecs_data_system(self);
         lap!("pre: destroy, write ECS data");
+        self.watch_point("pre: destroy, write ECS data");
         atmosphere::atmospheric_drag_system(self);
         lap!("pre: atmospheric drag");
+        self.watch_point("pre: atmospheric drag");
         spin::force_integration_system(self);
         lap!("pre: force integration (torques)");
+        self.watch_point("pre: force integration (torques)");
         integrator_base_system(self);
         lap!("pre: integrator base");
+        self.watch_point("pre: integrator base");
 
         // IntegratorGroup
         let budget_started = pre_integrator_substep_system_timer(self, now());
@@ -328,6 +338,7 @@ impl UsWorld {
             lap!("substeps: correctors");
         }
         post_integrator_substep_system_timer(self, now().filter(|_| budget_started));
+        self.watch_point("substeps (integrator)");
 
         // PostIntegratorGroup
         simulation_properties_system(self);
@@ -335,38 +346,49 @@ impl UsWorld {
         blackhole::black_hole_system(self);
         explosion::global_drag_system(self);
         lap!("post: explosions, black holes");
+        self.watch_point("post: explosions, black holes");
         tides::deformation_heating_system(self);
         radiation::radiation_system(self);
         lap!("post: deformation heating, radiation");
+        self.watch_point("post: deformation heating, radiation");
         tides::tidal_locking_system(self);
         stars::star_system(self);
         stars::stellar_evolution_system(self);
         lap!("post: tidal locking, stars");
+        self.watch_point("post: tidal locking, stars");
         // `LuminosityTargetSystem`: no work (therm §5.8: only the UI's luminosity edit enables a `LuminosityTarget`).
         tides::tidal_effect_system(self);
         tides::deformation_system(self);
         lap!("post: tides, deformation");
+        self.watch_point("post: tides, deformation");
         explosion::expand_explosion_system(self);
         thermal::temperature_system(self);
         lap!("post: temperature");
+        self.watch_point("post: temperature");
         orbit::barycenter_maintenance_system(self);
         age_system(self);
         materials::expansion_system(self);
         lap!("post: age, expansion");
+        self.watch_point("post: age, expansion");
         materials::mass_radius_density_target_system(self);
         lap!("post: mass/radius/density easing");
+        self.watch_point("post: mass/radius/density easing");
         materials::composition_system(self);
         lap!("post: composition");
+        self.watch_point("post: composition");
         self.play_command_buffer(CommandBuffer::PostIntegrator);
         lap!("post: post-integrator command buffer");
+        self.watch_point("post: post-integrator command buffer");
         atmosphere::mass_loss_system(self);
         lap!("post: mass loss");
+        self.watch_point("post: mass loss");
 
         // CollisionGroup
         collide::collision_detection_system(self);
         collide::collision_mask_system(self);
         self.play_command_buffer(CommandBuffer::CollisionDetection);
         lap!("collision detection");
+        self.watch_point("collision detection");
         collide::collision_pair_overlap_system(self);
         self.play_command_buffer(CommandBuffer::CollisionPairOverlap);
         collide::collision_friction_system(self);
@@ -377,25 +399,30 @@ impl UsWorld {
         collide::transfer_material_system(self);
         self.play_command_buffer(CommandBuffer::PostCollisionEvents);
         lap!("collision overlap, transfer, events");
+        self.watch_point("collision overlap, transfer, events");
 
         // Ungrouped
         materials::polytrope_system(self);
         lap!("polytropes");
+        self.watch_point("polytropes");
 
         // FragmentationGroup
         stars::stellar_collision_system(self);
         fragment::volatilization_system(self);
         lap!("stellar collisions, volatilization");
+        self.watch_point("stellar collisions, volatilization");
         explosion::explosion_fragmentation_system(self);
         fragment::total_fragmentation_system(self);
         fragment::impact_event_fragmentation_system(self);
         lap!("explosion, total and impact fragmentation");
+        self.watch_point("explosion, total and impact fragmentation");
         shedding::surface_fragmentation_system(self);
         self.play_command_buffer(CommandBuffer::Fragmentation);
 
         // PostFragmentationGroup
         fragment::instantiate_fragment_system(self);
         lap!("shedding, instantiating fragments");
+        self.watch_point("shedding, instantiating fragments");
 
         // SurfaceSystemGroup (SI §4, STF §4): only with the surface grid on (`Settings::surface_grid`).
         let surface_grid = surface::surface_grid_on(self);
@@ -449,6 +476,7 @@ impl UsWorld {
         }
         self.play_command_buffer(CommandBuffer::EndSimulation);
         lap!("surface group, end of frame");
+        self.watch_point("surface group, end of frame");
 
         FrameOutput { advance_time: self.state.advance_time, step_count: self.state.step_count }
     }

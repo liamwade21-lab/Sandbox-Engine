@@ -17,7 +17,7 @@ use crate::usim::collide::{CollisionPair, ImpactEvent};
 use crate::usim::config::{HermiteIntegration, Settings, Simulation, SimulationConfig, SimulationState, TimeStepPerformance};
 use crate::usim::explosion::{self, ExplosionShell, ExplosionWorld, ShellId};
 use crate::usim::fragment::{Budget, ImpactFragmentationEvent};
-use crate::usim::frame::FrameClock;
+use crate::usim::frame::{FiniteWatch, FrameClock};
 use crate::usim::ids::{Arena, BodyId, EntityIndices, KillReason, PairId};
 use crate::usim::quirks::Quirks;
 use crate::usim::report::{FrameReport, ReportEvent};
@@ -112,6 +112,8 @@ pub struct UsWorld {
     pending_edits: Vec<(BodyId, BodyEdit)>,
     /// `Simulation._entitiesToInitialize`, in the order they were added.
     pending_bodies: Vec<BodyId>,
+    /// The finite watch (ours: `frame/watch.rs`).
+    pub(crate) watch: FiniteWatch,
 }
 
 impl UsWorld {
@@ -141,6 +143,7 @@ impl UsWorld {
             command_buffers: Default::default(),
             pending_edits: Vec::new(),
             pending_bodies: Vec::new(),
+            watch: FiniteWatch::default(),
         }
     }
 

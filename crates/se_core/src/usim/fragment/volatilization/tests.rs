@@ -150,6 +150,21 @@ fn volatile_materials_us_and_t3_3_fix() {
 }
 
 #[test]
+fn an_emptied_parent_gets_no_infinite_recoil() {
+    // Found in the game (2026-12-07): a thrown rock that `TransferMassSystem` emptied this frame (`Mass.value` 0, its
+    // `DestroyEntity` queued; `collide/transfer.rs`) still sheds volatiles later in the same frame (its loss rates are
+    // from `MassLossSystem`, earlier). FR T3.3's recoil divided by its mass: its velocity became infinite and the game's
+    // net ended the collision. Under both sets its velocity now stays as it was.
+    for quirks in [Quirks::universe_sandbox(), Quirks { t3_3_volatile_fragment_materials: true, ..Quirks::universe_sandbox() }] {
+        let (mut w, parent) = losing_world(quirks);
+        w.body_mut(parent).unwrap().mass.value = 0.0;
+        let before = w.body(parent).unwrap().velocity.value;
+        assert!(!spawn(&mut w).is_empty(), "an emptied body still sheds");
+        assert_eq!(w.body(parent).unwrap().velocity.value, before);
+    }
+}
+
+#[test]
 fn nothing_while_paused_or_with_volatiles_off() {
     let (mut w, _) = losing_world(Quirks::universe_sandbox());
     w.state.advance_time = 0.0;

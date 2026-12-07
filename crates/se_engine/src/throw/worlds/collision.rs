@@ -78,6 +78,7 @@ impl Collision {
         let body = spec.make(&mut streams.creation)?;
         let target_kind = StarKind::of(&body);
         let mut world = UsWorld::new(Settings::default(), quirks.quirks(), speed);
+        world.watch_finite(true);
         let id = world.add_body(body).map_err(|e| format!("{} cannot be simulated: {e}", spec.name))?;
         Ok(Collision {
             target: spec.obj,
@@ -298,11 +299,25 @@ impl Collision {
         self.clock.ran(out.advance_time);
         self.stats.frames += 1;
         self.stats.asked_s += self.world().config().desired_delta;
-        let broken = self.world().bodies().find(|(_, b)| !finite(b)).map(|x| x.0);
-        if let Some(id) = broken {
+        let broken = self.world().bodies().find_map(|(id, b)| b.first_non_finite().map(|field| (id, field)));
+        if let Some((id, field)) = broken {
+            // The core's finite watch (on for every collision) says where the first non-finite number appeared.
+            let first = self.world.finite_fault().map_or(String::new(), |f| {
+                warn!("throw: {}'s collision: the body the watch caught, as it was: {}", self.name, f.dump);
+                format!("; first seen in the world's frame {} after `{}`: body {:?}'s {}", f.frame, f.after, f.body, f.field)
+            });
             let line = format!(
-                "throw: {}'s collision ends: body {id:?} turned non-finite in its frame {} (its last throw: {}); {} is back on its catalog orbit",
-                self.name, self.stats.frames, self.last_throw, self.name
+                "throw: {}'s collision ends: body {id:?} turned non-finite ({field} first) in its frame {} (delta time {} s, smooth {} s, \
+                 speed {}, {} substeps covering {} s{first}; its last throw: {}); {} is back on its catalog orbit",
+                self.name,
+                self.stats.frames,
+                ask.delta_time,
+                ask.smooth_delta_time,
+                ask.speed,
+                out.step_count,
+                out.advance_time,
+                self.last_throw,
+                self.name
             );
             return (out, Some(End::Broken(line)));
         }
@@ -494,18 +509,6 @@ fn contact_spot(target: &Body, other: &Body, shape: DVec3) -> Option<(f64, f64, 
         let (lat, lon) = crate::throw::aim::lat_lon(local, shape * target.radius.value);
         (lat, lon, local.length())
     })
-}
-
-/// Whether every number of a world body the game reads is finite.
-fn finite(b: &Body) -> bool {
-    b.position.value.is_finite()
-        && b.velocity.value.is_finite()
-        && b.angular_velocity.value.is_finite()
-        && b.rotation.value.is_finite()
-        && b.mass.value.is_finite()
-        && b.radius.value.is_finite()
-        && b.temperature.is_none_or(|t| t.surface.is_finite())
-        && b.luminosity.is_none_or(|l| l.value.is_finite())
 }
 
 /// Whether a body at `r` from the main body (of radius `main_radius_m`), moving at `v` relative to it, is gone for good:

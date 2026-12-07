@@ -376,6 +376,22 @@ impl Body {
         self.kind == BodyKind::LightOnlySun
     }
 
+    /// The first of the numbers a caller reads of a body (place, velocity, spin, turn, mass, radius, surface temperature,
+    /// luminosity) that is not finite, by its field's name; `None` when every one is.
+    pub fn first_non_finite(&self) -> Option<&'static str> {
+        let checks = [
+            ("position", self.position.value.is_finite()),
+            ("velocity", self.velocity.value.is_finite()),
+            ("angular_velocity", self.angular_velocity.value.is_finite()),
+            ("rotation", self.rotation.value.is_finite()),
+            ("mass", self.mass.value.is_finite()),
+            ("radius", self.radius.value.is_finite()),
+            ("temperature.surface", self.temperature.is_none_or(|t| t.surface.is_finite())),
+            ("luminosity", self.luminosity.is_none_or(|l| l.value.is_finite())),
+        ];
+        checks.iter().find(|c| !c.1).map(|c| c.0)
+    }
+
     /// A body of `kind` with the components and default tags US gives it (arch §3.1, §3.6; frag §3), every value at
     /// its default. `LockPosition` is the caller's (`Tags::LOCK_POSITION`); a body made with it uses `Body.LockPosition`.
     pub fn new(kind: BodyKind) -> Body {

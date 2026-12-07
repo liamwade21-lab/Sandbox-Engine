@@ -57,7 +57,7 @@ pub use create::{
     from_mass_and_mix, from_mass_and_radius, initialize_appearance, launch, light_only_sun, rock, CreationRandom, MassMix,
     RockMix, Spin,
 };
-pub use frame::{FrameInput, FrameOutput, SubstepBudget};
+pub use frame::{FiniteFault, FrameInput, FrameOutput, SubstepBudget};
 pub use ids::{BodyId, KillReason, PairId};
 pub use quirks::Quirks;
 pub use report::{FrameReport, ReportEvent};
