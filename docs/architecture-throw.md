@@ -387,6 +387,15 @@ is added to `se_core` without the orchestrator's yes (it has glam, libm, serde, 
     `p3_seeded_sea_level_kept` exist. Core leftovers for the last core task (from P7c's review, de3e702): the R8
     scene has no contact at all, so its rows should be held to the before-contact limits (1e-6 m), and its N4
     test proves nothing (N4 is never reached there); the age-fit test can pin US's digits.
+  - As built by P10-core (cbcd542): `Quirks::game()` is the spec's bug table: every switch on but the
+    boiling-point half of T2.7 (T3.6 on too, corrected after that commit); a test spells it out. The surface
+    contract's `quirks` word carries its bits from the world's `Quirks`. `acceptance/game.rs` and
+    `quirks/scenes.rs` hold the scenes run under the game's set; `acceptance/cost.rs` is the ignored test that
+    prints a step's cost (R3b: 1.87 ms mean, 68 % of it Earth's 100-layer radius model rebuilt each frame). From
+    US's own code: two stars that overlap enough are both triggered (`StellarCollisionSystem.cs:441-483`) and,
+    under 8 solar masses, deleted as Type Ia (`StellarDeathSystem.cs:345-349`); a star's surface temperature
+    follows an impact's heat (`TemperatureSystem.cs:501-517`, `:1587-1593`) until the star rule pulls it back
+    (`:1594-1598`). Both kept.
   - *Found by P7a-game's review (2026-12-06), for P7b-game:* a planet that US's table of known bodies does not
     hold gets no magnetic field, and US's stellar-wind loss then makes it shed tiny gas puffs for ever (2 a frame
     for Kepler-16 b, 500 a second for a hot Jupiter): US's own behaviour, kept. But the game's rule that ends an
