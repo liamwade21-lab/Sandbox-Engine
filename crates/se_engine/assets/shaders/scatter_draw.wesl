@@ -66,6 +66,7 @@ struct Camera {
 
 struct Inst {
     pos: vec3<f32>,
+    // unorm8 x4 for plants: the fade, the mesh's share, the snow, the plant's hash (scatter.wesl `cull`)
     fades: u32,
     xa: u32,
     up: u32,
@@ -384,7 +385,9 @@ fn vertex_mesh(v: VertexIn) -> MeshOut {
     let za = cross(xa, up);
     let basis = mat3x3<f32>(xa, up, za);
     let height = md.centre_y * 2.0 * inst.scale;
-    let phase = f32(inst.xa & 0xffffu) * (6.2831853 / 65536.0);
+    let fd = unpack4x8unorm(inst.fades);
+    let h = fd.w;
+    let phase = h * 6.2831853;
     var leaves = false;
 @if(LEAVES) {
     leaves = true;
@@ -398,8 +401,6 @@ fn vertex_mesh(v: VertexIn) -> MeshOut {
     o.world = world;
     o.normal = basis * v.normal;
     o.uv = v.uv;
-    let fd = unpack4x8unorm(inst.fades);
-    let h = phase / 6.2831853;
     o.fades = vec4<f32>(fd.xy, h, f32(md.flags.y));
     o.season = tree_season(md, up, h, length(inst.pos), fd.z);
     o.up = up;
@@ -608,7 +609,7 @@ fn vertex_impostor(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: 
     o.clip = cam.clip_from_world * vec4<f32>(world, 1.0);
     o.quad = vec2<f32>(corner.x * 0.5 + 0.5, 0.5 - corner.y * 0.5);
     let fd = unpack4x8unorm(inst.fades);
-    let h = f32(inst.xa & 0xffffu) / 65536.0;
+    let h = fd.w;
     o.fades = vec4<f32>(fd.xy, h, 0.0);
     o.season = tree_season(md, up, h, dist, fd.z);
     o.up = up;

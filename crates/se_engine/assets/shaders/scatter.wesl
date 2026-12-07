@@ -171,7 +171,8 @@ struct Draw {
 // A drawn instance (scatter_draw.wesl reads the same).
 struct Inst {
     pos: vec3<f32>,
-    // unorm16 x2: the fade (the far fade and the thinning), the mesh's share of the LOD band
+    // unorm8 x4: the fade (the far fade and the thinning), the mesh's share of the LOD band, the snow,
+    // the plant's hash (fixed on it: `cull`)
     fades: u32,
     // the model's x axis and up (octahedral, snorm16 x2)
     xa: u32,
@@ -1165,7 +1166,10 @@ fn cull(@builtin(global_invocation_id) gid: vec3<u32>) {
     // The mesh draws to mesh_far, the impostor from a band below it: the mesh where the pixel's
     // dither is under `mesh`, the impostor elsewhere (scatter_draw.wesl).
     let mesh = clamp((body.lod.x - d) / body.lod.y, 0.0, 1.0);
-    let o = Inst(pos, pack4x8unorm(vec4<f32>(fade, mesh, snow, 0.0)), oct_encode(xa), oct_encode(up), scale, model | tint);
+    // The tree's hash (its wind phase, its season's patches and turn): the candidate's own, never a bit
+    // of `xa` or anything else in the render frame, which turns with the body every frame.
+    let plant_hash = f32(mix32(c.x ^ 0x9e3779b9u) >> 24u) / 255.0;
+    let o = Inst(pos, pack4x8unorm(vec4<f32>(fade, mesh, snow, plant_hash)), oct_encode(xa), oct_encode(up), scale, model | tint);
     if mesh > 0.0 {
         append(md.mesh_bucket, o);
     }

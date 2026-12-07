@@ -1191,4 +1191,21 @@ mod tests {
         assert_eq!(assert_same_bytes(&rust, "PageGpu", &wgsl, "PageInfo", &[]), std::mem::size_of::<PageGpu>());
         assert_eq!(assert_same_bytes(&rust, "PlaceJob", &wgsl, "Job", &[("tile", "tile_x"), ("local", "local_x")]), std::mem::size_of::<PlaceJob>());
     }
+
+    /// A plant's hash (its wind phase, its season's bare patches and turn) is fixed on it: the cull works it out from the
+    /// candidate's own numbers alone and packs it in `Inst::fades`, and both draws read it there. It once came from the
+    /// low 16 bits of `Inst::xa`, the model's x axis in the render frame, which turns with the body: at Earth's spin those
+    /// bits stepped every second or so, and the far trees' bare patches jumped with the camera still (2026-12-07).
+    #[test]
+    fn a_plants_hash_is_fixed_on_it() {
+        use crate::shader_text::shader;
+        let (cull, draw) = (shader("scatter.wesl"), shader("scatter_draw.wesl"));
+        let line = cull.lines().find(|l| l.trim_start().starts_with("let plant_hash = ")).expect("the cull's plant hash");
+        let rhs = line.split_once('=').unwrap().1;
+        let words: Vec<&str> = rhs.split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_').filter(|w| w.starts_with(|ch: char| ch.is_ascii_alphabetic())).collect();
+        assert!(words.iter().all(|w| ["f32", "mix32", "c", "x"].contains(w)), "the plant hash reads more than the candidate: {rhs}");
+        assert!(cull.contains("pack4x8unorm(vec4<f32>(fade, mesh, snow, plant_hash))"), "the cull no longer packs the plant hash in `fades`");
+        assert_eq!(draw.matches("let h = fd.w;").count(), 2, "the mesh and impostor draws take the hash from `fades`");
+        assert!(!draw.contains("inst.xa &") && !draw.contains("inst.xa >>"), "a draw takes a number from the render frame's `xa`");
+    }
 }
