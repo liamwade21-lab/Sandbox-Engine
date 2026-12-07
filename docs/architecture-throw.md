@@ -586,7 +586,16 @@ is added to `se_core` without the orchestrator's yes (it has glam, libm, serde, 
     and a fresh patch still whites out. The knee's brightness becomes the LOWER of the 1,500 K brightness and
     `GLOW_KNEE_LOCAL` times the local sunlit ground, with `GLOW_KNEE_LOCAL` set to Earth's own ratio (about
     0.56: measure it), so a fresh patch looks at Jupiter as it does at Earth and nothing changes at Earth. With
-    no sun at all, the first rule alone.
+    no sun at all, the first rule alone. *Built (be5c28b):* Earth's ratio is 0.556 at 1 AU (0.575 at
+    aphelion), so `GLOW_KNEE_LOCAL` is 0.6 and Earth keeps the 1,500 K rule all year (`surface/draw.rs`
+    `knee_local_cap`: albedo 0.3 under the sun overhead); the rule lives once, `usim/blackbody.wesl`
+    `knee_glow` (the cap in `knee.w`, which the fragments leave 0), and `glow_of` only calls it. At Jupiter the
+    near-white pixels went from 15% (orbit) and 64% (inside the deck) to 0%. The same commit holds the review's
+    repairs: `CloudView`'s two-file test, the camera hold (one body's; ends on a 5 cm drift from where it left
+    the camera, with the walker, or with the body), a wide window near a pole copied at most every 10 frames
+    (`walk::WIDE_EVERY`). GPU objects over five rounds inside Jupiter's deck: the surface's own are flat (288
+    bind groups, 12 staging buffers); the totals creep by 2 bind groups and 2 buffers and one pipeline in round
+    2, owner not found (the fragments, the effects pass or the lens: for their review).
   - *As built by P6c (4fdde4c; in review):* `TargetRest` (bridge) holds each target's resting shape, smoothed
     over 0.3 s and snapped back to the exact catalog shape within 1e-5 (at 100,000x the shape breathed 1.2%
     at 5 Hz without it); `frames::stretch` gives a sphere the identity frame. The hero stands on the dented

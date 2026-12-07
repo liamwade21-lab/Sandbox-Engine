@@ -109,7 +109,14 @@ until the feature is complete unless you say so.
     collision ended by itself (Earth simply went back to normal), though the same throw worked another time.
     It is older than the 2026-12-06 changes (logs from 12-05 show it too) and is not the shape work. RUNNING:
     a builder finding the cause in the physics.
-  - RUNNING: a builder on the drawn things for stars (below).
+  - The drawn things for stars are built and committed (706c3b3), NOT reviewed yet (the review waits for the
+    fault hunt, so both are checked on one build): two Suns meeting give two supernovae of 60 glowing blobs;
+    a rock into the Sun leaves a ring; a black hole is a lens that bends the picture behind it, no longer a
+    black ball; small glow marks where fragments land; hot fragments are no longer a flat cream. Decided, to
+    build after its review: three oddities of Universe Sandbox's lens are fixed (the hole vanishing when the
+    camera is within 4 radii, a planet in front of it bent too, the pull toward the middle of the screen).
+  - RUNNING: a builder making thrown stars, supernovae and hot bodies light the scene, with the stars review's
+    repairs.
   - The ground's look (built, committed 4fdde4c, REVIEWED: passes; small repairs queued for the same builder,
     listed in `.optimize/scratch/throw_briefs/review_p8db_ground_look.txt`): the camera is no longer left high
     above a crater floor after a jump; the dent is right at the poles; crater floors are much smoother (the
@@ -117,9 +124,9 @@ until the feature is complete unless you say so.
     and towns do come back on cooled ground. The glow is now red with detail from day 14 on, but it turned the
     whole view white for the first days after a hit. A soft limit now stops that (hotter is still brighter and
     whiter, but never a white screen), and a hit on a gas giant leaves a hot patch on its clouds that cools
-    over days. One thing left: far from the Sun (Jupiter) a fresh patch still turns the view white; the fix
-    is decided and goes in after the review.
-  - Next: the look for stars in two parts. Lights (a thrown star lighting
+    over days. Far from the Sun (Jupiter) a fresh patch no longer turns the view white either, and the
+    review's repairs are in (be5c28b).
+  - How the look for stars was split: lights (a thrown star lighting
     planets, hot bodies lighting neighbours, the supernova's light, the stars review's repairs) and drawn
     things (the supernova's blobs, the ring on a hit star, the black-hole lens, the small glow marks where
     fragments land). Then step 8.
