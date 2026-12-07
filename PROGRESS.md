@@ -21,7 +21,9 @@ until the feature is complete unless you say so.
     start flat until the core hands out Universe Sandbox's height maps (asked of the core's builder).
   - Step 4, first half, built (13caf05), a reviewer is on it: radiation, atmospheres and their loss, gas boiling
     off as fragments, the suns as light-only bodies. The recorded Earth-into-Earth scene's mass loss now matches
-    the real game frame by frame. A builder is adding the suns to each collision on the game's side.
+    the real game frame by frame. Reviewed: pass with notes (sent to the core's builder). The game's side is
+    built too (8a70737, a reviewer is on it): every star of the system lights every collision, so a simulated
+    Earth holds its 288 K instead of slowly cooling.
   - Step 4, second half, a builder is on it: stars, black holes, supernovae and making them; a rule for a
     collision that runs without the surface map (the hit planet is kept out of the mass loss, which would blow
     it away at the 100,000 K it reads there); switches P2 and P3 for two small slips of Universe Sandbox's
@@ -32,8 +34,10 @@ until the feature is complete unless you say so.
     does not glow" in `tune.rs:56` is wrong (0.51, not 0.11); one wrong line at `throw/CLAUDE.md:145`.
   - The panel's fixes were re-tested: all seven pass. To weigh in step 8: at 100,000x a fast rock is swallowed
     while still 30,000 km out, which is Universe Sandbox's own behaviour.
-  - Next up when a builder is free: step 5 in three parts (design B9 in the architecture file), then the game
-    side of stars, the rest of the look, sound and shake, and step 8.
+  - Step 5, first of three parts, a builder is on it (design B9 in the architecture file): craters as real dents
+    in the ground, hot ground glowing, Universe Sandbox's lava, water, ice and snow colours over the ground
+    wherever the collision changed it. Then: walking in craters and trees and cities gone there; the game side
+    of stars; the rest of the look; sound and shake; step 8.
   - If a session ends mid-wave: `git status` shows a builder's unfinished files. Do not throw them away; start a
     fresh builder on the same step and tell it to carry on from what is there. The reviews' reports are kept as
     files in `.optimize\scratch\throw_briefs` (builders are pointed at them).
