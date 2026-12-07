@@ -31,6 +31,9 @@ const VOLATILE_MAX_DENSITY: f64 = 0.5;
 const TEMPERATURE_RANDOMIZATION: f64 = 0.5;
 /// Earth's mass, the loss parameter's scale (frag §5.9).
 const EARTH_MASS: f64 = 5.97219E+24;
+/// FR T1.7 item 2's guard (fix-review.md T1.7: the recoil only `if m_after > 0.01 * mass[src]`), used by the T3.3
+/// recoil: a parent left with no more than this share of its mass gets none.
+const RECOIL_FLOOR: f64 = 0.01;
 
 /// The deterministic part of one body's volatile fragments (frag §5.9): how many, and each one's mass, radius,
 /// density and launch speed.
@@ -225,11 +228,14 @@ pub(crate) fn volatilization_system(w: &mut UsWorld) {
             }
             bodies.push(fragment);
         }
-        // FR T3.3 fix: the parent's recoil, `ΔV = −Σ m dv / M` with `M` already less the lost mass. A parent that
-        // `TransferMassSystem` emptied earlier this frame (`M` = 0, its `DestroyEntity` queued: `collide/transfer.rs`) has
-        // nothing left to recoil; FR's division would make its velocity infinite (found in the game, 2026-12-07).
+        // FR T3.3 fix: the parent's recoil, `ΔV = −Σ m dv / M` with `M` already less the lost mass. Only while `M` is
+        // over FR T1.7 item 2's floor ([`RECOIL_FLOOR`]) of its mass before shedding: a parent that `TransferMassSystem`
+        // emptied or nearly emptied earlier this frame (`M` 0 or a sliver: `collide/transfer.rs`) would get an infinite,
+        // or a finite far-beyond-light, speed (found in the game, 2026-12-07: 2.8e19 kg shed against 16,384 kg left).
+        // Below the floor no recoil, as in US: that momentum is paid by nobody, which is what US does.
+        let shed = spawn.mass * spawn.count as f64;
         if quirks.t3_3_volatile_fragment_materials
-            && parent_mass > 0.0
+            && parent_mass > RECOIL_FLOOR * (parent_mass + shed)
             && let Some(b) = w.body_mut(id)
         {
             b.velocity.value -= momentum / parent_mass;

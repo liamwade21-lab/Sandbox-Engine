@@ -42,13 +42,21 @@ first part). This file: what is here, who must honour it, and the gotchas.
 - A world's clock (`clock.rs`, `WorldClock`, one per collision): it keeps the game time that has passed since the
   collision started (the date's forward steps while not frozen) and the world's own time, and each frame gives the world
   the speed that makes its next frame cover what is missing (US uses a speed one frame late, caps a frame at 0.1 s, and
-  runs a new world's first two frames for 1e-5 s: all of that is made up on the next frame instead of piling up). When
+  runs a new world's first two frames for 1e-5 s: all of that is made up instead of piling up). The catch-up is SPREAD
+  (B3, decided 2026-12-07): a frame asks at most `tune::CATCH_UP` (2) times what the game's speed asks for one frame, a
+  frame's real length counting for at most `tune::LONG_FRAME_S` (0.1 s); the rest of a lag is carried to the next frames
+  (one extra frame's worth a frame). Making a lag up in one frame handed the world frames of 1.7e5 to 1.8e6 s when the
+  arrival guard let go, and US moves a fragment in ONE prediction step a frame: fragments ran away at 1e9 m/s and more
+  and one swallowed Earth from 4.8e20 km. While frames stay over 0.1 s the world falls behind (as US does) and makes it
+  up once they shorten. `throw state` gives the frames handed (the last, the longest) and the fastest any body has moved
+  relative to the main body. When
   the speed given is too high for this frame (the game slowed down, or the frame is shorter) this frame's time is
   shortened instead, so the world never runs ahead (US reads the frame time only for that; the smoothed frame time, which
   eases radii, stays the real one). While paused or running backwards the world gets no time at all and is given the
   speed the game will resume at, so a resume costs nothing. So the target's turn stays on the catalog's for the same date:
   `throw state` says how far ("turned 0.000045 deg from the catalog's"; one frame's turn at 100,000x is 7 degrees) and the
-  true lag (game time minus world time), which is only not 0 while a world's substep budget cannot keep up. Running time
+  true lag (game time minus world time), which is only not 0 while a world's substep budget cannot keep up or a spread
+  catch-up is under way. Running time
   backwards and forward again leaves the world ahead of the date by the backward stretch (it cannot run backwards).
 - The arrival guard (`clock.rs` `arrival_limit_s`, ours, B3 "Corrections"): Universe Sandbox looks for contact once a
   frame, so at a high time speed a fast body could step right over the planet (the reviewer's table: a Moon-sized rock at
@@ -63,7 +71,7 @@ first part). This file: what is here, who must honour it, and the gotchas.
   (`tune::ARRIVAL_SHARE`) past the gap between their surfaces (past touching, once touching), at the fastest it can be
   moving by then (its fall included). The frame's time is
   shortened, as when the game slows down, so the world lags for those few frames (the true lag, in `throw state` and the
-  panel) and the speed it is given next makes it up once nothing closes in. Nothing closing: no limit, the frames are the
+  panel) and the speeds it is given next make it up, spread, once nothing closes in. Nothing closing: no limit, the frames are the
   same bit for bit. The log says when it holds and when it lets go ("the arrival guard lets go after 3 frames, its world
   663594.7 s behind the game"). Measured (the reviewer's table, 10 and 3,475 km rocks at 10 to 1,000 km/s, head on and
   grazing, 1,000x to 10,000,000x, fixed-frame and real time): every previewed hit hits, and grazes graze as at 1,000x
@@ -86,7 +94,14 @@ first part). This file: what is here, who must honour it, and the gotchas.
   count for none of this: their contacts are no touch, they keep no collision alive, and the phase ignores them.
   A collision any of whose bodies turns non-finite is ended at once, its target restored, with one error line naming it
   and its last throw (the safety net: nothing non-finite ever reaches an override or `ThrownBodies`; `throw poison`
-  tests it).
+  tests it). The line names the body's first non-finite field (`Body::first_non_finite`), the frame's inputs (delta time,
+  smooth delta time, speed, substeps, the time they covered) and where the core's finite watch first saw it: every
+  collision's world runs with `UsWorld::watch_finite` on (0.2 ms a frame at 1,000 bodies), which records the frame, the
+  group of systems just run (`frame/mod.rs`'s names, or "between frames" for something the game gave it), the body and
+  the field (those fields, and the acceleration, jerk, force, torque and density that feed them within a frame); a
+  warning line before it dumps that body as it was. It found the T3.3 recoil's division by an emptied body's mass
+  (core-NF, repaired in dc78975: 4 of 7 heavy runs had ended so on 2026-12-07; since the review, under FR T1.7 item 2's
+  floor, 0.01 of its mass before shedding, a parent gets no recoil, as in US).
 - Suns that only shine (P7a-game, `worlds/suns.rs`; B8): before a collision's first frame the bridge (`ThrowWorlds::light`)
   adds one `usim::light_only_sun` for each star of its target's system the game's own lighting takes (not barycentres,
   black holes or rogue planets' centres: `climate.rs` `star_light_from`, `display.rs` `view_stars`), from the catalog's
@@ -96,7 +111,10 @@ first part). This file: what is here, who must honour it, and the gotchas.
   which suns light it. After every frame `Collision::place_suns` puts each where its star is at the game's date, through
   the collision's `Shown` (so a sun is as far from the main body as drawn), with `BodyEdit::LightOnlySunPosition`, and
   gives it its star's light now (the override's, else the catalog's; `BodyEdit::LightOnlySunLight`, only on a change);
-  a sun whose star is gone is taken out of that world for good (a reset of the star's collision does not bring it back).
+  a sun whose star is gone is taken out of that world and made again (`light_only_sun`, its star's place and light) once
+  the star is back (the star's collision reset: the stars review's Earth stayed "lit by 0 suns" and cooled while it was
+  drawn sunlit); a collision started while a star is gone gets its sun when the star is back. A sun whose place or light
+  the world refuses is removed from the world, not only untracked.
   `Collision::suns` says which world body stands for which star (the trace labels a sun by its star's name). A sun is no
   body of the collision (`Body::is_light_only_sun`): never in `others()` (so not drawn, nor in `ThrownBodies`, the panel or
   `throw state`'s counts), the arrival guard, `others_round`, the removal of far bodies, the takeover's heir, the phase or
@@ -116,9 +134,15 @@ first part). This file: what is here, who must honour it, and the gotchas.
   is in `tune.rs` with its reason.
 - Stars (P7b-game). A star thrown at (`worlds/target.rs`): `database_to_star` from the catalog's mass, radius, `Age`
   (Gyr, if given), light and temperature; by SE's class a white dwarf (`D…`, Sirius B) by `create_white_dwarf`, a neutron
-  star (`Q`) by `create_neutron_star` (the thrown ones' ages; its day the catalog's rotation, else drawn from the creation
-  stream's `MathS`, never the thread stream), a black hole (`X`) by `database_to_black_hole`, each from the catalog's
-  mass at its table's radius; any other class is a star. Its override carries `star: StarLight` from the body each frame
+  star (`Q`) by `create_neutron_star`, each at the catalog's `Age` (a thrown one's age with none, or one the table refuses;
+  the stars review: Sirius B made a million years old jumped from 0.0115 to 0.60 suns when a collision started; at its
+  0.23 Gyr it is 0.0117 suns, 21,150 K, 5,596 km: the light keeps, the temperature and radius are the table's, as the
+  catalog's 25,200 K and 3,929 km are no white dwarf of 1.018 solar masses in US's table); a neutron star's day the
+  catalog's rotation, else (a spin under `tune::LEAST_SPIN_RAD_S`: the turn's rounding gives a star with no rotation
+  3.5e-19 rad/s) drawn from the creation stream's `MathS`, never the thread stream, a spin about its pole; a black hole
+  (`X`) by `database_to_black_hole`, each from the catalog's mass at its table's radius; any other class is a star. With
+  no catalog age US would fit one (the core's `fit_age` does for stars), but the core exposes no fit for white dwarfs or
+  neutron stars yet. Its override carries `star: StarLight` from the body each frame
   (a black hole none)
   (`collision::star_light`), so SE's own sphere, sprite and light follow; when the body stops being a star (the core's
   stellar death turns the same body into a remnant) or is swallowed, the override goes `gone` and the remnant carries on
@@ -131,9 +155,30 @@ first part). This file: what is here, who must honour it, and the gotchas.
   `ThrownBodies` with its kind and luminosity. Drawn (`stars.rs`): SE's star sphere (`StarSurfaceMaterial`, a surface
   from SE's generator, seeded by the body's id) and its sun sprite (`SunSpriteMaterial`, `anchor.w = 2`: drawn at
   infinity along its `Transform`'s translation in pc, tinted by `system::disc_tint`), from a pool of 8 made on the first
-  star and kept; components written per frame, a material only on a visible change. No light on anything yet (marked
-  `P8d:`); a black hole is drawn as US's lens (`lens.rs`, below), never as a body.
+  star and kept; components written per frame, a material only on a visible change; their light on everything else is
+  `lights.rs`'s (below); a black hole is drawn as US's lens (`lens.rs`, below), never as a body.
   `system.rs` lends `star_sprite_mesh`, `star_noise_image` and `disc_tint` (made `pub(crate)` for this).
+- What a collision lights (P8d-A1; port guide §9.2 row 10; architecture-throw.md B8 "P8d-A"). SE's lighting takes its
+  suns from ONE list, `system.rs` `sun_list` (`system/suns.rs`): the system's star bodies that are not gone, then the
+  loose lights (`LooseLights`, `body_override.rs`); both `update_lighting` (every `BodyLighting`, so the ground, sky,
+  clouds, rings, ships, far spheres) and `viltrumite/light.rs` `free_light` (the hero, the props, the free camera) read
+  it, so the two copies cannot drift. With no loose light it is the old star list exactly (`suns.rs`'s test compares the
+  old expressions bit for bit). A `full` light is a sun like any other (it can be the main light and the `(F/max)^0.35`
+  reference); one that is not (a hot body) never leads (`lights_at` puts the brightest full sun first), never sets the
+  scale and is capped at the main light's intensity (`intensities`), so a glowing rock cannot dim the daylight; one with
+  `on` does not light that body (and is no occluder of its own light in `free_light`: `system::disc_tint_except`). A
+  loose main light casts eclipses from its place and radius (`eclipse.rs`, two lines); a loose extra light casts none.
+  `update_lighting` is in `SystemSteps::Lighting`: whoever writes `LooseLights` runs before it.
+  - `lights.rs` (after the bridge and the supernovae): every star, white dwarf and neutron star of `ThrownStars` with a
+    luminosity (`full`, its `ThrownBodies` place, radius and temperature); the hot bodies by US's rule
+    (`LightSystem.EmitsLight`: a body, not a fragment or black hole, whose blob colour's lightness is at least 0.003,
+    `tune::HOT_LIGHT_K` 675.7 K where the shipped ramp crosses it, tested), their colour the blackbody's at their surface
+    temperature, their strength `(R/R_sun)^2` times the visible Planck ratio against the Sun (`star_relative_luminance`,
+    the CPU side of `usim/blackbody.wesl`'s, which a test reads; a Moon-sized body at 3,000 K is 1e-7 of the Sun's
+    output, outshining the Sun from 20,000 km); a hot catalog target is one with `on` set to itself (it lights its moons,
+    not itself); the 8 strongest (`tune::HOT_LIGHTS`). Fragments are no lights (US's fragment lights are developer-only).
+  - Test aid: `throw rocktemp K|off` (`mod.rs`): rocks thrown from the camera start at K (to see a hot rock light).
+    `throw effects` logs every loose light.
 - Thrown bodies (P8c, `draw.rs` main world, `draw/gpu.rs` render world, shader `assets/shaders/usim/rock.wesl`): drawn as
   Universe Sandbox draws a fresh rock (port guide §9.2 row 8; the decompile's `rendering-surface.md` §5.2-§5.7, §5.18 and
   `rendering-surface/fresh-rock.md`). Every thrown body but a star, white dwarf or neutron star (`stars.rs`), a main

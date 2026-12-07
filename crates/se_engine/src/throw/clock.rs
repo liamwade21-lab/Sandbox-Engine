@@ -8,10 +8,15 @@
 //! The clock keeps the game time that has passed since the collision started (the Julian date's forward steps while the
 //! collision was not frozen) and the world's own (what its frames really advanced). Each frame it picks the speed that
 //! makes the world's NEXT frame cover what is still missing after this one plus that frame's own game time, predicted as
-//! long as this frame. So whatever a frame loses (the first frames, a speed arriving a frame late, a throw made while
-//! paused, a frame over 0.1 s, a frame time that changed) is asked for again on the next frame and never piles up. While
+//! long as this frame, but never more than [`tune::CATCH_UP`] times what the game's speed asks for one frame (a frame
+//! counting for at most [`tune::LONG_FRAME_S`]): the catch-up is spread (B3, decided 2026-12-07; making a lag up in one
+//! frame handed the world frames of 1.8e6 s when the arrival guard let go, and US moves a fragment in one prediction step
+//! a frame). So whatever a frame loses (the first frames, a speed arriving a frame late, a throw made while paused, a frame
+//! over 0.1 s, a frame time that changed, the guard's frames) is asked for again over the next frames and never piles up
+//! (while frames stay over 0.1 s the world falls behind, as US does, and makes it up once they shorten). While
 //! frozen the world gets no time, and the speed it is given is the one the game will run at when it unfreezes, so a
-//! resume loses nothing. A world lags only while its budget cannot cover what it is asked: [`WorldClock::lag_s`].
+//! resume loses nothing. A world lags (the true lag, [`WorldClock::lag_s`]) while its budget cannot cover what it is
+//! asked, and while a spread catch-up is under way.
 //!
 //! The other way round, the speed given last frame can be too high for this one (the game slowed down, or this frame
 //! is shorter than the last): the world would run ahead and could only wait for the game, a whole frame of the old
@@ -24,7 +29,7 @@
 //! most time the coming frame may cover: what brings the body at most [`tune::ARRIVAL_SHARE`] of their combined radii
 //! past the gap between their surfaces, at the fastest it can be moving by then. The frame's time is shortened to that
 //! (as when the game slows down), so the world lags for those frames, the true lag that `throw state` and the panel show,
-//! and the speed it is given next makes it up once nothing is closing any more.
+//! and the speeds it is given next make it up, spread, once nothing is closing any more.
 
 use bevy::math::DVec3;
 use se_core::usim::config::MAXIMUM_DELTA_TIME;
@@ -70,10 +75,11 @@ impl WorldClock {
         }
         self.jd = jd;
         let smooth_delta_time = if frozen || !(dt > 0.0) { 0.0 } else { dt };
-        // This frame runs at last frame's speed; never further than the game is ahead of the world, nor than the guard
-        // allows.
+        // This frame runs at last frame's speed; never further than the game is ahead of the world, nor than the
+        // catch-up's spread allows, nor than the guard allows.
         let owed = self.game_s - self.world_s;
-        let most = limit_s.map_or(owed, |l| owed.min(l));
+        let spread = owed.min(catch_up_cap(rate, smooth_delta_time));
+        let most = limit_s.map_or(spread, |l| spread.min(l));
         let delta_time = if self.speed * capped(smooth_delta_time) <= most {
             smooth_delta_time
         } else if most > 0.0 {
@@ -88,11 +94,11 @@ impl WorldClock {
             0.0
         };
         let missing = owed - self.speed * capped(delta_time);
-        // The next frame predicted as long as this one, at the game's speed now.
+        // The next frame predicted as long as this one, at the game's speed now; what it asks is spread.
         let next = capped(dt);
         let next_game = if rate > 0.0 { rate * dt as f64 } else { 0.0 };
-        let speed = if next > 0.0 { (missing + next_game) / next } else { rate };
-        let guarded = most < owed && delta_time < smooth_delta_time;
+        let speed = if next > 0.0 { (missing + next_game).min(catch_up_cap(rate, dt)) / next } else { rate };
+        let guarded = most < spread && delta_time < smooth_delta_time;
         self.speed = if speed.is_finite() && speed > 0.0 { speed } else { 0.0 };
         Ask { delta_time, smooth_delta_time, speed: self.speed, guarded }
     }
@@ -116,6 +122,13 @@ impl WorldClock {
     pub fn world_s(&self) -> f64 {
         self.world_s
     }
+}
+
+/// The most world time one frame of `dt` real seconds may ask at the game's `rate`: [`tune::CATCH_UP`] times what the
+/// game's speed asks for one frame, the frame counting for at most [`tune::LONG_FRAME_S`]; none while the game does not
+/// run forward.
+fn catch_up_cap(rate: f64, dt: f32) -> f64 {
+    if rate > 0.0 && dt > 0.0 { tune::CATCH_UP * rate * (dt as f64).min(tune::LONG_FRAME_S) } else { 0.0 }
 }
 
 /// A frame time as US's frame takes it: capped at 0.1 s in f32, then widened (`step_frame`, `configuration_system`).
@@ -252,6 +265,9 @@ mod tests {
             let limit = self.limit();
             let ask = self.clock.ask(self.jd, self.rate, frozen, dt, limit);
             let adv = self.world.step(ask);
+            // The spread: no frame covers more than the catch-up allows (none at all while frozen).
+            let cap = if frozen { 0.0 } else { tune::CATCH_UP * self.rate * (dt as f64).min(tune::LONG_FRAME_S) };
+            assert!(adv <= cap * (1.0 + 1e-9) + 1e-5, "a frame covered {adv} s, the spread allows {cap} s");
             self.clock.ran(adv);
             self.world_s += adv;
             if let Some((p, v, r)) = self.body {
@@ -272,6 +288,11 @@ mod tests {
         fn frames(&mut self, n: usize, dt: f32) -> f64 {
             (0..n).map(|_| self.frame(dt)).last().unwrap_or(0.0)
         }
+
+        /// Whether the world is level with the game again within `n` frames of [`DT`].
+        fn made_up_within(&mut self, n: usize) -> bool {
+            (0..n).any(|_| level(self.frame(DT), self.game))
+        }
     }
 
     const DT: f32 = 1.0 / 60.0;
@@ -282,12 +303,13 @@ mod tests {
     }
 
     #[test]
-    fn the_first_frames_are_made_up_at_once() {
+    fn the_first_frames_are_made_up_spread() {
         let mut r = Run::new(100_000.0, false);
-        let lags: Vec<f64> = (0..6).map(|_| r.frame(DT)).collect();
-        // The first two frames advance 1e-5 s each; their loss is asked for on the frames after.
-        assert!(lags[0] > 1000.0 && lags[1] > 1000.0, "{lags:?}");
-        assert!(lags[3..].iter().all(|&l| level(l, r.game)), "{lags:?}");
+        let lags: Vec<f64> = (0..7).map(|_| r.frame(DT)).collect();
+        // The first two frames advance 1e-5 s each; their loss is asked for over the frames after, at most one extra
+        // frame's worth a frame (`CATCH_UP` 2): level from the fifth frame on.
+        assert!(lags[0] > 1000.0 && lags[1] > 1000.0 && lags[2] > 1000.0, "{lags:?}");
+        assert!(lags[4..].iter().all(|&l| level(l, r.game)), "{lags:?}");
         let lag = r.frames(3600, DT);
         assert!(level(lag, r.game), "{lag} s after {} s", r.game);
     }
@@ -331,19 +353,18 @@ mod tests {
     fn long_frames_and_changing_frame_times_are_made_up() {
         let mut r = Run::new(100_000.0, false);
         r.frames(10, DT);
-        // A frame over 0.1 s covers only 0.1 s of the speed; the next two make up the rest.
+        // A frame over 0.1 s covers only 0.1 s of the speed; the next ones make up the rest, one extra frame's worth a
+        // frame (40,000 s at 1,667 s a frame).
         let lag = r.frame(0.5);
         assert!(lag > 30_000.0, "{lag}");
-        r.frame(DT);
-        assert!(level(r.frame(DT), r.game));
+        assert!(!r.made_up_within(20) && r.made_up_within(10), "{}", r.clock.lag_s());
         // A frame time that wanders: each frame is off by the change of frame time at most, and nothing piles up.
         for i in 0..200 {
             let dt = if i % 2 == 0 { 1.0 / 50.0 } else { 1.0 / 70.0 };
             let lag = r.frame(dt);
             assert!(lag.abs() <= 100_000.0 * (1.0 / 50.0 - 1.0 / 70.0) + 1e-3, "{lag}");
         }
-        r.frame(DT);
-        assert!(level(r.frame(DT), r.game));
+        assert!(r.made_up_within(3));
     }
 
     #[test]
@@ -356,8 +377,7 @@ mod tests {
         assert!(lags.windows(2).all(|w| w[1] > w[0]), "{lags:?}");
         assert!((r.clock.lag_s() - lags[19]).abs() < 1e-6);
         r.world.budget = None;
-        r.frame(DT);
-        assert!(level(r.frame(DT), r.game));
+        assert!(r.made_up_within(30), "{}", r.clock.lag_s());
     }
 
     #[test]
@@ -380,7 +400,7 @@ mod tests {
     /// The reviewer's table at every time speed up to 1e7x: a 10 km and a 3,475 km rock at 30, 100 and 1,000 km/s, head
     /// on from 60,000 km. A closing body is never asked to step past the limit, the frame that first sees it touching
     /// finds it at most the guard's share of the combined radii deep (so the contact is seen), and the lag the guard
-    /// leaves is made up within two frames of the merge.
+    /// leaves is made up spread: one extra frame's worth a frame after the merge.
     #[test]
     fn the_arrival_guard_holds_a_closing_body_to_its_limit() {
         for rate in [1.0e3, 1.0e4, 1.0e5, 1.0e6, 1.0e7] {
@@ -400,8 +420,8 @@ mod tests {
                     }
                     let deep = MAIN_R + radius - r.touched_at.unwrap();
                     assert!(deep <= tune::ARRIVAL_SHARE * (MAIN_R + radius) * (1.0 + 1e-6), "{rate} {radius} {speed}: first seen {deep} m deep");
-                    r.frame(DT);
-                    assert!(level(r.frame(DT), r.game), "{rate} {radius} {speed}: the lag stays {}", r.clock.lag_s());
+                    let n = (r.clock.lag_s() / (rate * DT as f64 * (tune::CATCH_UP - 1.0))).ceil() as usize + 3;
+                    assert!(r.made_up_within(n), "{rate} {radius} {speed}: the lag stays {}", r.clock.lag_s());
                 }
             }
         }

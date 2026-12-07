@@ -150,17 +150,21 @@ fn volatile_materials_us_and_t3_3_fix() {
 }
 
 #[test]
-fn an_emptied_parent_gets_no_infinite_recoil() {
+fn an_emptied_or_nearly_emptied_parent_gets_no_recoil() {
     // Found in the game (2026-12-07): a thrown rock that `TransferMassSystem` emptied this frame (`Mass.value` 0, its
     // `DestroyEntity` queued; `collide/transfer.rs`) still sheds volatiles later in the same frame (its loss rates are
     // from `MassLossSystem`, earlier). FR T3.3's recoil divided by its mass: its velocity became infinite and the game's
-    // net ended the collision. Under both sets its velocity now stays as it was.
+    // net ended the collision. A sliver left (16,384 kg, as the game's log had it, against 3.6e8 kg shed here) gave a
+    // finite speed far beyond light. Under FR T1.7 item 2's floor (0.01 of the mass before shedding) there is no recoil,
+    // under both sets: the velocity stays as it was.
     for quirks in [Quirks::universe_sandbox(), Quirks { t3_3_volatile_fragment_materials: true, ..Quirks::universe_sandbox() }] {
-        let (mut w, parent) = losing_world(quirks);
-        w.body_mut(parent).unwrap().mass.value = 0.0;
-        let before = w.body(parent).unwrap().velocity.value;
-        assert!(!spawn(&mut w).is_empty(), "an emptied body still sheds");
-        assert_eq!(w.body(parent).unwrap().velocity.value, before);
+        for left in [0.0, 16_384.0] {
+            let (mut w, parent) = losing_world(quirks);
+            w.body_mut(parent).unwrap().mass.value = left;
+            let before = w.body(parent).unwrap().velocity.value;
+            assert!(!spawn(&mut w).is_empty(), "an emptied body still sheds");
+            assert_eq!(w.body(parent).unwrap().velocity.value, before, "{left} kg left");
+        }
     }
 }
 

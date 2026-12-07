@@ -357,7 +357,7 @@ impl Collision {
         }
         let (main, target, frame) = (self.main, self.target_body, self.stats.frames);
         let is_target = |id: BodyId| target == Some(id);
-        let (mut births, mut deaths, mut touched, mut heir) = (0, 0, false, None);
+        let (mut births, mut deaths, mut touched, mut heir, mut target_left) = (0, 0, false, None, None);
         let Collision { world, thrown, name, shape, .. } = self;
         // A contact of the target with anything but a puff.
         let touches = |a: BodyId, b: BodyId| {
@@ -369,6 +369,9 @@ impl Collision {
                 ReportEvent::BodyAdded { id } if world.body(id).is_some_and(|b| b.kind == BodyKind::Fragment) => births += 1,
                 ReportEvent::BodyRemoved { id, reason } => {
                     deaths += 1;
+                    if is_target(id) {
+                        target_left = Some(reason);
+                    }
                     if thrown.iter().any(|t| t.0 == id) {
                         info!("throw: {name}'s collision, frame {frame}: a thrown body ({id:?}) left the world ({reason:?})");
                     }
@@ -417,7 +420,8 @@ impl Collision {
                 }
                 Some((r, _)) => self.last_turn = frames::to_se_turn(r),
                 None => {
-                    info!("throw: {} is gone (its collision goes on round {:?})", self.name, self.main);
+                    let why = target_left.map_or(String::new(), |r| format!(", {r:?}"));
+                    info!("throw: {} is gone{why} (its collision goes on round {:?})", self.name, self.main);
                     self.target_body = None;
                     self.touched = true;
                 }
@@ -425,7 +429,20 @@ impl Collision {
         }
         let Collision { world, thrown, .. } = self;
         thrown.retain(|t| world.body(t.0).is_some());
+        self.note_extremes(advance);
         self.remove_far();
+    }
+
+    /// `throw state`'s extremes: the longest frame the world was handed (`advance` s this frame) and the fastest any body
+    /// has moved relative to the main body (US moves a fragment in one prediction step a frame: B3, "The catch-up is
+    /// spread").
+    fn note_extremes(&mut self, advance: f64) {
+        self.stats.last_frame_s = advance;
+        self.stats.longest_frame_s = self.stats.longest_frame_s.max(advance);
+        let Some(vm) = self.main_body().map(|b| b.velocity.value) else { return };
+        let others = self.world.bodies().filter(|(_, b)| !b.is_pending() && !b.is_light_only_sun());
+        let fastest = others.map(|(_, b)| (b.velocity.value - vm).length()).fold(0.0, f64::max);
+        self.stats.fastest_ms = self.stats.fastest_ms.max(fastest);
     }
 
     /// The main body left the world: what swallowed it (else the heaviest body left, never a sun) carries on as the main

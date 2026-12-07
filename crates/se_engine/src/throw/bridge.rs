@@ -417,7 +417,8 @@ pub(super) fn state_line(c: &mut Collision, catalog_turn: DQuat) -> String {
     let (s, k) = (c.stats, c.clock);
     format!(
         "{main}; bodies: thrown {thrown}, solid fragments {solid}, gas fragments {gas}; births {}, deaths {}, removed far {}; \
-         frame {}, game time {:.3} s, world time {:.3} s (lag {:.3} s; asked {:.1} s), real speed {:.1} s/s; quirks {}",
+         frame {}, game time {:.3} s, world time {:.3} s (lag {:.3} s; asked {:.1} s), real speed {:.1} s/s; frames handed: \
+         last {:.3} s, longest {:.3} s; fastest body {:.3} km/s from the main body; quirks {}",
         s.births,
         s.deaths,
         s.removed_far,
@@ -427,6 +428,9 @@ pub(super) fn state_line(c: &mut Collision, catalog_turn: DQuat) -> String {
         k.lag_s(),
         s.asked_s,
         s.real_speed,
+        s.last_frame_s,
+        s.longest_frame_s,
+        s.fastest_ms / 1000.0,
         c.quirks.name()
     )
 }

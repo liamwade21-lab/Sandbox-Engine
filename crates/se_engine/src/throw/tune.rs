@@ -163,6 +163,21 @@ pub const NEUTRON_STAR_DAY_HOURS: (i32, i32) = (1, 500);
 /// one to draw, never grown (four collisions with a star or two each). A ninth is not drawn (one log line).
 pub const STAR_POOL: usize = 8;
 
+/// A catalog neutron star whose spin (from its turn over [`SPIN_STEP_S`]) is below this (rad/s) has none, and gets a
+/// thrown one's drawn day (ours: a turn in about 2,000 years; the turn's own rounding left Sirius B, which has no
+/// rotation, 3.47e-19 rad/s, a day of 5e15 h, and the slowest catalog rotations are thousands of times faster: Venus
+/// 3e-7 rad/s).
+pub const LEAST_SPIN_RAD_S: f64 = 1.0e-10;
+
+/// The coolest surface that lights its neighbours (K): US's `LightSystem.EmitsLight` takes a body whose blackbody colour
+/// (`Heat.BlackbodyColor`, the LDR ramp box-averaged to 1x512, `tables/blackbody_ldr_ramp_1x512.csv`) has an HSL
+/// lightness of at least 0.003 (rendering-impacts.md §5.5, "about 676 K"); where the shipped ramp crosses it (rows 11
+/// and 12 at 511 T / 31000; `lights.rs` tests it against the table).
+pub const HOT_LIGHT_K: f32 = 675.7;
+/// At most this many hot bodies light the scene in a frame, the strongest (architecture-throw.md B8: SE has 4 lights a
+/// body, US 8 an object).
+pub const HOT_LIGHTS: usize = 8;
+
 /// The Size and Speed sliders' ranges (the spec: diameter 1 to 40,000 km; speed 0.1 to 1,000 km/s on the slider, a typed
 /// value up to light's 299,792 km/s).
 pub const SIZE_KM: (f64, f64) = (1.0, 40_000.0);
@@ -202,6 +217,17 @@ pub const ARRIVAL_SHARE: f64 = 0.25;
 /// centre: one passing further cannot touch (a fly-by, debris in orbit after a merge, which otherwise held the clock back
 /// for good at high time speeds). The half beyond touching is room for what else pulls on it.
 pub const ARRIVAL_REACH: f64 = 1.5;
+
+/// The catch-up is spread (`clock.rs`; architecture-throw.md B3, decided 2026-12-07): a frame asks a world for at most
+/// this many times what the game's speed asks for one frame, so a lag (the first frames, a throw made while paused, the
+/// frames after the arrival guard, a long frame, a speed change) is made up over the following frames, never in one giant
+/// frame. Making it up in one handed the world frames of 1.7e5 to 1.8e6 s when the guard let go, and US moves a fragment
+/// in ONE prediction step a frame: fragments ran away at 1e9 m/s and more.
+pub const CATCH_UP: f64 = 2.0;
+
+/// ... and of a frame's real length at most this much counts for it (s): a long frame does not widen what the next one
+/// may ask (US's own frame cap, `MAXIMUM_DELTA_TIME`, is the same 0.1 s).
+pub const LONG_FRAME_S: f64 = 0.1;
 
 /// A thrown body moving faster than this relative to its collision's main body is a moving target: the panel makes no
 /// landing claim at it (its path preview takes the target as standing still), it gives its distance and closing speed.

@@ -1,7 +1,8 @@
 //! The finite watch (ours, no US system): when a caller turns it on (`UsWorld::watch_finite`), the frame looks at every
 //! body after each group of systems and keeps the first place a number a caller reads
-//! ([`Body::first_non_finite`](crate::usim::Body::first_non_finite)) stopped being finite: which frame, after which
-//! systems, which body, which field. It changes nothing in the world; off, each checkpoint is one test.
+//! ([`Body::first_non_finite`](crate::usim::Body::first_non_finite)), or one that feeds a place and velocity within the
+//! frame (acceleration, jerk, force, torque, density), stopped being finite: which frame, after which systems, which
+//! body, which field. It changes nothing in the world; off, each checkpoint is one test.
 
 use crate::usim::ids::BodyId;
 use crate::usim::world::UsWorld;
@@ -15,7 +16,8 @@ pub struct FiniteFault {
     /// `"between frames"` when it was already so as the frame began (an edit, a removal or a readback the caller gave).
     pub after: &'static str,
     pub body: BodyId,
-    /// The field, as [`Body::first_non_finite`](crate::usim::Body::first_non_finite) names it.
+    /// The field: one [`Body::first_non_finite`](crate::usim::Body::first_non_finite) names, or the acceleration, jerk,
+    /// force, torque or density.
     pub field: &'static str,
     /// The body as it was then (its `Debug`), for the systems' own fields.
     pub dump: String,
@@ -53,7 +55,7 @@ impl UsWorld {
         if !self.watch.on || self.watch.fault.is_some() {
             return;
         }
-        let found = self.bodies().find_map(|(id, b)| b.first_non_finite().map(|field| (id, field, b)));
+        let found = self.bodies().find_map(|(id, b)| b.first_non_finite_watched().map(|field| (id, field, b)));
         if let Some((body, field, b)) = found {
             let fault = FiniteFault { frame: self.watch.frames, after, body, field, dump: format!("{b:?}") };
             self.watch.fault = Some(fault);

@@ -408,9 +408,10 @@ impl UsWorld {
 
         // FragmentationGroup
         stars::stellar_collision_system(self);
+        self.watch_point("stellar collisions");
         fragment::volatilization_system(self);
         lap!("stellar collisions, volatilization");
-        self.watch_point("stellar collisions, volatilization");
+        self.watch_point("volatilization");
         explosion::explosion_fragmentation_system(self);
         fragment::total_fragmentation_system(self);
         fragment::impact_event_fragmentation_system(self);

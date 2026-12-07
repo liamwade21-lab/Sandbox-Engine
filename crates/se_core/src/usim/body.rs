@@ -392,6 +392,22 @@ impl Body {
         checks.iter().find(|c| !c.1).map(|c| c.0)
     }
 
+    /// [`Body::first_non_finite`], then the numbers that feed the place and velocity within a frame (acceleration, jerk,
+    /// force, torque, density): what the finite watch looks at, so a bad one is seen at the group of systems that made
+    /// it, not a group later.
+    pub(crate) fn first_non_finite_watched(&self) -> Option<&'static str> {
+        self.first_non_finite().or_else(|| {
+            let checks = [
+                ("acceleration", self.acceleration.value.is_finite()),
+                ("jerk", self.jerk.value.is_finite()),
+                ("force", self.force.value.is_finite()),
+                ("torque", self.torque.value.is_finite()),
+                ("density", self.density.value.is_finite()),
+            ];
+            checks.iter().find(|c| !c.1).map(|c| c.0)
+        })
+    }
+
     /// A body of `kind` with the components and default tags US gives it (arch §3.1, §3.6; frag §3), every value at
     /// its default. `LockPosition` is the caller's (`Tags::LOCK_POSITION`); a body made with it uses `Body.LockPosition`.
     pub fn new(kind: BodyKind) -> Body {

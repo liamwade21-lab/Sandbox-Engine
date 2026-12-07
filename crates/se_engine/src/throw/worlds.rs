@@ -176,6 +176,11 @@ pub struct Stats {
     pub deaths: u64,
     /// Thrown bodies and fragments removed as gone for good (`collision::escapes`).
     pub removed_far: u64,
+    /// The sim seconds the world's last frame advanced, and the most any frame did.
+    pub last_frame_s: f64,
+    pub longest_frame_s: f64,
+    /// The fastest any body has moved relative to the main body (m/s).
+    pub fastest_ms: f64,
 }
 
 impl Collision {
