@@ -220,8 +220,10 @@ All through US's own creation path (the decompile's `body-creation.md`, "BC", wi
   set so the rock keeps the diameter the panel shows.
 - **A star or a dead star.** The panel's size is a mass. Presets: red dwarf 0.2, Sun-like 1, giant star 5, white
   dwarf 0.6, neutron star 1.4, black hole 5 solar masses. What is safe (BC §5.7): a `Realistic` star only below
-  11.0 solar masses, with an age inside its row of US's table (log age 6.6 to 6.65 works for every such mass); at
-  11 and above the star is made with `Realistic = false`. White dwarfs at most 1.39, neutron stars below 1.977. A
+  11.0 solar masses, with an age inside its row of US's table (log age 6.6 to 6.65 works for every such mass).
+  **No star of 11 solar masses or more can be thrown** (found when the stars were built, 2026-12-06): US's own
+  creation path turns a 12, 20 or 50 solar mass star into one of about 11.4 that dies as a supernova on its first
+  frame, and between 11 and 12 its table lookup breaks. White dwarfs at most 1.39, neutron stars below 1.977. A
   black hole's radius is its Schwarzschild radius × 0.99999.
 - **The target's surface tile** is seeded from SE (BC §5.9, `seeding.md`): elevation from SE's own height generator
   at each texel, written as `y = (h − base) / ElevationRange`, and water as `max(L − y, 0)` with L chosen so that US's
@@ -254,7 +256,7 @@ THROW
                                        [Reset all]
 ```
 
-- Size: a logarithmic slider. Rocks: diameter 1 km to 40,000 km. Stars: 0.08 to 50 solar masses; white dwarf 0.2 to
+- Size: a logarithmic slider. Rocks: diameter 1 km to 40,000 km. Stars: 0.08 to just under 11 solar masses (see "Making bodies"); white dwarf 0.2 to
   1.35; neutron star 1.1 to 1.95 (US has none from 1.977 up); black hole 3 to 1e9. The preset buttons set the slider.
 - Speed: a logarithmic slider, 0.1 to 1,000 km/s, and a typed value up to 299,792 km/s. Default 10 km/s, US's own
   launch default (`AddBodyTool.cs:63`). It is the speed at launch, relative to the target.
