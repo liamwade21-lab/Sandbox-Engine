@@ -10,7 +10,7 @@ use glam::{DMat3, DVec3, Quat};
 use crate::usim::body::{BudgetContext, Tags};
 use crate::usim::collide::equations::{normalize, sqr, surface_point_world_velocity_at, velocity_to_reach_altitude};
 use crate::usim::config::{cs_double_to_int, math_min, FragmentationFlags};
-use crate::usim::fragment::{fragment_body, BodyOrigin, NewFragment};
+use crate::usim::fragment::{break_up, fragment_body, BodyOrigin, NewFragment, TotalFragmentation};
 use crate::usim::ids::BodyId;
 use crate::usim::maths::{
     arg_max, cross_product_matrix, float3x3_from_quat, frobenius_norm, max_norm, mul, mul_vec, row,
@@ -334,6 +334,18 @@ pub(crate) fn surface_fragmentation_system(w: &mut UsWorld) {
                     w.queue(CommandBuffer::Fragmentation, Command::EditBody(id, Box::new(|b| b.surface_fragmentation = None)));
                     continue;
                 };
+                // FR T2.1 fix, the whole body (decided 2026-12-07): when one frame's shedding would take all the body has
+                // (`FragmentMassRange` has no bound by the body: beside a black hole its first piece asks for some 30
+                // Earths and `InstantiateFragmentSystem` gives it every bucket), the body breaks up as its shape clamp
+                // breaks it (`DeformationSystem.cs` `EigenvectorsJob`'s order, budget factor 1; `tides/deformation.rs`),
+                // in this frame. Below that, the fix's shedding as before; with the switch off, US's one giant piece.
+                let shed_mass: f64 = shed.fragments.iter().map(|f| f.mass).sum();
+                if job.by_ref && shed_mass >= surface.mass {
+                    let order = TotalFragmentation { expected_core_fraction: 0.0, explosion_speed: 0.0, budget_factor: 1.0 };
+                    if break_up(w, id, order) {
+                        continue;
+                    }
+                }
                 if let Some(b) = w.body_mut(id) {
                     b.angular_velocity.value = shed.spin;
                     if job.by_ref {
@@ -350,8 +362,7 @@ pub(crate) fn surface_fragmentation_system(w: &mut UsWorld) {
                     w.report.push(ReportEvent::SurfaceShed { source: id, mass: f.mass });
                 }
                 if !shed.fragments.is_empty() {
-                    let mass = shed.fragments.iter().map(|f| f.mass).sum();
-                    w.report.push(ReportEvent::FragmentsBorn { source: id, count: shed.fragments.len() as u32, mass });
+                    w.report.push(ReportEvent::FragmentsBorn { source: id, count: shed.fragments.len() as u32, mass: shed_mass });
                 }
             }
         }

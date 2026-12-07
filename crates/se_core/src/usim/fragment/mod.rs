@@ -40,7 +40,7 @@ pub(crate) use impact::impact_event_fragmentation_system;
 pub(crate) use instantiate::instantiate_fragment_system;
 #[cfg(test)]
 pub(crate) use instantiate::instantiate_recorded;
-pub(crate) use total::total_fragmentation_system;
+pub(crate) use total::{break_up, total_fragmentation_system};
 pub(crate) use volatilization::volatilization_system;
 
 // ---- Tunables (frag §6; `Tweakables` serialized in `level1`, `NBodyOptions` plain C#) ----------------------------------

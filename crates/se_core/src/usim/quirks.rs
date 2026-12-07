@@ -28,7 +28,8 @@ pub struct Quirks {
     pub t1_9_t4_overflow: bool,
     /// T1.10 (expl §5.10): `!(E > 0)` in the decay branch, so a particle with `StartEnergy = 0` dies.
     pub t1_10_start_energy_zero: bool,
-    /// T2.1 (frag §5.4): `SurfaceFragmentation` is passed by reference, so the shedding budget carries across frames.
+    /// T2.1 (frag §5.4): `SurfaceFragmentation` is passed by reference, so the shedding budget carries across frames;
+    /// a frame's shedding that would take the whole body breaks it up as its shape clamp would (`shedding.rs`).
     pub t2_1_surface_fragmentation_by_ref: bool,
     /// T2.2 (SI §7, §8): the crater centre texel gets `atan2(0,0) = 0` and keeps its crater.
     pub t2_2_crater_centre_atan2: bool,

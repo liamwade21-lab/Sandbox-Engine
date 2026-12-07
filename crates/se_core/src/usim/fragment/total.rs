@@ -5,8 +5,8 @@
 use glam::{DVec3, Quat};
 
 use super::{
-    queue_fragments, BodyOrigin, NewFragment, GAS_FRAGMENTS_DENSITY_FACTOR, SPIN_FRAGMENTATION_RANDOM_VELOCITY_FACTOR,
-    TOTAL_FRAGMENTATION_BUDGET_FACTOR, TOTAL_FRAGMENTATION_FRAGMENT_DENSITY_FACTOR,
+    queue_fragments, BodyOrigin, NewFragment, TotalFragmentation, GAS_FRAGMENTS_DENSITY_FACTOR,
+    SPIN_FRAGMENTATION_RANDOM_VELOCITY_FACTOR, TOTAL_FRAGMENTATION_BUDGET_FACTOR, TOTAL_FRAGMENTATION_FRAGMENT_DENSITY_FACTOR,
 };
 use crate::usim::body::{Body, BudgetContext, Tags};
 use crate::usim::collide::equations::{normalize, surface_point_world_velocity_at};
@@ -117,10 +117,9 @@ pub(super) fn total_fragmentation_job(
     out
 }
 
-/// The query (`:108-119`): `TotalFragmentation`, the motion and size components, `Constitution`, `Temperature`,
+/// The query (`:108-119`) with the order `tf`: the motion and size components, `Constitution`, `Temperature`,
 /// `NBodyMember` and `CanFragment`. A body without `CanFragment` keeps the tag and never breaks.
-fn parent(id: BodyId, b: &Body) -> Option<Parent> {
-    let tf = b.total_fragmentation?;
+fn parent(id: BodyId, b: &Body, tf: TotalFragmentation) -> Option<Parent> {
     let t = b.temperature?;
     b.constitution?;
     b.n_body_member?;
@@ -150,20 +149,29 @@ pub(crate) fn total_fragmentation_system(w: &mut UsWorld) {
     if w.state.advance_time <= 0.0 {
         return;
     }
+    for id in w.live_ids() {
+        let Some(tf) = w.live_body(id).and_then(|b| b.total_fragmentation) else { continue };
+        break_up(w, id, tf);
+    }
+}
+
+/// `TotalFragmentationJob` for one body under the order `tf` (`:208-402`), seeded from the body and the frame, with
+/// the removals of `TotalFragmentationSystem.OnUpdate`. False (nothing done) when the body is not one the job's query
+/// takes. Also FR T2.1's whole-body shedding (`shedding.rs`), which breaks a body up as its shape clamp would.
+pub(crate) fn break_up(w: &mut UsWorld, id: BodyId, tf: TotalFragmentation) -> bool {
+    let Some(parent) = w.live_body(id).and_then(|b| parent(id, b, tf)) else { return false };
     let quirks = w.quirks;
     let ticks = w.state.elapsed_step_count as i32;
     let target = cs_double_to_int(TOTAL_FRAGMENTATION_BUDGET_FACTOR * w.settings.max_non_attracting as f64);
-    for id in w.live_ids() {
-        let Some(parent) = w.live_body(id).and_then(|b| parent(id, b)) else { continue };
-        let mut rnd = job_rng(id.index, id.version, ticks, quirks.t1_8_rng_seed_zero);
-        let fragments = total_fragmentation_job(&parent, target, &mut rnd, &quirks);
-        queue_fragments(w, &fragments);
-        let end = Box::new(|b: &mut Body| {
-            b.total_fragmentation = None;
-            b.attractor = None;
-            b.destroy_entity = Some(KillReason::Explosion);
-        });
-        w.queue(CommandBuffer::Fragmentation, Command::EditBody(id, end));
-        w.report.push(ReportEvent::BreakUp { id });
-    }
+    let mut rnd = job_rng(id.index, id.version, ticks, quirks.t1_8_rng_seed_zero);
+    let fragments = total_fragmentation_job(&parent, target, &mut rnd, &quirks);
+    queue_fragments(w, &fragments);
+    let end = Box::new(|b: &mut Body| {
+        b.total_fragmentation = None;
+        b.attractor = None;
+        b.destroy_entity = Some(KillReason::Explosion);
+    });
+    w.queue(CommandBuffer::Fragmentation, Command::EditBody(id, end));
+    w.report.push(ReportEvent::BreakUp { id });
+    true
 }
