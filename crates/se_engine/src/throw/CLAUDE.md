@@ -102,7 +102,13 @@ first part). This file: what is here, who must honour it, and the gotchas.
   collision is announced, then a count at most every 5 s while marks are made (their coming and going had made 171
   lines). The 20 s Roche run (18,000x) logs 46 Throw lines in all.
 - What ends by itself: a thrown body or a fragment that is unbound from the main body, moving away from it and more than
-  1,000 of its radii away is removed (`collision::escapes`; a rock still on its way in from further is kept). A collision
+  1,000 radii away is removed (`collision::escapes`; a rock still on its way in from further is kept), the radius being
+  the larger of the main body's and the one the collision's first target started with (`Collision::far_radius_m`;
+  decided 2026-12-07: a 5-solar-mass hole, 14.8 km, that broke Earth up and took over put the line at 14,800 km and 1,084
+  pieces were removed within 9 frames at 100x). Measured since (100x): the debris cloud is in view just after the
+  break-up (1,536 pieces, none removed at frame 21), but US's single fragment step beside the hole flings it at a median
+  17,500 km/s (p90 109,000), so most of it passes Earth's 6,378,140 km line within seconds anyway: 319 removed by
+  frame 43, 1,413 by frame 624. A collision
   with nothing thrown left, no fragments and a target nothing ever touched then ends and frees its slot (one log line).
   The gas puffs of US's stellar-wind loss (budget `VolatileFragmentation`, `collision::is_puff`: a planet US's table of
   known bodies does not hold has no magnetic field and sheds them for ever, 2 a frame for Kepler-16 b) are drawn but

@@ -57,6 +57,8 @@ pub struct Collision {
     pub quirks: QuirkSet,
     pub stats: Stats,
     pub(super) record: RecordId,
+    /// The target's catalog radius, which its world body was made with: also the far rule's yardstick after a takeover
+    /// ([`Self::far_radius_m`]).
     pub(super) catalog_radius_m: f64,
     pub(super) shape: DVec3,
     /// The target's last turn, kept for its override once it is gone.
@@ -526,12 +528,21 @@ impl Collision {
         self.log.push(format!("throw: {name}'s collision, frame {frame}: its main body is now {n:?}, drawn {off:.1} km from the orbit's place"));
     }
 
+    /// The radius the far rule measures in ([`escapes`]): the larger of the main body's (`main_radius_m`) and the
+    /// radius the target had when the collision started, which a takeover leaves as it was. Decided 2026-12-07: a black
+    /// hole of 14.8 km that broke Earth up and took over put the far line at 14,800 km, and 1,084 pieces were removed
+    /// within 9 frames at 100x, the view left empty.
+    fn far_radius_m(&self, main_radius_m: f64) -> f64 {
+        main_radius_m.max(self.catalog_radius_m)
+    }
+
     /// Thrown bodies and fragments gone for good ([`escapes`]) leave the world (never a sun, however far).
     fn remove_far(&mut self) {
         let (main, target) = (self.main, self.target_body);
+        let Some(rm) = self.world.body(main).map(|m| self.far_radius_m(m.radius.value)) else { return };
         let Collision { world, thrown, stats, name, log, .. } = self;
         let Some(m) = world.body(main) else { return };
-        let (pm, vm, mm, rm, g) = (m.position.value, m.velocity.value, m.mass.value, m.radius.value, world.config().g);
+        let (pm, vm, mm, g) = (m.position.value, m.velocity.value, m.mass.value, world.config().g);
         let far: Vec<BodyId> = world
             .bodies()
             .filter(|(id, b)| {
@@ -550,8 +561,8 @@ impl Collision {
                 if let Some(i) = thrown.iter().position(|t| t.0 == id) {
                     thrown.remove(i);
                     log.push(format!(
-                        "throw: {name}'s collision: a thrown body ({id:?}) missed: unbound, moving away and over {} radii away: removed",
-                        tune::FAR_RADII
+                        "throw: {name}'s collision: a thrown body ({id:?}) missed: unbound, moving away and over {:.0} km away: removed",
+                        tune::FAR_RADII * rm / 1000.0
                     ));
                 }
             }
@@ -591,11 +602,12 @@ fn contact_spot(target: &Body, other: &Body, shape: DVec3) -> Option<(f64, f64, 
     })
 }
 
-/// Whether a body at `r` from the main body (of radius `main_radius_m`), moving at `v` relative to it, is gone for good:
-/// unbound from it (`gm`: G times both masses), moving away from it, and more than [`tune::FAR_RADII`] of its radii away.
-pub fn escapes(r: DVec3, v: DVec3, gm: f64, main_radius_m: f64) -> bool {
+/// Whether a body at `r` from the main body, moving at `v` relative to it, is gone for good: unbound from it (`gm`: G
+/// times both masses), moving away from it, and more than [`tune::FAR_RADII`] times `far_radius_m` away (the collision's
+/// yardstick, `Collision::far_radius_m`: the main body's radius, or the first target's when that is larger).
+pub fn escapes(r: DVec3, v: DVec3, gm: f64, far_radius_m: f64) -> bool {
     let d = r.length();
-    d > tune::FAR_RADII * main_radius_m && r.dot(v) > 0.0 && 0.5 * v.length_squared() > gm / d
+    d > tune::FAR_RADII * far_radius_m && r.dot(v) > 0.0 && 0.5 * v.length_squared() > gm / d
 }
 
 #[cfg(test)]
@@ -625,5 +637,32 @@ mod tests {
         assert!(!c.target_alive() && c.main == id, "{:?}", c.take_log());
         assert_eq!(c.others().find(|o| o.0 == id).map(|o| o.2), Some(Kind::Thrown));
         assert_eq!(c.counts(), [1, 0, 0]);
+    }
+
+    /// The far rule after a black hole has broken Earth up and taken over (14.8 km across): measured in Earth's radius,
+    /// the larger, not the hole's. A piece 100,000 km out and leaving fast is kept; one 7,000,000 km out is removed.
+    #[test]
+    fn the_far_rule_after_a_hole_takes_over_keeps_the_debris() {
+        let mut c = Collision::start(&spec(3, "Earth", 5.972e24, 6.371e6), QuirkSet::Game, 600.0).unwrap();
+        let g = |n: f64| GameFrame { jd: JD0 + n * 10.0 / 86_400.0, rate: 600.0, frozen: false, dt: 1.0 / 60.0, real_dt: 1.0 / 60.0, fps: 60.0, wall_ms: None };
+        let mut hole = usim::database_to_black_hole(5.0 * tune::US_SOLAR_MASS_KG).unwrap();
+        hole.position.value = DVec3::new(0.0, 2.0e7, 0.0);
+        let hole = c.world().add_body(hole).unwrap();
+        // Both pieces leave the hole at 10,000 km/s, far past its escape speed at either distance.
+        let mut pieces = Vec::new();
+        for d in [1.0e8, 7.0e9] {
+            let mut piece = usim::rock(1.0e5, RockMix::Rock, true, None).unwrap();
+            piece.position.value = DVec3::new(d, 2.0e7, 0.0);
+            piece.velocity.value = DVec3::new(1.0e7, 0.0, 0.0);
+            pieces.push(c.world().add_body(piece).unwrap());
+        }
+        c.run_frame(&g(1.0), SubstepBudget::Unbudgeted);
+        let target = c.target_body.unwrap();
+        c.world().remove_body(target, KillReason::Explosion).unwrap();
+        c.run_frame(&g(2.0), SubstepBudget::Unbudgeted);
+        assert!(!c.target_alive() && c.main == hole, "{:?}", c.take_log());
+        assert!(c.main_body().unwrap().radius.value < 1.0e5, "the hole is the main body");
+        assert!(c.world().body(pieces[0]).is_some(), "the piece 100,000 km out is kept");
+        assert!(c.world().body(pieces[1]).is_none() && c.stats.removed_far == 1, "the piece 7,000,000 km out is removed");
     }
 }

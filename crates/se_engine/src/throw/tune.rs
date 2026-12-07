@@ -20,7 +20,9 @@ pub const SPAWN_CLEAR_RADII: f64 = 1.0;
 
 /// A thrown body or a fragment that is unbound from the collision's main body, moving away from it and further than
 /// this many of its radii is removed from its world (the spec's "Reset, and the end of a collision": a miss stops
-/// costing). Moving away matters: a rock thrown from further than this and still on its way in is not a miss.
+/// costing). Moving away matters: a rock thrown from further than this and still on its way in is not a miss. The radius
+/// is the larger of the main body's and the one the collision's first target started with (decided 2026-12-07: a black
+/// hole of 14.8 km taking over from a broken Earth put the line at 14,800 km and emptied the view of its debris).
 pub const FAR_RADII: f64 = 1000.0;
 
 /// The ranges every `throw` number is checked against (refused outside them, so no number the physics cannot hold ever

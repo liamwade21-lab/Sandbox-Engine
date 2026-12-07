@@ -362,6 +362,9 @@ It looks the way Universe Sandbox draws it, on Sandbox Engine's own planets, sky
 - **Two bodies merging** cut into each other, and the contact glows on both. There is no flash or fireball (Universe
   Sandbox has none): what shows is the glow, the fragments and small glow marks where fragments land. A star that is
   hit shows a shockwave ring.
+- **A black hole thrown at a planet** tears the planet apart before it arrives, into some 1,500 pieces, and grows by
+  what it swallows. Right beside it about one piece in eight is flung away faster than light (see Known limits), and
+  most of the rest flies off so fast that it is out of sight within seconds.
 - **A supernova** is up to 60 glowing blobs flying out, and its light lights the planets for about four weeks.
 - **Hot bodies:** anything hotter than about 676 K lights its neighbours, in the colour of its heat; a glowing rock
   never dims the daylight.
@@ -378,9 +381,12 @@ stay above about 2,400 K for a long time, and for as long as it does it sheds pu
 Sandbox. At slow time speeds (1x, 10x) the puffs pile up by the thousand and the frame rate drops. Raise the time speed
 (the puffs then fade away about as fast as they come) or press **Reset**.
 
-**Keep the time speed at 10,000x or less for a faithful collision.** At 100,000x and more a collision is coarse (Earth
-can be torn apart by a throw it survives at 1,000x), and from about 10,000,000x fragments fly off faster than light.
-Universe Sandbox does exactly the same.
+**Slower is finer, and the results differ with the time speed.** At 100,000x and more a collision is coarse (Earth can
+be torn apart by a throw it survives at 1,000x), and from about 10,000,000x fragments fly off faster than light. The
+time speed also changes when things happen: a moon placed in a close orbit, 15,000 km from Earth's centre, starts to
+break up after about 20 minutes of its own time at 10,000x, but only after about 6 hours of its own time at 1,000x.
+After such a break-up a piece can skim the planet and melt a whole side of it (about one run in three). Universe
+Sandbox does exactly the same.
 
 ### Sound and shake
 
