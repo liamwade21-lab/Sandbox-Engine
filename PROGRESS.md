@@ -137,15 +137,14 @@ until the feature is complete unless you say so.
     jumps; started without the sandbox, the collision sound's direction follows the view. Still open, small:
     the hero mod's own camera bindings and a script's Go To still aim at a body's catalog place.
   - The lens repairs are in (00db53a): Universe Sandbox's three lens oddities are fixed behind switches and a
-    small hole is fully black. One fault found by the review, being repaired: very near a hole, looking sideways,
-    a straight seam crosses the screen.
+    small hole is fully black. The seam the review found very near a hole is repaired (72ac0d9).
   - The last physics task is DONE (dd16f09): a catalog white dwarf or neutron star with no age is now made so
     its light matches the catalog's; the other five leftovers were answered with tests and needed no change
     (the one recording the port parts from, 13 frames early, cannot be matched from what was recorded).
     The physics is finished: 377 tests.
-  - RUNNING: the lens builder on the seam.
-  - READY TO START when a builder is free: the final pass (speed at the user's settings, the release package,
-    the manual): `.optimize/scratch/throw_briefs/brief_p10_final.txt`.
+  - RUNNING: the final pass (speed at the user's settings, the release package, the manual).
+  - The final pass's brief: `.optimize/scratch/throw_briefs/brief_p10_final.txt`. After it: a release build,
+    the scratch exes to the Recycle Bin, and both reviewers over the whole feature.
   - The ground's look (built, committed 4fdde4c, REVIEWED: passes; small repairs queued for the same builder,
     listed in `.optimize/scratch/throw_briefs/review_p8db_ground_look.txt`): the camera is no longer left high
     above a crater floor after a jump; the dent is right at the poles; crater floors are much smoother (the
