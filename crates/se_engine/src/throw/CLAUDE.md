@@ -92,8 +92,14 @@ first part). This file: what is here, who must honour it, and the gotchas.
 - The rest of a world's frame: US's real-time substep budget on a clock running N times fast for N worlds, or no budget
   in a test run's `timing frame`; the frame rate (smoothed; in `timing frame` the clock's own 60); the tick count US's
   seeds read: wall-clock milliseconds, or in `timing frame` the collision's frame count times 16. With those a test run
-  that throws with `throw place` repeats bit for bit (a `throw rock` starts from the camera, whose place can differ by a
-  little between runs). Worlds step side by side on the compute pool (`ThrowWorlds::run_frames`; bit for bit, tested), so
+  in `timing frame` that throws with `throw place` repeats bit for bit ONLY with the surface grid off
+  (`SE_THROW_SURFACE=0`; a `throw rock` starts from the camera, whose place can differ by a little between runs). With
+  the grid on it does not: the hook waits for the seed in fixed frames but takes the GPU's readbacks (the surface
+  temperature, sea level, material masses) in whichever frame they arrive (`hook.rs` `before_step`, `inbox.take_for`),
+  and that depends on the GPU's timing, so two runs feed the world the same answers a frame apart and part once those
+  answers matter (two 18,000x runs of the Roche pair agreed to 10,800 s, then 6,624 K against 5,727 K and 1,191 against
+  1,240 pieces at 41,400 s). In real time no run repeats (frame lengths, the substep budget and the tick count follow
+  the wall clock). Worlds step side by side on the compute pool (`ThrowWorlds::run_frames`; bit for bit, tested), so
   a frame's log lines are collected on its collision and written by the bridge once every world has stepped
   (`Collision::take_log`; a new line in a frame goes there, never straight to `info!`). The log names a contact between
   two real bodies (the target, the main body, what was thrown; never a fragment) once a pair; every other contact is

@@ -383,10 +383,11 @@ Sandbox. At slow time speeds (1x, 10x) the puffs pile up by the thousand and the
 
 **Slower is finer, and the results differ with the time speed.** At 100,000x and more a collision is coarse (Earth can
 be torn apart by a throw it survives at 1,000x), and from about 10,000,000x fragments fly off faster than light. The
-time speed also changes when things happen: a moon placed in a close orbit, 15,000 km from Earth's centre, starts to
-break up after about 20 minutes of its own time at 10,000x, but only after about 6 hours of its own time at 1,000x.
-After such a break-up a piece can skim the planet and melt a whole side of it (about one run in three). Universe
-Sandbox does exactly the same.
+time speed also changes when things happen: a Moon-sized rock from the panel placed in a close orbit, 15,000 km from
+Earth's centre, starts to break up within about 20 to 30 minutes of its own time at 10,000x and 18,000x, but only
+after about 15 hours of its own time at 1,000x. After the break-up many pieces rain on Earth and some skim it; in the
+test runs at 10,000x and 18,000x Earth ended molten in a haze of gas every time. The heat a skimming piece gives is
+Universe Sandbox's own rule; with the real Moon's mass it happens about one run in three.
 
 ### Sound and shake
 

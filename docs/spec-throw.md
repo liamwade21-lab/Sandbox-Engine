@@ -528,11 +528,16 @@ In the game (`runport.sh`, short runs, each picture taken twice):
 8. A Moon-sized rock placed in orbit 15,000 km from Earth's centre breaks up without touching; at 20,000 km it does
    not (US's own Roche rule, traces R4a and R4b; set up with `throw place`). As measured: when the break-up starts
    depends on the time speed, by US's own cap on how fast the tidal bulge builds (`DeformationSystem.cs:927`):
-   about 1,200 s at 10,000x and 18,000x, about 21,400 s at 1,000x, the same with the fixes on or off. Afterwards a
-   fragment that stays touching Earth for several long frames heats a whole side of it, by US's own impact heat:
-   that happens by chance in about one run in three (in US's own recording none did, and Earth stayed at 283 K),
-   so this scene can end with a molten Earth and a haze of gas. Replayed with the recording's own fragments, the
-   port meets Earth as the recording does.
+   about 1,200 s at 10,000x and 18,000x, about 21,400 s at 1,000x, the same with the fixes on or off. Those times
+   are for the recording's body, the real Moon (7.35e22 kg). The panel's own Moon-sized rock is heavier and denser
+   (1.02e23 kg, 4,643 kg/m3) and holds together longer: in the game it starts to break up within 1,000 s at
+   10,000x and 1,800 s at 18,000x, but only after about 56,000 s (15.5 hours of its own time) at 1,000x.
+   Afterwards a fragment that stays touching Earth for several long frames heats a whole side of it, by US's own
+   impact heat. With the real Moon that happens by chance in about one run in three (in US's own recording none
+   did, and Earth stayed at 283 K; replayed with the recording's own fragments, the port meets Earth as the
+   recording does). With the panel's rock many more pieces reach Earth (23 to 43 touch it, 11 to 18 for three
+   frames or more), and Earth ended molten in a haze of gas in all five test runs at 10,000x and 18,000x. No
+   recording of US shows that body, so how US itself would end that scene is not known; the heat rule is US's.
 9. A Sun-like star thrown at a planet; a planet thrown into a star; a star into a star (the supernova that leaves
    nothing, under 8 solar masses); a black hole through a planet (total break-up; the black hole grows).
 10. Four collisions at once; Reset of one; leaving the system and coming back restores everything.
