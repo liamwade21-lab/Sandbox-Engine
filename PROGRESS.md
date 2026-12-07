@@ -67,11 +67,16 @@ until the feature is complete unless you say so.
     follow the simulation; reset puts the Sun back exactly. Thrown stars cast no light yet and a black hole is
     a black ball. With Universe Sandbox's slips all still on: a Sun thrown into the Sun makes it go supernova
     and vanish; the Sun reads up to 160,000 K for two seconds after swallowing an Earth.
-  - Two builders are on: step 5's second part (walking in craters, trees and cities there, the review's
-    repairs), and in the core the game's set of fixes switched on (the spec's bug table), what it changes in
-    the scenes above, and what a physics step costs. After them: the reviews of both game tasks, the rest of
-    the look (a thrown star's light, the black-hole lens, the supernova, the crater's glow), sound and shake,
-    step 8.
+  - Step 5's second part is built (227b00c), NOT reviewed yet: the player, props and the camera stand on the
+    dented ground (to a few centimetres, on a crater's floor 1,263 m down too); a rock thrown at your feet
+    carries you down with the ground; trees and buildings stand on it and are gone where it burned (Manhattan
+    in the hot zone has no buildings or lights, Boston outside is unchanged); the review's holes and the sea
+    are repaired. Open: crater floors are lumpy; trees never come back where a collision touched; the first
+    throw has one slow frame (48 ms); the hero's walk there was not tried.
+  - Two builders are on: in the core the game's set of fixes switched on (the spec's bug table), what it changes
+    in the scenes above, and what a physics step costs; and step 7 (the collision sound and the shake). After
+    them: the reviews of the game tasks on one build, the rest of the look (a thrown star's light, the
+    black-hole lens, the supernova, the crater's glow and floor), step 5's third part, step 8.
   - If a session ends mid-wave: `git status` shows a builder's unfinished files. Do not throw them away; start a
     fresh builder on the same step and tell it to carry on from what is there. The reviews' reports are kept as
     files in `.optimize\scratch\throw_briefs` (builders are pointed at them).

@@ -115,7 +115,7 @@ folder is read. New notes go in the area's file, not here.
   `sidewinder_ship.wesl` and `sidewinder_shadow.wesl`; `ModelGpu` (64 bytes) and both scatter shaders' `Model`; `city.wesl`'s layout and `se_core`'s
   `city_roads.rs`; `classify` and `veg_classes`; the scatter's `S_*` / `M_*` and `library.rs`'s order; `put_building`
   and `cull_building`; `ProbeRecGpu`; the ground's vertices and geomorph with `terrain::node_vertices` and `scatter.wesl`
-  `drawn_vertex`; `hero_asset.rs` and convert.py's writers; Throw's tile mapping in `throw/surface/mapping.rs` and `planet.wesl` `surf_coord`; `draw_maps.wesl`'s layout with `throw/surface/draw.rs` and `planet.wesl`'s `surf_*`; the ground's dent `surf_vertex_dent` with `scatter.wesl` `drawn_vertex` and `terrain::node_vertices`. A Rust GPU record and its
+  `drawn_vertex`; `hero_asset.rs` and convert.py's writers; Throw's tile mapping in `throw/surface/mapping.rs` and `planet.wesl` `surf_coord`; `draw_maps.wesl`'s layout with `throw/surface/draw.rs` and `planet.wesl`'s `surf_*`; the ground's dent `surf_vertex_dent` with `scatter.wesl` `drawn_vertex` and `terrain::node_vertices`; `usim/surface/dent.wesl` with its CPU twin `throw/surface/walk.rs`; the draw maps' `look` layer 3 in `draw_maps.wesl`, `dent_alive` and `walk.rs`'s decoding; `BodyGpu::surface` with both scatter shaders' `Body`. A Rust GPU record and its
   shader twin get a test that reads both files (`shader_text::assert_same_record`, or `assert_same_bytes` for a
   plain-bytes `#[repr(C)]` record: `docs/notes/rendering.md`).
 - Keep the GPU's object count down: wgpu sizes every pass by the most buffers and textures ever alive at once, and that

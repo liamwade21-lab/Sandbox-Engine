@@ -441,6 +441,23 @@ is added to `se_core` without the orchestrator's yes (it has glam, libm, serde, 
     CPU copy attaches at `DrawOrder`. Left open: gas giants' volumetric decks (the heat shows only through
     `planet.wesl`'s flat bands), a resized planet untested, and the glow's look (a flat pink disc from orbit that
     outshines sunlit ground for weeks: for P8d).
+  - *As built by P6b (227b00c; not reviewed yet):* `throw/surface/walk.rs` is the CPU copy: a 64x64-texel
+    window of the draw maps under the camera (not the whole tile), read after each fill or when the camera nears
+    its edge; `usim/surface/dent.wesl` is the dent's shader code, shared by `planet.wesl` and `scatter.wesl`,
+    and `walk.rs` is its CPU twin (they agree to 2 mm). `Terrain::ground_sample`, `surface_sample`,
+    `surface_height` and `ground_height` add the dent, so everything that asks them stands on the dented ground
+    (`ship::ground_on`: the sandbox, the hero, the Sidewinder, ships; the camera's floor; Land; the scatter);
+    `Terrain::sea_at` says whether SE's sea is drawn at a point; `terrain::node_vertices` stays undented and the
+    shaders add the dent. A target's nodes and skirts have culling boxes padded by the tile's largest dent.
+    Where the ground changed, the tile's liquid decides whether SE's sea shows.
+  - *Open after P6b, each with its home:* (P6c) `viltrumite/ground.rs:73` `footing` must ask `sea_at`.
+    (P8d, the look) crater floors are lumpy because the crater channel itself is (later small hits wipe out most
+    of a deep crater in `ImpactArea`'s blend: look again once the game's fix set is on, T2.6 may be it);
+    vegetation and settlements read 0 wherever a collision touched, even back at 290 K (the tile's gas pressure
+    fails US's 0.5 to 2 bar test), so trees never return; lava counts as water for showing SE's sea; from orbit
+    the glow is a flat pink disc and after a big merge the whole planet glows. (P10, speed) the first throw's
+    frame takes about 48 ms: 28 ms of it making the target's body between the click and the collision's start
+    (make it ahead, on a task, when a body becomes the hover target), 5 ms making the texture set.
   - *Three tasks.* P6a: the draw maps and the ground's shader. P6b: walking and the scatter. P6c (other files,
     can run beside them): the tidal shape into `BodyOverride.shape` (from the core's deformation eigenvectors and
     eigenvalues), and the hero, the Skate 3 mod, the Sidewinder and waypoints following a changed or gone body
