@@ -32,6 +32,7 @@ mod render;
 mod seed;
 mod selftest;
 mod setting;
+mod walk;
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
@@ -56,6 +57,7 @@ use self::readback::Inbox;
 use self::render::{RenderSurface, extract_work, map_readbacks, prepare_draw, prepare_kernels, run_jobs};
 use self::setting::decide_grid;
 use self::seed::SeedJob;
+use self::walk::{WalkInbox, WalkOrder, WalkState};
 use super::worlds::ThrowWorlds;
 
 pub(super) use self::hook::{Gate, SurfaceHook};
@@ -83,6 +85,8 @@ struct Work {
     dump: Option<(PathBuf, [u32; 2], [u32; 2])>,
     /// The draw maps to fill (or take the start copy of) after the jobs.
     draw: Option<DrawOrder>,
+    /// A window of the draw maps to read back for the CPU copy after them (`walk.rs`).
+    walk: Option<WalkOrder>,
 }
 
 #[derive(Resource, Clone, Default)]
@@ -120,6 +124,9 @@ impl KernelStatus {
 struct InboxRes(Inbox);
 
 #[derive(Resource, Clone, Default)]
+struct WalkInboxRes(WalkInbox);
+
+#[derive(Resource, Clone, Default)]
 struct GroupCount(Arc<AtomicUsize>);
 
 /// The kernels' shaders, made from the asset files once the grid is on.
@@ -154,6 +161,8 @@ struct CollisionSurface {
     held_frames: u64,
     /// The draw maps' state (`draw.rs`).
     draw: DrawState,
+    /// The CPU copy of its target's changed ground (`walk.rs`).
+    walk: WalkState,
 }
 
 /// Whether the grid runs (decided on the first frame).
@@ -188,6 +197,10 @@ pub struct SurfaceGpu {
     draw_started: DrawStarted,
     /// `throw surface glow off`: the draw maps carry no glow (to see the ground under it).
     glow_off: bool,
+    /// The CPU copies arriving from the render world (`walk.rs`), and a count of the changes of which collision has which
+    /// copy (`walk::apply_copies` tells the terrains only when it moves).
+    walk_inbox: WalkInbox,
+    walk_revision: u64,
 }
 
 impl Default for SurfaceGpu {
@@ -207,6 +220,8 @@ impl Default for SurfaceGpu {
             draw_maps: Vec::new(),
             draw_started: DrawStarted::default(),
             glow_off: false,
+            walk_inbox: WalkInbox::default(),
+            walk_revision: 0,
         }
     }
 }
@@ -286,6 +301,8 @@ impl SurfaceGpu {
         }
         let in_use: Vec<(usize, u32)> = self.collisions.iter().filter_map(|c| c.set).collect();
         self.inbox.retain_users(&in_use);
+        self.walk_inbox.retain_users(&in_use);
+        self.walk_revision += 1;
         if let Ok(mut f) = self.failures.0.lock() {
             f.retain(|x| in_use.contains(&(x.set, x.generation)));
         }
@@ -326,6 +343,7 @@ pub(super) fn build(app: &mut App) {
     let (outbox, inbox, status, failures) = (gpu.outbox.clone(), InboxRes(gpu.inbox.clone()), gpu.status.clone(), gpu.failures.clone());
     let groups = GroupCount(gpu.groups.clone());
     let started = gpu.draw_started.clone();
+    let walks = WalkInboxRes(gpu.walk_inbox.clone());
     app.insert_resource(gpu)
         .init_resource::<SurfaceGridSetting>()
         // (The render world's extract reads it from the main world.)
@@ -335,11 +353,13 @@ pub(super) fn build(app: &mut App) {
         .init_resource::<DrawAssets>()
         .add_plugins(ExtractResourcePlugin::<KernelShaders>::default())
         .add_plugins(ExtractResourcePlugin::<DrawAssets>::default())
-        .add_systems(Update, decide_grid.run_if(|gpu: Res<SurfaceGpu>| gpu.grid == Grid::Undecided));
+        .add_systems(Update, decide_grid.run_if(|gpu: Res<SurfaceGpu>| gpu.grid == Grid::Undecided))
+        .add_systems(Update, walk::apply_copies);
     let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
     render_app
         .insert_resource(outbox)
         .insert_resource(inbox)
+        .insert_resource(walks)
         .insert_resource(status)
         .insert_resource(failures)
         .insert_resource(groups)
@@ -359,6 +379,20 @@ pub(super) fn log_state(world: &mut World) {
     }
     let groups = world.resource::<SurfaceGpu>().groups.load(Ordering::Relaxed);
     info!("throw: surface: {groups} bind groups kept (the draw maps' included)");
+    // Each target's CPU copy (`walk.rs`) under the camera.
+    let cam = world.resource::<crate::camera::FlyCamera>().pos;
+    let mut bodies = world.query::<&crate::system::SystemBody>();
+    let gpu = world.resource::<SurfaceGpu>();
+    for c in &gpu.collisions {
+        let under = bodies.iter(world).find(|b| b.obj == c.target).and_then(|b| walk::camera_dir(b, cam));
+        let copy = match (&c.walk.copy, under) {
+            (Some(copy), Some(dir)) => copy.line(dir),
+            (Some(_), None) => "the camera is at the body's centre".to_string(),
+            (None, _) => "none yet".to_string(),
+        };
+        let mean_ms = c.walk.micros as f64 / 1000.0 / c.walk.received.max(1) as f64;
+        info!("throw: surface: {}'s CPU copy ({} asked, {} received in {} frames, {mean_ms:.3} ms to decode each): {copy}", c.name, c.walk.asked, c.walk.received, c.frames);
+    }
     // Each target's readbacks as the core holds them: its sea level, its surface temperature, its surface materials.
     let mut worlds = world.resource_mut::<ThrowWorlds>();
     for c in worlds.iter_mut() {

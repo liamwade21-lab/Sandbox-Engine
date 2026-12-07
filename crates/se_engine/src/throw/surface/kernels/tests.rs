@@ -354,7 +354,7 @@ fn the_bind_group_cache_holds_a_collisions_working_set() {
     let mut height_maps = 0;
     for mut job in core_jobs(400).into_iter().flatten().flat_map(expand) {
         // As the main world sends it (`hook.rs`): Earth's own map is not shipped, Unity's grey goes in its place.
-        stand_in_missing_maps(&mut job);
+        stand_in_missing_maps(&mut job, true);
         let def = kernel_def(job.kernel).unwrap();
         let bounds = bind(def, &job).unwrap();
         let textures: Vec<Source> = def.slots.iter().zip(bounds).filter_map(|(slot, b)| source(slot, b, &roles, 4).unwrap()).collect();
@@ -377,13 +377,27 @@ fn missing_height_maps_are_stood_in_for() {
     let mut seen = 0;
     for mut job in core_jobs(3).into_iter().flatten().filter(|j| j.kernel == Kernel::InitializeElevation) {
         let before = job.clone();
-        let missing = stand_in_missing_maps(&mut job);
+        let missing = stand_in_missing_maps(&mut job, true);
         let named = before.textures.iter().any(|t| t.map == Map::HeightMap(HeightMap::Named("Textures/Planets/earth_height")));
         assert_eq!(missing, if named { vec!["Textures/Planets/earth_height".to_string()] } else { Vec::new() });
         assert!(job.textures.iter().all(|t| !matches!(t.map, Map::HeightMap(HeightMap::Named(_)))));
         let planets = |j: &GpuJob| j.textures.iter().filter(|t| matches!(t.map, Map::HeightMap(HeightMap::Planet(_)))).count();
         assert_eq!(planets(&job), planets(&before));
         assert_eq!(seeded_tiles(&job).len(), job.groups[2] as usize);
+        seen += 1;
+    }
+    assert!(seen >= 1, "no InitializeElevation job");
+}
+
+/// When the rocks' files failed to load, every height map, the shipped ones too, is Unity's grey (the job then binds
+/// nothing the executor lacks, and the collision goes on).
+#[test]
+fn without_the_rocks_files_every_height_map_is_grey() {
+    let mut seen = 0;
+    for mut job in core_jobs(3).into_iter().flatten().filter(|j| j.kernel == Kernel::InitializeElevation) {
+        let maps = job.textures.iter().filter(|t| matches!(t.map, Map::HeightMap(_))).count();
+        assert_eq!(stand_in_missing_maps(&mut job, false).len(), maps);
+        assert!(job.textures.iter().all(|t| !matches!(t.map, Map::HeightMap(_))));
         seen += 1;
     }
     assert!(seen >= 1, "no InitializeElevation job");

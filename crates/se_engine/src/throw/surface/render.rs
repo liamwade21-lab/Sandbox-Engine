@@ -19,7 +19,7 @@ use super::draw_gpu::{self, DrawAssets, DrawPass, DrawPipes, DrawStarted};
 use super::executor::{Executor, Run};
 use super::readback::{self, Pending};
 use super::{atlas, kernels};
-use super::{Failures, GroupCount, InboxRes, KernelShaders, KernelState, KernelStatus, Message, Outbox, SurfaceAtlases, SurfaceViews, Work};
+use super::{Failures, GroupCount, InboxRes, KernelShaders, KernelState, KernelStatus, Message, Outbox, SurfaceAtlases, SurfaceViews, WalkInboxRes, Work, walk};
 
 /// The render world's side.
 #[derive(Resource, Default)]
@@ -217,12 +217,20 @@ pub(super) fn run_jobs(
         }
         span.end(ctx.command_encoder());
     }
+    // The CPU copies' windows of the draw maps, after their fill (`walk.rs`).
+    if let Some(extent) = draw.pipes.as_ref().map(|p| &p.extent) {
+        for w in works.iter().filter(|w| w.walk.is_some()) {
+            if let Some(order) = &w.walk {
+                walk::encode_copy(&device, ctx.command_encoder(), &images, &mut exec.staging, extent, order, (w.set, w.generation), pending);
+            }
+        }
+    }
 }
 
-pub(super) fn map_readbacks(mut rs: ResMut<RenderSurface>, inbox: Res<InboxRes>) {
+pub(super) fn map_readbacks(mut rs: ResMut<RenderSurface>, inbox: Res<InboxRes>, walks: Res<WalkInboxRes>) {
     if rs.pending.is_empty() {
         return;
     }
     let pending = std::mem::take(&mut rs.pending);
-    readback::map_pending(pending, &rs.exec.staging, &inbox.0);
+    readback::map_pending(pending, &rs.exec.staging, &inbox.0, &walks.0);
 }

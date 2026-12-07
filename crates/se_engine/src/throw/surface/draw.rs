@@ -9,13 +9,17 @@
 //!   the many vertices meeting at a pole all read one value. Half floats: metres to 0.5 m at a 1 km dent, 4 m at
 //!   5 km (a texel is 20 to 40 km); the glow is HDR. Metres and not the elevation range's units, because the range
 //!   follows the radius (a merge rescales the map) while the material is written only when a collision starts and
-//!   ends.
-//! - `look`, RGBA8 array of 3 layers: 0 the liquid's transmittance (rgb) and US's binary wet mask (a), 1 the
+//!   ends; and the START's metres (the range when the start was taken, [`DrawState::start_range_m`]): the ground is
+//!   built in catalog metres and drawn `scale()` times, so a crater kept in the start's metres stays in place and to
+//!   scale through a merge (in the range now it would grow twice over, by the range and by the drawing).
+//! - `look`, RGBA8 array of 4 layers: 0 the liquid's transmittance (rgb) and US's binary wet mask (a), 1 the
 //!   liquid's own light (rgb, `albedo × e1 + m`'s m) and the weight (a), 2 ice and snow laid as one layer, colour
-//!   (rgb) and cover (a) (US's two `lerp`s composed into one). All of it is 0..1: 8 bits. The weight is how far the
+//!   (rgb) and cover (a) (US's two `lerp`s composed into one), 3 what still stands (x the vegetation's share, y a
+//!   settlement's: US's tests below, 1 where the weight is 0). All of it is 0..1: 8 bits. The weight is how far the
 //!   texel is from its start (`tune::DRAW_CRATER_M`, `tune::DRAW_HEAT_K`), never falling; 0 means SE's own pixel.
 //! - `start`, RGBA32F (not bound by the ground): x the start's sea-level temperature, y its crater depth (m), z the
-//!   weight so far. Taken when the seeding has finished (`tune::DRAW_START_AFTER`).
+//!   weight so far, w the texel's temperature now (K, for the CPU copy: `walk.rs`). Taken when the seeding has
+//!   finished (`tune::DRAW_START_AFTER`).
 //!
 //! US's per-pixel maths of §5.9-§5.11 is done per texel here (ours: the ground then reads 16 texels a pixel where it
 //! changed, nothing where it did not), so the noise of `molten_01` is the texel's, not the pixel's. The maps are the
@@ -23,8 +27,8 @@
 //! [`SurfaceDraw`] tells the ground, per target, which maps, their size, the elevation range and the turn from SE's
 //! body frame to the tile's (`mapping.rs`). It is filled after the frame's jobs, only for a target whose ground is
 //! drawn and only when its jobs ran, at most every `tune::DRAW_FILL_EVERY` frames (`draw_gpu.rs`, `draw_maps.wesl`).
-//! Hooks for the next task (P6b): the vegetation and city lights' fades (`planet.wesl` `P6b:`), the CPU copy for
-//! walking (`DrawOrder`'s place).
+//! The ground reads them through `usim/surface/dent.wesl` (planet.wesl, and the scatter's `drawn_vertex` and cull);
+//! the CPU copy for walking is `walk.rs`.
 
 use std::collections::HashMap;
 
@@ -35,6 +39,25 @@ use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat, T
 use se_core::catalog::ObjectRef;
 
 use super::mapping::tile_turn;
+
+/// The `look` map's layers (liquid, liquid light and weight, ice and snow, what still stands).
+const LOOK_LAYERS: u32 = 4;
+
+/// US's habitability ranges, the Realistic defaults (`PlanetAppearance.cs:178-195`, rendering-surface.md's table of
+/// `_VegetationTemperatureRange` and the rest): (x, y) the cold or thin side where it starts and is whole, (z, w) the hot
+/// or dense side where it is whole and ends. Vegetation: gone below -55 °C, whole from -50 to 50 °C, gone at 55 °C;
+/// gone below 0.5 bar, whole from 0.6 to 1.5 bar, gone at 2 bar (§5.8).
+pub(super) const VEGETATION_T_K: [f32; 4] = [218.15, 223.15, 323.15, 328.15];
+pub(super) const VEGETATION_P_PA: [f32; 4] = [50000.0, 60000.0, 150000.0, 200000.0];
+/// A settlement (US's city lights, §5.12, `_CityLightsMode` 0: they also go on any liquid). The buildings, streets and
+/// cars leave by the same test as the lights: US's own rule for where a settlement is, its only one.
+pub(super) const CITY_T_K: [f32; 4] = [253.15, 258.15, 324.15, 328.15];
+pub(super) const CITY_P_PA: [f32; 4] = [60000.0, 70000.0, 120000.0, 160000.0];
+/// Ours (US has no such rule: its vegetation and cities are a colour and a light on the ground, ours are trees and
+/// buildings standing on SE's ground): ground dug or filled by more than the first number (m) starts to take what stood
+/// on it, by the second none is left. A tree's roots and a building's foundations go a few metres down, so ground dug
+/// 10 m away took them and 30 m of ejecta buries them; a rim's last metres keep their trees, standing on the dent.
+pub(super) const DUG_M: (f32, f32) = (10.0, 30.0);
 
 /// One set's draw maps (main world handles; the render world finds their textures by them).
 #[derive(Clone)]
@@ -68,14 +91,15 @@ pub(super) fn make_draw_maps(images: &mut Assets<Image>, res: u32) -> DrawMaps {
         images.add(image)
     };
     let drawn = TextureUsages::STORAGE_BINDING | TextureUsages::TEXTURE_BINDING;
-    let state = make("usim_draw_state", size[1] + 1, 1, TextureFormat::Rgba16Float, drawn);
-    let look = make("usim_draw_look", size[1], 3, TextureFormat::Rgba8Unorm, drawn);
-    let start = make("usim_draw_start", size[1], 1, TextureFormat::Rgba32Float, TextureUsages::STORAGE_BINDING);
+    // (`state`, `start` and `look` are read back for the CPU copy: `walk.rs`.)
+    let state = make("usim_draw_state", size[1] + 1, 1, TextureFormat::Rgba16Float, drawn | TextureUsages::COPY_SRC);
+    let look = make("usim_draw_look", size[1], LOOK_LAYERS, TextureFormat::Rgba8Unorm, drawn | TextureUsages::COPY_SRC);
+    let start = make("usim_draw_start", size[1], 1, TextureFormat::Rgba32Float, TextureUsages::STORAGE_BINDING | TextureUsages::COPY_SRC);
     DrawMaps { state, look, start, size, bytes }
 }
 
 /// What the ground of one target reads.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct GroundMaps {
     pub state: Handle<Image>,
     pub look: Handle<Image>,
@@ -119,6 +143,11 @@ impl SurfaceDraw {
         self.grounds.get(&body)
     }
 
+    /// Whether no collision draws on any body.
+    pub fn is_empty(&self) -> bool {
+        self.grounds.is_empty()
+    }
+
     /// Changes whenever an entry comes or goes.
     pub fn revision(&self) -> u64 {
         self.revision
@@ -145,6 +174,8 @@ pub(super) struct DrawState {
     pub start_after: Option<u64>,
     /// The frame the start copy was ordered.
     pub started: Option<u64>,
+    /// The elevation range when the start copy was ordered (m): the dent is kept in these metres (`state`'s doc).
+    pub start_range_m: f32,
     /// Whether the target's ground has the maps (`SurfaceDraw`).
     pub bound: bool,
     pub last_fill: u64,
@@ -183,7 +214,7 @@ mod tests {
         let mut images = Assets::<Image>::default();
         let maps = make_draw_maps(&mut images, 256);
         assert_eq!(maps.size, [256, 128]);
-        assert_eq!(maps.bytes, 256 * 129 * 8 + 256 * 128 * 3 * 4 + 256 * 128 * 16);
+        assert_eq!(maps.bytes, 256 * 129 * 8 + 256 * 128 * 4 * 4 + 256 * 128 * 16);
         let mut d = SurfaceDraw::default();
         let earth = ObjectRef::Body(3);
         assert!(d.ground(earth).is_none());

@@ -49,6 +49,9 @@ struct Body {
     city2: vec4<f32>,
     // The street objects: x their range (m), y the traffic's clock.
     street: vec4<f32>,
+    // Throw's draw maps (scatter.wesl reads them): x 1 while bound, y, z their size; the turn to the tile's frame.
+    surface: vec4<f32>,
+    surface_turn: array<vec4<f32>, 3>,
     // x, y the ground's cloud key (radius m, seed fraction); z 1 with atmosphere tables bound.
     key: vec4<f32>,
     atm: AtmParams,

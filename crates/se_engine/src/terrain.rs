@@ -633,6 +633,8 @@ pub(crate) struct NodeNoise {
     water: Option<Handle<PlanetMaterial>>,
     /// The `throw::GroundMaps::id` its materials are bound to (0: the stand-ins).
     surface: u64,
+    /// How far its and its skirt's culling bounds are padded for a collision's dent (m, node units; `pad_dented_bounds`).
+    pad: f32,
 }
 
 /// Nodes switched to their variant a frame at most: each switch re-prepares two materials (a new
@@ -721,6 +723,54 @@ fn apply_surface_draw(
             }
         }
         n.surface = maps.map_or(0, |g| g.id);
+    }
+}
+
+/// A collision's dent moves its target's ground by up to kilometres along the radial up (planet.wesl's vertex stage),
+/// but Bevy culls each node, and its skirt, by the box of its undented mesh: near the view's edges (and in the shadows'
+/// views) nodes whose dented ground shows were dropped and the sky showed through. So the boxes of a target's nodes are
+/// padded by the largest dent its tile holds, up or down (the CPU copy's `GroundDent::reach_m`; until the first copy,
+/// the tile's elevation range), with a tenth and 10 m to spare: grown when the dent outgrows them, put back when the
+/// collision ends. Every other body's nodes are untouched, and with no collision this returns at once.
+fn pad_dented_bounds(
+    draw: Res<crate::throw::SurfaceDraw>,
+    bodies: Query<(Entity, &SystemBody, &Terrain)>,
+    mut nodes: Query<(&mut NodeNoise, &BodyAttached, &Children, Option<&mut bevy::camera::primitives::Aabb>), Allow<Disabled>>,
+    mut parts: Query<(Option<&mut bevy::camera::primitives::Aabb>, Has<SeaPatch>), (Without<NodeNoise>, Allow<Disabled>)>,
+    mut padded: Local<bool>,
+) {
+    if draw.is_empty() && !*padded {
+        return;
+    }
+    let wants: Vec<(Entity, f32)> = bodies
+        .iter()
+        .filter(|(_, _, t)| !t.giant())
+        .filter_map(|(e, b, t)| {
+            let g = draw.ground(b.obj)?;
+            let reach = t.dent().map_or(f64::from(g.elevation_range_m), |d| d.reach_m());
+            Some((e, (reach * 1.1 + 10.0) as f32))
+        })
+        .collect();
+    *padded = false;
+    for (mut n, attached, children, aabb) in &mut nodes {
+        let want = wants.iter().find(|w| w.0 == attached.body).map_or(0.0, |w| w.1);
+        // (Grown when outgrown, shrunk only when far too big: each change touches every node of the body.)
+        let pad = if want == 0.0 || want > n.pad || want < n.pad * 0.5 { want } else { n.pad };
+        *padded |= n.pad != 0.0 || pad != 0.0;
+        let Some(mut aabb) = aabb.filter(|_| pad != n.pad) else { continue };
+        // (Bevy gives the node and its skirt their boxes once their meshes are in: until both have one, next frame.)
+        let ready = children.iter().all(|c| parts.get(c).is_ok_and(|(a, sea)| sea || a.is_some()));
+        if !ready {
+            continue;
+        }
+        let grow = bevy::math::Vec3A::splat(pad - n.pad);
+        aabb.half_extents += grow;
+        for c in children.iter() {
+            if let Ok((Some(mut a), false)) = parts.get_mut(c) {
+                a.half_extents += grow;
+            }
+        }
+        n.pad = pad;
     }
 }
 
@@ -1066,6 +1116,11 @@ pub struct Terrain {
     pub civ: Option<(u8, u32)>,
     /// A colony without air: its towns stand under domes (`city.wesl` `ct_dome`).
     pub domes: bool,
+    /// What a collision dug or piled up on this ground (`throw/surface/walk.rs`, set only while one has a CPU copy of
+    /// it): added to every height this terrain answers, as the ground's vertices are moved by it (`planet.wesl`).
+    dent: Option<Arc<dyn GroundDent>>,
+    /// Counts the changes of `dent` (the sandbox remakes its ground field when it changes under him).
+    dent_revision: u64,
     /// Fine nodes were built here without flat shells (`FLAT_CLOUD_MAX_LEVEL`): they get theirs when
     /// wanted, and until then nothing need look for them.
     shells_missing: bool,
@@ -1322,6 +1377,8 @@ impl Terrain {
             pressure_atm: 0.0,
             civ: None,
             domes: false,
+            dent: None,
+            dent_revision: 0,
             last_veg: Vec2::ZERO,
             last_street: 0.0,
             gen_jobs: NodeMap::new(),
@@ -1346,7 +1403,8 @@ impl Terrain {
     /// direction `dir`: from the node drawn there, else the deepest loaded one; `None`
     /// if nothing is loaded. A coarser node stays on screen until all its children
     /// load, and it can sit metres above them, so the drawn one is what counts.
-    /// What a ship rests on: the ground, or the sea's surface over it (ships float).
+    /// What a ship rests on: the ground, or the sea's surface over it (ships float). A collision's
+    /// dent in the ground is in it (`set_dent`), as the ground is drawn.
     pub fn surface_height(&self, dir: DVec3) -> f64 {
         self.surface_sample(dir).map_or(0.0, |s| s.0)
     }
@@ -1354,28 +1412,68 @@ impl Terrain {
     /// [`Self::surface_height`] and the level of the node it comes from (how fine it is); `None`
     /// if nothing is loaded there.
     pub fn surface_sample(&self, dir: DVec3) -> Option<(f64, u8)> {
-        let (ground, level) = self.ground_sample(dir)?;
-        Some((if self.has_ocean { ground.max(0.0) } else { ground }, level))
+        let (ground, level) = sample_grids(&self.node_heights, &self.visible, dir)?;
+        let Some(dent) = self.dent_at(dir) else {
+            return Some((if self.has_ocean { ground.max(0.0) } else { ground }, level));
+        };
+        Some((if self.sea_over(ground, dir) { (ground + dent).max(0.0) } else { ground + dent }, level))
+    }
+
+    /// Whether SE's sea is drawn over the ground at `dir` (`None` where nothing is loaded): where its own ground is under
+    /// its level, and a collision left it drawn (`planet.wesl`: where the ground changed, the simulation's liquid decides;
+    /// ground a collision dug below the sea's level elsewhere is dry, and stood on).
+    pub fn sea_at(&self, dir: DVec3) -> Option<bool> {
+        let (ground, _) = sample_grids(&self.node_heights, &self.visible, dir)?;
+        Some(self.sea_over(ground, dir))
+    }
+
+    /// [`Self::sea_at`] for SE's own ground height `ground` there.
+    fn sea_over(&self, ground: f64, dir: DVec3) -> bool {
+        self.has_ocean && ground < 0.0 && self.dent.as_ref().and_then(|d| d.sea(dir)).is_none_or(|s| s >= 0.5)
+    }
+
+    /// A collision's dent in the ground at `dir` (m), when one is set (`set_dent`) and covers `dir`.
+    fn dent_at(&self, dir: DVec3) -> Option<f64> {
+        self.dent.as_ref()?.dent_m(dir)
+    }
+
+    /// What a collision dug or piled up on this ground, as its CPU copy has it (`throw/surface/walk.rs`).
+    pub(crate) fn dent(&self) -> Option<&Arc<dyn GroundDent>> {
+        self.dent.as_ref()
+    }
+
+    /// Sets or clears the collision's dent every height of this terrain adds.
+    pub(crate) fn set_dent(&mut self, dent: Option<Arc<dyn GroundDent>>) {
+        self.dent = dent;
+        self.dent_revision += 1;
+    }
+
+    /// Counts the changes of the collision's dent (`set_dent`): anything built from this terrain's heights is stale
+    /// when it changes.
+    pub(crate) fn dent_revision(&self) -> u64 {
+        self.dent_revision
     }
 
     /// The nearest coast to `dir` in the loaded terrain (body frame): a point `back` m from it
     /// on the land side, and the level direction from there towards the sea.
+    /// (SE's coast: its own ground against its sea, without a collision's dent.)
     pub fn nearest_shore(&self, dir: DVec3, radius: f64, back: f64) -> Option<(DVec3, DVec3)> {
         let e1 = dir.any_orthonormal_vector();
         let e2 = dir.cross(e1);
         let at = |b: f64, d: f64| (dir * (d / radius).cos() + (e1 * b.cos() + e2 * b.sin()) * (d / radius).sin()).normalize();
-        let wet0 = self.ground_height(dir)? < 0.0;
+        let se_ground = |d: DVec3| sample_grids(&self.node_heights, &self.visible, d).map(|s| s.0);
+        let wet0 = se_ground(dir)? < 0.0;
         let (mut prev, mut d) = (0.0, 50.0);
         while d < 300e3 {
             for k in 0..48 {
                 let b = k as f64 * std::f64::consts::TAU / 48.0;
-                if self.ground_height(at(b, d)).is_none_or(|h| (h < 0.0) == wet0) {
+                if se_ground(at(b, d)).is_none_or(|h| (h < 0.0) == wet0) {
                     continue;
                 }
                 let (mut lo, mut hi) = (prev, d);
                 for _ in 0..24 {
                     let m = 0.5 * (lo + hi);
-                    if self.ground_height(at(b, m)).is_some_and(|h| (h < 0.0) == wet0) { lo = m } else { hi = m }
+                    if se_ground(at(b, m)).is_some_and(|h| (h < 0.0) == wet0) { lo = m } else { hi = m }
                 }
                 let land = at(b, if wet0 { hi + back } else { hi - back });
                 let outward = at(b, hi + 1.0) - at(b, hi);
@@ -1424,19 +1522,31 @@ impl Terrain {
         self.last_split
     }
 
-    /// [`Self::ground_height`] and the level of the node it comes from.
+    /// [`Self::ground_height`] and the level of the node it comes from: SE's ground and a collision's dent in it.
     fn ground_sample(&self, dir: DVec3) -> Option<(f64, u8)> {
-        sample_grids(&self.node_heights, &self.visible, dir)
+        let (ground, level) = sample_grids(&self.node_heights, &self.visible, dir)?;
+        Some((self.dent_at(dir).map_or(ground, |d| ground + d), level))
     }
 
-    /// A copy of the loaded nodes' height grids (shared) and the drawn list, to sample the ground off the main thread
-    /// as [`Self::ground_height`] does (throw's surface seed, `throw/surface/seed.rs`).
+    /// A copy of the loaded nodes' height grids (shared) and the drawn list, to sample SE's own ground off the main
+    /// thread as [`Self::ground_height`] does, without a collision's dent (throw's surface seed, `throw/surface/seed.rs`).
     pub(crate) fn ground_sampler(&self) -> GroundSampler {
         GroundSampler { heights: self.node_heights.clone(), visible: self.visible.clone(), has_ocean: self.has_ocean }
     }
 }
 
-/// The loaded ground of a body, sampled as `Terrain::ground_height` samples it, away from the terrain itself.
+/// A collision's dent in a body's ground (Throw, architecture-throw.md B9: `throw/surface/walk.rs` is the one), which the
+/// terrain adds to every height it answers: in catalog metres (the terrain's), up, at a body-frame direction on the
+/// terrain's sphere; `None` where it does not know.
+pub(crate) trait GroundDent: Send + Sync {
+    fn dent_m(&self, dir: DVec3) -> Option<f64>;
+    /// How much of SE's sea is drawn at `dir` (1 all of it; 0 none, where the collision dried the place).
+    fn sea(&self, dir: DVec3) -> Option<f64>;
+    /// The largest dent anywhere on the ground, up or down (m): the nodes' culling bounds are padded by it.
+    fn reach_m(&self) -> f64;
+}
+
+/// The loaded ground of a body, sampled as `Terrain::ground_height` samples SE's ground, away from the terrain itself.
 #[derive(Clone)]
 pub(crate) struct GroundSampler {
     heights: NodeMap<TileKey, Arc<Vec<f32>>>,
@@ -1698,6 +1808,12 @@ impl Plugin for TerrainPlugin {
             .init_resource::<WaterDisplay>()
             .add_systems(Startup, (make_default_textures, load_surface_settings))
             .add_systems(Update, (animate_water_display, upgrade_node_noise, apply_surface_draw))
+            .add_systems(
+                PostUpdate,
+                pad_dented_bounds
+                    .after(bevy::camera::visibility::VisibilitySystems::CalculateBounds)
+                    .before(bevy::camera::visibility::VisibilitySystems::CheckVisibility),
+            )
             .add_observer(forget_gen_jobs)
             .add_systems(
                 PostUpdate,
@@ -2590,7 +2706,9 @@ pub(crate) fn node_split(level: u8, scale: f64) -> f32 {
 }
 
 /// A node's vertex positions as `build_node` makes them (`dir * (radius + h) - centre`, worked
-/// out in f64, body frame on the sphere) with the height in w, from its height grid.
+/// out in f64, body frame on the sphere) with the height in w, from its height grid. A collision's
+/// dent is not in them: the shaders add it to these as to the mesh's (planet.wesl `vertex`,
+/// scatter.wesl `drawn_vertex`, both through `usim/surface/dent.wesl`).
 pub(crate) fn node_vertices(key: TileKey, radius: f64, grid: &[f32]) -> Vec<[f32; 4]> {
     let (u0, v0, size) = key.uv_rect();
     let center = key.center_dir() * radius;
@@ -2993,6 +3111,7 @@ fn update_terrain(
                 skirt: skirt_mat.clone(),
                 water: water_mat.clone(),
                 surface: surface_maps.map_or(0, |g| g.id),
+                pad: 0.0,
             };
             let mut node = commands.spawn((
                     SystemMember,
@@ -3741,8 +3860,9 @@ pub(crate) fn keep_camera_above_ground(
         push_out(&mut cam, body.pos, rel, dist, min_r);
         clearance = clearance.min(dist.max(min_r) - (min_r - min_alt));
         // The camera passes through an ocean's surface (down to the seabed, as in SE), but
-        // the surface still needs the near plane in front of it.
-        if terrain.has_ocean {
+        // the surface still needs the near plane in front of it. (Not where a collision dried the
+        // place: SE's sea is not drawn there, `Terrain::sea_at`.)
+        if terrain.has_ocean && (terrain.dent().is_none() || terrain.sea_at(dir_body) != Some(false)) {
             let alt = dist.max(min_r) - body.radius_m * k;
             clearance = clearance.min(alt.abs());
             depth = depth.max(-alt);

@@ -107,6 +107,10 @@ struct BodyGpu {
     city2: Vec4,
     /// The street objects: x their range (m), y the traffic's clock.
     street: Vec4,
+    /// Throw's draw maps on this body (`throw::GroundMaps::uniform`): x 1 while bound (the dent and what still stands:
+    /// `scatter.wesl`), y, z their size; 0 on every other body, which never reads them. The turn to the tile's frame.
+    surface: Vec4,
+    surface_turn: [Vec4; 3],
     /// The ground's cloud key (radius m, seed fraction) and x, y of `proc_params2`; z 1 when the body
     /// has atmosphere tables bound.
     key: Vec4,
@@ -337,6 +341,9 @@ fn init_gpu(
                 // (A runtime-sized array's binding is at least its header and one entry.)
                 ro(64),  // the mod's broken table: its header and an entry
                 rw(96),  // the mod's probe: its header and a record
+                // Throw's draw maps (`throw::GroundMaps`; 1x1 stand-ins on every other body): state, look.
+                texture_2d(TextureSampleType::Float { filterable: true }),
+                texture_2d_array(TextureSampleType::Float { filterable: true }),
             ),
         ),
     );
@@ -545,6 +552,7 @@ fn prepare(
     queue: Res<RenderQueue>,
     cache: Res<PipelineCache>,
     views: Query<&ExtractedView, MainView>,
+    images: Res<RenderAssets<GpuImage>>,
 ) {
     gpu.active = false;
     gpu.probe_frame = None;
@@ -612,6 +620,8 @@ fn prepare(
     let counts = UVec4::new(frame.cells.len() as u32, lib_gpu.n_models, lib_gpu.n_draws, lib_gpu.n_buckets);
     let u = &b.uniform;
     let has_ocean = u.ocean_sea.w > 0.5;
+    // (A collision's draw maps only once both are on the GPU: `prepare_bind_groups` binds them then.)
+    let surface = b.surface.as_ref().filter(|g| images.get(&g.state).is_some() && images.get(&g.look).is_some());
     gpu.body.set(BodyGpu {
         m0: b.m.x_axis.extend(0.0),
         m1: b.m.y_axis.extend(0.0),
@@ -643,6 +653,8 @@ fn prepare(
         // (z: the mod's probe, 0 off, 1 as drawn, 2 measuring; w: the sandbox's trees in the same list, within this many
         // metres of the capsule, 0 none.)
         street: Vec4::new(b.street_range, frame.traffic, frame.probe.map_or(0.0, |p| p.mode as f32), frame.probe.map_or(0.0, |p| p.trees_m)),
+        surface: surface.map_or(Vec4::ZERO, |g| g.uniform(false).0),
+        surface_turn: surface.map_or([Vec4::ZERO; 3], |g| g.uniform(false).1),
         key: Vec4::new(u.proc_params2.x, u.proc_params2.y, if b.atmosphere.is_some() { 1.0 } else { 0.0 }, 0.0),
         atm: u.atm,
         light: b.light,
@@ -715,6 +727,10 @@ fn prepare_bind_groups(
     // The plants' map patch (Bevy's black fallback until it is on the GPU: no plants from it).
     let patch = frame.as_deref().and_then(|f| f.body.patch.as_ref()).and_then(|p| images.get(p)).unwrap_or(&**zero);
     let patch_lights = frame.as_deref().and_then(|f| f.body.patch_lights.as_ref()).and_then(|p| images.get(p)).unwrap_or(&**zero);
+    // A collision's draw maps on the body (read only while `body.surface.x` is set, which `prepare` writes only when
+    // both are on the GPU).
+    let maps = frame.as_deref().and_then(|f| f.body.surface.as_ref()).and_then(|g| Some((images.get(&g.state)?, images.get(&g.look)?)));
+    let (surf_state, surf_look) = maps.map_or((&fallback.d2.texture_view, &fallback.d2_array.texture_view), |(s, l)| (&s.texture_view, &l.texture_view));
     gpu.compute_group = Some(device.create_bind_group(
         "scatter_compute",
         &compute_layout,
@@ -740,6 +756,8 @@ fn prepare_bind_groups(
             &patch_lights.texture_view,
             gpu.broken.as_entire_binding(),
             gpu.probe.as_entire_binding(),
+            surf_state,
+            surf_look,
         )),
     ));
     let view_layout = cache.get_bind_group_layout(&draw.view_layout);

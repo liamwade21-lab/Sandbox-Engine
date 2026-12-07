@@ -11,12 +11,13 @@ use bevy::render::renderer::{RenderDevice, RenderQueue};
 use se_core::usim::BodyId;
 use se_core::usim::surface::GpuJob;
 
-use super::super::draw::{RockLoading, height_map_layer};
+use super::super::draw::{RockAssets, RockLoading, height_map_layer};
 use super::atlas::{self, Roles};
 use super::draw::{self, DrawOrder, DrawState, SurfaceDraw};
 use super::draw_gpu::DrawConstants;
 use super::kernels;
 use super::seed::SeedJob;
+use super::walk::{self, WalkOrder, WalkState};
 use super::{CollisionSurface, Grid, KernelState, Message, SeedState, SurfaceGpu, Work};
 use crate::system::SystemBody;
 use crate::terrain::Terrain;
@@ -79,6 +80,10 @@ pub(in crate::throw) struct SurfaceHook<'w, 's> {
     draw: ResMut<'w, SurfaceDraw>,
     /// While the rocks' files are being read (`draw.rs`): the 16 height maps `InitializeElevation` binds are among them.
     rocks_loading: Option<Res<'w, RockLoading>>,
+    /// The rocks' files once read: without them (their load failed) every height map is Unity's grey.
+    rocks: Option<Res<'w, RockAssets>>,
+    /// Where the CPU copy's window goes (`walk.rs`): round the point under the camera.
+    cam: Res<'w, crate::camera::FlyCamera>,
 }
 
 impl SurfaceHook<'_, '_> {
@@ -161,12 +166,16 @@ impl SurfaceHook<'_, '_> {
         if !self.gpu.render_maps {
             skip_render_only(&mut jobs);
         }
+        // (A failed load of the rocks' files binds Unity's grey for every map, as for one not shipped; only a load still
+        // going on holds the world: `before_step`.)
+        let shipped = self.rocks.is_some();
         for job in &mut jobs {
-            let missing = kernels::stand_in_missing_maps(job);
+            let missing = kernels::stand_in_missing_maps(job, shipped);
             if !missing.is_empty() {
                 let bodies = tile_bodies(c, &kernels::seeded_tiles(job));
+                let why = if shipped { "is not shipped" } else { "could not be loaded (the rocks' files failed to load)" };
                 info!(
-                    "throw: surface: {}: the height map {} of {bodies} is not shipped: Unity's grey is bound in its place (a flat tile, unless the game seeds it from its own terrain)",
+                    "throw: surface: {}: the height map {} of {bodies} {why}: Unity's grey is bound in its place (a flat tile, unless the game seeds it from its own terrain)",
                     c.name,
                     missing.join(" and ")
                 );
@@ -181,11 +190,12 @@ impl SurfaceHook<'_, '_> {
             }
         }
         let draw = self.draw_order(i, c, set, generation, !jobs.is_empty());
-        if jobs.is_empty() && dump.is_none() && draw.is_none() {
+        let walk = self.walk_order(i, set, draw.is_some(), c.stats.frames);
+        if jobs.is_empty() && dump.is_none() && draw.is_none() && walk.is_none() {
             return;
         }
         let Some(atlas) = self.gpu.pool.get(set).map(|p| p.item.clone()) else { return };
-        let work = Work { target: c.target, set, generation, atlas, roles, jobs, dump, draw };
+        let work = Work { target: c.target, set, generation, atlas, roles, jobs, dump, draw, walk };
         if let Ok(mut o) = self.gpu.outbox.0.lock() {
             o.push(Message::Work(Box::new(work)));
         }
@@ -211,6 +221,7 @@ impl SurfaceHook<'_, '_> {
             failed_answers: 0,
             held_frames: 0,
             draw: DrawState::default(),
+            walk: WalkState::default(),
         };
         let got = if fresh { self.grid_for(c, user) } else { Err("the collision started before the surface could run".to_string()) };
         match got {
@@ -390,6 +401,9 @@ impl SurfaceHook<'_, '_> {
         if !first && !(drawn && changed && frames >= s.last_fill + tune::DRAW_FILL_EVERY) {
             return None;
         }
+        if first {
+            s.start_range_m = surface.elevation_range;
+        }
         s.started.get_or_insert(frames);
         s.last_fill = frames;
         s.fills += 1;
@@ -397,13 +411,33 @@ impl SurfaceHook<'_, '_> {
         let constants = DrawConstants {
             tile: UVec4::new((a % g) as u32 * ts[0], (a / g) as u32 * ts[1], ts[0], ts[1]),
             map: UVec4::new(maps.size[0], maps.size[1], 0, 0),
-            surface: Vec4::new(surface.elevation_range, surface.sea_level, surface.lapse_rate, 0.0),
+            surface: Vec4::new(surface.elevation_range, surface.sea_level, surface.lapse_rate, s.start_range_m),
             phase_temps: surface.phase_temps,
             weight: Vec4::new(tune::DRAW_CRATER_M.0, tune::DRAW_CRATER_M.1, tune::DRAW_HEAT_K.0, tune::DRAW_HEAT_K.1),
             glow: Vec4::new(tune::SOLID_GLOW_EXTRA, tune::BLOOM_THRESHOLD, tune::BLOOM_KNEE, if self.gpu.glow_off { 0.0 } else { 1.0 }),
             snow: draw::snow_linear(),
+            veg_t: Vec4::from_array(draw::VEGETATION_T_K),
+            veg_p: Vec4::from_array(draw::VEGETATION_P_PA),
+            city_t: Vec4::from_array(draw::CITY_T_K),
+            city_p: Vec4::from_array(draw::CITY_P_PA),
+            dug: Vec4::new(draw::DUG_M.0, draw::DUG_M.1, 0.0, 0.0),
         };
         Some(DrawOrder { maps, constants })
+    }
+
+    /// The CPU copy's read-back of this collision's draw maps (`walk.rs`): once its ground has the maps and is drawn,
+    /// after a fill (`filled`), when the point under the camera nears the window's edge, or with no copy yet.
+    fn walk_order(&mut self, i: usize, set: usize, filled: bool, frame: u64) -> Option<WalkOrder> {
+        let c = &self.gpu.collisions[i];
+        if !c.draw.bound {
+            return None;
+        }
+        let target = c.target;
+        let maps = self.gpu.draw_maps.get(set)?.clone();
+        let (b, _) = self.terrains.iter().find(|(b, _)| b.obj == target && b.px_radius > 0.5 && !b.gone)?;
+        let centre = walk::texel_under(walk::camera_dir(b, self.cam.pos)?, maps.size);
+        let (window, seq) = self.gpu.collisions[i].walk.order(filled, centre, maps.size, frame)?;
+        Some(WalkOrder { state: maps.state, start: maps.start, look: maps.look, map: maps.size, window, seq })
     }
 
     /// `throw surface dump`'s copy of a datamap tile, for this collision if it is the one asked for: its target's (no

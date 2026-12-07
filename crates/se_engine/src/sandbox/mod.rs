@@ -64,6 +64,9 @@ const FIELD_SHARE_MIN: f64 = 0.5;
 const FIELD_EDGE_M: f64 = 2.0;
 /// A carried field further off the true ground than this (m: a change of the body's shape) is made again.
 const CARRY_ERROR_M: f64 = 0.03;
+/// A collision's dent that moved the ground under the field by more than this (m) gets a new field at once, not over
+/// several frames (`keep_ground_field`): a step he would feel, as a 0.34 m step is Garry's Mod's highest.
+const DENT_NOW_M: f32 = 0.1;
 /// Further under the ground field's surface than this (m) he is put back on it (`keep_over_ground`).
 const UNDER_M: f32 = 0.25;
 /// Rows of it sampled a frame while a new one is made (about 2,600 heights: half a millisecond).
@@ -248,6 +251,10 @@ pub struct Sandbox {
     build: Option<Build>,
     /// Ticks until the ground field is next checked against the terrain.
     check_in: u32,
+    /// The terrain's dent revision (a collision's changed ground, `Terrain::dent_revision`) the field was last checked
+    /// against, and whether the field being made is wanted at once (the dent moved the ground under him).
+    dent_seen: u64,
+    build_now: bool,
     /// The Q menu is held open.
     pub menu: bool,
     /// Units walked since the last footstep, and which foot is next.
@@ -321,6 +328,8 @@ impl Default for Sandbox {
             prev_view_z: movement::VIEW_Z,
             build: None,
             check_in: 0,
+            dent_seen: 0,
+            build_now: false,
             menu: false,
             step_dist: 0.0,
             step_left: true,
@@ -1002,7 +1011,8 @@ fn world_frame(
                 lat,
                 lon,
                 feet * UNIT_M,
-                if terrain.has_ocean && land <= 0.0 { " (the sea)" } else { "" }
+                // (The sea where it is drawn: a crater a collision dried below its level is ground.)
+                if land <= 0.0 && terrain.sea_at((ground / b.shape).normalize()).unwrap_or(terrain.has_ocean) { " (the sea)" } else { "" }
             );
         }
     }
@@ -1076,13 +1086,24 @@ fn keep_ground_field(sb: &mut Sandbox, world: &mut SandboxWorld, b: &SystemBody,
         sb.placed = false;
         info!("sandbox: off the ground field ({:.2} m past its edge): held there until a new one covers him", -inside.unwrap_or(0.0));
     }
+    // A collision's dent changed under the field (a new CPU copy of its ground, `throw/surface/walk.rs`): checked at once,
+    // and a change he would feel is a new field at once (one being sampled had the old ground in it), so he stands on the
+    // drawn ground and is carried with it (`replace_ground` keeps everyone's height over it) the frame the copy comes.
+    if terrain.dent_revision() != sb.dent_seen {
+        sb.dent_seen = terrain.dent_revision();
+        if sb.pending.is_none() && world.terrain().is_some() && terrain_change(world, b, terrain) > DENT_NOW_M {
+            sb.build = None;
+            sb.remake = true;
+            sb.build_now = true;
+        }
+    }
     if sb.build.is_none() && sb.pending.is_none() {
         let far = walking && at.truncate().length() > reach;
         let stale = world.terrain().is_some() && {
             sb.check_in = sb.check_in.saturating_sub(1);
             sb.check_in == 0 && {
                 sb.check_in = 40;
-                terrain_changed(world, b, terrain)
+                terrain_change(world, b, terrain) > 0.03
             }
         };
         let small = share < FIELD_SHARE_MIN;
@@ -1104,7 +1125,7 @@ fn keep_ground_field(sb: &mut Sandbox, world: &mut SandboxWorld, b: &SystemBody,
         let half = (GRID_N - 1) as f64 * GRID_CELL as f64 * 0.5;
         let mut failed = false;
         // (The first field of a place is made at once: he's waiting for it. So is one he would run off the last before.)
-        let rows = if world.has_ground() && !edge { GRID_ROWS_A_FRAME } else { GRID_N };
+        let rows = if world.has_ground() && !edge && !sb.build_now { GRID_ROWS_A_FRAME } else { GRID_N };
         let started = std::time::Instant::now();
         'rows: for _ in 0..rows {
             if build.row >= GRID_N {
@@ -1128,6 +1149,7 @@ fn keep_ground_field(sb: &mut Sandbox, world: &mut SandboxWorld, b: &SystemBody,
             sb.build = None;
         } else if build.row >= GRID_N {
             let build = sb.build.take().unwrap();
+            sb.build_now = false;
             if build.spent.as_millis() > 60 {
                 // (About 26,000 heights: 15 ms as measured. Much more would be felt as he walks.)
                 info!("sandbox: a ground field took {} ms to sample", build.spent.as_millis());
@@ -1303,7 +1325,7 @@ fn step_world(sb: &mut Sandbox, world: &mut SandboxWorld, b: &SystemBody, terrai
     }
     if sb.log_where {
         sb.log_where = false;
-        log_where(sb, world, data, b);
+        log_where(sb, world, data, b, terrain);
     }
 }
 
@@ -1357,20 +1379,20 @@ fn walk_from_camera(sb: &mut Sandbox, cam: &mut FlyCamera, bodies: &Query<(&Syst
     true
 }
 
-/// Has the terrain under the ground field changed since it was sampled? (Nine points of it against the terrain now.)
-fn terrain_changed(world: &SandboxWorld, b: &SystemBody, t: &Terrain) -> bool {
-    let Some(grid) = world.terrain() else { return false };
+/// How far the terrain under the ground field has moved since it was sampled (m, the most of nine points of it against
+/// the terrain now: a collision's dent included).
+fn terrain_change(world: &SandboxWorld, b: &SystemBody, t: &Terrain) -> f32 {
+    let Some(grid) = world.terrain() else { return 0.0 };
     let half = grid.half() * 0.8;
+    let mut most = 0.0f32;
     for iy in -1..=1 {
         for ix in -1..=1 {
             let (x, y) = (ix as f32 * half, iy as f32 * half);
             let (Some(was), Some(now)) = (grid.height(x, y), ground_z(&world.frame, size_of(b), t, x as f64, y as f64)) else { continue };
-            if (was - now).abs() > 0.03 {
-                return true;
-            }
+            most = most.max((was - now).abs());
         }
     }
-    false
+    most
 }
 
 /// `UpdateStepSound` as Garry's Mod times it (`GM:PlayerStepSoundTime`): a step every so many milliseconds by the speed asked
@@ -1459,13 +1481,19 @@ fn log_state(sb: &Sandbox, world: &SandboxWorld, data: &SeData, b: &SystemBody) 
 /// `sbx where`: his place on the body to the last digit (the direction from its centre in the terrain's frame, so the same
 /// on the body at any size), how high he is over the field's ground, how far the frame's anchor is (it follows him), and the
 /// size the body is drawn at (`throw::BodyOverrides`).
-fn log_where(sb: &Sandbox, world: &SandboxWorld, data: &SeData, b: &SystemBody) {
+fn log_where(sb: &Sandbox, world: &SandboxWorld, data: &SeData, b: &SystemBody, terrain: &Terrain) {
     let o = sb.player.origin * UNIT_M;
-    let (lat, lon) = lat_lon(b.from_drawn(world.frame.to_body(o.as_dvec3())).normalize());
+    let feet = world.frame.to_body(o.as_dvec3());
+    let (lat, lon) = lat_lon(b.from_drawn(feet).normalize());
     let over = world.terrain().and_then(|t| t.height(o.x, o.y)).map_or(f32::NAN, |g| o.z - g);
+    // The terrain's own answer there (the ground as drawn: a collision's dent in it, `Terrain::set_dent`).
+    let (r, _) = ground_on(b.radius_m, b.shape, Some(terrain), feet);
+    let dir = b.from_shape(feet).normalize();
+    let dent = terrain.dent().and_then(|d| d.dent_m(dir)).map_or("none".to_string(), |d| format!("{d:.2} m"));
     info!(
-        "sandbox: where: on {} at {lat:.9} {lon:.9}, {over:.4} m over the field's ground, {:.3} m from the frame's anchor (origin {:.4} {:.4} {:.4} m); drawn {:.6} times its catalog size; gravity {:.4} m/s2; tick {}",
+        "sandbox: where: on {} at {lat:.9} {lon:.9}, {over:.4} m over the field's ground, {:.4} m over the terrain's (a collision's dent there {dent}), {:.3} m from the frame's anchor (origin {:.4} {:.4} {:.4} m); drawn {:.6} times its catalog size; gravity {:.4} m/s2; tick {}",
         data.catalog.display_name(b.obj),
+        feet.length() - r,
         o.length(),
         o.x,
         o.y,

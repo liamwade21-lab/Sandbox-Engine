@@ -133,7 +133,7 @@ impl Tester<'_> {
     fn run(&mut self, jobs: &[GpuJob]) -> Result<(), String> {
         let mut jobs: Vec<GpuJob> = jobs.iter().cloned().flat_map(kernels::expand).collect();
         for j in &mut jobs {
-            kernels::stand_in_missing_maps(j);
+            kernels::stand_in_missing_maps(j, true);
         }
         let mut encoder = self.device.create_command_encoder(&CommandEncoderDescriptor { label: Some("usim_selftest") });
         let mut pending = Vec::new();
@@ -146,7 +146,7 @@ impl Tester<'_> {
             return Err(f.why.clone());
         }
         self.queue.submit([encoder.finish()]);
-        readback::map_pending(pending, &self.exec.staging, &self.inbox);
+        readback::map_pending(pending, &self.exec.staging, &self.inbox, &super::walk::WalkInbox::default());
         self.wait();
         Ok(())
     }

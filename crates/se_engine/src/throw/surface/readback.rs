@@ -13,6 +13,8 @@ use bevy::render::render_resource::*;
 use bevy::render::renderer::RenderDevice;
 use se_core::usim::surface::ReadbackId;
 
+use super::walk::{Arrived as WalkArrived, DentField, WalkAnswer, WalkInbox};
+
 /// A readback's answer on its way to the main world.
 #[derive(Debug)]
 pub(super) struct Arrived {
@@ -122,6 +124,8 @@ pub(super) enum Answer {
     Readback { set: usize, generation: u32, id: ReadbackId },
     /// `throw surface dump`: the tile written to a file as raw f32 (x, y, z, w per texel, rows from the south pole).
     Dump(PathBuf),
+    /// A window of the draw maps for the CPU copy (`walk.rs`: its own layout, `row_pitch` its whole size).
+    Walk(WalkAnswer),
 }
 
 /// A staging buffer copied this frame, to be mapped once the frame is submitted.
@@ -134,29 +138,46 @@ pub(super) struct Pending {
     pub row_pitch: u32,
 }
 
-/// Maps the frame's copied buffers (after the frame's submit: `RenderSystems::Cleanup`). Each answer goes to the inbox
+/// What a mapped staging buffer gave: a readback's or a dump's texels (empty for a failed map), or a CPU copy.
+enum Got {
+    Texels(Vec<f32>),
+    /// The copy and the microseconds its decoding took.
+    Walk(Option<DentField>, u64),
+}
+
+/// Maps the frame's copied buffers (after the frame's submit: `RenderSystems::Cleanup`). Each answer goes to its inbox
 /// (or its file) when its map finishes.
-pub(super) fn map_pending(pending: Vec<Pending>, pool: &StagingPool, inbox: &Inbox) {
+pub(super) fn map_pending(pending: Vec<Pending>, pool: &StagingPool, inbox: &Inbox, walks: &WalkInbox) {
     for p in pending {
         let Some(s) = pool.buffers.get(p.staging) else { continue };
-        let (buffer, busy, inbox) = (s.buffer.clone(), s.busy.clone(), inbox.clone());
+        let (buffer, busy, inbox, walks) = (s.buffer.clone(), s.busy.clone(), inbox.clone(), walks.clone());
         let used = u64::from(p.row_pitch) * u64::from(p.height * p.images);
         s.buffer.slice(..used).map_async(MapMode::Read, move |result| {
-            let data = match result {
+            let read = |view: Option<&[u8]>| match &p.answer {
+                Answer::Walk(a) => {
+                    let t0 = std::time::Instant::now();
+                    let field = view.and_then(|v| DentField::decode(v, a.map, a.window));
+                    Got::Walk(field, t0.elapsed().as_micros() as u64)
+                }
+                _ => Got::Texels(view.map_or_else(Vec::new, |v| unpad(v, p.width, p.height, 4, p.row_pitch, p.images))),
+            };
+            let got = match result {
                 Ok(()) => {
-                    let data = match buffer.slice(..used).get_mapped_range() {
-                        Ok(view) => unpad(&view, p.width, p.height, 4, p.row_pitch, p.images),
-                        Err(_) => Vec::new(),
+                    let got = match buffer.slice(..used).get_mapped_range() {
+                        Ok(view) => read(Some(&view[..])),
+                        Err(_) => read(None),
                     };
                     buffer.unmap();
-                    data
+                    got
                 }
-                Err(_) => Vec::new(),
+                Err(_) => read(None),
             };
             busy.store(false, Ordering::Release);
-            match p.answer {
-                Answer::Readback { set, generation, id } => inbox.push(Arrived { set, generation, id, data }),
-                Answer::Dump(path) => write_dump(&path, p.width, p.height, &data),
+            match (p.answer, got) {
+                (Answer::Readback { set, generation, id }, Got::Texels(data)) => inbox.push(Arrived { set, generation, id, data }),
+                (Answer::Dump(path), Got::Texels(data)) => write_dump(&path, p.width, p.height, &data),
+                (Answer::Walk(a), Got::Walk(field, micros)) => walks.push(WalkArrived { set: a.set, generation: a.generation, seq: a.seq, field, micros }),
+                _ => {}
             }
         });
     }

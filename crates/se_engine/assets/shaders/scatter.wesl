@@ -11,6 +11,8 @@
 import super::surface_class::{terra_noise_at, terra_climate_noise_at, snow_vary_at, se_terra_snow_at, se_terra_climate_at, plants_ptf_at, se_terra_weights_at};
 import super::vegetation::{map_noise, map_forest, veg_classes, lin_to_srgb255};
 import super::settlement::settlements;
+// Throw's dent in the ground and what still stands on it: the ground's own functions (planet.wesl reads the same).
+import super::usim::surface::dent::{dent_coord, dent_displacement, dent_alive};
 import super::city::{city_pos, ct_building, ct_hut, Building, CityPos, ct_block, ct_block_mid, ct_arcology, ct_on_arcology, ct_mega, ct_bridge, ct_lane, ct_temple, ct_district, ct_dome, ct_under_dome, M_FUTURE, M_ARCO, M_BRIDGE, M_LANE, M_TEMPLE, M_LANDMARK, M_DOME, ct_grid, ct_local, ct_unlocal, Grid, ct_paint, ct_slot_car, SlotCar, ct_street_key, ct_art_key, ct_art_line, ct_art_at, ct_street_hash, STREET_ROAD_M, STREET_WALK_M, ART_ROAD_M, ART_WALK_M, RURAL_ROAD_M};
 
 const SLOT_CAP: u32 = 8192u;
@@ -78,6 +80,10 @@ struct Body {
     city2: vec4<f32>,
     // The street objects: x their range (m), y the ground's clock for the traffic (its `globals.time`)
     street: vec4<f32>,
+    // Throw's draw maps on this body (scatter/gpu.rs `BodyGpu::surface`): x 1 while bound, y, z their size (texels); 0
+    // on every other body, which never reads them. The turn from the body frame to the tile's, as rows.
+    surface: vec4<f32>,
+    surface_turn: array<vec4<f32>, 3>,
 }
 
 struct Camera {
@@ -249,6 +255,10 @@ struct ProbeList {
 }
 @group(0) @binding(19) var<storage, read> broken: BrokenTable;
 @group(0) @binding(20) var<storage, read_write> probe: ProbeList;
+// Throw's draw maps (throw/surface/draw.rs), read only while `body.surface.x` is set: the state (x the dent, m) and the
+// look (layer 3: what still stands).
+@group(0) @binding(21) var surf_state: texture_2d<f32>;
+@group(0) @binding(22) var surf_look: texture_2d_array<f32>;
 
 // The towns' density at body-frame direction `dir`: from the lights map's patch on a map body (as
 // the ground's from its lights tiles: planet.wesl), else the settlement field; 1 under SE_CITY_TEST.
@@ -855,10 +865,38 @@ fn plant_weights(dir: vec3<f32>, h: f32, slope: f32, nz: vec2<u32>) -> vec4<f32>
 
 // ---- cull ------------------------------------------------------------------------------------
 
+// ---- Throw: a collision's changed ground (architecture-throw.md B9; usim/surface/dent.wesl) ----
+
+// The draw maps' texel coordinates of a body-frame direction (the ground's mapping).
+fn surf_coord(b: vec3<f32>) -> vec2<f32> {
+    let t = body.surface_turn;
+    return dent_coord(t[0].xyz, t[1].xyz, t[2].xyz, body.surface.yz, b);
+}
+
+// What still stands at a node-local point `p` of the page `info` (x the vegetation's share, y a settlement's): 1 on
+// every body without a collision's maps.
+fn surf_alive(p: vec3<f32>, info: PageInfo) -> vec2<f32> {
+    if body.surface.x < 0.5 {
+        return vec2<f32>(1.0);
+    }
+    return dent_alive(surf_look, body.surface.yz, surf_coord(normalize(info.dir * body.centre.w + p))).xy;
+}
+
 // A page's vertex as the ground draws it: its own position, moved towards the parent's surface by
 // the geomorph (planet.wesl `vertex`; the parent's surface from this node's own grid as
-// terrain.rs `build_node` makes `morph`).
+// terrain.rs `build_node` makes `morph`), then by a collision's dent along the radial up, as the
+// ground's vertex stage moves it (none without one).
 fn drawn_vertex(page: u32, i: u32, j: u32, info: PageInfo) -> vec4<f32> {
+    let p = morphed_vertex(page, i, j, info);
+    if body.surface.x < 0.5 {
+        return p;
+    }
+    let up = normalize(info.dir * body.centre.w + p.xyz);
+    let dent = dent_displacement(surf_state, body.surface.yz, surf_coord(up)).x;
+    return vec4<f32>(p.xyz + up * dent, p.w + dent);
+}
+
+fn morphed_vertex(page: u32, i: u32, j: u32, info: PageInfo) -> vec4<f32> {
     let base = page * PAGE_VERTS;
     let p = page_pos[base + j * GRID + i];
     if info.split_m <= 0.0 {
@@ -1001,6 +1039,11 @@ fn cull(@builtin(global_invocation_id) gid: vec3<u32>) {
     if p.w < body.lod2.w {
         return;
     }
+    // Throw: where a collision left no vegetation by US's test (rendering-surface.md §5.8), none; towards it fewer, by a
+    // number of the candidate's own against the share (none with no collision: one uniform branch).
+    if body.surface.x > 0.5 && f32(mix32(c.x ^ 0x2545f491u) & 0xffffu) / 65536.0 >= surf_alive(p.xyz, info).x {
+        return;
+    }
     // Where plants grow: the ground's weights at this point of the drawn ground.
     var share = 1.0;
     var tint = 0u;
@@ -1134,6 +1177,11 @@ fn cull(@builtin(global_invocation_id) gid: vec3<u32>) {
 // The land as the ground's town needs it (planet.wesl's civ block: not the highlands, off the
 // sea; on a map body its water mask, as the ground's: Earth's coastal towns stand a few metres up).
 fn town_land(p: vec4<f32>, info: PageInfo) -> bool {
+    // Throw: none where a collision left no settlement by US's test (rendering-surface.md §5.12): the buildings, street
+    // objects and cars go where the lights do, every cell of a block alike (the share at the point itself, past a half).
+    if surf_alive(p.xyz, info).y < 0.5 {
+        return false;
+    }
     let sea = body.lod2.w > -1e8;
     let hr = (p.w - select(body.city2.z, 0.0, sea)) / max(body.city2.w, 100.0);
     var land = 1.0 - smoothstep(select(0.55, 0.25, sea), select(0.8, 0.5, sea), hr);

@@ -1,7 +1,7 @@
 //! Where a body's surface tile lies on the body (SI §3.1's `LocalToSurface` and its inverse): the ONE mapping between a
 //! tile's u, v and a direction in the body's frame. Seeding reads SE's terrain at `tile_direction` of each texel
-//! (`seed.rs`); the ground's shader finds its texel by `tile_uv` of its own direction (`planet.wesl` `surf_coord`, the
-//! same formula in WGSL). u = 0.5 is the body's +Z, u grows eastward (towards -X), v = 0 is the south pole; texel (i, j)
+//! (`seed.rs`); the ground's shader finds its texel by `tile_uv` of its own direction (`usim/surface/dent.wesl`
+//! `dent_coord`, the same formula in WGSL), and so does the CPU copy (`walk.rs`). u = 0.5 is the body's +Z, u grows eastward (towards -X), v = 0 is the south pole; texel (i, j)
 //! of a `w × h` tile lies at u = i / w, v = j / h. The tile's frame is the world body's own, SE's body frame turned by
 //! `frames::BODY_TURN` (the identity: both put the pole on +Y), which `SurfaceDraw` hands the ground as `turn`.
 
@@ -24,7 +24,6 @@ pub(super) fn tile_direction(u: f64, v: f64) -> DVec3 {
 
 /// The tile coordinates (u in 0..1, v in 0..1) of a direction (tile frame, any length but 0): `tile_direction`
 /// turned round.
-#[cfg(test)]
 pub(super) fn tile_uv(d: DVec3) -> (f64, f64) {
     let d = d.normalize();
     ((0.5 + (-d.x).atan2(d.z) / TAU).rem_euclid(1.0), 0.5 + d.y.clamp(-1.0, 1.0).asin() / PI)
@@ -46,11 +45,15 @@ mod tests {
         assert_eq!(tile_turn(), DMat3::IDENTITY);
     }
 
-    /// The ground's shader computes the same u, v (`planet.wesl` `surf_coord`): its formula is this one's.
+    /// The ground's shader computes the same u, v (`usim/surface/dent.wesl` `dent_coord`, which planet.wesl and the
+    /// scatter call): its formula is this one's.
     #[test]
     fn the_ground_finds_its_texel_by_the_same_formula() {
-        let s = crate::shader_text::shader("planet.wesl");
-        assert!(s.contains("0.5 + atan2(-p.x, p.z) / (2.0 * PI)"), "u");
-        assert!(s.contains("0.5 + asin(clamp(p.y, -1.0, 1.0)) / PI"), "v");
+        let s = crate::shader_text::shader("usim/surface/dent.wesl");
+        assert!(s.contains("0.5 + atan2(-p.x, p.z) / (2.0 * DENT_PI)"), "u");
+        assert!(s.contains("0.5 + asin(clamp(p.y, -1.0, 1.0)) / DENT_PI"), "v");
+        for user in ["planet.wesl", "scatter.wesl"] {
+            assert!(crate::shader_text::shader(user).contains("import super::usim::surface::dent::{dent_coord"), "{user}");
+        }
     }
 }

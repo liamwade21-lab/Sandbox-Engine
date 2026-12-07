@@ -438,6 +438,9 @@ pub struct BodyFrame {
     pub far_range: f32,
     /// The street objects' range (m; the Cities setting's).
     pub street_range: f32,
+    /// A collision's draw maps on this body (`throw::SurfaceDraw`): the dent the objects stand on and where they are
+    /// gone (`scatter.wesl` `drawn_vertex`, the cull); `None` on every other body.
+    pub surface: Option<crate::throw::GroundMaps>,
 }
 
 /// What the render world needs this frame (extracted).
@@ -653,6 +656,7 @@ pub(crate) fn update_scatter(
     mut images: ResMut<Assets<Image>>,
     bodies: Query<(Entity, &SystemBody, &Terrain)>,
     stars: Query<&SystemBody>,
+    surface_draw: Res<crate::throw::SurfaceDraw>,
 ) {
     out.jobs.clear();
     out.page_uploads.clear();
@@ -1010,6 +1014,7 @@ pub(crate) fn update_scatter(
         },
         patch: sc.earth.color.clone(),
         patch_lights: sc.earth.lights.clone(),
+        surface: surface_draw.ground(body.obj).cloned(),
         patch_frame: {
             let (e1, e2) = earth::frame_axes(sc.earth.centre);
             [sc.earth.centre.as_vec3().extend(sc.earth.tan_a as f32), e1.as_vec3().extend(0.0), e2.as_vec3().extend(0.0)]

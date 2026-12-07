@@ -9,9 +9,10 @@ import super::blackbody::{ramp_uv, blackbody_emission, bloom_prefilter};
 struct DrawConstants {
     // xy the tile's first texel in the atlas, zw its size.
     tile: vec4<u32>,
-    // xy the draw maps' size, z 1 when this pass takes the start copy.
+    // xy the draw maps' size, z 1 when this pass takes the start copy, w the set's index (its place in `extent`).
     map: vec4<u32>,
-    // x the elevation range now (m), y the sea level (m), z the lapse rate (K / m).
+    // x the elevation range now (m), y the sea level (m), z the lapse rate (K / m), w the elevation range when the start
+    // was taken (m: the dent is in the start's metres, so a merge that rescales the range keeps it to the drawn scale).
     surface: vec4<f32>,
     // Water's `_PhaseTemps`.
     phase_temps: vec4<f32>,
@@ -22,6 +23,14 @@ struct DrawConstants {
     glow: vec4<f32>,
     // US's snow colour (linear).
     snow: vec4<f32>,
+    // US's habitability ranges (rendering-surface.md §5.8, §5.12, Realistic): the vegetation's temperature (K) and gas
+    // pressure (Pa), a settlement's; each (x, y) the cold or thin side, (z, w) the hot or dense side.
+    veg_t: vec4<f32>,
+    veg_p: vec4<f32>,
+    city_t: vec4<f32>,
+    city_p: vec4<f32>,
+    // xy: ground dug or filled by this much (m) starts to take what stands on it, by this much all of it (ours).
+    dug: vec4<f32>,
 }
 
 @group(0) @binding(0) var<uniform> k: DrawConstants;
@@ -31,13 +40,18 @@ struct DrawConstants {
 @group(0) @binding(4) var ramp: texture_2d<f32>;
 @group(0) @binding(5) var molten: texture_2d<f32>;
 @group(0) @binding(6) var smp: sampler;
-// x the start's sea-level temperature (K), y its crater depth (m), z the weight so far.
+// x the start's sea-level temperature (K), y its crater depth (m), z the weight so far, w the texel's temperature now
+// (K, §5.6: the CPU copy's).
 @group(0) @binding(7) var start: texture_storage_2d<rgba32float, read_write>;
 // x the displacement from the start (m, up), yzw the glow; the last row each pole's mean (x 0 south, 1 north).
 @group(0) @binding(8) var state: texture_storage_2d<rgba16float, write>;
 // 0: the liquid's transmittance (rgb), the wet mask (a); 1: the liquid's light (rgb), the weight (a); 2: ice and
-// snow, colour (rgb) and cover (a).
+// snow, colour (rgb) and cover (a); 3: what still stands, x the vegetation's share, y a settlement's, z how much of
+// SE's sea is drawn (all of it 1: untouched, or wet by the simulation's liquid; 0 where the simulation dried it).
 @group(0) @binding(9) var look: texture_storage_2d_array<rgba8unorm, write>;
+// Per set (2 a set, at `map.w`): the largest dent up and down the tile has held since its start (m, f32 bits), for the
+// ground's culling bounds (terrain.rs `pad_dented_bounds`, through the CPU copy). Cleared when the start is taken.
+@group(0) @binding(10) var<storage, read_write> extent: array<atomic<u32>>;
 
 // One atlas texel of the tile (x wrapping, y clamped).
 fn tile_texel(tex: texture_2d<f32>, x: i32, y: i32) -> vec4<f32> {
@@ -95,13 +109,41 @@ fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
     return select(hi, c * 0.07739938, c <= vec3<f32>(0.04045));
 }
 
+// §5.6: the texel's temperature (K), the lapse taken at half (the ground's height is the tile's: d.y, seeded from SE's).
+fn temperature_of(d: vec4<f32>) -> f32 {
+    let elev = d.y - d.z;
+    return d.x - max(elev * k.surface.x - k.surface.y, 0.0) * (k.surface.z * 0.5);
+}
+
+// The dent from the start (m, up) in the start's metres (the elevation range then, `surface.w`).
+fn dent_of(d: vec4<f32>, s0: vec4<f32>) -> f32 {
+    return -(d.z * k.surface.w - s0.y);
+}
+
+// US's `ss(sat((x - a) / (b - a)))` of a range's two sides multiplied (rendering-surface.md §5.8, §5.12): 1 inside
+// (y, z), 0 outside (x, w). Ported as US writes it, in bar and degrees Celsius.
+fn habitable(x: f32, range: vec4<f32>) -> f32 {
+    return ss(clamp((x - range.w) / (range.z - range.w), 0.0, 1.0)) * ss(clamp((x - range.x) / (range.y - range.x), 0.0, 1.0));
+}
+
+// What still stands at a texel (look layer 3): x the vegetation's share (§5.8: temperature and pressure, under the
+// liquid none, as US lays the liquid over it), y a settlement's (§5.12, `_CityLightsMode` 0: temperature, pressure,
+// no liquid), each faded in from 1 by the weight (untouched ground keeps SE's own), and both taken where the ground was
+// dug or filled by more than `dug` (ours: US's vegetation is a colour on the ground, ours stands on SE's ground).
+fn alive_of(t: f32, pressure_pa: f32, wm: f32, dent: f32, weight: f32) -> vec2<f32> {
+    let p_bar = pressure_pa * 0.00001;
+    let tc = t - 273.15;
+    let veg = habitable(tc, k.veg_t - vec4<f32>(273.15)) * habitable(p_bar, k.veg_p * 0.00001) * (1.0 - wm);
+    let city = min(habitable(tc, k.city_t - vec4<f32>(273.15)), 1.0) * min(habitable(p_bar, k.city_p * 0.00001), 1.0) * (1.0 - wm);
+    let kept = 1.0 - smoothstep(k.dug.x, k.dug.y, abs(dent));
+    return vec2<f32>(mix(1.0, veg, weight), mix(1.0, city, weight)) * kept;
+}
+
 // The state texel (displacement, glow) of draw texel (i, j).
 fn state_of(d: vec4<f32>, s0: vec4<f32>, noise: vec4<f32>) -> vec4<f32> {
-    let er = k.surface.x;
-    let disp = -(d.z * er - s0.y);
-    // §5.6: the texel's temperature, the lapse taken at half (the ground's height is the tile's: d.y, seeded from SE's).
+    let disp = dent_of(d, s0);
     let elev = d.y - d.z;
-    let t = d.x - max(elev * er - k.surface.y, 0.0) * (k.surface.z * 0.5);
+    let t = temperature_of(d);
     // §5.11 with EnhanceSurfaceDetail's noise (`_NoiseScalars.w` 1) and HDRP Planet's variance 0.15.
     let nbb = clamp(elev + noise.r, 0.0, 1.0);
     let tp = t * mix(0.85, 1.15, nbb);
@@ -129,15 +171,22 @@ fn fill(@builtin(global_invocation_id) id: vec3<u32>) {
     let acc = sample_tile(accumulated, s);
     let er = k.surface.x;
     let at = vec2<i32>(id.xy);
+    let t = temperature_of(d);
     var s0 = textureLoad(start, at);
     var weight = 0.0;
     if k.map.z == 1u {
-        s0 = vec4<f32>(d.x, d.z * er, 0.0, 0.0);
+        s0 = vec4<f32>(d.x, d.z * k.surface.w, 0.0, t);
     } else {
-        let dz = abs(d.z * er - s0.y);
+        let dz = abs(dent_of(d, s0));
         let heat = d.x - s0.x;
         weight = max(s0.z, max(smoothstep(k.weight.x, k.weight.y, dz), smoothstep(k.weight.z, k.weight.w, heat)));
         s0.z = weight;
+        s0.w = t;
+        // (Only where the ground moved: a handful of atomics a crater's texel, none elsewhere.)
+        if dz > k.weight.x {
+            let dn = dent_of(d, s0);
+            atomicMax(&extent[k.map.w * 2u + select(1u, 0u, dn > 0.0)], bitcast<u32>(abs(dn)));
+        }
     }
     textureStore(start, at, s0);
     let noise = noise_at(id.x, id.y);
@@ -159,8 +208,6 @@ fn fill(@builtin(global_invocation_id) id: vec3<u32>) {
     // §5.10, ice (the solid phase's colour, `_UseIce` 1) then snow (US's colour, water's phase temperatures), composed
     // into one layer: lerp(lerp(a, ic, ia), sc, sa) = lerp(a, c, cover).
     let pc0 = sample_layer(s, 0);
-    let elev = d.y - d.z;
-    let t = d.x - max(elev * er - k.surface.y, 0.0) * (k.surface.z * 0.5);
     let ia = clamp(clamp(noise.b * 0.0039000001 + 0.0001, 0.0, 1.0) * acc.z * er, 0.0, 1.0);
     let ic = (0.5 * (noise.b - 1.0) + 1.0) * pc0.rgb;
     let pt = k.phase_temps;
@@ -176,6 +223,8 @@ fn fill(@builtin(global_invocation_id) id: vec3<u32>) {
     textureStore(look, at, 0, vec4<f32>(e1, wm));
     textureStore(look, at, 1, vec4<f32>(m, weight));
     textureStore(look, at, 2, vec4<f32>(cc, cover));
+    // (Where the collision changed the ground the simulation's liquid says where SE's sea is: wet, drawn; dry, not.)
+    textureStore(look, at, 3, vec4<f32>(alive_of(t, acc.y, wm, dent_of(d, s0), weight), mix(1.0, wm, weight), 0.0));
 }
 
 var<workgroup> pole_sum: array<vec4<f32>, 256>;

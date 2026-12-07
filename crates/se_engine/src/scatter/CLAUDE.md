@@ -171,6 +171,12 @@ port must work without the game installed). Since 2026-11-09 the user ships that
   port's own leaf cards are in `assets/textures/vegetation/` (power-of-two squares, alpha cut-out).
   The meshes' light is worked out once per instance by the compute pass `light` in scatter_draw.wesl
   (per vertex it cost 0.9 ms on a forest floor).
+- Throw's changed ground (P6b; `throw/CLAUDE.md` "Standing on the changed ground"): a collision's draw maps are the
+  compute layout's bindings 21 (`state`) and 22 (`look`), 1x1 stand-ins on every other body, and `BodyGpu::surface` /
+  `surface_turn` (after `street`, so the cull's `Body` stays a prefix) say when they are bound (one uniform branch
+  otherwise). `drawn_vertex` adds the dent as planet.wesl's vertex stage does (`usim/surface/dent.wesl`); the cull drops a
+  tree where US's vegetation test leaves less than a number of its own, and `town_land` drops buildings, street objects
+  and cars where the settlement test is under half (at the point itself, so near and far cells agree).
 - The mod's buildings' probe (`scatter/probe.rs`, `viltrumite/breakable.rs`; spec F12, step 9): the scatter's cull lists the buildings in a
   capsule round him (`scatter.wesl` `probe_building`, from `cull_building` after the range fade, before the view's planes) into binding 20,
   copied to one of six staging buffers made at start and read back 3-5 frames later (`BuildingProbe::list`, body frame; `age_frames()` is its

@@ -491,12 +491,13 @@ pub(super) fn swaps_of(job: &GpuJob) -> Vec<(Map, Map)> {
 
 /// A height map the game does not ship (a catalog body's own, `Textures/Planets/earth_height` and the rest: not shipped,
 /// decided 2026-12-06) is bound as Unity's grey texture, as US binds it for an empty source, so that body's tile is
-/// seeded flat; the 16 shipped maps stay. Returns the resources stood in for (none: the job is unchanged).
-pub(super) fn stand_in_missing_maps(job: &mut GpuJob) -> Vec<String> {
+/// seeded flat; the 16 shipped maps stay, unless their files could not be loaded (`shipped` false: every map is stood
+/// in for, as for one not shipped). Returns the resources stood in for (none: the job is unchanged).
+pub(super) fn stand_in_missing_maps(job: &mut GpuJob, shipped: bool) -> Vec<String> {
     let mut missing = Vec::new();
     for t in &mut job.textures {
         if let Map::HeightMap(m) = t.map
-            && height_map_layer(m).is_none()
+            && (!shipped || height_map_layer(m).is_none())
         {
             missing.push(m.resource());
             // Unity's grey texture, 4×4 (the core's `map_size` of `Map::Gray`).

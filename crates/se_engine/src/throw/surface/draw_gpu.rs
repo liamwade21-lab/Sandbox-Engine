@@ -24,9 +24,11 @@ use super::draw::DrawOrder;
 pub(super) struct DrawConstants {
     /// xy the tile's first texel in the atlas, zw its size (texels).
     pub tile: UVec4,
-    /// xy the draw maps' size (the largest tile), z 1 when this pass takes the start copy, w 0.
+    /// xy the draw maps' size (the largest tile), z 1 when this pass takes the start copy, w the set's index (written by
+    /// the pass: its place in the extent buffer).
     pub map: UVec4,
-    /// x the elevation range now (m), y the sea level (m), z the lapse rate (K / m), w 0.
+    /// x the elevation range now (m), y the sea level (m), z the lapse rate (K / m), w the elevation range when the start
+    /// was taken (m: the dent is kept in the start's metres, `DrawState::start_range_m`).
     pub surface: Vec4,
     /// Water's phase temperatures (`_PhaseTemps`, 0 on a body without air).
     pub phase_temps: Vec4,
@@ -37,10 +39,19 @@ pub(super) struct DrawConstants {
     pub glow: Vec4,
     /// US's snow colour (linear rgb), w 0.
     pub snow: Vec4,
+    /// US's habitability ranges (`draw::VEGETATION_T_K`, `VEGETATION_P_PA`, `CITY_T_K`, `CITY_P_PA`).
+    pub veg_t: Vec4,
+    pub veg_p: Vec4,
+    pub city_t: Vec4,
+    pub city_p: Vec4,
+    /// xy `draw::DUG_M`, zw 0.
+    pub dug: Vec4,
 }
 
 /// The uniform window of one set.
 const WINDOW: u64 = 256;
+/// A set's place in the extent buffer: the largest dent up and down (two f32), padded to 16 bytes.
+pub(super) const EXTENT_BYTES: u64 = 16;
 /// Bind groups kept (a set's roles come in a few combinations; four sets).
 pub(super) const GROUP_CAP: usize = 32;
 const FILE: &str = "draw_maps.wesl";
@@ -77,6 +88,7 @@ pub(super) fn layout() -> BindGroupLayoutDescriptor {
             storage(7, StorageTextureAccess::ReadWrite, TextureFormat::Rgba32Float, D2),
             storage(8, StorageTextureAccess::WriteOnly, TextureFormat::Rgba16Float, D2),
             storage(9, StorageTextureAccess::WriteOnly, TextureFormat::Rgba8Unorm, D2Array),
+            e(10, BindingType::Buffer { ty: BufferBindingType::Storage { read_only: false }, has_dynamic_offset: false, min_binding_size: NonZeroU64::new(EXTENT_BYTES) }),
         ],
     )
 }
@@ -88,6 +100,8 @@ pub(super) struct DrawPipes {
     layout: BindGroupLayout,
     uniform: Buffer,
     sampler: Sampler,
+    /// Each set's largest dent up and down since its start (`draw_maps.wesl` `extent`), read back with the CPU copy.
+    pub(super) extent: Buffer,
 }
 
 impl DrawPipes {
@@ -105,7 +119,13 @@ impl DrawPipes {
             mipmap_filter: MipmapFilterMode::Linear,
             ..default()
         });
-        DrawPipes { fill, poles, layout, uniform, sampler }
+        let extent = device.create_buffer(&BufferDescriptor {
+            label: Some("usim_draw_extent"),
+            size: EXTENT_BYTES * MAX_SETS as u64,
+            usage: BufferUsages::STORAGE | BufferUsages::COPY_SRC | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        DrawPipes { fill, poles, layout, uniform, sampler, extent }
     }
 }
 
@@ -167,6 +187,7 @@ impl DrawPass {
         let capture = !started.is(set, generation);
         let mut k = order.constants;
         k.map.z = u32::from(capture);
+        k.map.w = set as u32;
         let mut bytes = encase::UniformBuffer::new(Vec::<u8>::new());
         if bytes.write(&k).is_err() {
             return;
@@ -195,12 +216,17 @@ impl DrawPass {
                     BindGroupEntry { binding: 7, resource: BindingResource::TextureView(&start_v) },
                     BindGroupEntry { binding: 8, resource: BindingResource::TextureView(&state_v) },
                     BindGroupEntry { binding: 9, resource: BindingResource::TextureView(&look_v) },
+                    BindGroupEntry { binding: 10, resource: pipes.extent.as_entire_binding() },
                 ],
             );
             self.groups.insert(key, group);
         }
         let group = &self.groups[&key];
         let [w, h] = order.maps.size;
+        if capture {
+            // (A reused set's extent starts again with its start.)
+            encoder.clear_buffer(&pipes.extent, EXTENT_BYTES * set as u64, Some(EXTENT_BYTES));
+        }
         let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor { label: Some("usim_draw_maps"), timestamp_writes: None });
         pass.set_bind_group(0, &**group, &[offset as u32]);
         pass.set_pipeline(&pipes.fill);
@@ -222,6 +248,8 @@ mod tests {
     #[test]
     fn the_draw_constants_are_the_shaders() {
         assert_same_record(&source("throw/surface/draw_gpu.rs"), "DrawConstants", &shader("usim/surface/draw_maps.wesl"), "DrawConstants", &[], &[]);
+        use bevy::render::render_resource::ShaderType;
+        assert!(super::DrawConstants::min_size().get() <= super::WINDOW, "a set's uniform window holds the constants");
     }
 
     /// The pass's bindings are the shader's, in order.

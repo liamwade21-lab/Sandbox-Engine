@@ -89,4 +89,8 @@ out of it on 2026-11-29, word for word. Read it before working in this area; kee
   frame). The vertex stage adds `surf_vertex_dent` (metres along the radial up, Catmull-Rom: no facets at 20-40 km
   texels; the poles read one mean value, so the vertices meeting there agree); a dent of exactly 0 leaves the vertex as it
   was, and a pixel whose weight is 0 is SE's own bit for bit. Anything else that places the ground's vertices must add the
-  same dent (the scatter's `drawn_vertex` does not yet: it needs the maps bound in `scatter.rs`).
+  same dent, through `usim/surface/dent.wesl` (the scatter's `drawn_vertex` does, P6b: the maps are its bindings 21-22,
+  1x1 stand-ins elsewhere; `terrain::node_vertices` stays undented, the shaders add it). The CPU heights add it too
+  (`Terrain::set_dent`, `throw/surface/walk.rs`). Bevy culls a node by its undented mesh's box: a target's node and skirt
+  boxes are padded by the tile's largest dent (`pad_dented_bounds`), or the sky showed through holes near the view's
+  edges. SE's sea under a changed ground fades by the tile's liquid (`Surf::tile_sea`; the 3D sea is not cut at half).
