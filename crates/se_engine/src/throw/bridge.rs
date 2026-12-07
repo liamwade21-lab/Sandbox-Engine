@@ -200,18 +200,6 @@ impl FrameRate {
     }
 }
 
-/// How quickly a collision target's drawn stretch follows its deformation (s of the game's frame clock: real time, or
-/// a test run's fixed frames; ours). The target is drawn with the nearest shape along its own axes (`TargetRest`), and a
-/// tidal bulge sweeps those axes as the planet spins under it: at 100,000x Earth turns 7 degrees a frame and the drawn
-/// shape breathed by ±1.2 % (±80 km) at about 5 Hz under a 5 solar mass black hole at 3 million km (measured
-/// 2026-12-07, its largest step a frame 1.2 %); 0.3 s brings that to ±0.2 % (largest step 0.12 %), while a change
-/// slower than a second (the bulge's sweep at up to about 10,000x) is followed 0.3 s late.
-const STRETCH_SMOOTHING_S: f64 = 0.3;
-/// A target's stretch within this of its rest on every axis (a factor; ours) is drawn as its catalog shape exactly: what
-/// the core's own settling leaves of a deformation nothing pulls (2e-6, measured at 100,000x with only a 10 km rock in
-/// its world), and what a relaxed stretch comes back to, 64 m on Earth (under a pixel from orbit).
-const STRETCH_AT_REST: f64 = 1.0e-5;
-
 /// One collision target's drawn stretch: its deformation's lengths along its own axes at rest (`frames::axis_lengths`
 /// when its collision was first seen), the stretch drawn now (factors on its catalog shape) and the collision's frame
 /// count at the last look (a count not past it is a new collision on the same body, or a world not stepped since).
@@ -228,8 +216,8 @@ pub(super) struct TargetRest(HashMap<ObjectRef, Rest>);
 impl TargetRest {
     /// The target's drawn shape this frame, from its catalog shape (`catalog`), `dt` s after the last: stretched along
     /// its own axes (the nearest shape without a turn: the readers of a planet's shape take no turned one yet,
-    /// `throw/CLAUDE.md`), smoothed over [`STRETCH_SMOOTHING_S`]. The catalog's exactly while its deformation is within
-    /// [`STRETCH_AT_REST`] of the one it began with, and for a body without one (a black hole).
+    /// `throw/CLAUDE.md`), smoothed over [`tune::STRETCH_SMOOTHING_S`]. The catalog's exactly while its deformation is
+    /// within [`tune::STRETCH_AT_REST`] of the one it began with, and for a body without one (a black hole).
     fn shape(&mut self, c: &mut Collision, catalog: DVec3, dt: f64) -> DVec3 {
         let (target, frames) = (c.target, c.stats.frames);
         let Some(f) = c.main_body().and_then(|b| b.deformation_state.as_deref()).map(|d| d.deformation) else { return catalog };
@@ -246,13 +234,13 @@ impl TargetRest {
 }
 
 /// The drawn stretch `dt` s on from `drawn`, following `stretch` (both factors on the catalog shape): exactly 1 within
-/// [`STRETCH_AT_REST`] of it, smoothed over [`STRETCH_SMOOTHING_S`], and exactly what it follows once a step is too
-/// small to tell (so the catalog's shape comes back bit for bit).
+/// [`tune::STRETCH_AT_REST`] of it, smoothed over [`tune::STRETCH_SMOOTHING_S`], and exactly what it follows once a step
+/// is too small to tell (so the catalog's shape comes back bit for bit).
 fn follow(drawn: DVec3, stretch: DVec3, dt: f64) -> DVec3 {
-    let want = if (stretch - DVec3::ONE).abs().max_element() < STRETCH_AT_REST { DVec3::ONE } else { stretch };
-    let k = if dt > 0.0 { 1.0 - (-dt / STRETCH_SMOOTHING_S).exp() } else { 0.0 };
+    let want = if (stretch - DVec3::ONE).abs().max_element() < tune::STRETCH_AT_REST { DVec3::ONE } else { stretch };
+    let k = if dt > 0.0 { 1.0 - (-dt / tune::STRETCH_SMOOTHING_S).exp() } else { 0.0 };
     let next = drawn + (want - drawn) * k;
-    if (want - next).abs().max_element() < STRETCH_AT_REST * 1.0e-3 { want } else { next }
+    if (want - next).abs().max_element() < tune::STRETCH_AT_REST * 1.0e-3 { want } else { next }
 }
 
 /// Steps every collision one frame and writes the overrides and [`ThrownBodies`]. A collision that must end (a body
@@ -439,7 +427,7 @@ pub(super) fn state_line(c: &mut Collision, catalog_turn: DQuat) -> String {
 mod tests {
     use super::*;
 
-    /// A target's drawn stretch: exactly the catalog's at rest and within `STRETCH_AT_REST` of it; a stretch is followed
+    /// A target's drawn stretch: exactly the catalog's at rest and within `tune::STRETCH_AT_REST` of it; a stretch is followed
     /// smoothly and reached exactly; when it relaxes the catalog's shape comes back bit for bit.
     #[test]
     fn a_targets_stretch_follows_and_comes_back_exactly() {

@@ -113,7 +113,10 @@ files, the community's numbers) is in `re/elite/`, out of git. Elite's install (
   retuned): `fly` takes masses from `ship::body_mass_now` (the ship's body's and every well's), and a gone body is in
   nothing (wells, star heat, the jump's obstructions, the locked destination, glides, the Navigation panel); places and
   radii are `SystemBody`'s. `pilot::follow_gone_body` (first in the seat's chain): the ship's own body gone, seated, it
-  flies on where it was in the frame of the nearest body left, its velocity turned into it, flying; parked with nobody in
+  flies on where it was in the frame of the nearest body left, flying, its real motion kept (`rehomed_velocity`: through
+  the universe, each frame's orbital velocity and spin counted by `ship::velocity_at` / `spin_at`; Earth gone, a ship
+  at rest 20 km over it was 588 m/s from the Moon's centre, the Moon moving 983 m/s against Earth and Earth's turn
+  carrying the ship 441 m/s; flight assist then brakes it in the Moon's frame by Elite's rule); parked with nobody in
   it, it goes with the body (`ModControl::remove_ship`). A star's `StarLight` cannot reach its heat (`elite_sim::stars::
   heat_rate` takes distance and radius only).
   The ship's systems (fuel, shields, hull, heat, pips) live in `Pilot` and belong to the ship: boarding keeps them

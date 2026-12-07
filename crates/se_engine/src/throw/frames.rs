@@ -130,12 +130,21 @@ pub fn stretch(eigenvectors: Mat3, eigenvalues: Vec3) -> Option<Stretch> {
     Some(Stretch { axes: DVec3::new(values[p[0]], values[p[1]], values[p[2]]), frame })
 }
 
-/// How long the body-frame axes of a deformation `f` are (`|F e_i|`): the lengths along the body's own axes of the
-/// ellipsoid it draws, the nearest shape without a turn (a collision's target is drawn so: `throw/CLAUDE.md`).
+/// The radii along the body's own axes of the ellipsoid a deformation `f` draws (the unit sphere through `F`, the points
+/// `x` with `|F⁻¹ x| = 1`, so along an axis `e` the radius is `1 / |F⁻¹ e|`): the nearest shape without a turn (a
+/// collision's target is drawn so: `throw/CLAUDE.md`). Not `|F e|`, where an axis's own point ends up: with the bulge
+/// between two axes that is longer than the ellipsoid there. A singular or non-finite `F` gives 0 on every axis, which
+/// [`target_stretch`] takes as unusable (the catalog's shape).
 pub fn axis_lengths(f: &DMat3) -> DVec3 {
+    let det = f.determinant();
+    if det == 0.0 || !det.is_finite() {
+        return DVec3::ZERO;
+    }
+    let inv = f.inverse();
     // SE's body axis e is US's `BODY_TURN * e`; the turn back does not change a length.
-    let along = |e: DVec3| (*f * (BODY_TURN * e)).length();
-    DVec3::new(along(DVec3::X), along(DVec3::Y), along(DVec3::Z))
+    let along = |e: DVec3| 1.0 / (inv * (BODY_TURN * e)).length();
+    let r = DVec3::new(along(DVec3::X), along(DVec3::Y), along(DVec3::Z));
+    if r.is_finite() { r } else { DVec3::ZERO }
 }
 
 /// A collision target's stretch along its own axes: how far its deformation's length along each axis has moved from the
@@ -249,12 +258,23 @@ mod tests {
         let f = DMat3::from_diagonal(DVec3::new(1.3, 0.9, 0.85)) * f0;
         let s = target_stretch(axis_lengths(&f), rest);
         assert!((s - DVec3::new(1.3, 0.9, 0.85)).length() < 1e-12, "{s}");
-        // A turned stretch: the lengths of its ellipsoid along the body's axes.
+        // Diagonal: the ellipsoid's radii are the diagonal, as `|F e|` would say too.
+        let d = DVec3::new(1.4, 1.0, 0.8);
+        let l = axis_lengths(&DMat3::from_diagonal(d));
+        assert!((l - d).length() < 1e-12, "{l}");
+        // A 1.4 / 1.0 / 0.8 stretch turned 45 degrees about y: along x and z the ellipsoid's radius is
+        // 1 / sqrt((1/1.4² + 1/0.8²) / 2) = 0.982 (`|F e|` gave sqrt((1.4² + 0.8²) / 2) = 1.140, 16 % more volume), and the
+        // point found lies on the ellipsoid.
         let q = DMat3::from_quat(DQuat::from_rotation_y(std::f64::consts::FRAC_PI_4));
-        let f = q * DMat3::from_diagonal(DVec3::new(1.4, 1.0, 0.8)) * q.transpose();
+        let f = q * DMat3::from_diagonal(d) * q.transpose();
         let l = axis_lengths(&f);
-        let both = ((1.4f64 * 1.4 + 0.8 * 0.8) / 2.0).sqrt();
-        assert!((l - DVec3::new(both, 1.0, both)).length() < 1e-12, "{l}");
+        let both = 1.0 / ((1.0 / (1.4f64 * 1.4) + 1.0 / (0.8 * 0.8)) / 2.0).sqrt();
+        assert!((both - 0.982).abs() < 5e-4 && (l - DVec3::new(both, 1.0, both)).length() < 1e-12, "{l}");
+        assert!(((f.inverse() * (DVec3::X * l.x)).length() - 1.0).abs() < 1e-12);
+        // Singular or not finite: 0, which keeps the catalog's shape.
+        assert_eq!(axis_lengths(&DMat3::from_diagonal(DVec3::new(1.0, 0.0, 1.0))), DVec3::ZERO);
+        assert_eq!(axis_lengths(&DMat3::from_diagonal(DVec3::new(1.0, f64::NAN, 1.0))), DVec3::ZERO);
+        assert_eq!(target_stretch(DVec3::ZERO, axis_lengths(&f)), DVec3::ONE);
         // Nothing usable keeps the catalog's.
         assert_eq!(target_stretch(DVec3::ZERO, rest), DVec3::ONE);
         assert_eq!(target_stretch(l, DVec3::ZERO), DVec3::ONE);

@@ -960,7 +960,9 @@ fn panel_pick(pilot: &mut Pilot, pick: Dest, catalog: &Catalog, msg: &mut crate:
 /// The ship's body destroyed (`throw::BodyOverrides`; one `is_empty` test a frame without): a parked ship with nobody in it
 /// goes with it (removed, as Clean up removes it); seated it flies on from where it was, in the frame of the nearest body
 /// left (by its surface, as supercruise picks its frame every frame), its velocity turned into that frame, flying (no longer
-/// landed, out of a glide). Before `fly`: nothing reads the gone body's frame after this.
+/// landed, out of a glide), its real motion kept (`rehomed_velocity`). Before `fly`: nothing reads the gone body's frame
+/// after this.
+#[allow(clippy::too_many_arguments)]
 pub fn follow_gone_body(
     overrides: Res<crate::throw::BodyOverrides>,
     mut ship: ResMut<Sidewinder>,
@@ -969,6 +971,7 @@ pub fn follow_gone_body(
     mut control: ResMut<ModControl>,
     bodies: Query<&SystemBody>,
     data: Res<SeData>,
+    sim: Res<SimTime>,
 ) {
     if overrides.is_empty() || pilot.jump.is_some() {
         return;
@@ -990,12 +993,51 @@ pub fn follow_gone_body(
     p.obj = new.obj;
     p.pos = new.orient.inverse() * at.delta_m(new.pos);
     p.rot = (new.orient.inverse() * rot_u).normalize();
-    let vel = new.orient.inverse() * (old.orient * from_sim_v(pilot.motion.vel));
+    let eph = se_core::ephemeris::Ephemeris::new(&data.catalog);
+    let frame = |b: &SystemBody| FrameNow { pos: b.pos, orient: b.orient, vel: crate::ship::velocity_at(&eph, b.obj, sim.jd), spin: crate::ship::spin_at(&eph, b.obj, sim.jd) };
+    let (from, to) = (frame(old), frame(new));
+    let was = from_sim_v(pilot.motion.vel);
+    let vel = rehomed_velocity(was, at, &from, &to);
     pilot.motion.vel = to_sim_v(vel);
     pilot.motion.rot = to_sim_q(p.rot);
     pilot.landed = false;
     pilot.glide = None;
-    info!("sidewinder: {name} is gone: the ship flies on in {}'s frame, {:.0} km from its centre", data.catalog.display_name(new.obj), p.pos.length() / 1000.0);
+    let universe = from.universe(was, at);
+    info!(
+        "sidewinder: {name} is gone: the ship flies on in {}'s frame, {:.0} km from its centre; {:.3} m/s in {name}'s frame became {:.3} m/s in {}'s ({:.3} m/s from its centre, which moves {:.3} m/s against {name}'s; {name}'s turn carried the ship {:.3} m/s)",
+        data.catalog.display_name(new.obj),
+        p.pos.length() / 1000.0,
+        was.length(),
+        vel.length(),
+        data.catalog.display_name(new.obj),
+        (universe - to.vel).length(),
+        (to.vel - from.vel).length(),
+        from.spin.cross(at.delta_m(from.pos)).length(),
+    );
+}
+
+/// A body's turning frame as the ships' frames count its motion (`ship::velocity_at`, `ship::spin_at`): its place, its
+/// turn, its orbital velocity and its spin (universe axes).
+#[derive(Clone, Copy, Debug)]
+struct FrameNow {
+    pos: UPos,
+    orient: DQuat,
+    vel: DVec3,
+    spin: DVec3,
+}
+
+impl FrameNow {
+    /// A velocity in this frame (its axes, relative to its turning ground) at `at` as a velocity in the universe.
+    fn universe(&self, v: DVec3, at: UPos) -> DVec3 {
+        self.orient * v + self.vel + self.spin.cross(at.delta_m(self.pos))
+    }
+}
+
+/// The same motion at `at` seen from another body's turning frame: `v` in `from` (its axes) into `to`'s, through the
+/// universe (each frame's orbital velocity and its spin's speed at the place counted), so the ship's real motion is kept
+/// when the frame it flies in changes.
+fn rehomed_velocity(v: DVec3, at: UPos, from: &FrameNow, to: &FrameNow) -> DVec3 {
+    to.orient.inverse() * (from.universe(v, at) - to.vel - to.spin.cross(at.delta_m(to.pos)))
 }
 
 /// Seated in Pilot mode: the frame's controls, the ticks, the ground. The camera follows from the ship's pose (`seat_camera`,
@@ -2229,6 +2271,28 @@ fn touchdown(gear_out: bool, tilt_deg: f64, spread_m: f64, speed: f64) -> Option
 mod tests {
     use super::*;
     use super::super::facts::ShipFacts;
+
+    /// A ship handed from a gone body's frame to another's keeps its real motion: at rest on Earth's turning ground at
+    /// 6,400 km it is moving at Earth's spin there (466.6 m/s); against the Moon (moving 1,022 m/s, its spin's speed at
+    /// the ship 1,005.5 m/s the other way, its frame turned 90 degrees about y) that is 2,494.1 m/s along the Moon's x,
+    /// worked by hand. The motion in the universe is the same in both frames, and back again gives what it was.
+    #[test]
+    fn a_ship_handed_to_another_frame_keeps_its_motion() {
+        let (we, wm) = (7.29e-5, 2.66e-6);
+        let earth = FrameNow { pos: UPos::ZERO, orient: DQuat::IDENTITY, vel: DVec3::ZERO, spin: DVec3::Y * we };
+        let moon = FrameNow { pos: UPos::from_meters(DVec3::X * 3.844e8), orient: DQuat::from_rotation_y(std::f64::consts::FRAC_PI_2), vel: DVec3::Z * 1022.0, spin: DVec3::Y * wm };
+        let at = UPos::from_meters(DVec3::X * 6.4e6);
+        let v = rehomed_velocity(DVec3::ZERO, at, &earth, &moon);
+        // (Along universe z: Earth's spin at the ship, less the Moon's motion, less the Moon's spin's speed at the ship,
+        // which is +z for a point on its -x side; the Moon's frame's inverse turn puts universe z on its -x.)
+        let by_hand = -we * 6.4e6 - 1022.0 - wm * (3.844e8 - 6.4e6);
+        assert!((v - DVec3::X * -by_hand).length() < 1e-6, "{v} against {}", -by_hand);
+        assert!((by_hand + 2494.1).abs() < 0.1, "{by_hand}");
+        let flying = DVec3::new(120.0, -3.5, 40.0);
+        let there = rehomed_velocity(flying, at, &earth, &moon);
+        assert!((moon.universe(there, at) - earth.universe(flying, at)).length() < 1e-9);
+        assert!((rehomed_velocity(there, at, &moon, &earth) - flying).length() < 1e-9);
+    }
 
     /// U3: the user's 0.2725 by default; full stick at 1,180 counts there and at `MOUSE_FULL_COUNTS` at Elite's preset 1.0;
     /// no sensitivity gives an infinite or NaN scale.

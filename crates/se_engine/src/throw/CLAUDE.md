@@ -645,10 +645,11 @@ first part). This file: what is here, who must honour it, and the gotchas.
   Measured: a Moon-sized rock thrown at 2 km/s grazing Earth stretched 2.1 % at 13,400 km, 4.6 % at contact, its long
   axis on the line to Earth to within 4 degrees (`.optimize/scratch/run/throw_p6c/g_rock.png`).
 - A collision's TARGET is drawn with the NEAREST DIAGONAL shape (`BodyOverride::shape_frame` stays the identity): the
-  bridge's `TargetRest` keeps the target's deformation lengths along its own axes at its collision's start
-  (`frames::axis_lengths`) and draws the catalog shape times how far they have moved since (`frames::target_stretch`),
-  smoothed over `STRETCH_SMOOTHING_S` (0.3 s: the bulge sweeps the body's axes as it spins, ±1.2 % at 5 Hz at 100,000x,
-  ±0.2 % smoothed) and exactly the catalog shape within `STRETCH_AT_REST` (1e-5, 64 m on Earth) of rest. Every reader of
+  bridge's `TargetRest` keeps the radii of the target's deformed ellipsoid along its own axes at its collision's start
+  (`frames::axis_lengths`: `1 / |F⁻¹ e|`, not `|F e|`, which overstated a bulge between two axes by up to 16 % in
+  volume) and draws the catalog shape times how far they have moved since (`frames::target_stretch`),
+  smoothed over `tune::STRETCH_SMOOTHING_S` (0.3 s: the bulge sweeps the body's axes as it spins, ±1.2 % at 5 Hz at
+  100,000x, ±0.2 % smoothed) and exactly the catalog shape within `tune::STRETCH_AT_REST` (1e-5, 64 m on Earth) of rest. Every reader of
   `shape` stays as it was. `SystemBody` carries and composes `shape_frame` (`to_shape`, `from_shape`; tested, unused).
 - What a truly turned planet would need, all changed together: the scatter's body matrix (`scatter.rs:918`, `:953`) and
   the probe's carry; `ship::ground_on` / `surface_radius_on` / `BodyInfo` and their 25 callers; the sandbox's carry
