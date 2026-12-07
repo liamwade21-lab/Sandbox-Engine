@@ -499,6 +499,18 @@ is added to `se_core` without the orchestrator's yes (it has glam, libm, serde, 
       saw is SE's own star sphere being black for the first 300 frames of any run. Step 6 (the target's body
       made ahead) is dropped: making the body takes 0.06 ms and the whole throw 3.1 ms of a 24 ms first frame,
       so there is nothing to save there; the final speed pass looks at that frame again.
+    - *P8d-A1's review, with the lens's switches (2026-12-07): passes with notes.* With no collision the lighting
+      is unchanged (the same stars, order, tie-breaks and cut in both readers), nothing lags a frame, 675.7 K is
+      `LightSystem.cs:460`. To repair, decided: (1) SE's own ships still build their star list from the catalog
+      (`ship.rs:2231`): they read the shared list like everyone else. (2) A hot body with NO full sun: the rule
+      is one, in `system/suns.rs`, for both readers: it lights (the spec says neighbours are lit), measured
+      against the reference's floor, and never shows brighter than a main sun would (its intensity capped at
+      1); today `update_lighting` lights nothing there and `free_light` shows it 51 times too bright. (3) The
+      lens from within 4 radii leaves a straight seam when looking sideways (rays heading away are left alone,
+      the rest pulled): the pull becomes a smooth function of the angle between the ray and the hole, zero by
+      90 degrees, the same at 4 radii as what the lens draws from just outside (no pop on crossing), and with
+      the camera inside the hole's radius the whole view is black. Low: a stale eclipse caster after the main
+      star is lost; a non-finite luminosity let through (`suns.rs:65`); a stale line in `viltrumite/CLAUDE.md`.
     - *P8d-A2's review (2026-12-07): passes with notes.* Every number checked against US; all three lens slips
       are US's own (compact-objects §5.1, lines 266-277). To repair (sent to the builder with the three
       switches): a small hole is not black (SE's bloom has no threshold and fills a 34 px disc: the lens goes
