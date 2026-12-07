@@ -65,14 +65,17 @@ fn create_star_refuses_outside_its_range() {
 
 #[test]
 fn catalog_stars_without_an_age_are_fitted() {
-    // (name, Msun, radius in Rsun, K, real light in Lsun): Sirius A, Vega, a 5 Msun B star.
-    for (name, msun, r_rsun, t, l_real) in
-        [("Sirius A", 2.063, 1.711, 9940.0, 25.4), ("Vega", 2.135, 2.362, 9602.0, 40.12), ("B5", 5.0, 2.7, 15700.0, 540.0)]
-    {
+    // (name, Msun, radius in Rsun, K, US's light in Lsun): Sirius A, Vega, a 5 Msun B star (real 25.4, 40.12, 540).
+    // US's own digits, to the bit: the P7c review's Python copy of US's code gives exactly these.
+    for (name, msun, r_rsun, t, l_us) in [
+        ("Sirius A", 2.063, 1.711, 9940.0, 20.422248002343714),
+        ("Vega", 2.135, 2.362, 9602.0, 24.467794838584794),
+        ("B5", 5.0, 2.7, 15700.0, 856.4223795837081),
+    ] {
         let b = database_to_star(name, msun * SOLAR_MASS, r_rsun * R_SUN, None, None, Some(t), None).unwrap();
         let l = b.luminosity.unwrap().value / SOLAR_LUMINOSITY;
-        eprintln!("{name}: {l} Lsun (real {l_real}), age {:e} yr", b.age.value / YEAR);
-        assert!(l / l_real < 2.0 && l_real / l < 2.0, "{name}: {l} Lsun against {l_real}");
+        eprintln!("{name}: {l} Lsun, age {:e} yr", b.age.value / YEAR);
+        assert_eq!(l, l_us, "{name}");
     }
     // With only the radius it is fitted from the radius; with nothing it is 4 Gyr's star.
     let b = database_to_star("Vega", 2.135 * SOLAR_MASS, 2.362 * R_SUN, None, None, None, None).unwrap();

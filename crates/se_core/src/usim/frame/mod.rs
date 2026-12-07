@@ -147,6 +147,59 @@ mod clock;
 
 pub(crate) use clock::*;
 
+/// Test builds only: where `step_frame`'s time goes, part by part (the step-cost test, `acceptance::cost`). Nothing is
+/// recorded until `laps::start` on this thread; outside tests the `lap!` lines are empty.
+#[cfg(test)]
+pub(crate) mod laps {
+    use std::cell::RefCell;
+    use std::time::Instant;
+
+    #[derive(Default)]
+    struct Laps {
+        last: Option<Instant>,
+        parts: Vec<(&'static str, f64)>,
+    }
+
+    thread_local! {
+        static LAPS: RefCell<Option<Laps>> = const { RefCell::new(None) };
+    }
+
+    /// Starts recording on this thread (from nothing).
+    pub(crate) fn start() {
+        LAPS.with(|l| *l.borrow_mut() = Some(Laps::default()));
+    }
+
+    /// Stops recording: the seconds spent in each part since `start`, in the order first seen.
+    pub(crate) fn stop() -> Vec<(&'static str, f64)> {
+        LAPS.with(|l| l.borrow_mut().take().map(|l| l.parts).unwrap_or_default())
+    }
+
+    /// The time since the last lap (none at a frame's start, `name` = "") goes to `name`.
+    pub(super) fn lap(name: &'static str) {
+        LAPS.with(|l| {
+            let mut l = l.borrow_mut();
+            let Some(l) = l.as_mut() else { return };
+            let now = Instant::now();
+            if let (Some(last), false) = (l.last, name.is_empty()) {
+                let s = (now - last).as_secs_f64();
+                match l.parts.iter_mut().find(|p| p.0 == name) {
+                    Some(p) => p.1 += s,
+                    None => l.parts.push((name, s)),
+                }
+            }
+            l.last = Some(now);
+        });
+    }
+}
+
+/// `laps::lap` in test builds, nothing otherwise.
+macro_rules! lap {
+    ($name:literal) => {
+        #[cfg(test)]
+        laps::lap($name);
+    };
+}
+
 /// How many substeps a frame may take (arch §5.4, §5.5).
 pub enum SubstepBudget<'a> {
     /// `UnbudgetedSubstepping`: up to `MaxSubsteps` (500). The setting for 1:1 runs (port guide §4).
@@ -221,6 +274,7 @@ impl UsWorld {
         // A non-finite reading of the caller's clock is no reading: it must not poison the budget's averages for good.
         let mut now = || clock.as_mut().map(|c| (*c)()).filter(|t| t.is_finite());
 
+        lap!("");
         // InitializationSystemGroup
         configuration_system(self);
         frame_start_system_timer(self, now());
@@ -235,6 +289,7 @@ impl UsWorld {
         fragment::update_budget_system(self);
         // `ParticleTransitionSystem`: no work (expl §5.11: only a loaded save sets `AllowTransition`).
         particles::particle_lifetime_system(self);
+        lap!("start of frame");
         // `TriggerNovaSystem`: no work (only the UI's supernova tool makes a `TimedSupernova`).
         // `SmoothObliquitySystem`: no work (tidal §5.10: only the UI's smoothed spin and obliquity edits).
         // `MagneticJetSystem`: no work (pulsar jets are particles for the look).
@@ -243,9 +298,13 @@ impl UsWorld {
         world::destroy_entity_system(self);
         world::pending_destruction_system(self);
         world::write_ecs_data_system(self);
+        lap!("pre: destroy, write ECS data");
         atmosphere::atmospheric_drag_system(self);
+        lap!("pre: atmospheric drag");
         spin::force_integration_system(self);
+        lap!("pre: force integration (torques)");
         integrator_base_system(self);
+        lap!("pre: integrator base");
 
         // IntegratorGroup
         let budget_started = pre_integrator_substep_system_timer(self, now());
@@ -254,14 +313,19 @@ impl UsWorld {
             timestep_system(self);
             spin::orientation_integrator_system(self);
             hermite::hermite_predictor_system(self);
+            lap!("substeps: timestep, orientation, predictor");
             for _ in 0..self.hermite.iterations {
                 gravity::adaptive_gravity_system(self);
+                lap!("substeps: adaptive gravity");
                 hermite::hermite_adaptive_corrector_system(self);
+                lap!("substeps: correctors");
             }
             gravity::gravity_effects_system(self);
+            lap!("substeps: gravity effects");
             hermite::hermite_final_corrector_system(self);
             orbit::mathematical_point_substep_system(self);
             self.state.step_context.steps_scheduled += 1;
+            lap!("substeps: correctors");
         }
         post_integrator_substep_system_timer(self, now().filter(|_| budget_started));
 
@@ -270,28 +334,39 @@ impl UsWorld {
         explosion::explosion_drag_system(self);
         blackhole::black_hole_system(self);
         explosion::global_drag_system(self);
+        lap!("post: explosions, black holes");
         tides::deformation_heating_system(self);
         radiation::radiation_system(self);
+        lap!("post: deformation heating, radiation");
         tides::tidal_locking_system(self);
         stars::star_system(self);
         stars::stellar_evolution_system(self);
+        lap!("post: tidal locking, stars");
         // `LuminosityTargetSystem`: no work (therm §5.8: only the UI's luminosity edit enables a `LuminosityTarget`).
         tides::tidal_effect_system(self);
         tides::deformation_system(self);
+        lap!("post: tides, deformation");
         explosion::expand_explosion_system(self);
         thermal::temperature_system(self);
+        lap!("post: temperature");
         orbit::barycenter_maintenance_system(self);
         age_system(self);
         materials::expansion_system(self);
+        lap!("post: age, expansion");
         materials::mass_radius_density_target_system(self);
+        lap!("post: mass/radius/density easing");
         materials::composition_system(self);
+        lap!("post: composition");
         self.play_command_buffer(CommandBuffer::PostIntegrator);
+        lap!("post: post-integrator command buffer");
         atmosphere::mass_loss_system(self);
+        lap!("post: mass loss");
 
         // CollisionGroup
         collide::collision_detection_system(self);
         collide::collision_mask_system(self);
         self.play_command_buffer(CommandBuffer::CollisionDetection);
+        lap!("collision detection");
         collide::collision_pair_overlap_system(self);
         self.play_command_buffer(CommandBuffer::CollisionPairOverlap);
         collide::collision_friction_system(self);
@@ -301,21 +376,26 @@ impl UsWorld {
         collide::impact_event_system(self);
         collide::transfer_material_system(self);
         self.play_command_buffer(CommandBuffer::PostCollisionEvents);
+        lap!("collision overlap, transfer, events");
 
         // Ungrouped
         materials::polytrope_system(self);
+        lap!("polytropes");
 
         // FragmentationGroup
         stars::stellar_collision_system(self);
         fragment::volatilization_system(self);
+        lap!("stellar collisions, volatilization");
         explosion::explosion_fragmentation_system(self);
         fragment::total_fragmentation_system(self);
         fragment::impact_event_fragmentation_system(self);
+        lap!("explosion, total and impact fragmentation");
         shedding::surface_fragmentation_system(self);
         self.play_command_buffer(CommandBuffer::Fragmentation);
 
         // PostFragmentationGroup
         fragment::instantiate_fragment_system(self);
+        lap!("shedding, instantiating fragments");
 
         // SurfaceSystemGroup (SI §4, STF §4): only with the surface grid on (`Settings::surface_grid`).
         let surface_grid = surface::surface_grid_on(self);
@@ -368,6 +448,7 @@ impl UsWorld {
             surface::surface_signal_removal(self);
         }
         self.play_command_buffer(CommandBuffer::EndSimulation);
+        lap!("surface group, end of frame");
 
         FrameOutput { advance_time: self.state.advance_time, step_count: self.state.step_count }
     }

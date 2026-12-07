@@ -23,7 +23,7 @@ mod table;
 #[cfg(test)]
 mod table_gen;
 #[cfg(test)]
-mod scenes;
+pub(crate) mod scenes;
 #[cfg(test)]
 mod tests;
 

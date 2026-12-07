@@ -96,11 +96,53 @@ impl Quirks {
         Quirks::default()
     }
 
-    /// The game's set. All off for now: the spec's "Bugs: kept and fixed" table decides which fixes are on (P10).
+    /// The game's set: the spec's "Bugs: kept and fixed" table (spec-throw.md, D14). Every row it marks as fixed is
+    /// on; off stay T2.7's boiling-point part (built but off by default: needs FR's Tc clamp and US is tuned around
+    /// the bug) and T3.6 (the orchestrator's P10 brief: kept as US has it). Every field is listed, so a new switch
+    /// must be placed here deliberately.
     pub fn game() -> Self {
-        Quirks::default()
+        Quirks {
+            t1_1_zero_radius_nan: true,
+            t1_2_torque_kick_any: true,
+            t1_3_mass_setter_floor: true,
+            t1_3_radius_density_guard: true,
+            t1_4_cantor_hash_pair_key: true,
+            t1_5_max_fragment_count_guard: true,
+            t1_6_total_fragmentation_mass_sum: true,
+            t1_8_rng_seed_zero: true,
+            t1_9_t4_overflow: true,
+            t1_10_start_energy_zero: true,
+            t2_1_surface_fragmentation_by_ref: true,
+            t2_2_crater_centre_atan2: true,
+            t2_3_atlas_index_negative: true,
+            t2_4_granted_elevation_range: true,
+            t2_5_crater_max_duration: true,
+            t2_6_update_from_zero_heights: true,
+            t2_7_phase_cap_overdraw: true,
+            t2_7_boiling_point_tc_clamp: false,
+            t2_8_impact_events_paused: true,
+            t2_9_flow_limiter_liquid: true,
+            t2_9_flow_limiter_gas: true,
+            t3_1_radiation_pressure_pi: true,
+            t3_2_nova_flux_reset: true,
+            t3_3_volatile_fragment_materials: true,
+            t3_4_radiation_paused: true,
+            t3_5_neutron_star_luminosity: true,
+            t3_5_nova_luminosity_floor: true,
+            t3_6_black_hole_mass_gain: false,
+            t3_7_affected_by_collision: true,
+            n1_primary_by_mass: true,
+            n2_merge_spin_inertia: true,
+            n4_black_hole_budget_factor: true,
+            p1_sea_level_readback_zero_kelvin: true,
+            p2_seed_temperature_lapse: true,
+            p3_seeded_sea_level_kept: true,
+        }
     }
 }
+
+#[cfg(test)]
+mod scenes;
 
 #[cfg(test)]
 mod tests {
@@ -185,6 +227,88 @@ mod tests {
             p3_seeded_sea_level_kept,
         ];
         assert!(all.iter().all(|&on| !on));
-        assert_eq!(Quirks::game(), q, "game() is all off until the spec's Bugs table is applied");
+    }
+
+    #[test]
+    fn game_is_the_specs_bugs_table() {
+        // spec-throw.md "Bugs: kept and fixed", switch by switch: (switch, on). A change here is a change of the table.
+        let Quirks {
+            t1_1_zero_radius_nan,
+            t1_2_torque_kick_any,
+            t1_3_mass_setter_floor,
+            t1_3_radius_density_guard,
+            t1_4_cantor_hash_pair_key,
+            t1_5_max_fragment_count_guard,
+            t1_6_total_fragmentation_mass_sum,
+            t1_8_rng_seed_zero,
+            t1_9_t4_overflow,
+            t1_10_start_energy_zero,
+            t2_1_surface_fragmentation_by_ref,
+            t2_2_crater_centre_atan2,
+            t2_3_atlas_index_negative,
+            t2_4_granted_elevation_range,
+            t2_5_crater_max_duration,
+            t2_6_update_from_zero_heights,
+            t2_7_phase_cap_overdraw,
+            t2_7_boiling_point_tc_clamp,
+            t2_8_impact_events_paused,
+            t2_9_flow_limiter_liquid,
+            t2_9_flow_limiter_gas,
+            t3_1_radiation_pressure_pi,
+            t3_2_nova_flux_reset,
+            t3_3_volatile_fragment_materials,
+            t3_4_radiation_paused,
+            t3_5_neutron_star_luminosity,
+            t3_5_nova_luminosity_floor,
+            t3_6_black_hole_mass_gain,
+            t3_7_affected_by_collision,
+            n1_primary_by_mass,
+            n2_merge_spin_inertia,
+            n4_black_hole_budget_factor,
+            p1_sea_level_readback_zero_kelvin,
+            p2_seed_temperature_lapse,
+            p3_seeded_sea_level_kept,
+        } = Quirks::game();
+        let set = [
+            ("T1.1", t1_1_zero_radius_nan, true),
+            ("T1.2", t1_2_torque_kick_any, true),
+            ("T1.3 mass", t1_3_mass_setter_floor, true),
+            ("T1.3 radius/density", t1_3_radius_density_guard, true),
+            ("T1.4", t1_4_cantor_hash_pair_key, true),
+            ("T1.5 guard", t1_5_max_fragment_count_guard, true),
+            ("T1.6 mass sum", t1_6_total_fragmentation_mass_sum, true),
+            ("T1.8", t1_8_rng_seed_zero, true),
+            ("T1.9", t1_9_t4_overflow, true),
+            ("T1.10", t1_10_start_energy_zero, true),
+            ("T2.1", t2_1_surface_fragmentation_by_ref, true),
+            ("T2.2", t2_2_crater_centre_atan2, true),
+            ("T2.3", t2_3_atlas_index_negative, true),
+            ("T2.4", t2_4_granted_elevation_range, true),
+            ("T2.5", t2_5_crater_max_duration, true),
+            ("T2.6", t2_6_update_from_zero_heights, true),
+            ("T2.7a phase cap", t2_7_phase_cap_overdraw, true),
+            ("T2.7b boiling point (off by default)", t2_7_boiling_point_tc_clamp, false),
+            ("T2.8", t2_8_impact_events_paused, true),
+            ("T2.9 liquid", t2_9_flow_limiter_liquid, true),
+            ("T2.9 gas", t2_9_flow_limiter_gas, true),
+            ("T3.1", t3_1_radiation_pressure_pi, true),
+            ("T3.2", t3_2_nova_flux_reset, true),
+            ("T3.3", t3_3_volatile_fragment_materials, true),
+            ("T3.4", t3_4_radiation_paused, true),
+            ("T3.5 (a) neutron-star light", t3_5_neutron_star_luminosity, true),
+            ("T3.5 (b) Type Ia floor", t3_5_nova_luminosity_floor, true),
+            ("T3.6 (kept as US)", t3_6_black_hole_mass_gain, false),
+            ("T3.7", t3_7_affected_by_collision, true),
+            ("N1 with N1b", n1_primary_by_mass, true),
+            ("N2", n2_merge_spin_inertia, true),
+            ("N4", n4_black_hole_budget_factor, true),
+            ("P1", p1_sea_level_readback_zero_kelvin, true),
+            ("P2", p2_seed_temperature_lapse, true),
+            ("P3", p3_seeded_sea_level_kept, true),
+        ];
+        for (row, got, want) in set {
+            assert_eq!(got, want, "{row}");
+        }
+        assert_ne!(Quirks::game(), Quirks::universe_sandbox());
     }
 }

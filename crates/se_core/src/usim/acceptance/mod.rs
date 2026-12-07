@@ -4,7 +4,7 @@
 //! - `trace`: the trimmed files and their reader; `trim`: the tool test that writes them;
 //! - `scene`: a recorded scene rebuilt from its frame 0 and replayed; `compare`: the comparisons and the frame table;
 //! - `scenes`: the golden scenes (golden-traces §2-§4); `roche`: the Roche scenes (R4); `selftests`: the game's own
-//!   self-tests.
+//!   self-tests; `game`: R3b under the game's set (`Quirks::game()`) against US's; `cost`: what a step costs (ignored).
 //!
 //! Run: `cargo test -p se_core usim` runs every test here (each under 10 s in the workspace's debug build, which is
 //! `opt-level = 1`; the slowest are the `own_ids_*` tests, nine replays each); the tool test is `#[ignore]`d and needs
@@ -222,8 +222,8 @@
 //! | R6b | SpeedQuantiles | 3e-2 | port 1.123e-1 (through contact) | none: own ids |
 //! | R6b | 0, Merge, SurfaceTemperature | 1e-3 | port 2.129e-2 (through contact) | P5: surface temperature |
 //! | R6b | 0, After, SurfaceTemperature | 1e-3 | port 2.145e-2 (through contact) | P5: surface temperature |
-//! | R8 | every quantity (black hole: merge = frames 1-60, after = 61-399; fragments, momentum, births, deaths) | golden | recorded and port: masses, radii, temperatures 0, place 1.8e-15 m, velocity 1.3e-18 m/s, fragment rows ≤ 5.0e-16, momentum 9.5e-12 m/s | none: at golden (R8's "contact" is the hole's `Mass` falling to its bucket sum at frame 1, golden-traces §2; no frame lies before it) |
-//! | R8 | N4 on | - | every frame's hole, fragment statistics, births, deaths and momentum N4 off's, bit for bit (`r8_with_n4_on_changes_nothing`) | none: the Earth broke up while loading, so the hole sits inside no planet |
+//! | R8 | every quantity (black hole: frames 1-399 held to the BEFORE-contact tolerances, `Checks::without_contact`; fragments, momentum, births, deaths) | golden before contact (1e-6 m, 1e-9 m/s, 1e-12) | recorded and port: masses, radii, temperatures 0, place 1.8e-15 m, velocity 1.3e-18 m/s, spin 4.4e-15, fragment rows ≤ 5.0e-16, momentum 9.5e-12 m/s | none: at golden (R8 has no contact: the hole touches no planet, and its recorded "contact" is its `Mass` falling to its bucket sum at frame 1, golden-traces §2) |
+//! | R8 | N4 on | - | not reached: N4 acts only on a planet with a black hole wholly inside it, and R8's Earth broke up while loading, so no R8 frame takes the N4 branch; N4's proof is `stars::scenes::a_black_hole_of_5_msun_through_earth` (10 pieces off, more on) | none |
 //! | R5 | SolidDeathCurve | 3e-2 | recorded 5.34e-2 (id sets: median 5.34e-2, the port's own spread 5.66e-2) | none: own ids |
 //! | R5 | GasDeathCurve | 3e-2 | recorded 8.90e-2 (id sets: median 9.42e-2, the port's own spread 1.78e-1) | none: own ids |
 //! | R5 | SolidFragments | 3e-2 | recorded 5.99e-2 (id sets: median 4.77e-2, the port's own spread 1.06e-1) | none: own ids |
@@ -319,6 +319,11 @@
 //! drains it the same way: the same count of volatile fragments every frame from 155 (four, then three) and the mass
 //! within 1 % of the Earth's to frame 169.
 
+//! **The game's set** (`Quirks::game()`, P10; `game`): every row above is US's set. R3b under the game's set, recorded
+//! surface, to frame 599: births 1,465 against US's set's 1,592 (−8.0 %), Earth's final mass 6.02232e24 against
+//! 6.01976e24 kg (+0.04 %), the Moon gone at frame 87 against 88: inside the spec's 10 % and 2 % ("Bugs: kept and
+//! fixed").
+
 //! # The game's own self-tests (`runtime/captures/R7/selftests.csv`, 29)
 //!
 //! | test | here | game's threshold, measured | or waits for |
@@ -354,6 +359,8 @@
 //! | WaterPlanetRadiusTest | `create::tests::water_planet_radius_self_test` | tol 1e-3, 11248365.44 against 11244832.65 | |
 
 mod compare;
+mod cost;
+mod game;
 mod roche;
 mod scene;
 mod scenes;

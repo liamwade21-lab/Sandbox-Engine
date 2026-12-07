@@ -17,7 +17,7 @@ use crate::usim::quirks::Quirks;
 use crate::usim::report::ReportEvent;
 use crate::usim::world::UsWorld;
 
-pub(super) fn step(w: &mut UsWorld, speed: f64) {
+pub(crate) fn step(w: &mut UsWorld, speed: f64) {
     w.step_frame(FrameInput {
         delta_time: 1.0 / 60.0,
         smooth_delta_time: 1.0 / 60.0,
@@ -29,13 +29,13 @@ pub(super) fn step(w: &mut UsWorld, speed: f64) {
 }
 
 /// Every body's place, velocity, mass and radius are finite.
-pub(super) fn all_finite(w: &UsWorld) -> bool {
+pub(crate) fn all_finite(w: &UsWorld) -> bool {
     w.bodies().all(|(_, b)| {
         b.position.value.is_finite() && b.velocity.value.is_finite() && b.mass.value.is_finite() && b.radius.value.is_finite()
     })
 }
 
-fn supernovae(w: &UsWorld) -> usize {
+pub(crate) fn supernovae(w: &UsWorld) -> usize {
     w.report().events.iter().filter(|e| matches!(e, ReportEvent::Supernova { .. })).count()
 }
 
@@ -113,13 +113,13 @@ fn create_refuses_what_is_not_safe() {
 // ---- Scenes ------------------------------------------------------------------------------------------------------
 
 /// US's catalog Earth at rest at the origin, 288 K.
-fn earth() -> Body {
+pub(crate) fn earth() -> Body {
     let k = known_body("Earth").unwrap();
     from_mass_and_radius("Earth", k.mass, k.radius, None, Some(288.0), &mut CreationRandom::new(12345)).unwrap()
 }
 
 /// `a` at rest at the origin, `b` `gap` m beyond their touching distance on +x, moving at `speed` m/s toward it.
-fn head_on(quirks: Quirks, a: Body, mut b: Body, gap: f64, speed: f64) -> (UsWorld, BodyId, BodyId) {
+pub(crate) fn head_on(quirks: Quirks, a: Body, mut b: Body, gap: f64, speed: f64) -> (UsWorld, BodyId, BodyId) {
     let mut w = UsWorld::new(Settings::default(), quirks, 60.0);
     b.position.value = DVec3::new(a.radius.value + b.radius.value + gap, 0.0, 0.0);
     b.velocity.value = DVec3::new(-speed, 0.0, 0.0);

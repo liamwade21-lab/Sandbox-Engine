@@ -304,11 +304,13 @@ pub(super) enum Range {
 }
 
 impl Range {
+    /// The range's frames; empty (first > last) or not run when contact comes after it (a scene with no contact,
+    /// `Checks::without_contact`, is all `Before`).
     fn frames(self, contact: i64) -> (i64, i64) {
         match self {
             Range::Before => (1, contact - 1),
             Range::Merge => (contact, 119),
-            Range::After => (120, 599),
+            Range::After => (contact.max(120), 599),
         }
     }
 }
@@ -571,6 +573,13 @@ impl<'r, 't> Checks<'r, 't> {
     pub(super) fn new(r: &'r Replay<'t>) -> Checks<'r, 't> {
         let contact = recorded_contact(r.trace).expect("a scene with contact");
         Checks { r, contact, interim: Vec::new() }
+    }
+
+    /// A scene with no contact (R8: its recorded "contact" is the hole's `Mass` falling to its bucket sum at frame 1,
+    /// golden-traces §2): every frame run is held to §4's before-contact tolerances (positions 1e-6 m, velocities
+    /// 1e-9 m/s, masses and radii 1e-12), not the looser merge and after ones.
+    pub(super) fn without_contact(r: &'r Replay<'t>) -> Checks<'r, 't> {
+        Checks { r, contact: r.results.len() as i64, interim: Vec::new() }
     }
 
     /// An interim bound for `what` (its reason is the row's cause in `scenes/rows.rs`).

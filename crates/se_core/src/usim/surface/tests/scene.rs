@@ -183,6 +183,69 @@ fn p1_fix_keeps_the_seeded_temperature_until_the_first_surface_answer() {
 }
 
 #[test]
+fn p1_under_the_game_set_no_joining_body_reads_zero_kelvin() {
+    // The review's case under `Quirks::game()` (P1, P2, P3 and the kernel fixes on together): in no join and lag does
+    // the Moon read 0 K, and it ends on the fake surface answer.
+    for (join, lag, seen) in joins(Quirks::game()) {
+        assert!(seen.iter().all(|&t| t.is_finite() && t > 0.0), "join {join}, lag {lag}: {seen:?}");
+        assert_eq!(*seen.last().unwrap(), 290.0, "join {join}, lag {lag}");
+    }
+}
+
+/// Every job's `quirks` word over `frames` frames of Earth with a surface under `quirks` (the fake game answering every
+/// readback a frame late), and how many of those jobs asked for a readback.
+fn quirk_words(quirks: Quirks, frames: u32) -> (Vec<u32>, usize) {
+    let mut w = UsWorld::new(grid_settings(256), quirks, 60.0);
+    let earth = from_mass_and_radius("Earth", 5.97219e24, 6.371e6, None, Some(288.0), &mut CreationRandom::new(12345)).unwrap();
+    w.add_body(earth).unwrap();
+    let (mut words, mut readbacks) = (Vec::new(), 0);
+    for _ in 0..frames {
+        step(&mut w, 60.0);
+        for job in w.take_surface_frame().jobs {
+            words.push(job.constants.quirks());
+            if let Some(req) = job.readback {
+                readbacks += 1;
+                w.give_surface_readback(req.id, &answer(&req, 290.0)).unwrap();
+            }
+        }
+    }
+    (words, readbacks)
+}
+
+#[test]
+fn each_kernel_fix_reaches_every_job_from_the_worlds_quirks() {
+    // The surface contract's `quirks` word (jobs.rs): each of its six bits comes from its own switch of the world's
+    // `Quirks`, in every job the frame hands out, the readback chains' included.
+    use crate::usim::surface::{
+        QUIRK_T2_2_CRATER_CENTRE, QUIRK_T2_3_ATLAS_INDEX_GUARD, QUIRK_T2_7_BOILING_POINT, QUIRK_T2_7_JOINT_PHASE_CAP,
+        QUIRK_T2_9_FLOW_LIMITER_GAS, QUIRK_T2_9_FLOW_LIMITER_LIQUID,
+    };
+    let bits: [(fn(&mut Quirks), u32); 6] = [
+        (|q| q.t2_2_crater_centre_atan2 = true, QUIRK_T2_2_CRATER_CENTRE),
+        (|q| q.t2_3_atlas_index_negative = true, QUIRK_T2_3_ATLAS_INDEX_GUARD),
+        (|q| q.t2_7_phase_cap_overdraw = true, QUIRK_T2_7_JOINT_PHASE_CAP),
+        (|q| q.t2_7_boiling_point_tc_clamp = true, QUIRK_T2_7_BOILING_POINT),
+        (|q| q.t2_9_flow_limiter_liquid = true, QUIRK_T2_9_FLOW_LIMITER_LIQUID),
+        (|q| q.t2_9_flow_limiter_gas = true, QUIRK_T2_9_FLOW_LIMITER_GAS),
+    ];
+    for (set, bit) in bits {
+        let mut q = Quirks::universe_sandbox();
+        set(&mut q);
+        let (words, readbacks) = quirk_words(q, 6);
+        assert!(!words.is_empty() && readbacks > 0, "bit {bit:#x}: jobs {}, readbacks {readbacks}", words.len());
+        assert!(words.iter().all(|&w| w == bit), "bit {bit:#x}: {words:?}");
+    }
+    // US's set carries none; the game's set carries the five it switches on (not T2.7's boiling point).
+    assert!(quirk_words(Quirks::universe_sandbox(), 6).0.iter().all(|&w| w == 0));
+    let game = QUIRK_T2_2_CRATER_CENTRE
+        | QUIRK_T2_3_ATLAS_INDEX_GUARD
+        | QUIRK_T2_7_JOINT_PHASE_CAP
+        | QUIRK_T2_9_FLOW_LIMITER_LIQUID
+        | QUIRK_T2_9_FLOW_LIMITER_GAS;
+    assert!(quirk_words(Quirks::game(), 6).0.iter().all(|&w| w == game));
+}
+
+#[test]
 fn earth_hit_by_a_rock_with_a_fake_game() {
     let mut w = UsWorld::new(grid_settings(256), Quirks::universe_sandbox(), 60.0);
     let mut earth = from_mass_and_radius("Earth", 5.97219e24, 6.371e6, None, Some(288.0), &mut CreationRandom::new(12345)).unwrap();

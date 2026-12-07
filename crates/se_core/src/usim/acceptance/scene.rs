@@ -19,7 +19,7 @@ use crate::usim::body::BudgetContext;
 use crate::usim::create::{database_to_black_hole, from_known_composition, from_mass_and_radius, known_body, CreationRandom};
 use crate::usim::fragment::{fragment_body, instantiate_recorded, BodyOrigin, NewFragment};
 use crate::usim::materials::{MaterialBucket, DEGENERATE_MATTER};
-use crate::usim::frame::{FrameInput, SubstepBudget};
+use crate::usim::frame::{FrameInput, FrameOutput, SubstepBudget};
 use crate::usim::world::CommandBuffer;
 use crate::usim::{frame, gravity, shedding, tides};
 use crate::usim::ids::{BodyId, KillReason};
@@ -520,6 +520,29 @@ impl<'t> Replay<'t> {
         }
     }
 
+    /// The world's step of the recording's `frame` (its frame time, speed and frame rate) with `budget`, the starting
+    /// bodies fed their recorded surface temperature first with `SurfaceSource::Recorded`; no result is kept (`run_to`
+    /// keeps them).
+    pub(super) fn step(&mut self, frame: i64, budget: SubstepBudget<'_>) -> FrameOutput {
+        if self.surface == SurfaceSource::Recorded {
+            for (k, &id) in self.ids.iter().enumerate() {
+                let tsurf = self.trace.row(k, frame).filter(|r| r.alive).and_then(|r| r.tsurf);
+                if let Some(b) = self.w.body_mut(id) {
+                    b.surface_readback = tsurf;
+                }
+            }
+        }
+        let rec = &self.trace.summary[frame as usize];
+        self.w.step_frame(FrameInput {
+            delta_time: rec.unity_delta_time,
+            smooth_delta_time: rec.unity_delta_time,
+            speed: rec.target_speed,
+            budget,
+            fps: self.fps,
+            tick_count: 0,
+        })
+    }
+
     /// Steps the recording's frames up to `last` (at most its last frame).
     pub(super) fn run_to(&mut self, last: i64) {
         let last = last.min(self.trace.last_frame());
@@ -528,23 +551,7 @@ impl<'t> Replay<'t> {
         self.w.settings_mut().trust_untiled_surface_temperature = self.surface == SurfaceSource::Recorded;
         while (self.results.len() as i64) <= last {
             let frame = self.results.len() as i64;
-            if self.surface == SurfaceSource::Recorded {
-                for (k, &id) in self.ids.iter().enumerate() {
-                    let tsurf = self.trace.row(k, frame).filter(|r| r.alive).and_then(|r| r.tsurf);
-                    if let Some(b) = self.w.body_mut(id) {
-                        b.surface_readback = tsurf;
-                    }
-                }
-            }
-            let rec = &self.trace.summary[frame as usize];
-            let out = self.w.step_frame(FrameInput {
-                delta_time: rec.unity_delta_time,
-                smooth_delta_time: rec.unity_delta_time,
-                speed: rec.target_speed,
-                budget: SubstepBudget::Unbudgeted,
-                fps: self.fps,
-                tick_count: 0,
-            });
+            let out = self.step(frame, SubstepBudget::Unbudgeted);
             let (mut deaths, mut births) = (Deaths::default(), [0; 4]);
             for e in &self.w.report().events {
                 match *e {
