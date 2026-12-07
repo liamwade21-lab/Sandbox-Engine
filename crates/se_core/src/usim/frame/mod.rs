@@ -148,6 +148,8 @@ mod watch;
 
 pub use watch::FiniteFault;
 pub(crate) use watch::FiniteWatch;
+#[cfg(test)]
+pub(crate) use watch::probe;
 
 pub(crate) use clock::*;
 

@@ -16,7 +16,7 @@ use crate::usim::stars::lookup::{
     adjust_property_fixed_mass, managed_mass_age_gives_radius_temp_luminosity, mass_age_gives_radius_temp_luminosity,
     Lookup, Table, CHANDRASEKHAR, FIT_LUMINOSITY, FIT_RADIUS, FIT_TEMPERATURE, SOLAR_LUMINOSITY, SOLAR_MASS,
 };
-use crate::usim::stars::{schwarzschild_radius, StarType, StellarState, STAR_MASS_LINE};
+use crate::usim::stars::{schwarzschild_radius, StarKind, StarType, StellarState, STAR_MASS_LINE};
 use crate::usim::tides::{spin_only_steady_state, DeformationState};
 use crate::usim::world::UsimError;
 
@@ -207,6 +207,33 @@ fn fit_age(mass: f64, radius: f64, luminosity: Option<f64>, temperature: Option<
     } else {
         age
     }
+}
+
+/// The age at which a white dwarf or a neutron star of `mass_kg` shines `luminosity_w`, for a catalog body that has no
+/// age: US's own fit, `AdjustLuminosityFixedMass` (`StellarFundamentalProperties.cs:918-920`), at age 0 as
+/// `DatabaseToStar`'s fits run it (`DatabaseToBody.cs:216-233`), over the body's own table as US's luminosity setter
+/// runs it with the mass locked (`StellarFundamentalProperties.cs:1850-1866`, the age taken only `if (!evolvedStar)`).
+/// US's catalog path makes only stars of the ordinary table; this is its machinery for the two kinds it has no catalog
+/// path for. The table is the one the body's evolution reads under `quirks` (`Table::of`: T3.5 changes the neutron
+/// stars' light column), so the body made at that age shows the light from its first frame, as nearly as US's fit
+/// inverts its lookup (exactly at a table age; within 7 % between two blocks for a neutron star). `Err`: a kind that
+/// is neither, anything not finite or not above 0, or no age (evolved, as for every white dwarf of 1.3 Msun and more:
+/// the fit, unlike the lookup, does not clamp the mass).
+pub fn fit_compact_star_age(kind: StarKind, mass_kg: f64, luminosity_w: f64, quirks: &Quirks) -> Result<f64, UsimError> {
+    let mass = positive(mass_kg, "mass")?;
+    let luminosity = positive(luminosity_w, "luminosity")?;
+    let ty = match kind {
+        StarKind::WhiteDwarf => StarType::WhiteDwarf,
+        StarKind::NeutronStar => StarType::NeutronStar,
+        _ => return Err(UsimError::Rejected("kind", "only a white dwarf's or a neutron star's age is fitted by its light")),
+    };
+    // `Math.Log10(newValue / 3.846E+26)` (`StellarFundamentalProperties.cs:920`).
+    let value = (luminosity / SOLAR_LUMINOSITY).log10();
+    let (evolved, age) = adjust_property_fixed_mass(0.0, mass, value, FIT_LUMINOSITY, &Table::of(ty, quirks));
+    if evolved || !age.is_finite() || age < 1.0 {
+        return Err(UsimError::Rejected("luminosity", "the table has no age at which this mass shines so"));
+    }
+    Ok(age)
 }
 
 /// A white dwarf of a mass and an age: US has no factory; this is its pattern (BC §5.7, `TestSimulations2.cs:266-278`):

@@ -42,8 +42,8 @@ pub(crate) use appearance::PendingAppearance;
 pub use estimate::seed_from_name;
 pub use known::{known_body, KnownBody, KnownKind};
 pub use stellar::{
-    create_neutron_star, create_star, create_white_dwarf, database_to_black_hole, database_to_star, DEFAULT_STAR_AGE,
-    REALISTIC_STAR_LIMIT,
+    create_neutron_star, create_star, create_white_dwarf, database_to_black_hole, database_to_star, fit_compact_star_age,
+    DEFAULT_STAR_AGE, REALISTIC_STAR_LIMIT,
 };
 
 use appearance::Look;

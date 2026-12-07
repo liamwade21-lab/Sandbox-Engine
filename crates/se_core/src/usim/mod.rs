@@ -53,8 +53,8 @@ pub mod world;
 pub use body::{Body, BodyKind, Tags};
 pub use config::Settings;
 pub use create::{
-    create_neutron_star, create_star, create_white_dwarf, database_to_black_hole, database_to_star, from_known_composition,
-    from_mass_and_mix, from_mass_and_radius, initialize_appearance, launch, light_only_sun, rock, CreationRandom, MassMix,
+    create_neutron_star, create_star, create_white_dwarf, database_to_black_hole, database_to_star, fit_compact_star_age,
+    from_known_composition, from_mass_and_mix, from_mass_and_radius, initialize_appearance, launch, light_only_sun, rock, CreationRandom, MassMix,
     RockMix, Spin,
 };
 pub use frame::{FiniteFault, FrameInput, FrameOutput, SubstepBudget};

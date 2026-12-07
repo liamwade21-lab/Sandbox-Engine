@@ -6,7 +6,7 @@ use crate::usim::stars::lookup::{
     managed_mass_age_gives_radius_temp_luminosity, mass_age_gives_radius_temp_luminosity, Table, SOLAR_LUMINOSITY,
     SOLAR_MASS, YEAR,
 };
-use crate::usim::stars::StarType;
+use crate::usim::stars::{StarKind, StarType};
 
 const R_SUN: f64 = 695_700_000.0;
 
@@ -88,4 +88,44 @@ fn a_neutron_star_starts_dark() {
     // `CreateNeutronStar` never sets `Celestial.Luminosity` (`BodyTools.cs:424-453`).
     let b = create_neutron_star(1.4 * SOLAR_MASS, 1e3 * YEAR, 10.0).unwrap();
     assert_eq!(b.luminosity.unwrap().value, 0.0);
+}
+
+#[test]
+fn a_white_dwarf_made_from_its_light_alone_shows_it() {
+    use crate::usim::quirks::Quirks;
+    let us = Quirks::universe_sandbox();
+    let wd = Table::of(StarType::WhiteDwarf, &us);
+    // Lights at ages between the table's blocks (log yr), and the game's Sirius B (1.0 Msun, 0.0115 Lsun of SE's).
+    let mut lights: Vec<(f64, f64)> = [0.5, 0.6, 0.8, 1.0, 1.2]
+        .iter()
+        .flat_map(|&m| [6.3, 7.4, 8.2, 8.7, 9.3].map(|la| (m, mass_age_gives_radius_temp_luminosity(10f64.powf(la) * YEAR, m * SOLAR_MASS, &wd).luminosity)))
+        .collect();
+    // US's fit starts its search at age 0, in the first block, which holds no white dwarf of 1.2 Msun: no age.
+    lights.retain(|&(m, l)| !(m == 1.2 && l > 0.3 * SOLAR_LUMINOSITY));
+    assert_eq!(lights.len(), 24);
+    lights.push((1.0, 0.0115 * 3.828e26));
+    for (msun, l) in lights {
+        let age = fit_compact_star_age(StarKind::WhiteDwarf, msun * SOLAR_MASS, l, &us).unwrap();
+        let b = create_white_dwarf(msun * SOLAR_MASS, age).unwrap();
+        let shown = b.luminosity.unwrap().value;
+        assert!((shown / l - 1.0).abs() < 0.02, "{msun} Msun, {l:e} W: {shown:e} W at {:e} yr", age / YEAR);
+    }
+    // A neutron star takes its light from its first evolution frame, from the table its world's quirks pick.
+    for q in [us, Quirks::game()] {
+        let ns = Table::of(StarType::NeutronStar, &q);
+        for la in [2.5, 3.0, 4.5, 5.5] {
+            let l = mass_age_gives_radius_temp_luminosity(10f64.powf(la) * YEAR, 1.4 * SOLAR_MASS, &ns).luminosity;
+            let age = fit_compact_star_age(StarKind::NeutronStar, 1.4 * SOLAR_MASS, l, &q).unwrap();
+            let shown = mass_age_gives_radius_temp_luminosity(age, 1.4 * SOLAR_MASS, &ns).luminosity;
+            assert!((shown / l - 1.0).abs() < 0.07, "{la}: {shown:e} W against {l:e} W");
+        }
+    }
+    // No age: 1.2 Msun as bright as at 10^6.3 yr (above), 1.3 Msun at all (the fit does not clamp the mass as the lookup
+    // does), dimmer than the table's last age, not these kinds.
+    let young = mass_age_gives_radius_temp_luminosity(10f64.powf(6.3) * YEAR, 1.2 * SOLAR_MASS, &wd).luminosity;
+    assert!(fit_compact_star_age(StarKind::WhiteDwarf, 1.2 * SOLAR_MASS, young, &us).is_err());
+    assert!(fit_compact_star_age(StarKind::WhiteDwarf, 1.3 * SOLAR_MASS, 0.01 * SOLAR_LUMINOSITY, &us).is_err());
+    assert!(fit_compact_star_age(StarKind::WhiteDwarf, SOLAR_MASS, 1e-7 * SOLAR_LUMINOSITY, &us).is_err());
+    assert!(fit_compact_star_age(StarKind::Star, SOLAR_MASS, SOLAR_LUMINOSITY, &us).is_err());
+    assert!(fit_compact_star_age(StarKind::WhiteDwarf, SOLAR_MASS, f64::NAN, &us).is_err());
 }

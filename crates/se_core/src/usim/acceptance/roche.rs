@@ -246,6 +246,46 @@ fn roche_limit_self_tests() {
     assert!(within("R4b").is_none(), "RocheLimitNoFragmentationTest");
 }
 
-
-
-
+/// core-L item 3: where R4c parts from the recording. The first output that differs is the Moon's spin after frame 1's
+/// integrator: the recording's frame-1 shed fragments (the capture's `frames.csv`, indices 178-187) leave at the
+/// port's radial speeds to 1e-7 but at 2.48 times its tangential ones, the spin they are shed with (`CreateFragments`,
+/// frag §5.4, `shedding.rs`), so US's Moon was spinning about -5.1e-6 rad/s when it shed, the port's -2.05e-6. The
+/// spin it starts frame 1 with is the recording's (frame 0's row); what turns it in frame 1 is the tidal torque of the
+/// Moon's deformation as frame 0 left it (`ForceIntegrationSystem`, the shape's rate and lag), which the recording does
+/// not hold: R4c starts in mid-run (frame 0 ends 606 s after the scene's start), `frames.csv` has no shape and
+/// `scene.json`'s eigenvalues are of 600 s earlier. The replay primes it with one deformation step at frame 0's places
+/// (`scene::primed_deformation_frames`); one to five such steps, or the Moon turned by up to 0.2 rad, leave its frame-1
+/// spin at -2.0e-6 (measured), as the bulge they give has none of the lag it built while the Earth's direction swept
+/// 0.19 rad a frame across it (an orbit at 10,000 km, 6.3e-4 rad/s). The same torque meets every other recording at
+/// golden (`Q::Spin` before contact, R3c's Mars spun up 350-fold). So the bound stays: from frame 2 the Earth also
+/// lacks the ten fragments of frame 0 (module doc), from frame 4 the shed masses part (the stress they follow), from
+/// frame 12 the shedding's rejection draws.
+#[test]
+fn r4c_parts_by_the_moons_spin_in_frame_1() {
+    let t = Trace::load("R4c");
+    let moon = index_of(&t, "Moon");
+    let run = |spin_y: Option<f64>| {
+        let mut r = Replay::with_ids(&t, RECORDED_ID_SETS[0]);
+        r.surface = SurfaceSource::Recorded;
+        if let Some(y) = spin_y {
+            r.w.body_mut(r.ids[moon]).expect("the Moon").angular_velocity.value.y = y;
+        }
+        r.run_to(3);
+        r
+    };
+    let r = run(None);
+    let spin = |r: &Replay, f: usize| r.results[f].bodies[moon].as_ref().expect("the Moon").w;
+    let recorded = |f: i64| t.row(moon, f).expect("recorded");
+    // The masses shed in frames 1 and 2 are US's to the bit: the Moon's mass through frame 3 is the recording's.
+    for f in 1..=3 {
+        let m = r.results[f as usize].bodies[moon].as_ref().expect("the Moon").mass;
+        assert!(rel(m, recorded(f).mass) < 1e-15, "frame {f}: {m:e}");
+    }
+    // Its spin is not: -1.52e-6 rad/s at frame 1 against the recording's -3.77e-6.
+    let (port, us) = (spin(&r, 1), recorded(1).w);
+    assert!((port - us).length() > 0.5 * us.length(), "{port:?} against {us:?}");
+    // Started at -5.167e-6, which the port's own frame-1 torque (+8.7e-8) brings to the -5.08e-6 US's shedding
+    // implies, it ends frame 1 within 3 % of the recording's (-3.68e-6).
+    let fed = spin(&run(Some(-5.167e-6)), 1);
+    assert!(rel(fed.y, us.y) < 0.03, "{fed:?} against {us:?}");
+}

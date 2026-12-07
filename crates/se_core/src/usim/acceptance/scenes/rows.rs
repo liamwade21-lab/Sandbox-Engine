@@ -1,6 +1,7 @@
 //! The golden scenes' interim rows (`mod.rs`'s table gives each one's evidence): the quantity, the surface source, the
 //! bound (the measured value × 1.5, rounded up; where that reaches 1, which `trace::rel` never passes, halfway from the
-//! measured value to 1, rounded up) and the cause.
+//! measured value to 1, rounded up) and the cause. A later phase's births row the port makes none of (`ShedBirths`,
+//! `VolatileBirths` measured exactly 1) is bound at 1 and pinned there (`check`): no bound could fail it.
 
 use super::super::compare::Q::*;
 use super::super::compare::Range::*;
@@ -187,7 +188,7 @@ pub(super) const R3C: &[Row] = &[
     // Momentum: golden 5e0; port 8.629e1 (through contact since P7b).
     (Momentum, Port, 1.3e2, OwnIds),
     // VolatileBirths: golden 3e-2; port 1.000e0 (through contact since P7b).
-    (VolatileBirths, Port, 1.5e0, P5Surface),
+    (VolatileBirths, Port, 1.0, P5Surface),
     // Body(0, Merge, Position): golden 1e2; port 1.254e2 (through contact since P7b).
     (Body(0, Merge, Position), Port, 1.9e2, OwnIds),
     // Body(0, Merge, SurfaceTemperature): golden 1e-3; port 9.980e-1 (through contact since P7b).
@@ -305,7 +306,7 @@ pub(super) const R3F: &[Row] = &[
     // Momentum: golden 5 m/s; recorded 9.23e0 (id sets: median 7.91e0, the port's own spread 8.39e0); port 2.11e1.
     (Momentum, Recorded, 1.4e1, OwnIds),
     // ShedBirths: golden 3e-2; recorded 1.00e0; port 1.00e0.
-    (ShedBirths, Recorded, 1.5e0, ShedDraws),
+    (ShedBirths, Recorded, 1.0, ShedDraws),
     // Body(1, Before, SurfaceTemperature): golden 1e-4; recorded 0.00e0; port 3.18e-1.
     (Body(1, Before, SurfaceTemperature), Port, 4.8e-1, P5Surface),
     // GasDeathCurve: golden 3e-2; port 5.689e-1 (through contact since P7b).
@@ -321,7 +322,7 @@ pub(super) const R3F: &[Row] = &[
     // Momentum: golden 5e0; port 2.170e1 (through contact since P7b).
     (Momentum, Port, 3.3e1, OwnIds),
     // ShedBirths: golden 3e-2; port 1.000e0 (through contact since P7b).
-    (ShedBirths, Port, 1.5e0, ShedDraws),
+    (ShedBirths, Port, 1.0, ShedDraws),
     // Body(0, Merge, SurfaceTemperature): golden 1e-3; port 9.996e-1 (through contact since P7b).
     (Body(0, Merge, SurfaceTemperature), Port, 9.998e-1, P5Surface),
     // Body(0, After, Mass): golden 1e-3; port 1.780e-3 (through contact since P7b).
@@ -357,7 +358,7 @@ pub(super) const R5: &[Row] = &[
     (SpeedQuantiles, Recorded, 1.2e-1, OwnIds),
     // VolatileBirths: golden 3e-2; recorded 1.00e0 (US's 7 at frame 75, 2.3e13 kg, the port's none: the grid's
     // `ElevationRange`, below).
-    (VolatileBirths, Recorded, 1.5e0, P7Volatiles),
+    (VolatileBirths, Recorded, 1.0, P7Volatiles),
     // Body(0, Before, SurfaceTemperature): golden 1e-4; recorded 0.00e0; port 3.04e-1.
     (Body(0, Before, SurfaceTemperature), Port, 4.6e-1, P5Surface),
     // Body(1, Before, SurfaceTemperature): golden 1e-4; recorded 0.00e0; port 7.07e-3.
@@ -383,7 +384,7 @@ pub(super) const R5: &[Row] = &[
     // SpeedQuantiles: golden 3e-2; port 1.992e-1 (through contact since P7b).
     (SpeedQuantiles, Port, 3.0e-1, OwnIds),
     // VolatileBirths: golden 3e-2; port 1.000e0 (through contact since P7b).
-    (VolatileBirths, Port, 1.5e0, P7Volatiles),
+    (VolatileBirths, Port, 1.0, P7Volatiles),
     // Body(0, Merge, SurfaceTemperature): golden 1e-3; port 9.978e-1 (through contact since P7b).
     (Body(0, Merge, SurfaceTemperature), Port, 9.989e-1, P5Surface),
     // Body(0, After, SurfaceTemperature): golden 1e-3; port 9.852e-1 (through contact since P7b).

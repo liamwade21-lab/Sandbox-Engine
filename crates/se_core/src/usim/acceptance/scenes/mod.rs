@@ -95,6 +95,12 @@ fn check(scene: &str, last: i64, rows: &[Row]) {
         assert!(rows.iter().any(|row| row.0 == what && row.1 == Recorded && row.3 == cause), "{scene} {what:?}: {cause:?} for the port surface only");
     }
     let (fed, unfed) = (Checks::new(&recorded), Checks::new(&port));
+    // A later phase's births row bound at 1: `trace::rel` never passes 1, so the bound alone cannot fail. It is pinned:
+    // the port makes none where US makes some (exactly 1), so the first it makes shows here (core-L item 4).
+    for &(what, surface, _, cause) in rows.iter().filter(|row| row.2 == 1.0 && matches!(row.0, ShedBirths | VolatileBirths)) {
+        let c = if surface == Recorded { &fed } else { &unfed };
+        assert_eq!(c.measured(what), Some(1.0), "{scene} {what:?} {surface:?} ({cause:?}): the port makes some now");
+    }
     for &(what, surface, _, cause) in rows.iter().filter(|row| row.3 == P5Surface) {
         assert_eq!(surface, Port, "{scene} {what:?}: a P5 row is a port-surface row");
         let (a, b) = (fed.measured(what).expect("measured"), unfed.measured(what).expect("measured"));
@@ -499,8 +505,12 @@ fn r5_repeat_runs_give_the_tolerance_tables_first_columns() {
 #[test]
 fn r3f_earth_sheds_by_a_draw() {
     // R3f's `ShedBirths` row (`ShedDraws`): the recording's Earth sheds one fragment (2.1e21 kg) while Jupiter takes
-    // it apart; the port's Earth gets the same trigger (`SurfaceFragmentation`, frag §5.4) for frames on end, but no
-    // frame's budget beats its fresh draw of a fragment's mass, which happens in US once.
+    // it apart; the port's Earth gets the same trigger (`SurfaceFragmentation`, frag §5.4) for frames on end, but at the
+    // port's own ids no frame's budget beats its fresh draw of a fragment's mass, which happens in US once. At the
+    // recorded ids (the Earth's shedding stream the recording's) it sheds that one fragment at the recorded frame 74,
+    // with either surface and whatever the pair's id (core-L item 4): the row's bound of 1 hides the id stream alone.
+    // R3f stays at the port's own ids: at the recorded ones its `Momentum` row's median gap over the pair's ids (8.04
+    // m/s) is above the port's own spread (7.58 m/s), which the own-ids rule does not allow.
     let t = Trace::load("R3f");
     let mut r = Replay::with_ids(&t, ID_SETS[0]);
     r.surface = Recorded;
@@ -509,9 +519,16 @@ fn r3f_earth_sheds_by_a_draw() {
         r.run_to(f);
         shedding += r.w.body(r.ids[1]).is_some_and(|b| b.surface_fragmentation.is_some()) as usize;
     }
-    let recorded: usize = t.fragment_events.values().map(|e| e.shed_births).sum();
-    eprintln!("R3f: the port's Earth shedding on {shedding} frames; recorded shed births {recorded}");
-    assert_eq!(recorded, 1);
-    assert!(shedding >= 3, "{shedding}");
+    let shed = |r: &Replay| -> Vec<(i64, usize)> { r.results.iter().filter(|x| x.shed_births > 0).map(|x| (x.frame, x.shed_births)).collect() };
+    let recorded: Vec<(i64, usize)> = t.fragment_events.iter().filter(|(_, e)| e.shed_births > 0).map(|(&f, e)| (f, e.shed_births)).collect();
+    eprintln!("R3f: the port's Earth shedding on {shedding} frames; recorded shed births {recorded:?}");
+    assert_eq!(recorded, [(74, 1)]);
+    assert!(shedding >= 3 && shed(&r).is_empty(), "{shedding}");
+    for surface in [Recorded, Port] {
+        for &ids in &RECORDED_ID_SETS[..2] {
+            assert_eq!(shed(&run_with(&t, 80, surface, ids)), recorded, "{surface:?} {ids:?}");
+        }
+    }
 }
+
 

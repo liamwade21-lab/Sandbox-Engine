@@ -197,7 +197,7 @@ Star \"Hole\" { RA 4 Dec 5 Dist 30 Class \"X\" MassSol 8 Radius 24 }
 
 /// The stars review's items 1 and 3: a catalog white dwarf is made at its catalog age, so it keeps the catalog's light
 /// (Sirius B at 0.23 Gyr: 0.0117 suns against the catalog's 0.0115), not a thrown one's million years (0.58 suns, the
-/// jump the review saw); a catalog neutron star with no rotation (the turn's rounding leaves Sirius B 3.47e-19 rad/s)
+/// jump the review saw), and with no catalog age at the age fitted to its light; a catalog neutron star with no rotation (the turn's rounding leaves Sirius B 3.47e-19 rad/s)
 /// gets a thrown one's drawn day, and one that rotates keeps its rotation.
 #[test]
 fn catalog_white_dwarfs_keep_their_age_and_unspun_neutron_stars_get_a_day() {
@@ -211,7 +211,12 @@ fn catalog_white_dwarfs_keep_their_age_and_unspun_neutron_stars_get_a_day() {
     let suns = |s: &TargetSpec| made(s).luminosity.map_or(0.0, |l| l.value) / sun_w;
     let at_age = suns(&dwarf(Some(0.23e9 * 31_557_600.0)));
     assert!((at_age / 0.0115 - 1.0).abs() < 0.03, "{at_age} suns");
-    assert!(suns(&dwarf(None)) > 0.3, "with no catalog age, a thrown one's");
+    // With no catalog age, the age US's fit gives for the catalog's light (core-L item 1): no jump either.
+    let fitted = suns(&dwarf(None));
+    assert!((fitted / 0.0115 - 1.0).abs() < 0.02, "{fitted} suns");
+    // A light no white dwarf of its mass has: a thrown one's age.
+    let lit = TargetSpec { star: Some(StarSpec { luminosity_w: 1.0e-7 * sun_w, ..dwarf(None).star.unwrap() }), ..dwarf(None) };
+    assert!(suns(&lit) > 0.3, "with no age to fit, a thrown one's");
     let pulsar = |spin: DVec3| TargetSpec {
         star: Some(StarSpec { kind: StarKind::NeutronStar, luminosity_w: 1.0e24, temperature_k: 1.0e5, age_s: None }),
         spin,

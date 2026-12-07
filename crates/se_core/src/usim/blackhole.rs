@@ -82,4 +82,6 @@ fn determine_black_holes_job(w: &mut UsWorld, g: f64) {
 }
 
 #[cfg(test)]
+mod scenes;
+#[cfg(test)]
 mod tests;

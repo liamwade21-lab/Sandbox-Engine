@@ -53,7 +53,13 @@
 //!
 //! Five rows compare later phases' births whose measured value is exactly 1 (the port makes none where US makes some:
 //! R3c's volatile births with the port's surface, R3f's shed births and R5's volatile births with both): `trace::rel`
-//! never passes 1, so no bound can make them fail (found by P7b's review); they are kept to show the gap.
+//! never passes 1, so no bound can make them fail (found by P7b's review). Since core-L they are bound at 1 and pinned
+//! there (`scenes::check`: the measured value must be exactly 1), so the first such birth the port makes shows. Each is
+//! honest: R3c's port-surface run keeps its untiled bodies out of volatilization by design (B8); R5's 7 need the grid's
+//! `ElevationRange`; R3f's one shed fragment is the Earth's id stream alone: at the recorded ids the port sheds it at the
+//! recorded frame 74 with either surface (`r3f_earth_sheds_by_a_draw`), but R3f stays at its own ids, as at the
+//! recorded ones its `Momentum` own-ids row fails (median 8.04 m/s over the pair's ids against the port's own spread
+//! 7.58 m/s).
 //!
 //! Height maps (P7c): a recorded body of US's database now carries its catalog appearance's height maps (`scene.rs`
 //! `catalog`: R6b's Earth `earth_height` at mix 1, its asteroid none). No replay here runs the surface grid, so no number
@@ -309,8 +315,11 @@
 //! factor was set at its catalog load, so the lighter body's radius goal starts easing in frame 2. The scene now gives
 //! such a body its catalog load's factor (`scene.rs` `catalog`): the radius is the recording's to the bit through frame
 //! 4. What is left: from frame 14 the Moon's mass parts from the recording's (1.3 %, then up to 20 %), the radius
-//! follows, and the last remnant breaks up at frame 64 instead of 77 (not looked into further in P7b). Its Earth's mass
-//! is off by the ten fragments of frame 0 the replay does not rebuild (1.8e-3 of the Earth's, inside 1e-3 plus that).
+//! follows, and the last remnant breaks up at frame 64 instead of 77. Its Earth's mass is off by the ten fragments of
+//! frame 0 the replay does not rebuild (1.8e-3 of the Earth's, inside 1e-3 plus that). Where it starts (core-L,
+//! `roche::r4c_parts_by_the_moons_spin_in_frame_1`): the mass parts from frame 4 (8.3e-7), but the first output that
+//! differs is the Moon's spin in frame 1 (-1.52e-6 rad/s against -3.77e-6), the tidal torque of a deformation the
+//! recording does not hold (R4c starts in mid-run); the bounds stay.
 
 //! **R3d** is not a tight reference (golden-traces §2) and is checked qualitatively (`r3d_qualitatively`) and by its
 //! drain (`r3d_drain_is_mass_loss_from_the_hot_surface`): from frame 155, when the GPU grid's mean (P5) goes from

@@ -8,8 +8,8 @@ use super::{StarKind, StarType};
 use crate::usim::body::Body;
 use crate::usim::config::Settings;
 use crate::usim::create::{
-    create_neutron_star, create_star, create_white_dwarf, database_to_black_hole, from_mass_and_radius, known_body,
-    CreationRandom,
+    create_neutron_star, create_star, create_white_dwarf, database_to_black_hole, database_to_star, from_mass_and_radius,
+    known_body, CreationRandom,
 };
 use crate::usim::frame::{FrameInput, SubstepBudget};
 use crate::usim::ids::BodyId;
@@ -357,3 +357,49 @@ fn t3_7_affected_by_collision() {
 
 // FR T3.6's test is `collide::tests::t3_6_material_transfer_visits_every_pair` (its code is the collision's; the black-hole
 // pair is visited with the fix). A rock thrown at a hole is torn apart by the tides long before it is swallowed.
+
+#[test]
+fn a_sun_thrown_into_the_catalog_sun_dims_only_as_it_loses_mass() {
+    // core-L item 6 (the review of P7b-game: "the Sun dimmed from 0.995 to 0.33 suns before contact"). The game's Sun
+    // (SE's mass, radius, light, 5778 K, 4.6 Gyr) with a thrown 1 Msun star coming at 500 km/s from 3e6 km, 1000x. Its
+    // light does not move before the two touch (the age's 1e-14 a frame aside); from then `StellarEvolutionSystem` (stars §5.4) reads it off the table at
+    // its falling mass (`TransferMassSystem`, coll §5.4, gives it to the other star): US's own rule, under both sets. The
+    // game's set only starts it at once: by FR N1 the heavier body is the primary, and the thrown star (US's solar mass,
+    // 1.9891e30 kg) outweighs SE's Sun (1.9885e30 kg) by 0.03 %, so the Sun is the secondary from the first contact; in
+    // US's set the larger radius (the Sun's) is the primary.
+    for (q, sun_first) in [(Quirks::universe_sandbox(), true), (Quirks::game(), false)] {
+        let sun = database_to_star("Sun", 1.9885e30, 6.957e8, Some(4.6e9 * YEAR), Some(3.828e26), Some(5778.0), None).unwrap();
+        let start = sun.luminosity.unwrap().value;
+        let mut star = create_star(SOLAR_MASS, 0.5).unwrap();
+        star.position.value = DVec3::new(3e9, 0.0, 0.0);
+        star.velocity.value = DVec3::new(-5e5, 0.0, 0.0);
+        let mut w = UsWorld::new(Settings::default(), q, 1000.0);
+        let (s, t) = (w.add_body(sun).unwrap(), w.add_body(star).unwrap());
+        let (mut contact, mut last) = (None, None);
+        for f in 0..400 {
+            step(&mut w, 1000.0);
+            assert!(all_finite(&w), "frame {f}");
+            contact = contact.or_else(|| {
+                w.report().events.iter().find_map(|e| match *e {
+                    ReportEvent::ContactStarted { primary, secondary } if [primary, secondary] == [s, t] || [primary, secondary] == [t, s] => Some((f, primary)),
+                    _ => None,
+                })
+            });
+            let Some(b) = w.body(s) else { break };
+            let l = b.luminosity.unwrap().value;
+            if contact.is_none() {
+                // Only the age moves it (3,000 s a frame against 4.6 Gyr).
+                assert!((l / start - 1.0).abs() < 1e-12, "frame {f}: the light moved before contact: {l:e} against {start:e}");
+            }
+            last = Some((l, b.mass.value, mass_age_gives_radius_temp_luminosity(b.age.value, b.mass.value, &Table::of(StarType::Regular, &q)).luminosity));
+        }
+        let (f, primary) = contact.expect("they touch");
+        let (l, m, table) = last.unwrap();
+        eprintln!("first contact frame {f}; last light {:.3} of the start at {:.3} of its mass, the table's {:.3}", l / start, m / 1.9885e30, table / start);
+        assert_eq!(primary == s, sun_first);
+        assert!(l < 0.5 * start && m < 0.9 * 1.9885e30, "dimmed as it lost mass");
+        // The table's light at its mass, a frame behind it: the light is looked up before the frame's transfer (the
+        // collision group runs after `StellarEvolutionSystem`) and eased while the hit lasts (`AffectedByCollision`).
+        assert!((l / table - 1.0).abs() < 0.2, "the table's light at its mass: {l:e} against {table:e}");
+    }
+}

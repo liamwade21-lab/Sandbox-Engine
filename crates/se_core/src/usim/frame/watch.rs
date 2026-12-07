@@ -44,6 +44,8 @@ impl UsWorld {
 
     /// A frame begins: counted, and anything already non-finite came from between frames.
     pub(super) fn watch_frame_start(&mut self) {
+        #[cfg(test)]
+        probe::call(self, "between frames");
         if self.watch.on {
             self.watch.frames += 1;
             self.watch_point("between frames");
@@ -52,6 +54,8 @@ impl UsWorld {
 
     /// The checkpoint after the group of systems named `after`.
     pub(super) fn watch_point(&mut self, after: &'static str) {
+        #[cfg(test)]
+        probe::call(self, after);
         if !self.watch.on || self.watch.fault.is_some() {
             return;
         }
@@ -60,6 +64,39 @@ impl UsWorld {
             let fault = FiniteFault { frame: self.watch.frames, after, body, field, dump: format!("{b:?}") };
             self.watch.fault = Some(fault);
         }
+    }
+}
+
+/// Test builds only: a look at the world at every checkpoint of the watch (`"between frames"` as a frame begins, then
+/// after each group of systems), whether the watch is on or not, so a test can find the group that changes a field.
+/// Nothing is called until `probe::set` on this thread.
+#[cfg(test)]
+pub(crate) mod probe {
+    use std::cell::RefCell;
+
+    use crate::usim::world::UsWorld;
+
+    type Probe = Box<dyn FnMut(&UsWorld, &'static str)>;
+
+    thread_local! {
+        static PROBE: RefCell<Option<Probe>> = const { RefCell::new(None) };
+    }
+
+    /// From now on `f` is called at every checkpoint of every world stepped on this thread, until `clear`.
+    pub(crate) fn set(f: impl FnMut(&UsWorld, &'static str) + 'static) {
+        PROBE.with(|p| *p.borrow_mut() = Some(Box::new(f)));
+    }
+
+    pub(crate) fn clear() {
+        PROBE.with(|p| *p.borrow_mut() = None);
+    }
+
+    pub(super) fn call(w: &UsWorld, after: &'static str) {
+        PROBE.with(|p| {
+            if let Some(f) = p.borrow_mut().as_mut() {
+                f(w, after);
+            }
+        });
     }
 }
 

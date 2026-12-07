@@ -12,6 +12,8 @@ use crate::data::SeData;
 use crate::system::{BodyLighting, SystemBody};
 use crate::throw::{RecordId, frames, tune};
 
+use super::QuirkSet;
+
 /// A catalog body as a collision's target is made from.
 #[derive(Clone, Debug)]
 pub struct TargetSpec {
@@ -42,7 +44,8 @@ pub struct StarSpec {
     /// `lum_bol` times SE's solar luminosity (W), as its sun in other collisions is made.
     pub luminosity_w: f64,
     pub temperature_k: f64,
-    /// The catalog's `Age` (s), if it has one (the core fits one from the light otherwise, as US's `DatabaseToStar`).
+    /// The catalog's `Age` (s), if it has one (the core fits one from the light otherwise: a star as US's `DatabaseToStar`
+    /// does, a white dwarf or neutron star by `usim::fit_compact_star_age`).
     pub age_s: Option<f64>,
 }
 
@@ -88,19 +91,19 @@ impl TargetSpec {
     /// `random` (the collision's creation stream). A star by `database_to_star` from the catalog's mass, radius, age,
     /// light and temperature; a white dwarf and a neutron star by the core's function for their kind from the catalog's
     /// mass at the catalog's age, so the body shows the catalog's light (Sirius B's 0.23 Gyr: 0.0117 suns where the
-    /// catalog has 0.0115), or, with no catalog age (or one the core's table refuses), the age a thrown one gets
-    /// (`tune.rs`); a black hole by `database_to_black_hole`. A neutron star's day is the catalog's rotation, or, with
-    /// none (a spin under [`tune::LEAST_SPIN_RAD_S`]), drawn as a thrown one's (1 to 499 h, a spin about its pole) but
-    /// from `random`'s `MathS` stream, so the thread stream stays the throws' alone (a thrown star is known before its
-    /// collision starts). Their radius is their table's, not the catalog's.
+    /// catalog has 0.0115), or, with no catalog age (or one the core's table refuses), the age US's fit gives for the
+    /// catalog's light, or, with none, the age a thrown one gets (`tune.rs`; [`StarSpec::made_at_age`]); a black hole by
+    /// `database_to_black_hole`. A neutron star's day is the catalog's rotation, or, with none (a spin under
+    /// [`tune::LEAST_SPIN_RAD_S`]), drawn as a thrown one's (1 to 499 h, a spin about its pole) but from `random`'s
+    /// `MathS` stream, so the thread stream stays the throws' alone (a thrown star is known before its collision
+    /// starts). Their radius is their table's, not the catalog's.
     pub(super) fn make(&self, random: &mut CreationRandom) -> Result<Body, String> {
         let mut spin = self.spin;
         let made = match self.star {
             Some(s) => match s.kind {
                 StarKind::BlackHole => usim::database_to_black_hole(self.mass_kg),
                 StarKind::WhiteDwarf => {
-                    let made = |age: f64| usim::create_white_dwarf(self.mass_kg, age);
-                    s.age_s.and_then(|age| made(age).ok()).map_or_else(|| made(tune::WHITE_DWARF_AGE_S), Ok)
+                    s.made_at_age(self.mass_kg, tune::WHITE_DWARF_AGE_S, |age| usim::create_white_dwarf(self.mass_kg, age))
                 }
                 StarKind::NeutronStar => {
                     let rad_s = spin.length();
@@ -113,8 +116,7 @@ impl TargetSpec {
                         spin = DVec3::NEG_Y * std::f64::consts::TAU / (day_h * 3600.0);
                         day_h
                     };
-                    let made = |age: f64| usim::create_neutron_star(self.mass_kg, age, day_h);
-                    s.age_s.and_then(|age| made(age).ok()).map_or_else(|| made(tune::NEUTRON_STAR_AGE_S), Ok)
+                    s.made_at_age(self.mass_kg, tune::NEUTRON_STAR_AGE_S, |age| usim::create_neutron_star(self.mass_kg, age, day_h))
                 }
                 StarKind::Star => {
                     let us = Some(frames::us_spin(self.orient, spin));
@@ -127,6 +129,17 @@ impl TargetSpec {
         body.rotation.value = frames::to_world_turn(self.orient);
         body.angular_velocity.value = frames::to_world_spin(spin);
         Ok(body)
+    }
+}
+
+impl StarSpec {
+    /// A white dwarf or a neutron star of `mass_kg` made by `made` at the catalog's age, else at the age at which it
+    /// shines the catalog's light (`usim::fit_compact_star_age`, US's own fit), else at `default_s`: each age the core's
+    /// table refuses falls through to the next. The fit reads the table of the game's fix set: under US's own set a
+    /// neutron star's light column is the slip T3.5 fixes (every age near 1 Sun light), which no catalog light matches.
+    fn made_at_age(&self, mass_kg: f64, default_s: f64, made: impl Fn(f64) -> Result<Body, usim::UsimError>) -> Result<Body, usim::UsimError> {
+        let fitted = || usim::fit_compact_star_age(self.kind, mass_kg, self.luminosity_w, &QuirkSet::default().quirks()).ok();
+        self.age_s.and_then(|age| made(age).ok()).or_else(|| fitted().and_then(|age| made(age).ok())).map_or_else(|| made(default_s), Ok)
     }
 }
 
