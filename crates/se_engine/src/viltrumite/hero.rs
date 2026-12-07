@@ -233,6 +233,11 @@ pub fn cap_at(air: Option<(&AirModel, f64)>, nearest_surface: f64) -> f64 {
     if air.is_some_and(|(a, h)| h < a.top_m()) {
         return tune::CAP_AIR_MS;
     }
+    space_cap(nearest_surface)
+}
+
+/// The cap out of the air: `CAP_SPACE_PER_S` of the way to the nearest surface, never under the air's.
+pub fn space_cap(nearest_surface: f64) -> f64 {
     (tune::CAP_SPACE_PER_S * nearest_surface).max(tune::CAP_AIR_MS).min(tune::GUARD_MS)
 }
 
@@ -1815,7 +1820,8 @@ pub(crate) fn hero_move(
     // The lock-on (`lock.rs`): the way to it from here, and whether W is flying him there (fast flight; W in a hover went into it above).
     let lock_way = hero.lock.filter(|_| !travelling).map(|t| {
         // (Its air counts as part of it: a line skimming the upper air holds him to the air's cap.)
-        let near_body = near.filter(|(b, _)| b.obj != t).map(|(b, _)| (b.pos, b.radius + air_model.as_ref().filter(|(o, _)| *o == b.obj).map_or(0.0, |(_, a)| a.top_m())));
+        let goal = super::lock::stops_at(&eph, t);
+        let near_body = near.filter(|(b, _)| b.obj != t && b.obj != goal).map(|(b, _)| (b.pos, b.radius + air_model.as_ref().filter(|(o, _)| *o == b.obj).map_or(0.0, |(_, a)| a.top_m())));
         {
             let (at, arrive) = super::lock::stop_of(&eph, t, sim.jd);
             super::lock::way(at, arrive, pos, near_body)
@@ -2104,15 +2110,28 @@ pub(crate) fn hero_move(
     let pos = hero.frame.world(&scene, hero.world.0);
     let near = near_of(pos).map(|(b, _)| (b, to_local(b, pos)));
     let height = near.map(|(b, local)| air_height_on(b, local, ground(b, local)));
+    // Where a trip would start from, for the lock's trip times: the cap's pieces as the flight above takes them.
+    let air_up = match (air_model.as_ref(), near, height) {
+        (Some((o, a)), Some((b, _)), Some(h)) if *o == b.obj && h < a.top_m() => a.top_m() - h.max(0.0),
+        _ => 0.0,
+    };
+    hero.leaving = super::lock::Leaving {
+        speed: hero.frame.velocity(&scene).length(),
+        centre: near.map_or(f64::INFINITY, |(_, local)| local.length()),
+        up: near.map_or(DVec3::Z, |(b, local)| b.orient * local.normalize_or(DVec3::Y)),
+        surface: near.map_or(f64::INFINITY, |(b, local)| height_over(b, local).max(0.0)).min(cam.nearest_galaxy),
+        air_up,
+        lift: controls::stack_lift(hero.stacks),
+        field: if cam.in_galaxy { tune::LOCK_FIELD_M } else { f64::INFINITY },
+    };
     // The lock-on: at the stop he's arrived, a hover there; until then, what's left and the trip's time for the readout.
     hero.lock_left = None;
     if let Some(t) = hero.lock.filter(|_| !travelling) {
         // (Its air counts as part of it: a line skimming the upper air holds him to the air's cap.)
-        let near_body = near.filter(|(b, _)| b.obj != t).map(|(b, _)| (b.pos, b.radius + air_model.as_ref().filter(|(o, _)| *o == b.obj).map_or(0.0, |(_, a)| a.top_m())));
-        let w = {
-            let (at, arrive) = super::lock::stop_of(&eph, t, sim.jd);
-            super::lock::way(at, arrive, pos, near_body)
-        };
+        let goal = super::lock::stops_at(&eph, t);
+        let near_body = near.filter(|(b, _)| b.obj != t && b.obj != goal).map(|(b, _)| (b.pos, b.radius + air_model.as_ref().filter(|(o, _)| *o == b.obj).map_or(0.0, |(_, a)| a.top_m())));
+        let (at, arrive) = super::lock::stop_of(&eph, t, sim.jd);
+        let w = super::lock::way(at, arrive, pos, near_body);
         if w.remaining <= super::lock::done_m(w.arrive) && hero.state == State::Flight && hero.fast {
             hero.lock = None;
             (hero.fast, hero.dive, hero.stacks) = (false, false, 0);
@@ -2123,8 +2142,8 @@ pub(crate) fn hero_move(
             hero.note = Some(format!("Arrived at {name}"));
             info!("viltrumite: lock-on arrived at {name}, {:.0} km from its middle", w.distance / 1e3);
         } else {
-            let speed = hero.frame.velocity(&scene).length();
-            hero.lock_left = Some((w.remaining.max(0.0), super::lock::trip_time(w.distance, w.arrive, speed)));
+            let toward = at.delta_m(pos).normalize_or(w.heading);
+            hero.lock_left = Some((w.remaining.max(0.0), super::lock::trip_time(w.distance, w.arrive, hero.leaving, toward)));
         }
     }
     let v = match hero.state {

@@ -56,6 +56,8 @@ pub struct FlyCamera {
     pub nearest_surface: f64,
     /// Distance to the edge of the nearest galaxy we are outside of (m), part of `nearest_surface`.
     pub nearest_galaxy: f64,
+    /// Inside some galaxy's disk extent (among its stars: the hero's lock-on estimates his trips by it).
+    pub in_galaxy: bool,
     pub nearest_name: String,
     /// Depth under an ocean's surface (m), 0 above it.
     pub depth_m: f64,
@@ -214,6 +216,7 @@ impl Default for FlyCamera {
             follow: None,
             nearest_surface: 1.0e12,
             nearest_galaxy: f64::INFINITY,
+            in_galaxy: true,
             nearest_name: String::new(),
             depth_m: 0.0,
             hold_agl: None,
@@ -1133,11 +1136,13 @@ fn update_nearest(
     }
     // Galaxies we are outside of: distance to their disk extent.
     let mut nearest_galaxy = f64::INFINITY;
+    let mut in_galaxy = false;
     for g in &cat.galaxies {
         let d = (g.pos_pc.distance(cam_pc) - g.radius_pc) * se_core::units::METERS_PER_PC;
         if d > 0.0 {
             nearest_galaxy = nearest_galaxy.min(d);
         }
+        in_galaxy |= d <= 0.0;
         if d > 0.0 && d < best {
             best = d;
             best_center = d;
@@ -1147,6 +1152,7 @@ fn update_nearest(
     }
     cam.nearest_surface = best.max(1.0);
     cam.nearest_galaxy = nearest_galaxy;
+    cam.in_galaxy = in_galaxy;
     cam.nearest_name = best_name;
     // Keep the nearest body (and its neighbourhood) in linear space, and the volumetric clouds' body
     // (it may lie beyond a nearer moon).

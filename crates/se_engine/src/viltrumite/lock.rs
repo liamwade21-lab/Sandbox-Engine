@@ -6,9 +6,10 @@
 //! In supersonic fast flight the left button selects what's under the cross: the nearest marker within `LOCK_PICK_PX` (the system's
 //! bodies always have one), else the port's own pick of the sky (stars, galaxies), handed over as a scripted click. G locks on to the
 //! selection (any state; G again lets go), and W then flies him there: the view swings round to it, the speed is the distance left to
-//! the stop over `LOCK_TAU_S` (so it falls by e every `LOCK_TAU_S` and he eases in), at most `LOCK_TOP_MS`, climbing by doubling every
-//! `LOCK_DOUBLE_S`. He stops `LOCK_ARRIVE_RADII` from its middle, in a hover. Nothing whose trip would take over `LOCK_REACH_S` can be
-//! selected this way or locked on. F7's caps still hold (in air, near other bodies): this only ever asks for less.
+//! the stop over `LOCK_TAU_S` (so it falls by e every `LOCK_TAU_S` and he eases in), never over F7's cap (in air, near other bodies),
+//! and W takes him straight up to it (the user, 2026-12-07: "immediately speed up the viltrumite to max speed that he can go"). He
+//! stops `LOCK_ARRIVE_RADII` from its middle, in a hover. Nothing whose trip would take over `LOCK_REACH_S` can be selected this way or
+//! locked on.
 
 use bevy::math::DVec3;
 use bevy::prelude::*;
@@ -47,9 +48,48 @@ pub fn arrive_m(obj: ObjectRef, radius: f64) -> f64 {
     (radius * radii).max(radius + tune::LOCK_ARRIVE_MIN_M)
 }
 
-/// Where a target is now, and how far from its middle he stops.
+/// Where a target is now, and how far from its middle he stops. A barycentre (a point: "Sirius" picked by name is the one between
+/// Sirius A and B) stops him by its biggest star, not 2 km from the empty middle 10 AU from either.
 pub fn stop_of(eph: &Ephemeris, obj: ObjectRef, jd: f64) -> (UPos, f64) {
-    (eph.position(obj, jd), arrive_m(obj, eph.radius_m(obj)))
+    let at = stops_at(eph, obj);
+    (eph.position(at, jd), arrive_m(at, eph.radius_m(at)))
+}
+
+/// What he stops by: the target, or a barycentre's biggest star (`stop_of`). Never a body in his way (`way`'s `near`).
+pub fn stops_at(eph: &Ephemeris, obj: ObjectRef) -> ObjectRef {
+    main_star(eph, obj).unwrap_or(obj)
+}
+
+/// A barycentre's biggest star, through barycentres under it (a few levels).
+fn main_star(eph: &Ephemeris, obj: ObjectRef) -> Option<ObjectRef> {
+    let cat = eph.catalog;
+    let is_bary = |o: ObjectRef| matches!(o, ObjectRef::Star(i) if cat.stars.get(i as usize).is_some_and(|s| s.barycenter));
+    if !is_bary(obj) {
+        return None;
+    }
+    let (mut level, mut best) = (vec![obj], None::<(ObjectRef, f64)>);
+    for _ in 0..4 {
+        let mut next = Vec::new();
+        for &b in &level {
+            let ObjectRef::Star(i) = b else { continue };
+            // (Children may be filed under any of its names.)
+            let mut kids: Vec<ObjectRef> = Vec::new();
+            for &k in cat.stars[i as usize].names.iter().flat_map(|n| cat.children_of(n)) {
+                if matches!(k, ObjectRef::Star(_)) && k != b && !kids.contains(&k) {
+                    kids.push(k);
+                }
+            }
+            for k in kids {
+                if is_bary(k) {
+                    next.push(k);
+                } else if best.is_none_or(|(_, r)| eph.radius_m(k) > r) {
+                    best = Some((k, eph.radius_m(k)));
+                }
+            }
+        }
+        level = next;
+    }
+    best.map(|(k, _)| k)
 }
 
 /// Close enough to the stop to call it arrived.
@@ -59,20 +99,23 @@ pub fn done_m(arrive: f64) -> f64 {
 
 /// The speed the lock asks for with `remaining` metres to the stop.
 pub fn lock_speed(remaining: f64) -> f64 {
-    (remaining.max(0.0) / tune::LOCK_TAU_S).min(tune::LOCK_TOP_MS)
+    remaining.max(0.0) / tune::LOCK_TAU_S
 }
 
-/// The speed one step on: never over what the lock asks for or `cap` (braked down to it with F7's time constant); with `go` climbing
-/// towards it, doubling every `LOCK_DOUBLE_S` (at least `LOCK_ACCEL_MIN` m/s²); without, held.
+/// The speed one step on: with `go` straight up to what the lock asks for or `cap`, whichever is less (`LOCK_RISE_TAU_S`: the most he
+/// can go, at once); without, held; over `cap` braked down to it with F7's time constant. Never over what the lock asks for, at once:
+/// coming in faster (fast flight has no top), a brake on a time constant passed the stop in a frame or two.
 pub fn step_speed(speed: f64, remaining: f64, go: bool, cap: f64, dt: f64) -> f64 {
-    let want = lock_speed(remaining).min(cap);
-    if speed > want {
-        return want + (speed - want) * (-dt / tune::CAP_BRAKE_TAU_S).exp();
-    }
-    if !go {
-        return speed;
-    }
-    (speed * 2f64.powf(dt / tune::LOCK_DOUBLE_S)).max(speed + tune::LOCK_ACCEL_MIN * dt).min(want)
+    let ask = lock_speed(remaining);
+    let want = ask.min(cap);
+    let v = if speed > want {
+        want + (speed - want) * (-dt / tune::CAP_BRAKE_TAU_S).exp()
+    } else if go {
+        want + (speed - want) * (-dt / tune::LOCK_RISE_TAU_S).exp()
+    } else {
+        speed
+    };
+    v.min(ask)
 }
 
 /// Fast flight one step on, locked (frame-relative velocity, universe axes): the heading turns towards `aim` at `steer` (1/s); W
@@ -92,25 +135,68 @@ pub fn fly(v: DVec3, aim: DVec3, go: bool, brake: bool, steer: f64, cap: f64, re
     dir * new_speed.min(tune::GUARD_MS)
 }
 
-/// How long the trip takes from `distance` (to the target's middle) at `speed`, W held all the way (without F7's caps or the target's
-/// motion: an estimate). `None` past `LOCK_REACH_S`.
-pub fn trip_time(distance: f64, arrive: f64, speed: f64) -> Option<f64> {
+/// Where a trip starts from, for its estimate (`Hero.leaving`, worked out every frame): his speed; how far he is from the middle of
+/// the body he's near (infinite with none) and its up there; how far the nearest surface is, out of whose air the cap is
+/// `CAP_SPACE_PER_S` of the way to it, so it grows as he leaves; the air over him, where the cap is the air's; his stacks' lift of the
+/// cap; and how far the nearest star stays on the way (`LOCK_FIELD_M` among a galaxy's stars, else none).
+#[derive(Clone, Copy, Debug)]
+pub struct Leaving {
+    pub speed: f64,
+    pub centre: f64,
+    pub up: DVec3,
+    pub surface: f64,
+    pub air_up: f64,
+    pub lift: f64,
+    pub field: f64,
+}
+
+impl Default for Leaving {
+    fn default() -> Self {
+        Self { speed: 0.0, centre: f64::INFINITY, up: DVec3::Z, surface: 0.0, air_up: 0.0, lift: 1.0, field: tune::LOCK_FIELD_M }
+    }
+}
+
+impl Leaving {
+    /// The cap `gone` metres along the way `toward` a target (unit, universe axes), as `way` flies it: out of the air at least
+    /// `LOCK_CLIMB_DEG` steep, then straight at it (over a body in the way at that climb, taken as all along); the nearest surface the
+    /// body he leaves, the stars he passes no nearer than `field`.
+    fn caps(&self, toward: DVec3) -> impl Fn(f64) -> f64 {
+        let climb = tune::LOCK_CLIMB_DEG.to_radians().sin();
+        let sin_e = toward.dot(self.up).clamp(-1.0, 1.0);
+        let air_m = self.air_up / sin_e.max(climb);
+        let (c0, after) = (self.centre, if sin_e < 0.0 { climb } else { sin_e });
+        // Out of the air, from the middle; and the radius his surface distance is measured from.
+        let c1 = (c0 * c0 + air_m * air_m + 2.0 * c0 * air_m * sin_e.max(climb)).sqrt();
+        let ground = c0 - self.surface;
+        let me = *self;
+        move |gone: f64| {
+            let cap = if gone < air_m {
+                tune::CAP_AIR_MS
+            } else {
+                let g = gone - air_m;
+                let surface = if c0.is_finite() { (c1 * c1 + g * g + 2.0 * c1 * g * after).sqrt() - ground } else { me.surface + gone };
+                super::hero::space_cap(surface.min(me.field))
+            };
+            (cap * me.lift).min(tune::GUARD_MS)
+        }
+    }
+}
+
+/// How long the trip takes from `distance` (to the target's middle, `toward` it: unit, universe axes), W held all the way: the cap
+/// as he leaves where he is, the lock's own speed as he comes in (without other bodies' caps on the way or the target's motion: an
+/// estimate). `None` past `LOCK_REACH_S`.
+pub fn trip_time(distance: f64, arrive: f64, from: Leaving, toward: DVec3) -> Option<f64> {
     let done = done_m(arrive);
-    let ease_from = tune::LOCK_TOP_MS * tune::LOCK_TAU_S;
     let dt = 1.0 / 30.0;
-    let (mut left, mut v, mut t) = (distance - arrive, speed.max(0.0), 0.0);
+    let cap = from.caps(toward);
+    let (mut left, mut v, mut t, mut gone) = (distance - arrive, from.speed.max(0.0), 0.0, 0.0);
     while left > done {
         if t > tune::LOCK_REACH_S {
             return None;
         }
-        // At the top: straight on to where it eases in.
-        if v >= tune::LOCK_TOP_MS * 0.999 && left > ease_from * 1.001 {
-            t += (left - ease_from) / v;
-            left = ease_from;
-            continue;
-        }
-        v = step_speed(v, left, true, f64::INFINITY, dt);
+        v = step_speed(v, left, true, cap(gone), dt);
         left -= v * dt;
+        gone += v * dt;
         t += dt;
     }
     (t <= tune::LOCK_REACH_S).then_some(t)
@@ -136,11 +222,14 @@ pub fn way(target: UPos, arrive: f64, pos: UPos, near: Option<(UPos, f64)>) -> W
     if let Some((c, r)) = near {
         let to_c = c.delta_m(pos);
         let along = to_c.dot(straight);
-        // The line passes through the body (and its air, a little margin) before it gets there: over its horizon first.
-        if along > 0.0 && along < distance && (to_c - straight * along).length() < r * 1.02 {
-            let up = (-to_c).try_normalize().unwrap_or(DVec3::Z);
+        let up = (-to_c).try_normalize().unwrap_or(DVec3::Z);
+        let a = tune::LOCK_CLIMB_DEG.to_radians();
+        // The line passes through the body (and its air, a little margin) before it gets there: over its horizon first. In its air,
+        // at least as steeply whatever the way: a shallow way through the air holds him to the air's cap all along it.
+        let blocked = along > 0.0 && along < distance && (to_c - straight * along).length() < r * 1.02;
+        let in_air = to_c.length() < r && straight.dot(up) < a.sin();
+        if blocked || in_air {
             let flat = (straight - up * straight.dot(up)).try_normalize().unwrap_or_else(|| up.any_orthonormal_vector());
-            let a = tune::LOCK_CLIMB_DEG.to_radians();
             heading = (flat * a.cos() + up * a.sin()).normalize();
         }
     }
@@ -175,11 +264,12 @@ pub struct PickWait {
 /// Whether he can go to `obj` from where he is: its trip time, or why not.
 fn reach(hero: &Hero, eph: &Ephemeris, jd: f64, obj: ObjectRef) -> Result<f64, String> {
     let (at, arrive) = stop_of(eph, obj, jd);
-    let to = at.delta_m(hero.world.0).length();
+    let d = at.delta_m(hero.world.0);
+    let to = d.length();
     if to - arrive <= done_m(arrive) {
         return Err("already there".into());
     }
-    trip_time(to, arrive, hero.flow.speed).ok_or_else(|| format!("over {} away", format_time(tune::LOCK_REACH_S)))
+    trip_time(to, arrive, hero.leaving, d / to).ok_or_else(|| format!("over {} away", format_time(tune::LOCK_REACH_S)))
 }
 
 /// The left button in supersonic flight, the waits for the port's pick, G, and the notes `hero_move` leaves. Before `hero_move`.
@@ -272,17 +362,58 @@ pub(super) fn lock_keys(
 mod tests {
     use super::*;
 
+    const EARTH_R: f64 = 6.371e6;
+    /// Straight up from where he is, and level.
+    const UP: DVec3 = DVec3::Z;
+    const LEVEL: DVec3 = DVec3::X;
+
+    /// In space 1,000 km over Earth at the barrier's speed.
+    fn over_earth() -> Leaving {
+        Leaving { speed: 340.0, centre: EARTH_R + 1.0e6, up: UP, surface: 1.0e6, air_up: 0.0, lift: 1.0, field: tune::LOCK_FIELD_M }
+    }
+
+    /// `h` metres over Earth, standing still, `air` metres of air over him.
+    fn over_ground(h: f64, air: f64) -> Leaving {
+        Leaving { speed: 0.0, centre: EARTH_R + h, surface: h, air_up: air, ..over_earth() }
+    }
+
     #[test]
-    fn the_speed_is_the_distance_left_over_its_time_up_to_the_top() {
+    fn a_barycentre_stops_him_by_its_biggest_star() {
+        let mut c = se_core::catalog::Catalog::new();
+        c.load_sc(
+            r#"
+StarBarycenter "Sirius" { RA 6 45 08.9 Dec -16 42 58 Dist 2.637 }
+Star "Sirius B" { ParentBody "Sirius" Class "DA2" MassSol 1.02 Orbit { SemiMajorAxis 13.3 Period 50.1 Eccentricity 0.59 } }
+Star "Sirius A" { ParentBody "Sirius" Class "A1V" MassSol 2.06 Orbit { SemiMajorAxis 6.6 Period 50.1 Eccentricity 0.59 } }
+"#,
+            "test.sc",
+        );
+        c.finalize();
+        let eph = Ephemeris::new(&c);
+        let (bary, a, b) = (c.find("Sirius").unwrap(), c.find("Sirius A").unwrap(), c.find("Sirius B").unwrap());
+        assert!(eph.radius_m(bary) == 0.0 && eph.radius_m(a) > eph.radius_m(b), "{} {}", eph.radius_m(a), eph.radius_m(b));
+        assert_eq!(main_star(&eph, bary), Some(a));
+        assert_eq!(main_star(&eph, a), None);
+        let jd = 2_461_000.5;
+        let (at, arrive) = stop_of(&eph, bary, jd);
+        assert!(at.delta_m(eph.position(a, jd)).length() < 1.0);
+        assert!((arrive - arrive_m(a, eph.radius_m(a))).abs() < 1e-6 && arrive > 1e9, "{arrive}");
+        // A star of its own stops him as before.
+        assert_eq!(stop_of(&eph, b, jd).1, arrive_m(b, eph.radius_m(b)));
+    }
+
+    #[test]
+    fn the_speed_is_the_distance_left_over_its_time_and_w_goes_straight_to_it() {
         assert!((lock_speed(6.0e6) - 6.0e6 / tune::LOCK_TAU_S).abs() < 1e-6);
-        assert_eq!(lock_speed(1e30), tune::LOCK_TOP_MS);
         assert_eq!(lock_speed(-5.0), 0.0);
-        // Climbing: doubling every LOCK_DOUBLE_S, never past what it asks for.
-        let mut v = 1_000.0;
-        for _ in 0..30 {
-            v = step_speed(v, 1e20, true, f64::INFINITY, tune::LOCK_DOUBLE_S / 30.0);
+        // No top of its own: far off it asks for more than light's.
+        assert!(lock_speed(1e30) > 1e29);
+        // W: from a hover up to the most he can go within a third of a second (the user's "immediately").
+        let mut v = 0.0;
+        for _ in 0..20 {
+            v = step_speed(v, 1e20, true, 30_000.0, 1.0 / 60.0);
         }
-        assert!((v / 2_000.0 - 1.0).abs() < 1e-9, "{v}");
+        assert!(v > 30_000.0 * 0.98 && v <= 30_000.0, "{v}");
         assert!(step_speed(1e9, 3.0, true, f64::INFINITY, 0.01) < 1e9);
         // Let go of W: held, unless that's more than it asks for here.
         assert_eq!(step_speed(5_000.0, 1e20, false, f64::INFINITY, 0.1), 5_000.0);
@@ -291,34 +422,84 @@ mod tests {
     }
 
     #[test]
-    fn he_eases_in_and_arrives_without_passing_it() {
-        // Earth to the Moon, from the barrier's speed: about ten seconds, the last of them easing in.
+    fn he_eases_in_and_arrives_without_passing_it_when_it_said() {
+        // Earth to the Moon from orbit: a few seconds, the last of them easing in.
         let (d, arrive) = (3.84e8, arrive_m(ObjectRef::Body(0), 1.737e6));
-        let t = trip_time(d, arrive, 340.0).expect("the Moon is in reach");
-        assert!((6.0..20.0).contains(&t), "{t}");
-        let (mut left, mut v, mut most) = (d - arrive, 340.0, 0.0f64);
+        let from = over_earth();
+        let t = trip_time(d, arrive, from, UP).expect("the Moon is in reach");
+        assert!((4.0..12.0).contains(&t), "{t}");
+        // Flown at 60 frames a second under the same caps: there when it said, never past the stop.
+        let (mut left, mut v, mut gone, mut most, mut took) = (d - arrive, from.speed, 0.0, 0.0f64, 0.0);
         let dt = 1.0 / 60.0;
-        for _ in 0..(60.0 * t * 1.5) as usize {
-            v = step_speed(v, left, true, f64::INFINITY, dt);
+        let cap = from.caps(UP);
+        while left > done_m(arrive) {
+            v = step_speed(v, left, true, cap(gone), dt);
             left -= v * dt;
+            gone += v * dt;
+            took += dt;
             most = most.max(v);
             assert!(left > 0.0, "passed the stop");
+            assert!(took < 60.0, "never got there");
         }
-        assert!(left <= done_m(arrive), "{left}");
+        assert!((took - t).abs() < 0.5, "took {took} s, said {t} s");
         // Going faster than light on the way.
-        assert!(most > 1.0e8, "{most}");
+        assert!(most > 3.0e8, "{most}");
     }
 
     #[test]
-    fn five_minutes_is_the_reach() {
+    fn far_things_are_quicker_and_the_air_and_the_stars_hold_him() {
         let ly = 9.4607e15;
         let star = arrive_m(ObjectRef::Star(0), 6.96e8);
-        assert!(trip_time(4.37 * ly, star, 340.0).is_some_and(|t| t < 60.0), "Alpha Centauri");
-        assert!(trip_time(80.0 * ly, star, 340.0).is_some(), "80 light years");
-        assert!(trip_time(100.0 * ly, star, 340.0).is_none(), "100 light years");
-        assert!(trip_time(2.5e6 * ly, arrive_m(ObjectRef::Galaxy(0), 1e21), 340.0).is_none(), "Andromeda");
-        // Neptune from Earth, about 30 AU.
-        assert!(trip_time(4.5e12, arrive_m(ObjectRef::Body(0), 2.46e7), 340.0).is_some_and(|t| t < 40.0));
+        let from = over_earth();
+        // The old top (ten million times light's) took over 4 minutes to 80 light years and refused 100.
+        let near = trip_time(4.37 * ly, star, from, UP).expect("Alpha Centauri");
+        assert!(near < 30.0, "Alpha Centauri {near}");
+        assert!(trip_time(80.0 * ly, star, from, UP).is_some_and(|t| t < 50.0), "80 light years");
+        // Among the stars the cap holds him to about 6 light years a second: Betelgeuse a couple of minutes; Deneb and Andromeda over
+        // five (the user: "unless it is super far away"). Out of the galaxies nothing holds him but the start and the end.
+        let betelgeuse = trip_time(640.0 * ly, star, from, UP).expect("Betelgeuse");
+        assert!((90.0..200.0).contains(&betelgeuse), "Betelgeuse {betelgeuse}");
+        assert!(trip_time(2_600.0 * ly, star, from, UP).is_none(), "Deneb");
+        let andromeda = arrive_m(ObjectRef::Galaxy(0), 1e21);
+        assert!(trip_time(2.5e6 * ly, andromeda, from, UP).is_none(), "Andromeda");
+        let between = Leaving { centre: f64::INFINITY, surface: 1e21, field: f64::INFINITY, ..from };
+        assert!(trip_time(2.5e6 * ly, andromeda, between, LEVEL).is_some_and(|t| t < 30.0), "Andromeda from between the galaxies");
+        // Flying flat out far from everything (fast flight has no top): only the easing in is left, never an instant trip (the old
+        // estimate read seconds for anything once he was past its top, and the old brake passed the stop).
+        let deep = Leaving { speed: 1e20, centre: f64::INFINITY, surface: ly, ..from };
+        let fast = trip_time(4.37 * ly, star, deep, LEVEL).expect("Alpha Centauri, flying flat out");
+        assert!(fast > 10.0 && fast < near, "{fast} flat out, {near} from orbit");
+        let mut v = 1e20;
+        let mut left = 4.37 * ly - star;
+        for _ in 0..60 * 30 {
+            v = step_speed(v, left, true, 1e21, 1.0 / 60.0);
+            left -= v / 60.0;
+            assert!(left > 0.0, "passed the stop");
+        }
+        // In the air the air's cap holds until he's out: Earth's 212 km, at 55 degrees for a target low in the sky (`way` climbs at
+        // least that), is about 9 s at 30 km/s; straight up 7 s (and out of it, overhead the cap grows faster); a stack shortens it.
+        let (d, moon) = (3.84e8, arrive_m(ObjectRef::Body(0), 1.737e6));
+        let ground = over_ground(3.0, 212e3);
+        let (up, out) = (trip_time(d, moon, ground, LEVEL).unwrap(), trip_time(d, moon, over_ground(212e3, 0.0), LEVEL).unwrap());
+        assert!((7.5..10.5).contains(&(up - out)), "{up} from the ground, {out} from the air's top");
+        let overhead = trip_time(d, moon, ground, UP).unwrap();
+        assert!((2.0..6.0).contains(&(up - overhead)), "{up} low, {overhead} overhead");
+        assert!(trip_time(d, moon, Leaving { lift: 1.5, ..ground }, LEVEL).unwrap() < up - 2.0);
+        // The reach still holds: a way through air nearly forever is refused.
+        assert!(trip_time(d, moon, Leaving { air_up: 1.0e10, ..ground }, LEVEL).is_none());
+    }
+
+    #[test]
+    fn a_target_low_in_the_sky_takes_longer_to_leave_for() {
+        // Out of the air, flying level his height grows slowly at first, and with it the cap (the checker's run: 2x a second, not 20x).
+        let (d, star) = (8.6 * 9.4607e15, arrive_m(ObjectRef::Star(0), 1.19e9));
+        let from = over_ground(212e3, 0.0);
+        let (level, overhead) = (trip_time(d, star, from, LEVEL).unwrap(), trip_time(d, star, from, UP).unwrap());
+        let half = trip_time(d, star, from, (LEVEL + UP).normalize()).unwrap();
+        assert!(level > overhead + 1.0 && half > overhead && half < level, "{level} level, {half} at 45, {overhead} overhead");
+        // Below his horizon `way` climbs over the planet: counted as that climb, between the two.
+        let below = trip_time(d, star, from, (LEVEL - UP * 0.2).normalize()).unwrap();
+        assert!(below < level && below > overhead, "{below}");
     }
 
     #[test]
@@ -336,6 +517,21 @@ mod tests {
         let w = way(target, arrive_m(ObjectRef::Body(0), 1.7e6), pos, Some((c, r)));
         assert!(w.heading.dot(target.delta_m(pos).normalize()) > 0.9999);
         assert!((w.remaining - (w.distance - arrive_m(ObjectRef::Body(0), 1.7e6))).abs() < 1e-6);
+        // In its air (the radius given with it), a target low over the horizon: out of the air steeply first. Overhead: straight.
+        let air_r = r + 200e3;
+        let target = c.offset_m(DVec3::new(4.0e8, 0.0, 4.0e8 * 10f64.to_radians().tan()));
+        let w = way(target, arrive_m(ObjectRef::Body(0), 1.7e6), pos, Some((c, air_r)));
+        let climb = w.heading.dot(DVec3::Z).asin().to_degrees();
+        assert!((climb - tune::LOCK_CLIMB_DEG).abs() < 1.0, "{climb}");
+        assert!(w.heading.y.abs() < 1e-9 && w.heading.x > 0.0, "towards it: {}", w.heading);
+        let target = c.offset_m(DVec3::Z * 4.0e8);
+        let w = way(target, arrive_m(ObjectRef::Body(0), 1.7e6), pos, Some((c, air_r)));
+        assert!(w.heading.dot(DVec3::Z) > 0.9999);
+        // Over its air: straight at the low one.
+        let high = c.offset_m(DVec3::Z * (air_r + 1_000.0));
+        let target = c.offset_m(DVec3::new(4.0e8, 0.0, 4.0e8 * 10f64.to_radians().tan() + air_r));
+        let w = way(target, arrive_m(ObjectRef::Body(0), 1.7e6), high, Some((c, air_r)));
+        assert!(w.heading.dot(target.delta_m(high).normalize()) > 0.9999);
     }
 
     #[test]

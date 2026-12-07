@@ -96,7 +96,19 @@ git, and `re/` must be kept).
   G is his while the mod is on (`camera.rs` `input_controls` skips its Go To; `ModInput::g_pressed`). A pick off the markers goes to
   the port's own sky pick as `CommandQueue::click` and is checked over the next frames (`Hero.pick_wait`). The trip estimate
   (`trip_time`) uses `step_speed` itself: change the speed rule there and the 5-minute reach follows. Messages from `hero_move` go
-  through `Hero.note` (shown by `lock_keys`).
+  through `Hero.note` (shown by `lock_keys`). Since 2026-12-07 (the user: "immediately speed up the viltrumite to max speed that he can
+  go") the lock has no top of its own: W takes him straight to F7's cap, never over the distance left over `LOCK_TAU_S` (a hard
+  limit: coming in faster than that, as fast flight can, a brake on a time constant passed the stop). Its old 1e7 c top was slower
+  than fast flight itself, and `trip_time` read a speed over the top as the trip's speed, so stars only came in reach after flying a
+  while. The estimate simulates the cap as he leaves (`lock::Leaving`, filled each frame at the end of `hero_move`; `Leaving::caps`
+  takes the way `toward` the target: out of the air at the 55 degrees `way` now forces there, then straight at the target's
+  elevation, his distance from the body he leaves growing as that line does (a target low in his sky is slower to leave for: the
+  checker's run grew 2x a second, not 20x), the stacks' lift) and, inside a galaxy (`FlyCamera.in_galaxy`), the stars he passes as
+  `LOCK_FIELD_M` (the measured mean: 5.5e16 m/s between stars). It ignores other bodies on the way: leaving the Solar System its
+  outer small bodies hold the space cap near 1e12 m/s for about 6 s, so trips from Earth read short. A barycentre target ("Sirius"
+  by name: radius 0) stops him by its biggest star (`lock::stops_at`); `hero_move`'s `near_body` must skip that star too, or `way`
+  climbs round it as a body in the way (15 s lost at the end, seen). Measured from Kansas with `.optimize/bench/hero_lock.sh`,
+  locked 1 s into fast flight: Moon 18 s said, 19 s taken; Sirius 31 and 40; Betelgeuse 120 and 131.
 - His feet's clips (`hero.rs` `Director::locomotion`, the user's 2026-12-01): one blend from standing to sprinting, as Garry's Mod's player
   does. The two gaits either side of his speed (`GAIT_BLEND_RUN_MS`, `GAIT_BLEND_SPRINT_MS`), each the two of its eight directions either side of the
   way he moves in his body's axes (`Cue::move_dir`: his body still turns to his way, so steady walking is the forward clip and the side and back

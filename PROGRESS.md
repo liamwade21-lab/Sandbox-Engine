@@ -1,6 +1,37 @@
 # Progress
 
-## Now (2026-12-07, later): version 1.5.0 is out, on GitHub and the Wadeball Mod Collection
+## Now (2026-12-07, latest): the Omni-Man lock-on takes him straight to the most he can go
+
+Your words: "the viltrumites lock on feature to fly to another planet is not right, all the stars are 5 minutes away but
+when i start flying for a while to gain speed then its not anymore. i want the lock on feature to immediately speed up
+the viltrumte to max speed that he can go so i dont have to wait that long to travel unless it is super far away".
+
+- **What was wrong:** the lock had a top speed of its own (ten million times light's), reached by doubling, while plain
+  fast flight has none (only its speed limit: 30 km/s in air, three times the distance to the nearest surface each
+  second out of it). So most stars you could see were "over 5 minutes away". After flying a while you were going faster
+  than that top, and the trip estimate took that speed as the trip's: stars read as close, but locking on braked you
+  back down to the top, so the trip then took far longer than it said.
+- **Now:** holding W while locked takes him straight to his speed limit (within a fifth of a second), all the way,
+  easing in at the end as before. In air he climbs out at 55 degrees or steeper (a target low in the sky used to mean
+  a long shallow crawl at 30 km/s). The time shown is worked out the same way, including the air and the stars he
+  passes (between stars the nearest one holds him to about 6 light years a second, as in free flight), and how high
+  the target is in his sky (low ones take longer to leave for). He can no longer come in so fast that he passes the
+  target (that could happen before if you locked on while flying flat out).
+- **Also fixed:** a star system picked by its own name (Sirius, Alpha Centauri) stopped him in the empty point between
+  its stars, 10 AU from either; now he stops by its biggest star.
+- **Measured** (from a hover over Kansas, locked on one second into fast flight): the Moon said 18 s, took 19 s;
+  Sirius said 31 s, took 40 s (before: it said 53 s, took over a minute and stopped in the empty middle); Betelgeuse
+  said 2 min 00 s, took 2 min 11 s (before: refused as too far). About 8 s of each is climbing out of the air at
+  30 km/s (a boost stack shortens it). Things over 5 minutes are still refused: Deneb, or Andromeda from inside the
+  Milky Way.
+- **Known:** leaving the Solar System the time shown reads up to about 10 s short. Its outer small bodies hold his
+  speed limit down for about 6 s (free flight too), and the estimate doesn't count them.
+- **Checked:** 912 game tests pass (seven new or rewritten lock tests), and a checker reviewed it (its findings are
+  the barycentre fix and the low-target estimate above). The bench is `.optimize/bench/hero_lock.sh`.
+- **The site:** the Wadeball Mod Collection's 1.5.0 changelog now reads just "added universe sandbox physics + throw
+  feature", as you asked; no changelog entry for this fix.
+
+## Before (2026-12-07, later): version 1.5.0 is out, on GitHub and the Wadeball Mod Collection
 
 Your words: "simply fix this bug where the tree LOD keeps switching when im not even moving, then i want you to change
 the menu button from "throw" to "Universe Sandbox" then commit to github and upload to my wadeballs mod collection,

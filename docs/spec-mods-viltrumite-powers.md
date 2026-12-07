@@ -891,7 +891,7 @@ else hands the port's own sky pick the cross's ray as a scripted click (stars, g
 `hero_move` gives the punches an input without the left button meanwhile. Plain G is his while the mod is on (`camera.rs` skips its Go
 To; Shift+G and Ctrl+G stay the port's): it locks on to the selection, G again lets go. Locked, W in a hover goes into fast flight, and
 in fast flight `lock::fly` replaces W's ramp: speed = distance left to the stop / 0.6 s (exponential easing in), at most 1e7 c,
-climbing by doubling every 0.25 s; the view eases round to the heading (0.35 s); F7's caps still hold. The stop is 1.5 radii from a
+climbing by doubling every 0.25 s (until 2026-12-07: since then no top, straight to F7's cap; the Viltrumite notes say why); the view eases round to the heading (0.35 s); F7's caps still hold. The stop is 1.5 radii from a
 body's middle (10 for a star: 1.5 of Alpha Centauri A whited out the view; 2 for the rest); within 0.2 % of it he hovers. The body he's
 near, its air counted with it, is climbed over at 55 degrees while it's in the way: at 30 degrees, with the Moon just over the horizon,
 the straight line skimmed the upper air at the 30 km/s air cap for minutes. The 5-minute rule is `lock::trip_time` (the same speed

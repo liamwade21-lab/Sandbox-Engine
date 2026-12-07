@@ -353,11 +353,13 @@ pub struct Hero {
     pub last_punch: f64,
     pub punch_ready: bool,
     /// The lock-on (`lock.rs`): what he's locked on, a sky pick the port is making for him, a line for the screen from `hero_move`
-    /// (shown by `lock::lock_keys`), and while locked the distance to the stop and the trip's time from here (m, s; `None` past reach).
+    /// (shown by `lock::lock_keys`), while locked the distance to the stop and the trip's time from here (m, s; `None` past reach),
+    /// and where a trip would start from, for the trip times (`hero_move`, every frame).
     pub lock: Option<ObjectRef>,
     pub pick_wait: Option<lock::PickWait>,
     pub note: Option<String>,
     pub lock_left: Option<(f64, Option<f64>)>,
+    pub leaving: lock::Leaving,
 }
 
 impl Default for Hero {
@@ -444,6 +446,7 @@ impl Default for Hero {
             pick_wait: None,
             note: None,
             lock_left: None,
+            leaving: lock::Leaving::default(),
         }
     }
 }

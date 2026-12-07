@@ -488,12 +488,17 @@ In fast flight his arms stay back by his sides up to 31 km/s, a little over the 
 his right arm comes out ahead, or up over his head while he climbs steeply, his head and fist leading the way he goes.
 
 The lock-on: past the sound barrier in fast flight, put the cross on a planet, moon or star and click to select it, press G to lock
-on, and hold W. The view swings round to it and he speeds up by how far it is (doubling every quarter second, up to ten million times
-light's speed), then slows smoothly to stop in a hover 1.5 radii from a planet's or moon's middle (10 radii from a star's). A body in
-the way, its air with it, he climbs over at 55 degrees first. A gold mark shows the target, the distance left and the time to get
-there (an arrow when it's off the screen). Let go of W and he coasts, never faster than the lock allows that close; S brakes, Z stops
-and lets go of it. Earth to the Moon takes about 10 s, Alpha Centauri about 35; anything over 5 minutes (about 80 light years) can't
-be selected this way or locked on. The numbers are `LOCK_*` at the end of `tune.rs`.
+on, and hold W. The view swings round to it and he goes at once as fast as he can go there (the same speed limit as fast flight: 30
+km/s in air, 1.5 times that for each boost stack, out of the air three times the distance to the nearest surface each second), then
+slows smoothly to stop in a hover 1.5 radii from a planet's or moon's middle (10 radii from a star's). In air he climbs at least 55
+degrees to be out of it soon, and a body in the way, its air with it, he climbs over at 55 degrees first. A gold mark shows the
+target, the distance left and the time to get there (an arrow when it's off the screen). Let go of W and he coasts, never faster than
+the lock allows that close; S brakes, Z stops and lets go of it. From the ground in Kansas the Moon takes about 19 s, Sirius 40 s and
+Betelgeuse a little over 2 minutes (between the stars the nearest star holds him to about 6 light years a second; about 8 s of each
+trip is climbing out of the air). The time shown is an estimate: leaving the Solar System it can read about 10 s short, as its
+outer small bodies hold him back for a few seconds. A star system picked by its own name (Sirius, Alpha Centauri) takes him to its
+biggest star. Anything over 5 minutes (Deneb, Andromeda from the Milky Way) can't be selected this way or locked on. The numbers are
+`LOCK_*` at the end of `tune.rs`.
 
 The air does what its physics says, on every world by its own air. Past the speed of sound (Earth about 335 m/s at sea level, Mars 233, Venus 449) a sonic boom goes off with a ring of cloud, and a cone of vapour hangs round him up to Mach 1.6; slowing back down it ends with a softer sound and a puff of the cone, no boom. Above the air, 55 km on Earth, 16 on Mars, 188 on Venus, there is no boom and no cone, so coming in from orbit doesn't boom, and a world with under 150 Pa of air never does. Faster still the air heats him (800 K at about 1 km/s at sea level on Earth, 7 times less speed on Venus): a shell of plasma round him from 3,500 K, a blue-white trail from 6,000, and at 10,000 K (9.7 km/s at sea level) the look goes no further; only the shell and the trail get bigger. His body itself doesn't glow and the readout has no heat bar (removed 2026-11-12). He cools over seconds when he slows. Neither hurts him or slows him. The trail lies behind the camera in a straight line: you see it when you turn, or with the view off to the side. A Go To through the air booms and heats him too, by its real speed through the air: a landing from orbit or a Go To leaving from near the ground wraps him in the plasma shell for a moment.
 
