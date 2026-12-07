@@ -366,7 +366,7 @@ port guide §9.2, rows 1 to 16; its values are the SpaceGoggles view of §9.4, w
 | An impact | no flash, fireball or plume exists in US. What shows is the heat glow, the fragments, and small glow marks where fragments land. A shockwave ring shows only on a star, white dwarf or neutron star that is hit | rows 11, 12 |
 | A break-up | nothing of its own: the body goes and its hot fragments show | row 13 |
 | A supernova | 20 to 60 glowing blobs flying out, and one light that follows the light curve and ends with the nova (US leaves it on: fixed) | row 14 |
-| Hot bodies | anything hotter than about 676 K lights its neighbours, in US's colours and strength | row 10 |
+| Hot bodies | anything hotter than about 676 K lights its neighbours, in US's colours. How strong is the body's real light for its size and heat, on SE's own scale (US's strengths are in its engine's own units, which mean nothing here); a glowing rock never dims the daylight | row 10 |
 | Clouds and atmosphere | SE's own, fading with the simulated atmosphere's mass as US's do; US's clouds never react to an impact | row 7 |
 
 Not built, because US does not have them and the user asked for US's look: an impact flash or fireball, fragment

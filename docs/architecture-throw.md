@@ -407,6 +407,58 @@ is added to `se_core` without the orchestrator's yes (it has glam, libm, serde, 
     atmosphere into the made target. P7b-game: the panel's star row and making thrown stars (`panel.rs`,
     `launch.rs`), a star target's `StarLight` written each frame, thrown stars drawn with SE's own star sphere,
     sprite and light (`throw/stars.rs`). The rest of their look (the lens, nova blobs, the ring, glow marks) is P8d.
+  - **P8d-A, the stars' look: two tasks side by side (designed 2026-12-07).**
+    - *How SE lights things (mapped 2026-12-07).* One builder, `system.rs` `update_lighting` (`:1520`), fills a
+      `BodyLighting` on every body each frame from the system's star BODIES that are not `gone` (`:1532`): the
+      `MAX_LIGHTS` (4) brightest by flux at the body (`star_lights`, `:1547`), then planet shine (`:1632`). The
+      ground, sky, clouds, rings, ships, stations, far planet spheres and eclipses read `BodyLighting`. A second
+      copy of the star list is `viltrumite/light.rs` `free_light` (`:223`: the hero, the sandbox's props, the free
+      camera). `star_light` (`system.rs:1512`) already honours `BodyOverride.star`. A light's strength on screen
+      is relative to the brightest (`(F/max)^0.35`, `:356`).
+    - *The interface: `LooseLights`* (in `throw/body_override.rs`, beside the overrides; SE's lighting reads it
+      as it reads `BodyOverrides`). A light that is not one of the system's bodies:
+      ```rust
+      pub struct LooseLight {
+          pub pos: UPos,              // where it is, as BodyOverride::pos
+          pub radius_m: f64,
+          pub light: StarLight,       // luminosity_w, temperature_k: what `star_light` gives for a star
+          pub full: bool,             // true: a sun like any other (a thrown star, a supernova)
+          pub on: Option<ObjectRef>,  // the system body it sits on, which it does not light
+      }
+      pub enum LooseSource { ThrownStars, HotBodies, Novas }
+      impl LooseLights {            // a Resource; each writer replaces its own list every frame
+          pub fn set(&mut self, who: LooseSource, lights: impl IntoIterator<Item = LooseLight>);
+          pub fn iter(&self) -> impl Iterator<Item = &LooseLight>;
+      }
+      ```
+      `update_lighting` and `free_light` take their suns from ONE shared function (the system's star bodies plus
+      the loose lights), so the two copies cannot drift. With no loose light every `BodyLighting` is what it was,
+      bit for bit. A `full` light is a sun like any other: it can be the main light and the reference. A light
+      that is not `full` (a hot body) is never the reference and never brighter on screen than the main sun, so a
+      glowing rock cannot dim the daylight. A loose light casts no eclipse shadow unless `eclipse.rs` can take a
+      place and a radius in a few lines (the builder says which).
+    - *Who is a light.* Thrown stars (`ThrownStars` with their `ThrownBodies` entry): `full`. A supernova's light
+      (`ReportEvent::SupernovaLight`, until `ShellDissipated`): `full`. Hot bodies (the spec's row 10): US's own
+      rule says WHO (hotter than about 676 K) and gives the COLOUR; the STRENGTH is the body's real output on
+      SE's scale, `(R / R_sun)^2 x` the same visible Planck ratio against the Sun that the ground's glow uses,
+      because SE's lighting works in real flux and US's light strengths are Unity units with no meaning here. A
+      hot thrown rock is a loose light; a hot target is one with `on` set to itself, so it lights its moons and
+      not itself. At most the 8 strongest hot bodies a frame are published.
+    - *P8d-A1, lights and the stars review's repairs.* Owns the lighting part of `system.rs`,
+      `viltrumite/light.rs`, `eclipse.rs`, `throw/body_override.rs`, `throw/stars.rs`, `throw/worlds/*`,
+      `throw/panel.rs`, `launch.rs`, `click.rs`. Builds `LooseLights`, the shared sun function, thrown stars and
+      hot bodies as lights; the repairs of `.optimize/scratch/throw_briefs/review_p7bg_stars.txt` items 1 to 4 and
+      6; and the first throw's 48 ms frame (the target's body made ahead, on a task, when a body becomes the hover
+      target).
+    - *P8d-A2, the drawn things.* Owns `throw/draw.rs`, `throw/draw/*`, `throw/fragments.rs`, the `usim/*.wesl`
+      shaders but the surface's, and new files `throw/nova.rs`, `throw/marks.rs`, `throw/lens.rs`. Builds the
+      supernova (20 to 60 glowing blobs flying out, from `ReportEvent::Supernova`; its light published through
+      `LooseLights::set(LooseSource::Novas, ..)` and ended with the nova: T-fix, US leaves it on), the shockwave
+      ring on a hit star, white dwarf or neutron star, US's black-hole lens in place of the black ball (SE has
+      `blackhole_lens.wesl`), the glow marks, and fragments at 3,000 K no longer a flat cream. Every new thing is
+      pooled: one buffer a kind, made once; no pipeline compiled at a throw.
+    - A1 adds `LooseLights` first thing (the signature above, exactly), so A2 can call `set` whenever it gets to
+      the nova's light; until A1's readers exist the call has no effect, which is fine.
 - **B9 The changed ground (P6): craters and heat drawn on the planet, and walked on.**
   - *What the surface module hands out* (as built by P5c): `SurfaceAtlases::maps(target)` gives a collision's
     `datamap` and `accumulated_phase` (RGBA32F), `normalmap` (RGBA8: xy the ground's normal, zw the water's) and
