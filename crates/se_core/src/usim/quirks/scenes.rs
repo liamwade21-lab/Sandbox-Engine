@@ -132,12 +132,19 @@ fn n2_an_off_centre_merge_spins_the_survivor_by_its_new_inertia() {
 fn n4_a_black_hole_of_5_msun_through_earth_breaks_it_into_more_than_10() {
     // FR N4: a 5 Msun black hole inside Earth (1,000 km from its centre, 1 km/s), then thrown through it at 50 km/s.
     // US leaves the Earth's `BudgetFactor` at 0 (10 pieces); the game's set breaks it into more.
+    // FR T3.6 (on in the game's set): US's hole keeps none of what it swallows (no impact event, so its buckets never
+    // move and the bucket rebuild undoes the gain); the game's keeps it.
     let hole = || database_to_black_hole(5.0 * SOLAR_MASS).unwrap();
+    let start = hole().mass.value;
     for (case, gap, speed) in [("inside", -7.3e6, 1_000.0), ("through", 1e7, 50_000.0)] {
         for (set, o) in thrown(&format!("N4 hole {case}"), earth, hole, gap, speed, 300, 60.0) {
-            assert!(o.masses[1].is_some(), "{set}: the hole stays");
+            let end = o.masses[1].expect("the hole stays");
+            eprintln!("N4 hole {case}, {set}: the hole gained {:e} kg", end - start);
             if case == "inside" {
                 assert_eq!(o.pieces > 10, set == "game", "{set}: {} pieces", o.pieces);
+            }
+            if set == "game" {
+                assert!(end > start && end - start <= earth().mass.value, "game (T3.6): the hole keeps what it swallowed, {end:e}");
             }
         }
     }

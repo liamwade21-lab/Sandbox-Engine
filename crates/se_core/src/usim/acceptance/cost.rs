@@ -43,7 +43,7 @@ fn measure(scene: &str, fixed: bool, mut step: impl FnMut(usize, SubstepBudget<'
         if fixed { "Fixed(1)" } else { "Unbudgeted" },
         substeps as f64 / FRAMES as f64
     );
-    for (name, s) in parts.iter().take(6) {
+    for (name, s) in parts.iter().take(12) {
         eprintln!("    {:5.1} %  {:.3} ms a frame  {name}", 100.0 * s / total, s * 1e3 / FRAMES as f64);
     }
 }

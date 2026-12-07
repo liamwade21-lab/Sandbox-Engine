@@ -97,9 +97,8 @@ impl Quirks {
     }
 
     /// The game's set: the spec's "Bugs: kept and fixed" table (spec-throw.md, D14). Every row it marks as fixed is
-    /// on; off stay T2.7's boiling-point part (built but off by default: needs FR's Tc clamp and US is tuned around
-    /// the bug) and T3.6 (the orchestrator's P10 brief: kept as US has it). Every field is listed, so a new switch
-    /// must be placed here deliberately.
+    /// on; only T2.7's boiling-point part stays off (built but off by default: needs FR's Tc clamp and US is tuned
+    /// around the bug). Every field is listed, so a new switch must be placed here deliberately.
     pub fn game() -> Self {
         Quirks {
             t1_1_zero_radius_nan: true,
@@ -129,7 +128,7 @@ impl Quirks {
             t3_4_radiation_paused: true,
             t3_5_neutron_star_luminosity: true,
             t3_5_nova_luminosity_floor: true,
-            t3_6_black_hole_mass_gain: false,
+            t3_6_black_hole_mass_gain: true,
             t3_7_affected_by_collision: true,
             n1_primary_by_mass: true,
             n2_merge_spin_inertia: true,
@@ -297,7 +296,7 @@ mod tests {
             ("T3.4", t3_4_radiation_paused, true),
             ("T3.5 (a) neutron-star light", t3_5_neutron_star_luminosity, true),
             ("T3.5 (b) Type Ia floor", t3_5_nova_luminosity_floor, true),
-            ("T3.6 (kept as US)", t3_6_black_hole_mass_gain, false),
+            ("T3.6", t3_6_black_hole_mass_gain, true),
             ("T3.7", t3_7_affected_by_collision, true),
             ("N1 with N1b", n1_primary_by_mass, true),
             ("N2", n2_merge_spin_inertia, true),

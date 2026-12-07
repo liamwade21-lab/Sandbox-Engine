@@ -1,6 +1,6 @@
 //! The hydrostatic radius (mat §5.4): `RadiusFromCompositionJob`, the 100-layer model, and `DetermineCelestialType`.
 
-use super::eos::compute_density;
+use super::eos::{compute_density, EosMemo};
 use super::phases::evaluate_phase_diagram;
 use super::{
     cs_compare, material, math_clamp, set_new_radius, CelestialType, EosType, Material, MaterialBucket, PhaseEnum,
@@ -118,12 +118,12 @@ impl LayerModel {
 
     /// mat §5.4 `CorrectDensities` then `CopyDensities`: new densities (damped after iteration 25), layers re-sorted
     /// by density, descending, with their material.
-    fn correct_densities(&mut self, iteration: usize) {
+    fn correct_densities(&mut self, iteration: usize, memo: &mut EosMemo) {
         let mut new = [(0.0, 0usize); NUM_LAYERS];
         for i in 0..NUM_LAYERS {
             let w = (iteration as i32 - (NUM_ITERS / 2) as i32) as f64 / NUM_ITERS as f64;
             let m = &self.material(i).extended;
-            let mut d = compute_density(self.pressure[i], self.temperature[i], self.phase[i], m);
+            let mut d = compute_density(memo, self.pressure[i], self.temperature[i], self.phase[i], m);
             if i > 0 {
                 d = math_max(d, 0.05 * self.density[i - 1]);
             }
@@ -212,13 +212,14 @@ pub(crate) fn layer_model_with(
         model.phase[l] = if m.eos == EosType::Polytropic { PhaseEnum::Liquid } else { PhaseEnum::Solid };
     }
     let mut last = 0.0;
+    let mut memo = EosMemo::default();
     for it in 0..NUM_ITERS {
         model.iterations = it;
         model.integrate_radius();
         model.integrate_pressure();
         model.integrate_temperature(core_temperature);
         model.correct_phases();
-        model.correct_densities(it);
+        model.correct_densities(it, &mut memo);
         if it >= MIN_ITERS {
             let r = model.radius[NUM_LAYERS - 1];
             if (r - last).abs() < 0.01 * r {
