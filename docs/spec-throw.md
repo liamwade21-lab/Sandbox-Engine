@@ -428,7 +428,7 @@ How it is drawn, whatever the look:
 | T1.8 | RNG seed 0 gives infinite speeds (frag §7) | nonsense |
 | T1.9 | T⁴ overflows above about 4.3e9 K (therm §7) | nonsense |
 | T1.10 | Particles with a start energy of 0 never die (expl §5.10) | fragments that stay forever |
-| T2.1 | The shedding budget resets every frame, so spin and Roche shedding need a high time speed (frag §5.4) | at 1x nothing sheds; with the backlog capped to one frame's worth |
+| T2.1 | The shedding budget resets every frame, so spin and Roche shedding need a high time speed (frag §5.4) | at 1x nothing sheds; with the backlog capped to one frame's worth. A frame's shedding that would take the whole body (US's fragment sizes have no bound by the body: beside a black hole the first piece asks for some 30 Earths) breaks the body up as its shape clamp would, in that frame; below that the fix's shedding is unchanged (found and repaired 2026-12-07) |
 | T2.2 | The crater's centre texel gets no crater (SI §7) | a pillar tens of km wide in the middle of a walkable crater |
 | T2.3 | Records with atlas index −1 write into tile 0 (SI §5.5) | heat and craters on the wrong body; a guard in each of 8 kernels |
 | T2.4 | Eligibility-granted surfaces keep a 1 m elevation range (SI §5.1) | craters 1 m deep |

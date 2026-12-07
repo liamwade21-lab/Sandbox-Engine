@@ -195,9 +195,12 @@ until the feature is complete unless you say so.
     a rock in a close orbit does break up at slow time speeds, only much later (Universe Sandbox's own rule:
     21,400 s at 1,000x against 1,200 s at 18,000x); the leftover body after two stars meet is one Universe
     Sandbox leaves too; mass is conserved exactly, momentum is not (Universe Sandbox's design: fragments are
-    pulled but never pull back). ONE REAL PROBLEM came out of it, RUNNING: a black hole thrown at Earth
-    removed it as a single piece, because of one of the bug fixes, where Universe Sandbox breaks it into
-    1,536 pieces; the fix is being repaired so the break-up happens.
+    pulled but never pull back). ONE REAL PROBLEM came out of it and is REPAIRED (146b92e): a black hole thrown
+    at Earth removed it as a single piece, because of one of the bug fixes; it now breaks Earth into 1,536
+    pieces, as Universe Sandbox does, and the hole grows.
+  - RUNNING, the last small piece: with the hole as the collision's main body the game cleared the debris away
+    almost at once (its "too far away" distance was measured in hole sizes); and the manual's last
+    touch-ups.
   - The game-side repairs are IN (50c308f): jumping the date during a collision no longer leaves it behind;
     the info panel shows the simulated temperature and light of a body in a collision; the faint panel lines
     are readable; the panel keeps its width; plainer wording; the log is no longer flooded; the manual says
