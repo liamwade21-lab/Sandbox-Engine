@@ -648,8 +648,8 @@ is added to `se_core` without the orchestrator's yes (it has glam, libm, serde, 
     hook takes each GPU readback in whichever frame it arrives (`hook.rs` `before_step`, `inbox.take_for`), so
     two runs can part (US reads back asynchronously too; fixed frames could wait for each readback if exact
     repeats with the grid are ever needed: not built). The "far" distance with a small body as main body is
-    1,000 times the first target's starting radius (896fd41). LEFT OPEN, for the user: whether the close-orbit
-    scene's molten Earth wants a switch on the impact heat's cap.
+    1,000 times the first target's starting radius (896fd41). The close-orbit scene's molten Earth: the user
+    decided on 2026-12-07 to leave it as it is ("Leave as is"): no switch on the impact heat's cap.
   - **The final review, part 2: the game as played (2026-12-07): FAIL on Verification 8.** Passing: the panel,
     Reset, four collisions, leaving the system, nothing visible changing at a collision's start, the package
     (only its own assets read), the manual (accurate but for its time-speed advice), Verification 6, 7, 10, 11.

@@ -31,7 +31,7 @@ review and decision) moved to `docs/progress-archive.md`, "Throw: the build's no
     up by the thousand and the frame rate drops (raise the time speed, or Reset).
   - A Moon-sized rock placed in a close orbit breaks up, and in the game's test runs Earth then ended molten every
     time (pieces skimming it). The heat rule is Universe Sandbox's, but no recording of it shows that exact body,
-    so how it would end there is not known. If you want that tamed, it needs a new switch: your call.
+    so how it would end there is not known. You decided on 2026-12-07 to leave it as it is (no switch).
   - A black hole tears a planet into some 1,500 pieces before it arrives; the pieces are flung away at thousands
     of km/s, so at 100x they are out of sight within seconds.
   - A star of 11 solar masses or more cannot be thrown. A white dwarf that is hit takes Universe Sandbox's own
@@ -48,8 +48,7 @@ review and decision) moved to `docs/progress-archive.md`, "Throw: the build's no
   `.optimize\scratch\run\throw_last`; the decompile, `C:\Users\liamw\Desktop\us decomp`.
 - **Cleaned up:** the run's old test exes, test pictures, a spare source copy and a trace build went to the Recycle
   Bin (about 25 GB). Empty the bin to get the space back.
-- **Next, if you want it:** try it and say what looks wrong; a release (version number, zip, GitHub) is not made;
-  the switch for the close-orbit heat above.
+- **Next, if you want it:** try it and say what looks wrong; a release (version number, zip, GitHub) is not made.
 
 ## Before (2026-12-04): flying up with the arm out points him the way he goes; the arm only past 31 km/s
 
