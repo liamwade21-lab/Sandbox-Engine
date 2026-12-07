@@ -437,7 +437,7 @@ fn sun_places(c: &mut Collision, cat: &Catalog, jd: f64) -> Vec<(ObjectRef, Body
     let eph = Ephemeris::new(cat);
     let main = c.main_body().unwrap().position.value;
     let target = c.target;
-    let lit: Vec<(ObjectRef, BodyId)> = c.suns.iter().flatten().map(|s| (s.star, s.id)).collect();
+    let lit: Vec<(ObjectRef, BodyId)> = c.suns.iter().flatten().filter_map(|s| Some((s.star, s.id?))).collect();
     lit.into_iter()
         .map(|(star, id)| {
             let b = c.world().body(id).unwrap();
@@ -549,16 +549,17 @@ fn a_star_thrown_at_is_no_sun_of_its_own_world() {
     w.throw(earth.obj, Some(&earth), &far_rock(), game.rate, UPos::ZERO).unwrap();
     game.lit_frame(&mut w, &cat, &overrides);
     let c = &mut w.collisions[2];
-    let id = c.suns.as_ref().unwrap()[0].id;
+    let id = c.suns.as_ref().unwrap()[0].id.unwrap();
     assert_eq!(c.world().body(id).unwrap().luminosity.map(|l| l.value), Some(light.luminosity_w));
     let made = system_suns(&cat, earth.obj, &overrides);
     assert_eq!(made[0].light, (light.luminosity_w, light.temperature_k));
-    // Without an override, the catalog's light; a gone star, none.
+    // Without an override, the catalog's light; a gone star is marked gone (it lights nothing until it is back).
     let plain = system_suns(&cat, earth.obj, &none);
     assert!((plain[0].light.0 / se_core::units::SOLAR_LUMINOSITY_W - 1.0).abs() < 0.2, "{:?}", plain[0].light);
     assert_eq!(plain[0].light, plain[0].catalog);
+    assert!(!plain[0].gone);
     overrides.set(sun.obj, BodyOverride { gone: true, star: None, ..o });
-    assert!(system_suns(&cat, earth.obj, &overrides).is_empty());
+    assert!(system_suns(&cat, earth.obj, &overrides).iter().all(|s| s.gone));
 }
 
 /// A sun is no body of the collision: when the main body leaves the world without an heir, the heaviest body left
@@ -588,7 +589,7 @@ fn a_sun_is_no_body_of_the_collision() {
     w.throw(earth.obj, Some(&earth), &rock_at(DVec3::new(6.3e9, 0.0, 0.0), DVec3::new(300_000.0, 0.0, 0.0)), 600.0, UPos::ZERO).unwrap();
     assert!(game.lit_frame(&mut w, &cat, &none).is_empty());
     let c = &mut w.collisions[0];
-    let sun = c.suns.as_ref().unwrap()[0].id;
+    let sun = c.suns.as_ref().unwrap()[0].id.unwrap();
     let away = -c.world().body(sun).unwrap().position.value.normalize() * 60_000.0;
     let (main, rock) = (c.main, c.thrown[0].0);
     let rock_velocity = c.world().body(rock).unwrap().velocity.value;

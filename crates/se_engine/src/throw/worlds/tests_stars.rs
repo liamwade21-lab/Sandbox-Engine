@@ -195,6 +195,35 @@ Star \"Hole\" { RA 4 Dec 5 Dist 30 Class \"X\" MassSol 8 Radius 24 }
     }
 }
 
+/// The stars review's items 1 and 3: a catalog white dwarf is made at its catalog age, so it keeps the catalog's light
+/// (Sirius B at 0.23 Gyr: 0.0117 suns against the catalog's 0.0115), not a thrown one's million years (0.58 suns, the
+/// jump the review saw); a catalog neutron star with no rotation (the turn's rounding leaves Sirius B 3.47e-19 rad/s)
+/// gets a thrown one's drawn day, and one that rotates keeps its rotation.
+#[test]
+fn catalog_white_dwarfs_keep_their_age_and_unspun_neutron_stars_get_a_day() {
+    let (sun_w, sun_kg) = (se_core::units::SOLAR_LUMINOSITY_W, se_core::units::SOLAR_MASS_KG);
+    let made = |s: &TargetSpec| s.make(&mut se_core::usim::CreationRandom::new(se_core::usim::create::seed_from_name(&s.name))).unwrap();
+    let dwarf = |age_s: Option<f64>| TargetSpec {
+        star: Some(StarSpec { kind: StarKind::WhiteDwarf, luminosity_w: 0.0115 * sun_w, temperature_k: 25_200.0, age_s }),
+        spin: DVec3::ZERO,
+        ..spec(5, "Sirius B", 1.018 * sun_kg, 5.8e6)
+    };
+    let suns = |s: &TargetSpec| made(s).luminosity.map_or(0.0, |l| l.value) / sun_w;
+    let at_age = suns(&dwarf(Some(0.23e9 * 31_557_600.0)));
+    assert!((at_age / 0.0115 - 1.0).abs() < 0.03, "{at_age} suns");
+    assert!(suns(&dwarf(None)) > 0.3, "with no catalog age, a thrown one's");
+    let pulsar = |spin: DVec3| TargetSpec {
+        star: Some(StarSpec { kind: StarKind::NeutronStar, luminosity_w: 1.0e24, temperature_k: 1.0e5, age_s: None }),
+        spin,
+        ..spec(6, "Pulsar", 1.4 * sun_kg, 1.2e4)
+    };
+    let w = made(&pulsar(DVec3::new(0.0, 3.47e-19, 0.0))).angular_velocity.value.length();
+    let day_h = std::f64::consts::TAU / w / 3600.0;
+    assert!((1.0..500.0).contains(&day_h), "{day_h} h");
+    let spun = made(&pulsar(DVec3::new(0.0, 1.0e-3, 0.0))).angular_velocity.value;
+    assert_eq!(spun, DVec3::new(0.0, 1.0e-3, 0.0));
+}
+
 /// In every other collision a star's sun shines with its star's override light, follows it when it changes, goes back
 /// to the catalog's when the override ends, and is taken out when the star is gone.
 #[test]
@@ -209,7 +238,7 @@ fn a_suns_light_follows_its_star_and_goes_with_it() {
     game.lit_frame(&mut w, &cat, &overrides);
     let given = |w: &mut ThrowWorlds| {
         let c = &mut w.collisions[0];
-        let s = c.suns.as_ref().unwrap().first().map(|s| (s.id, s.light));
+        let s = c.suns.as_ref().unwrap().first().and_then(|s| Some((s.id?, s.light)));
         s.map(|(id, light)| (light, c.world().body(id).and_then(|b| b.luminosity).map(|l| l.value)))
     };
     let (catalog, _) = given(&mut w).unwrap();
@@ -230,6 +259,43 @@ fn a_suns_light_follows_its_star_and_goes_with_it() {
     game.lit_frame(&mut w, &cat, &overrides);
     assert_eq!(w.collisions[0].world().bodies().count(), bodies - 1);
     assert!(w.collisions[0].world().bodies().all(|(_, b)| !b.is_light_only_sun()));
+    assert!(w.collisions[0].sun_line().contains("lit by 0 suns"), "{}", w.collisions[0].sun_line());
+    // The star back (its own collision reset, the review's Sun that died): its sun is made again with the catalog's
+    // light, and lights it.
+    overrides.remove(sun);
+    game.lit_frame(&mut w, &cat, &overrides);
+    assert_eq!(given(&mut w), Some((catalog, Some(catalog.0))));
+    assert!(w.collisions[0].sun_line().contains("lit by 1 sun ("), "{}", w.collisions[0].sun_line());
+    assert_eq!(w.collisions[0].world().bodies().filter(|(_, b)| b.is_light_only_sun()).count(), 1);
+    // A collision started while the star is gone gets its sun once the star is back.
+    let mars = spec_in(&cat, "Mars", 6.4e23, 3.39e6);
+    overrides.set(sun, BodyOverride { gone: true, ..base });
+    w.throw(mars.obj, Some(&mars), &rock_at(DVec3::new(0.0, 0.0, 1.0e9), DVec3::ZERO), game.rate, UPos::ZERO).unwrap();
+    game.lit_frame(&mut w, &cat, &overrides);
+    assert!(w.collisions[1].sun_line().contains("lit by 0 suns"), "{}", w.collisions[1].sun_line());
+    overrides.remove(sun);
+    game.lit_frame(&mut w, &cat, &overrides);
+    assert!(w.collisions[1].sun_line().contains("lit by 1 sun ("), "{}", w.collisions[1].sun_line());
+}
+
+/// A sun whose light the world refuses (no light at all) is taken out of the world, not only untracked.
+#[test]
+fn a_refused_sun_leaves_the_world() {
+    let cat = system();
+    let earth = spec_in(&cat, "Earth", 5.972e24, 6.371e6);
+    let sun = cat.find("Sun").unwrap();
+    let mut overrides = BodyOverrides::default();
+    let mut w = ThrowWorlds::default();
+    let mut game = Game::new();
+    w.throw(earth.obj, Some(&earth), &rock_at(DVec3::new(0.0, 0.0, 1.0e9), DVec3::ZERO), game.rate, UPos::ZERO).unwrap();
+    game.lit_frame(&mut w, &cat, &overrides);
+    let dark = StarLight { luminosity_w: 0.0, temperature_k: 5772.0 };
+    let o = BodyOverride { pos: UPos::ZERO, orient: DQuat::IDENTITY, radius_m: 7.0e8, shape: DVec3::ONE, shape_frame: DQuat::IDENTITY, mass_kg: 2.0e30, gone: false, star: Some(dark) };
+    overrides.set(sun, o);
+    game.lit_frame(&mut w, &cat, &overrides);
+    assert_eq!(w.collisions[0].suns.as_ref().map(Vec::len), Some(0), "untracked");
+    game.lit_frame(&mut w, &cat, &overrides);
+    assert!(w.collisions[0].world().bodies().all(|(_, b)| !b.is_light_only_sun()), "and out of the world");
 }
 
 /// The suns are the stars the game's own lighting takes: not a black hole, not a rogue planet's centre (one of a

@@ -136,8 +136,12 @@ first part). This file: what is here, who must honour it, and the gotchas.
   (Gyr, if given), light and temperature; by SE's class a white dwarf (`D…`, Sirius B) by `create_white_dwarf`, a neutron
   star (`Q`) by `create_neutron_star`, each at the catalog's `Age` (a thrown one's age with none, or one the table refuses;
   the stars review: Sirius B made a million years old jumped from 0.0115 to 0.60 suns when a collision started; at its
-  0.23 Gyr it is 0.0117 suns, 21,150 K, 5,596 km: the light keeps, the temperature and radius are the table's, as the
-  catalog's 25,200 K and 3,929 km are no white dwarf of 1.018 solar masses in US's table); a neutron star's day the
+  0.23 Gyr the game's Sirius B, 1.0 solar mass, is 0.0114 suns, 20,759 K, 5,740 km: the light keeps within 1.3 %, the
+  temperature and radius are the white-dwarf table's, as the catalog's 25,200 K and 3,929 km are no white dwarf of that
+  mass in US's table; its sphere is drawn white before and after, its disc 46 % wider after, never black
+  (`.optimize/scratch/run/throw_p8da1/sb_*.png`). SE's star sphere is black for the first few hundred frames of a run,
+  collision or not (the review's "drawn black" was that): judge a star's picture after 1,000 frames or so); a
+  neutron star's day the
   catalog's rotation, else (a spin under `tune::LEAST_SPIN_RAD_S`: the turn's rounding gives a star with no rotation
   3.5e-19 rad/s) drawn from the creation stream's `MathS`, never the thread stream, a spin about its pole; a black hole
   (`X`) by `database_to_black_hole`, each from the catalog's mass at its table's radius; any other class is a star. With

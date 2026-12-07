@@ -23,6 +23,8 @@ pub struct Hover {
     /// The target a throw goes to (for a thrown body, the target of its collision).
     pub obj: ObjectRef,
     pub name: String,
+    /// The name of the collision's target (`obj`'s): the same as `name` for a catalog body.
+    pub collision: String,
     pub spot: Spot,
     /// The spot's latitude and longitude (degrees) when a surface was hit.
     pub lat_lon: Option<(f64, f64)>,
@@ -127,10 +129,12 @@ impl ThrowUi {
         }
     }
 
-    /// Picks a kind of body; a size outside its range becomes its first preset (a rock's Moon, a star kind's own).
+    /// Picks a kind of body; a size outside its range, or one in the other row's unit (a star's solar masses for a rock's
+    /// km, or the other way), becomes its preset (a rock's Moon, a star kind's own).
     fn pick(&mut self, pick: Pick) {
         let (lo, hi) = pick.size_range();
-        if !(lo..=hi).contains(&self.launch.size) {
+        let same_unit = matches!((self.launch.pick, pick), (Pick::Rock(_), Pick::Rock(_)) | (Pick::Star(_), Pick::Star(_)));
+        if !same_unit || !(lo..=hi).contains(&self.launch.size) {
             self.launch.size = match pick {
                 Pick::Rock(_) => tune::ROCK_PRESETS[3].1,
                 Pick::Star(kind) => tune::STAR_PRESETS.iter().find(|p| p.1 == kind).map_or(lo, |p| p.2),
@@ -334,7 +338,7 @@ fn target_lines(ui: &mut egui::Ui, hover: Option<&Hover>, launch: Launch, sim: &
     let warn = egui::Color32::from_rgb(255, 120, 90);
     match (&h.plan, &h.outlook) {
         (Err(r), _) => {
-            ui.label(egui::RichText::new(r.words(launch.pick.name(), &h.name)).color(warn));
+            ui.label(egui::RichText::new(r.words(launch.pick.name(), &h.name, &h.collision)).color(warn));
         }
         (Ok(_), Some(Outlook::Path { path, arrival })) => match path.end {
             End::Lands { time_s, .. } => {
@@ -473,7 +477,7 @@ pub(super) fn state_line(state: &ThrowUi, open: bool, sim: &SimTime) -> String {
                 s += &format!(", the throw starts {:.3} km from it", p.start.length() / 1000.0);
             }
             match (&h.plan, &h.outlook) {
-                (Err(r), _) => s += &format!(", refused: {}", r.words(l.pick.name(), &h.name)),
+                (Err(r), _) => s += &format!(", refused: {}", r.words(l.pick.name(), &h.name, &h.collision)),
                 (Ok(_), Some(Outlook::Path { path, arrival })) => match path.end {
                     End::Lands { contact, surface, time_s } => {
                         let (now_lat, now_lon) = h.lat_lon_of(surface);
@@ -559,6 +563,17 @@ mod tests {
         ui.launch.size = 1.0;
         ui.pick(Pick::Star(StarKind::WhiteDwarf));
         assert_eq!(ui.launch.size, 1.0);
+        // The review's 5 solar mass star picked as Rock: no 5 km rock, the Rock row's preset (5 is a diameter in range).
+        ui.pick(Pick::Star(StarKind::Star));
+        ui.launch.size = 5.0;
+        ui.pick(Pick::Rock(RockMix::Ice));
+        assert_eq!(ui.launch.size, tune::ROCK_PRESETS[3].1);
+        // Iron from ice keeps its size; a star from a rock takes the star preset, not the diameter as solar masses.
+        ui.launch.size = 5.0;
+        ui.pick(Pick::Rock(RockMix::Iron));
+        assert_eq!(ui.launch.size, 5.0);
+        ui.pick(Pick::Star(StarKind::Star));
+        assert_eq!(ui.launch.size, tune::STAR_PRESETS.iter().find(|p| p.1 == StarKind::Star).unwrap().2);
     }
 
     /// A world a frame behind is not lagging; one half a real second's worth behind or more is, at any speed.

@@ -86,34 +86,46 @@ impl TargetSpec {
 
     /// Its world body, at the origin, at rest, turned and spinning as the catalog has it; a planet's draws from
     /// `random` (the collision's creation stream). A star by `database_to_star` from the catalog's mass, radius, age,
-    /// light and temperature; a white dwarf, a neutron star and a black hole by the core's function for their kind from
-    /// the catalog's mass, with the US defaults a thrown one gets (`tune.rs`: the ages); a neutron star's day is the
-    /// catalog's rotation, or, without one, drawn as a thrown one's (1 to 499 h) but from `random`'s `MathS` stream, so
-    /// the thread stream stays the throws' alone (a thrown star is known before its collision starts). Their radius is
-    /// their table's, not the catalog's.
+    /// light and temperature; a white dwarf and a neutron star by the core's function for their kind from the catalog's
+    /// mass at the catalog's age, so the body shows the catalog's light (Sirius B's 0.23 Gyr: 0.0117 suns where the
+    /// catalog has 0.0115), or, with no catalog age (or one the core's table refuses), the age a thrown one gets
+    /// (`tune.rs`); a black hole by `database_to_black_hole`. A neutron star's day is the catalog's rotation, or, with
+    /// none (a spin under [`tune::LEAST_SPIN_RAD_S`]), drawn as a thrown one's (1 to 499 h, a spin about its pole) but
+    /// from `random`'s `MathS` stream, so the thread stream stays the throws' alone (a thrown star is known before its
+    /// collision starts). Their radius is their table's, not the catalog's.
     pub(super) fn make(&self, random: &mut CreationRandom) -> Result<Body, String> {
-        let spin = Some(frames::us_spin(self.orient, self.spin));
+        let mut spin = self.spin;
         let made = match self.star {
             Some(s) => match s.kind {
                 StarKind::BlackHole => usim::database_to_black_hole(self.mass_kg),
-                StarKind::WhiteDwarf => usim::create_white_dwarf(self.mass_kg, tune::WHITE_DWARF_AGE_S),
+                StarKind::WhiteDwarf => {
+                    let made = |age: f64| usim::create_white_dwarf(self.mass_kg, age);
+                    s.age_s.and_then(|age| made(age).ok()).map_or_else(|| made(tune::WHITE_DWARF_AGE_S), Ok)
+                }
                 StarKind::NeutronStar => {
-                    let rad_s = self.spin.length();
-                    let day_h = if rad_s > 0.0 {
+                    let rad_s = spin.length();
+                    let day_h = if rad_s > tune::LEAST_SPIN_RAD_S {
                         std::f64::consts::TAU / rad_s / 3600.0
                     } else {
                         let (lo, hi) = tune::NEUTRON_STAR_DAY_HOURS;
-                        random.maths.next_in(lo, hi) as f64
+                        let day_h = random.maths.next_in(lo, hi) as f64;
+                        // (US's positive period spins about the body's -Y: `frames::us_spin`.)
+                        spin = DVec3::NEG_Y * std::f64::consts::TAU / (day_h * 3600.0);
+                        day_h
                     };
-                    usim::create_neutron_star(self.mass_kg, tune::NEUTRON_STAR_AGE_S, day_h)
+                    let made = |age: f64| usim::create_neutron_star(self.mass_kg, age, day_h);
+                    s.age_s.and_then(|age| made(age).ok()).map_or_else(|| made(tune::NEUTRON_STAR_AGE_S), Ok)
                 }
-                StarKind::Star => usim::database_to_star(&self.name, self.mass_kg, self.radius_m, s.age_s, Some(s.luminosity_w), Some(s.temperature_k), spin),
+                StarKind::Star => {
+                    let us = Some(frames::us_spin(self.orient, spin));
+                    usim::database_to_star(&self.name, self.mass_kg, self.radius_m, s.age_s, Some(s.luminosity_w), Some(s.temperature_k), us)
+                }
             },
-            None => usim::from_mass_and_radius(&self.name, self.mass_kg, self.radius_m, spin, Some(self.surface_temperature_k), random),
+            None => usim::from_mass_and_radius(&self.name, self.mass_kg, self.radius_m, Some(frames::us_spin(self.orient, spin)), Some(self.surface_temperature_k), random),
         };
         let mut body = made.map_err(|e| format!("{} cannot be simulated: {e}", self.name))?;
         body.rotation.value = frames::to_world_turn(self.orient);
-        body.angular_velocity.value = frames::to_world_spin(self.spin);
+        body.angular_velocity.value = frames::to_world_spin(spin);
         Ok(body)
     }
 }

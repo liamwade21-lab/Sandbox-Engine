@@ -64,6 +64,18 @@ pub const SORT_GAS: bool = true;
 /// its last luminosity for as long as the collision runs.
 pub const NOVA_LIGHT_ENDS: bool = true;
 
+/// The black-hole lens's three slips (architecture-throw.md B8, "The lens's three slips"; the spec's "Look" row for a
+/// black hole), each fixed in the game; `false` is US's own (the decompile's `rendering-stars/compact-objects.md` §5.1,
+/// lines 266-277, `lens.wesl`). A camera within 4 of a hole's radii still sees it black inside and the pull round it
+/// (US: the lens sphere's near root lies behind the camera, so nothing of the hole is drawn, lines 276-277).
+pub const LENS_FROM_WITHIN: bool = false;
+/// The scene nearer than the hole (a planet or a fragment in front of it) is left alone, neither bent nor blacked (US
+/// reads no depth, lines 274-275).
+pub const LENS_DEPTH: bool = false;
+/// The picture is pulled toward the hole's place on the screen (US pulls toward the screen's centre wherever the hole
+/// is, lines 266-268).
+pub const LENS_PULL_AT_HOLE: bool = false;
+
 /// The supernovae drawn at once (`nova.rs`): their blobs are one pooled buffer, made once at start, [`NOVA_POOL`] novas
 /// of US's 60 blobs each (its High setting). A fifth nova replaces the oldest (four collisions, one star each).
 pub const NOVA_POOL: usize = MAX_COLLISIONS;

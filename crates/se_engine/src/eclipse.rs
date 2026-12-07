@@ -171,8 +171,11 @@ pub fn update_eclipse_casters(
         let extent = receiver_extent(b.radius_m, receivers.iter().filter(|r| r.0 == entity).map(|r| r.1));
         let mut set = EclipseCasters::default();
         let shadowing = casters_of(&bodies, &me);
-        // The main light is the star at `star_pos`; the others are found by their direction.
+        // The main light is the star at `star_pos` (a sun that is no body, a thrown star or a supernova, is taken from its
+        // place and radius: `system::sun_list`); the others are found by their direction.
         let main = bodies.iter().find(|s| s.pos == light.star_pos && s.entity != entity).copied();
+        let loose = || (light.star_radius_m > 0.0).then_some(Body { entity: Entity::PLACEHOLDER, pos: light.star_pos, radius_m: light.star_radius_m, star: true });
+        let main = main.or_else(loose);
         if let Some(src) = main.or_else(|| light_source(&bodies, &me, light.sun_dir)) {
             set.lights[0] = gather(&shadowing, &me, extent, &src);
         }

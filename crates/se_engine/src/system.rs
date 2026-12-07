@@ -24,6 +24,9 @@ use crate::data::SeData;
 use crate::stars::{StarMaterial, StarSettings, SunSpriteMaterial, build_sprite_mesh, push_star, star_render_color, uniforms_for};
 use crate::universe::{MeterScale, SimTime, UOrientation, UPosition, UniverseSet};
 
+mod suns;
+pub(crate) use suns::{intensities, lights_at, sun_list};
+
 /// Marks every entity owned by the active system (despawned on system change).
 #[derive(Component)]
 pub struct SystemMember;
@@ -442,11 +445,13 @@ fn load_lighting_fade(mut commands: Commands, cfg: Res<crate::config::EngineConf
 }
 
 /// Steps of the active system's frame others order against: whoever writes `throw::BodyOverrides` for the frame runs
-/// after `Select` (the system may have changed) and before `Bodies` (`update_bodies` puts them on the bodies).
+/// after `Select` (the system may have changed) and before `Bodies` (`update_bodies` puts them on the bodies); whoever
+/// writes `throw::LooseLights` for the frame runs before `Lighting` (`update_lighting` reads them).
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub enum SystemSteps {
     Select,
     Bodies,
+    Lighting,
 }
 
 pub struct SystemPlugin;
@@ -468,7 +473,7 @@ impl Plugin for SystemPlugin {
                     spawn_system_members,
                     attach_pending_atmospheres,
                     update_bodies.in_set(SystemSteps::Bodies),
-                    update_lighting,
+                    update_lighting.in_set(SystemSteps::Lighting),
                 )
                     .chain()
                     .after(crate::universe::advance_time)
@@ -1430,13 +1435,15 @@ fn auto_illum_saturation(t: f32) -> f32 {
     }
 }
 
-/// A light on a body: flux (L_sun / AU^2), direction towards it, colour, and whether it is a star
-/// (else planet shine).
+/// A light on a body: flux (L_sun / AU^2), direction towards it, colour, whether it is a full sun (else a hot body or
+/// planet shine: it never sets the scale) and whether it is capped at the main light's intensity (a hot body:
+/// `suns.rs`).
 struct Light {
     flux: f64,
     dir: Vec3,
     color: Vec3,
     star: bool,
+    capped: bool,
 }
 
 /// SE's planet shine from body `p` onto `target` (FUN_1404da600): each star lighting `p`, of flux
@@ -1524,43 +1531,33 @@ fn update_lighting(
     sprites: Query<&BatchedSprite>,
     terrains: Query<&crate::terrain::Terrain>,
     overrides: Res<crate::throw::BodyOverrides>,
+    loose: Res<crate::throw::LooseLights>,
     mut tree: Local<ShineTree>,
     mut q: Query<(Entity, &SystemBody, &mut BodyLighting)>,
 ) {
     let cat = &data.catalog;
-    // Collect luminous stars of the system (a gone one lights nothing).
-    let stars: Vec<(UPos, f64, Vec3, f64, f64)> = q
-        .iter()
-        .filter(|(_, b, _)| !b.gone)
-        .filter_map(|(_, b, _)| match b.obj {
-            ObjectRef::Star(i) => {
-                let (lum, teff) = star_light(cat, i, &overrides);
-                let rgb = star_render_color(cat.stars[i as usize].class.kind, teff);
-                Some((b.pos, lum, Vec3::from_array(rgb), b.radius_m, teff))
-            }
-            _ => None,
-        })
-        .collect();
-    let flux_at = |s: &(UPos, f64, Vec3, f64, f64), pos: UPos| s.1 / (s.0.delta_m(pos).length().max(1.0) / METERS_PER_AU).powi(2);
-    let brightest_at = |pos: UPos| stars.iter().enumerate().map(|(k, s)| (flux_at(s, pos), k)).max_by(|x, y| x.0.total_cmp(&y.0));
-    // A body's stars of the most flux, brightest first (flux, index in `stars`).
-    let star_lights = |pos: UPos| {
-        let mut lit: Vec<(f64, usize)> = stars.iter().enumerate().map(|(i, s)| (flux_at(s, pos), i)).collect();
-        lit.sort_by(|a, b| b.0.total_cmp(&a.0));
+    // The suns (`suns.rs`): the system's stars that are not gone, then the loose lights. The eye adapts to its sun: SE
+    // shows a red dwarf's planet tan, not deep red (the star itself is still drawn in its full colour); each sun's colour
+    // is worked out once a frame, as every body takes its colour from the same few suns.
+    let suns = sun_list(cat, q.iter().map(|(_, b, _)| b), &overrides, &loose, &settings);
+    // A body's main light: the brightest full sun that lights it (a hot body never leads).
+    let brightest_at = |pos: UPos, obj: ObjectRef| {
+        suns.iter().enumerate().filter(|(_, s)| s.full && s.lights(Some(obj))).map(|(k, s)| (s.flux_at(pos), k)).max_by(|x, y| x.0.total_cmp(&y.0))
+    };
+    // A body's suns of the most flux, its main light first (flux, index in `suns`).
+    let star_lights = |pos: UPos, obj: ObjectRef| {
+        let mut lit = lights_at(&suns, pos, Some(obj));
         lit.truncate(MAX_LIGHTS);
         lit
     };
-    // The eye adapts to its sun: SE shows a red dwarf's planet tan, not deep red (the star itself is
-    // still drawn in its full colour).
-    // Worked out once a frame: every body of the system takes its colour from the same few stars.
-    let colors: Vec<Vec3> = stars.iter().map(|s| illum_color(s.2, s.4 as f32, &settings)).collect();
-    let star_color = |k: usize| colors[k];
+    let star_color = |k: usize| suns[k].color;
     let fade_fluxes = fade.fluxes();
     let star_light = |pos: UPos, (flux, k): (f64, usize)| Light {
         flux,
-        dir: stars[k].0.delta_m(pos).normalize_or(DVec3::Y).as_vec3(),
+        dir: suns[k].pos.delta_m(pos).normalize_or(DVec3::Y).as_vec3(),
         color: star_color(k),
-        star: true,
+        star: suns[k].full,
+        capped: !suns[k].full,
     };
 
     // SE lights a body with its up to MAX_LIGHTS lights of the most flux (FUN_1404bf5c0): its stars
@@ -1597,8 +1594,8 @@ fn update_lighting(
                 }
                 let albedo = Some(cat.bodies[i as usize].albedo).filter(|&a| a > 0.0).unwrap_or(0.36);
                 // A body inside its star (an orbit the port cannot place) reflects nothing.
-                let flux = brightest_at(b.pos).filter(|&(_, k)| stars[k].0.delta_m(b.pos).length() > stars[k].3).map_or(0.0, |l| l.0);
-                (b.pos, albedo, 2.0 * flux * b.radius_m * b.radius_m * albedo * stars.len().min(MAX_LIGHTS) as f64)
+                let flux = brightest_at(b.pos, b.obj).filter(|&(_, k)| suns[k].pos.delta_m(b.pos).length() > suns[k].radius_m).map_or(0.0, |l| l.0);
+                (b.pos, albedo, 2.0 * flux * b.radius_m * b.radius_m * albedo * suns.len().min(MAX_LIGHTS) as f64)
             })
             .collect();
         let end_flux = fade.end_flux() / fade.planet_shine_bright.max(1e-30);
@@ -1606,7 +1603,7 @@ fn update_lighting(
         let mut sources = Vec::new();
         for (e, b, _) in q.iter().filter(|(_, b, _)| !b.star && !b.gone && b.px_radius >= 0.5) {
             let Some(&i) = tree.index.get(&e) else { continue };
-            let mut lights: Vec<Light> = star_lights(b.pos).into_iter().map(|l| star_light(b.pos, l)).collect();
+            let mut lights: Vec<Light> = star_lights(b.pos, b.obj).into_iter().map(|l| star_light(b.pos, l)).collect();
             tree.sources(i, b.obj, &mut sources);
             let mut seen: Vec<usize> = Vec::new();
             for &k in &sources {
@@ -1618,13 +1615,13 @@ fn update_lighting(
                 seen.push(k);
                 let src = tree.entities[k];
                 let Ok((_, p, _)) = q.get(src) else { continue };
-                let lit: Vec<(f64, UPos, Vec3)> = star_lights(p.pos).into_iter().map(|(f, s)| (f, stars[s].0, star_color(s))).collect();
+                let lit: Vec<(f64, UPos, Vec3)> = star_lights(p.pos, p.obj).into_iter().map(|(f, s)| (f, suns[s].pos, star_color(s))).collect();
                 let colors = colors.get_or_insert_with(|| sprites.iter().map(|s| (s.owner, Vec3::from_array(s.rgb))).collect());
                 let color = colors.get(&src).copied().unwrap_or(Vec3::ONE);
                 let hapke = terrains.get(src).ok().map(|t| (t.surf_modulate.w, t.surf_hapke.x, t.surf_hapke.y));
                 if let Some((flux, color)) = planet_shine(p.pos, p.radius_m, albedo, color, hapke, &lit, b.pos) {
                     let dir = p.pos.delta_m(b.pos).normalize_or(DVec3::Y).as_vec3();
-                    lights.push(Light { flux: flux * fade.planet_shine_bright, dir, color, star: false });
+                    lights.push(Light { flux: flux * fade.planet_shine_bright, dir, color, star: false, capped: false });
                 }
             }
             full.insert(e, lights);
@@ -1635,33 +1632,33 @@ fn update_lighting(
         if b.star {
             continue;
         }
-        let Some((main_flux, main_star)) = brightest_at(b.pos).filter(|_| !b.gone) else {
+        let Some((main_flux, main_star)) = brightest_at(b.pos, b.obj).filter(|_| !b.gone) else {
             // No star (or the body is gone): SE lights nothing.
             (light.sun_intensity, light.rings_intensity, light.heat, light.n_extra) = (0.0, 0.0, 0.0, 0);
             continue;
         };
-        let s = &stars[main_star];
-        light.sun_dir = s.0.delta_m(b.pos).normalize_or(DVec3::Y).as_vec3();
+        let s = &suns[main_star];
+        light.sun_dir = s.pos.delta_m(b.pos).normalize_or(DVec3::Y).as_vec3();
         light.sun_color = star_color(main_star);
-        light.star_pos = s.0;
-        light.star_radius_m = s.3;
-        light.star_teff = s.4.max(500.0) as f32;
+        light.star_pos = s.pos;
+        light.star_radius_m = s.radius_m;
+        light.star_teff = s.teff.max(500.0) as f32;
         light.heat = main_flux as f32;
         light.n_extra = 0;
-        let more = || (stars.len() > 1 && b.px_radius >= 0.15).then(|| star_lights(b.pos).into_iter().map(|l| star_light(b.pos, l)).collect());
+        let more = || (suns.len() > 1 && b.px_radius >= 0.15).then(|| star_lights(b.pos, b.obj).into_iter().map(|l| star_light(b.pos, l)).collect());
         let Some(mut lights) = full.remove(&e).or_else(more) else {
             // Too small to show more than its brightest star (and the only one in most systems).
             light.sun_intensity = fade_fluxes.planet_intensity(main_flux);
             light.rings_intensity = if fade_fluxes.rings_lit(main_flux) { light.sun_intensity } else { 0.0 };
             continue;
         };
-        // The brightest star stays the main light; the rest by flux.
+        // The brightest full sun stays the main light; the rest by flux.
         lights[1..].sort_by(|a, b| b.flux.total_cmp(&a.flux));
         lights.truncate(MAX_LIGHTS);
-        let intensities = fade.planet_intensities(&lights.iter().map(|l| (l.flux, l.star)).collect::<Vec<_>>());
-        light.sun_intensity = intensities.first().copied().unwrap_or(0.0);
+        let shown = intensities(&fade, lights.iter().map(|l| (l.flux, l.star, l.capped)));
+        light.sun_intensity = shown.first().copied().unwrap_or(0.0);
         light.rings_intensity = if fade_fluxes.rings_lit(main_flux) { light.sun_intensity } else { 0.0 };
-        for (l, &k) in lights.iter().zip(&intensities).skip(1) {
+        for (l, &k) in lights.iter().zip(&shown).skip(1) {
             let color = l.color * k;
             let n = light.n_extra;
             // Rings take the stars only (SE adds just their host planet's light, not ported).
@@ -1881,6 +1878,19 @@ pub(crate) fn star_tint(star: &SystemBody, cam: UPos, occluders: &Query<(&System
 /// [`star_tint`] of a star's disc at `pos` of `radius_m` that is no body of the system (a star thrown by
 /// `throw/stars.rs`).
 pub(crate) fn disc_tint(pos: UPos, radius_m: f64, cam: UPos, occluders: &Query<(&SystemBody, Option<&crate::terrain::Terrain>)>, flattened: bool) -> Vec3 {
+    disc_tint_except(pos, radius_m, cam, occluders, flattened, None)
+}
+
+/// [`disc_tint`] with the body `except` taken for no occluder (a hot body's own light, which sits at its centre:
+/// `suns.rs`).
+pub(crate) fn disc_tint_except(
+    pos: UPos,
+    radius_m: f64,
+    cam: UPos,
+    occluders: &Query<(&SystemBody, Option<&crate::terrain::Terrain>)>,
+    flattened: bool,
+    except: Option<ObjectRef>,
+) -> Vec3 {
     let rel = pos.delta_m(cam);
     let dist = rel.length();
     if dist <= radius_m {
@@ -1891,7 +1901,7 @@ pub(crate) fn disc_tint(pos: UPos, radius_m: f64, cam: UPos, occluders: &Query<(
     let mut visible = 1.0;
     let mut tr = DVec3::ONE;
     for (b, t) in occluders {
-        if b.star || b.gone || b.radius_m <= 0.0 {
+        if b.star || b.gone || b.radius_m <= 0.0 || except == Some(b.obj) {
             continue;
         }
         let (o, dir) = if flattened {

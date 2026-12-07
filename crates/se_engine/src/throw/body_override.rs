@@ -142,9 +142,7 @@ pub struct LooseLight {
 /// Who writes a list of [`LooseLights`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LooseSource {
-    #[allow(dead_code, reason = "written by P8d-A1's thrown stars, which are not built yet")]
     ThrownStars,
-    #[allow(dead_code, reason = "written by P8d-A1's hot bodies, which are not built yet")]
     HotBodies,
     Novas,
 }

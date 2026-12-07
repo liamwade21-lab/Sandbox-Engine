@@ -246,7 +246,8 @@ fn hover(view: &View, dir: DVec3, at: egui::Pos2, cam: &FlyCamera, scene: &mut S
             }
         }
     });
-    Some(Hover { obj, name, spot, lat_lon, centre, orient, semi, distance_m: camera.length(), main_offset, radius_m: radius, plan, outlook })
+    let collision = cat.display_name(obj).to_string();
+    Some(Hover { obj, name, collision, spot, lat_lon, centre, orient, semi, distance_m: camera.length(), main_offset, radius_m: radius, plan, outlook })
 }
 
 /// The throw the hover shows (from the centre of what is aimed at, `main_offset` from its collision's main body) of a
@@ -349,7 +350,7 @@ fn click_throw(world: &mut World, h: &Hover, l: &Launch) {
     info!("throw: click on {} ({:?})", h.name, h.spot);
     let result = match clicked_plan(h) {
         Err(r) => {
-            let e = r.words(l.pick.name(), &h.name);
+            let e = r.words(l.pick.name(), &h.name, &h.collision);
             warn!("throw: refused: {e}");
             Err(e)
         }
@@ -375,6 +376,7 @@ mod tests {
         Hover {
             obj: ObjectRef::Body(3),
             name: "Earth".to_string(),
+            collision: "Earth".to_string(),
             spot: Spot::Centre,
             lat_lon: None,
             centre: UPos::ZERO,

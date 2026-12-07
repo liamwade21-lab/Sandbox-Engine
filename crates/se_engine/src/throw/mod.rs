@@ -3,7 +3,8 @@
 //! while; up to four collisions, each a `se_core::usim` world run round its target (`worlds.rs`), stepped every frame by
 //! the bridge (`bridge.rs`, its clock `clock.rs`, the conversions in `frames.rs`), its fragments drawn as Universe Sandbox
 //! draws them (`fragments.rs`, `fragments/gpu.rs`), its thrown bodies as it draws a fresh rock (`draw.rs`,
-//! `draw/gpu.rs`), its thrown stars with SE's own star sphere and sprite (`stars.rs`), its black holes as US's lens
+//! `draw/gpu.rs`), its thrown stars with SE's own star sphere and sprite (`stars.rs`), their light and the hot bodies'
+//! on everything else through SE's own lighting (`lights.rs`), its black holes as US's lens
 //! (`lens.rs`), the shockwave rings and glow marks an impact leaves (`marks.rs`) and its supernovae (`nova.rs`, both
 //! drawn by `draw/effects.rs`), its surface grid's
 //! kernels run on the GPU (`surface/`); the
@@ -26,6 +27,7 @@ mod fragments;
 mod frames;
 mod launch;
 mod lens;
+mod lights;
 mod marks;
 mod nova;
 mod panel;
@@ -76,6 +78,7 @@ impl Plugin for ThrowPlugin {
             .init_resource::<shake::CameraShake>()
             .init_resource::<marks::ImpactMarks>()
             .init_resource::<nova::Novas>()
+            .init_resource::<launch::RockTemperature>()
             .add_systems(Startup, (fragments::load_assets, draw::start_loading))
             .add_systems(Update, draw::finish_loading.run_if(resource_exists::<draw::RockLoading>))
             .init_resource::<ThrowUi>()
@@ -97,6 +100,11 @@ impl Plugin for ThrowPlugin {
             .add_systems(PostUpdate, (sound::play_sounds, shake::take_kicks).after(bridge::step_worlds).in_set(UniverseSet::Simulate))
             // The rings, glow marks and supernovae read each stepped world's report after the bridge too.
             .add_systems(PostUpdate, (marks::take_impacts, nova::take_novas).after(bridge::step_worlds).in_set(UniverseSet::Simulate))
+            // The thrown stars' and hot bodies' lights, after the bridge and the supernovae's, before SE's lighting reads them.
+            .add_systems(
+                PostUpdate,
+                lights::publish_lights.after(bridge::step_worlds).after(nova::take_novas).before(SystemSteps::Lighting).in_set(UniverseSet::Simulate),
+            )
             // The shake turns the view after its transform is set from the camera, before the view's matrices (as the
             // Viltrumite mod's does).
             .add_systems(
@@ -118,7 +126,8 @@ impl Plugin for ThrowPlugin {
 }
 
 /// The `throw` dev command (`camera.rs` hands it the rest of the line): `throw fragtemp K|off` here (every fragment's drawn
-/// temperature forced, for comparing the glow with US's pictures: `fragments::FragTemperature`), the surface grid's
+/// temperature forced, for comparing the glow with US's pictures: `fragments::FragTemperature`), `throw rocktemp K|off`
+/// (rocks thrown from the camera start that hot: `launch::RockTemperature`, to see a hot body light), the surface grid's
 /// `throw selftest`, `throw surface dump ["BODY"] FILE` and `throw surface glow on|off` (`surface/`), and `throw state`'s surface lines after
 /// `dev.rs`'s; every other arm in `dev.rs`.
 pub fn dev_command(world: &mut World, arg: &str) {
@@ -133,6 +142,17 @@ pub fn dev_command(world: &mut World, arg: &str) {
                 info!("throw: fragtemp {k} (every fragment drawn at {k} K)");
             }
             _ => warn!("throw: fragtemp wants a temperature in K (0 or more) or off, not {k:?}"),
+        },
+        ["rocktemp", "off"] => {
+            world.resource_mut::<launch::RockTemperature>().0 = None;
+            info!("throw: rocktemp off (rocks start at the equilibrium under their sun)");
+        }
+        ["rocktemp", k] => match k.parse::<f32>() {
+            Ok(k) if k.is_finite() && k > 0.0 => {
+                world.resource_mut::<launch::RockTemperature>().0 = Some(k);
+                info!("throw: rocktemp {k} (rocks thrown from the camera start at {k} K)");
+            }
+            _ => warn!("throw: rocktemp wants a temperature in K (above 0) or off, not {k:?}"),
         },
         ["selftest"] => surface::selftest_command(world),
         ["surface", "glow", v] => surface::glow_command(world, v),

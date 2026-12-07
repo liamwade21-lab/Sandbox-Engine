@@ -14,9 +14,8 @@
 //! part of its disc no body hides changes, or when the star settings change. With no star to draw nothing runs past one
 //! test.
 //!
-//! P8d: a thrown star casts no light on anything yet (port guide §9.2 row 10: SE's `BodyLighting` and `PatchLight` are
-//! to take it as an extra light, US's attenuation and colour); that, the shock ring on a star that is hit and the
-//! supernova's blobs and light are the next look task. Nothing here touches SE's lighting.
+//! Its light on everything else is `lights.rs`'s (a loose light, a sun like any other); nothing here touches SE's
+//! lighting.
 
 use bevy::camera::visibility::NoFrustumCulling;
 use bevy::prelude::*;

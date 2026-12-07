@@ -25,6 +25,11 @@ use crate::data::SeData;
 use crate::system::{BodyLighting, SystemBody};
 use crate::universe::SimTime;
 
+/// `throw rocktemp K|off` (a test aid, `mod.rs`): every rock thrown from the camera starts at this surface temperature
+/// (K) instead of the equilibrium under its sun, to see a hot body light its neighbours (`lights.rs`).
+#[derive(Resource, Default)]
+pub struct RockTemperature(pub Option<f32>);
+
 /// What kind of body is thrown: a rock of a mix, or a star-like body (the panel's Rock and Stars rows).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pick {
@@ -136,15 +141,16 @@ pub enum Refusal {
 }
 
 impl Refusal {
-    /// The refusal in words, `what` being the thrown body's kind and `target` the target's name.
-    pub fn words(&self, what: &str, target: &str) -> String {
+    /// The refusal in words, `what` being the thrown body's kind, `target` the name of what is aimed at and `collision`
+    /// the name of the collision's target (the same for a catalog body; for a thrown body, the body it was thrown at).
+    pub fn words(&self, what: &str, target: &str, collision: &str) -> String {
         match self {
             Refusal::Range(e) => e.clone(),
             Refusal::TooClose { beyond: true, back_km } => format!("the {what} would start beyond the aimed point: back away {back_km:.0} km"),
             Refusal::TooClose { beyond: false, back_km } => format!("the {what} would start touching or inside {target}: back away {back_km:.0} km"),
             Refusal::AtAim => format!("the {what} would start at the aimed point: the camera is there"),
             Refusal::Crowded { back_km } => {
-                format!("the {what} would start touching, inside or behind another body of {target}'s collision: back away {back_km:.0} km")
+                format!("the {what} would start touching, inside or behind another body of {collision}'s collision: back away {back_km:.0} km")
             }
             Refusal::Unmade(e) => e.clone(),
         }
@@ -256,31 +262,33 @@ fn plan_from_camera(world: &mut World, l: &Launch, body: &SystemBody, spot: Spot
         Spot::Place(p) => p.delta_m(aim.centre),
     };
     let camera = world.resource::<FlyCamera>().pos.delta_m(aim.centre);
-    plan(camera, aimed, radius, l.speed_kms * 1000.0, aim.radius_m * aim.shape.max_element()).map_err(|r| r.words(what, &name))
+    plan(camera, aimed, radius, l.speed_kms * 1000.0, aim.radius_m * aim.shape.max_element()).map_err(|r| r.words(what, &name, &name))
 }
 
 /// Throws as planned: refused when the body cannot be made, or the start would touch, lie inside or behind another body
 /// of the collision ([`clear_of`]; the main body was checked by the plan, and the world checks every body again).
 fn launch(world: &mut World, l: &Launch, body: &SystemBody, lighting: Option<&BodyLighting>, p: &Planned) -> Result<String, String> {
+    let started = std::time::Instant::now();
     let name = world.resource::<SeData>().catalog.display_name(body.obj).to_string();
     let what = l.pick.name();
     let thread = thread_for(world.resource::<ThrowWorlds>(), world.resource::<SeData>(), body.obj);
     let (radius, _) = made_size(l.make(), thread)?;
-    clear_of(p, radius, &world.resource::<ThrowWorlds>().others_round(body.obj)).map_err(|r| r.words(what, &name))?;
+    clear_of(p, radius, &world.resource::<ThrowWorlds>().others_round(body.obj)).map_err(|r| r.words(what, &name, &name))?;
     let (anchor, centre) = world_frame(world, body);
     let t = Throw {
         make: l.make(),
         place: centre.offset_m(p.start),
         velocity_ms: p.velocity,
-        surface_temperature_k: tune::equilibrium_temperature(lighting.map_or(0.0, |l| l.heat as f64)),
+        surface_temperature_k: world.resource::<RockTemperature>().0.unwrap_or_else(|| tune::equilibrium_temperature(lighting.map_or(0.0, |l| l.heat as f64))),
     };
     let msg = throw_at(world, body, lighting, &t, anchor)?;
     let aim_radius = drawn_aim(world, body).radius_m;
     Ok(format!(
-        "{msg}; it starts {:.3} km ahead of the camera, {:.3} km from the centre of what it is aimed at (radius {:.0} km)",
+        "{msg}; it starts {:.3} km ahead of the camera, {:.3} km from the centre of what it is aimed at (radius {:.0} km); thrown in {:.2} ms",
         (p.start - p.camera).length() / 1000.0,
         p.start.length() / 1000.0,
-        aim_radius / 1000.0
+        aim_radius / 1000.0,
+        started.elapsed().as_secs_f64() * 1000.0
     ))
 }
 
@@ -305,13 +313,17 @@ pub fn world_frame(world: &mut World, body: &SystemBody) -> (UPos, UPos) {
 /// Throws `t` at `body` (its catalog place `anchor`): into its collision, or a new one made from the catalog.
 pub fn throw_at(world: &mut World, body: &SystemBody, lighting: Option<&BodyLighting>, t: &Throw, anchor: UPos) -> Result<String, String> {
     let sim = world.resource::<SimTime>().clone();
+    let started = std::time::Instant::now();
     let spec = if world.resource::<ThrowWorlds>().contains(body.obj) {
         None
     } else {
         Some(TargetSpec::from_catalog(world.resource::<SeData>(), sim.jd, body, lighting)?)
     };
+    let spec_ms = started.elapsed().as_secs_f64() * 1000.0;
     let speed = if sim.paused || !(sim.rate > 0.0) { 0.0 } else { sim.rate };
-    world.resource_mut::<ThrowWorlds>().throw(body.obj, spec.as_ref(), t, speed, anchor)
+    let msg = world.resource_mut::<ThrowWorlds>().throw(body.obj, spec.as_ref(), t, speed, anchor)?;
+    let world_ms = started.elapsed().as_secs_f64() * 1000.0 - spec_ms;
+    Ok(format!("{msg} (the target's record {spec_ms:.2} ms, the world's part {world_ms:.2} ms)"))
 }
 
 #[cfg(test)]
@@ -334,7 +346,7 @@ mod tests {
         // Touching from a camera outside: a 2,000 km rock from 10,000 km starts 4,000 km from the centre, inside.
         let e = plan(DVec3::new(1.0e7, 0.0, 0.0), DVec3::ZERO, 1.0e6, 1.0e4, EARTH_M).unwrap_err();
         assert_eq!(e, Refusal::TooClose { beyond: false, back_km: 1371.0 });
-        assert_eq!(e.words("rock", "Earth"), "the rock would start touching or inside Earth: back away 1371 km");
+        assert_eq!(e.words("rock", "Earth", "Earth"), "the rock would start touching or inside Earth: back away 1371 km");
         // Clear: 3 radii ahead of the camera, on the line to the aimed point, here a spot on the surface, at the speed.
         let aimed = DVec3::new(0.0, EARTH_M, 0.0);
         let camera = DVec3::new(0.0, 6.0e7, 1.0e7);
@@ -378,7 +390,13 @@ mod tests {
         // The first rock where this one starts: back away until this start is a radius clear of it, 15 km.
         let e = clear_of(&p, 5.0e3, &[(p.start, 5.0e3)]).unwrap_err();
         assert_eq!(e, Refusal::Crowded { back_km: 15.0 });
-        assert!(e.words("rock", "Earth").contains("another body of Earth's collision: back away 15 km"));
+        assert!(e.words("rock", "Earth", "Earth").contains("another body of Earth's collision: back away 15 km"));
+        // Aimed at a thrown body: the collision is named by its target (the review's "another body of a thrown body at
+        // Earth's collision").
+        assert_eq!(
+            e.words("rock", "a thrown body at Earth", "Earth"),
+            "the rock would start touching, inside or behind another body of Earth's collision: back away 15 km"
+        );
         // A 1 km fragment half way between the camera and the start: the rock would start behind it.
         let between = (camera + p.start) * 0.5;
         assert!(clear_of(&p, 5.0e3, &[(between, 1.0e3)]).is_err());
