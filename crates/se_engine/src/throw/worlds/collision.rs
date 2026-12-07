@@ -24,8 +24,14 @@ use crate::throw::clock::{self, Approach, WorldClock};
 use crate::throw::frames::{self, Shown};
 use crate::throw::{BodyOverride, RecordId, StarLight, tune};
 
+/// The source of [`Collision::serial`]s.
+static NEXT_SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
 /// One collision: a target and everything thrown at it, in one world.
 pub struct Collision {
+    /// Its own number for the run, never given to another (a world's `BodyId`s mean something only in its own world: a
+    /// new collision at the same target numbers its bodies afresh).
+    pub serial: u64,
     pub target: ObjectRef,
     pub name: String,
     pub(super) world: UsWorld,
@@ -93,6 +99,7 @@ impl Collision {
         world.watch_finite(true);
         let id = world.add_body(body).map_err(|e| format!("{} cannot be simulated: {e}", spec.name))?;
         Ok(Collision {
+            serial: NEXT_SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             target: spec.obj,
             name: spec.name.clone(),
             world,
@@ -318,11 +325,12 @@ impl Collision {
                 shape_frame: DQuat::IDENTITY,
                 mass_kg: b.mass.value,
                 gone: false,
+                temperature_k: None,
                 star: star.then(|| star_light(b)),
             },
             None => {
                 let pos = shown.centre.offset_m(-self.offset_m);
-                BodyOverride { pos, orient: last_turn, radius_m: catalog_radius_m, shape, shape_frame: DQuat::IDENTITY, mass_kg: 0.0, gone: true, star: None }
+                BodyOverride { pos, orient: last_turn, radius_m: catalog_radius_m, shape, shape_frame: DQuat::IDENTITY, mass_kg: 0.0, gone: true, temperature_k: None, star: None }
             }
         }
     }

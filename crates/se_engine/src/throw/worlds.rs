@@ -85,6 +85,18 @@ pub struct Throw {
     pub surface_temperature_k: f32,
 }
 
+/// A body just thrown ([`ThrowWorlds::last_thrown`]): its collision ([`Collision::serial`]), its id in that collision's
+/// world, what it was made as, its radius (m) and mass (kg) at birth, and its turn (SE's).
+#[derive(Clone, Copy, Debug)]
+pub struct JustThrown {
+    pub collision: u64,
+    pub id: BodyId,
+    pub make: Make,
+    pub radius_m: f64,
+    pub mass_kg: f64,
+    pub orient: DQuat,
+}
+
 /// The ranges every throw is checked against before anything is made (`tune`): a body of `radius_m` starting `place_m`
 /// from the main body's centre at `velocity_ms` relative to it. Every number finite, the diameter above 0 and at most
 /// [`tune::MAX_DIAMETER_KM`], the speed at most light's, the start within [`tune::MAX_PLACE_M`] of the target.
@@ -281,6 +293,19 @@ impl ThrowWorlds {
 
     fn get(&self, target: ObjectRef) -> Option<&Collision> {
         self.collisions.iter().find(|c| c.target == target)
+    }
+
+    /// The target of the collision numbered `serial` ([`Collision::serial`]), while it runs.
+    pub fn target_of(&self, serial: u64) -> Option<ObjectRef> {
+        self.collisions.iter().find(|c| c.serial == serial).map(|c| c.target)
+    }
+
+    /// The body last thrown at `target`'s collision, as it was made (it joins its world at the world's next frame).
+    pub fn last_thrown(&self, target: ObjectRef) -> Option<JustThrown> {
+        let c = self.get(target)?;
+        let &(id, make) = c.thrown.last()?;
+        let b = c.world.body(id)?;
+        Some(JustThrown { collision: c.serial, id, make, radius_m: b.radius.value, mass_kg: b.mass.value, orient: frames::to_se_turn(b.rotation.value) })
     }
 
     /// The bodies of `target`'s collision besides its main body, relative to the main body, with their radii

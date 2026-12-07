@@ -735,6 +735,14 @@ first part). This file: what is here, who must honour it, and the gotchas.
 
 ## Who honours it (keep this list current)
 
+- Thrown planets (`thrown_planets.rs`) are overridden bodies like any other, so everything below serves them; besides:
+  the ephemeris answers one from `RuntimePlaces` (no orbit), `SystemBody::runtime` hides one without its override
+  (`system.rs` `update_bodies`), no point sprite and no orbit line for one, `Terrain::whole` holds its ground back until
+  it can be drawn whole and `Terrain::suspended` keeps the ones past the 8 grounds unresolved (planet-shine and eclipses
+  skip them), `PatchLight::heat` gives its ground its temperature, `draw.rs` draws no rock while it is drawn as a body,
+  `click.rs` offers it once, `launch.rs` and `dev.rs` send a throw named at it to its collision, the session saves none,
+  the hero's lock-on and the Sidewinder's destination let go of it when gone.
+
 - Gone: `update_projected_size` sets its `px_radius` to 0, so everything shown by size on screen hides by itself (the
   ground, sea and clouds, the sky shell, the star sphere, rings, models). Besides that it is skipped by the lighting (a
   gone star lights nothing; a gone planet reflects nothing; the ships', the hero's and the sandbox's light too), the star
@@ -804,6 +812,111 @@ first part). This file: what is here, who must honour it, and the gotchas.
   shape stretches the ground unevenly: when that error passes 3 cm a new field is made (`CARRY_ERROR_M`). A waiting
   set-down (`Pending::drawn`) is carried from its own size. `sbx where` logs his place to 9 decimals.
 
+## Thrown planets (`thrown_planets.rs`, B10, 2026-12-07; fix rounds 1 and 2 the same day)
+
+The user: "i can't land on the planets i throw, there is no collision at all ... just reuse space engine terrain for the
+planets that are thrown". A rock the player throws (`Make::Rock`, any mix, any size) is, while it lives, a real body of
+the active star system: a runtime catalog record and a `SystemBody`, placed every frame by a `BodyOverride` the bridge
+writes, as a collision's target is. Nothing new draws its ground or answers its heights: everything in "Who honours it"
+serves it. Thrown stars, dead stars, black holes and fragments stay as they were.
+
+- One owner, `thrown_planets.rs`. `made` (called by `launch::throw_at` after every successful throw, so in the throw's
+  frame) makes the record (`Catalog::add_runtime_body`, `se_core`), gives it its place (below) BEFORE it queues the
+  spawn (`system::spawn_member`, the one public way to add a member to the entered system: `SystemLoad` stays private),
+  and adds a row to the table (its collision's `serial`, its rock's `BodyId`, its `ObjectRef`). Order in a frame:
+  `SystemSteps::Members` (the spawn) runs before the throw chain (`allot_grounds`, then the bridge), which runs before
+  `Bodies`, so a new member's override is in place the first frame its entity exists. The bridge asks the table each
+  frame: `Planets::place` writes the override where the rock is (place, turn, radius, mass, the surface temperature, and
+  its tidal shape as a target's is drawn: the nearest shape without a turn, `TargetRest`, keyed by any body),
+  `Planets::planet_of` sets `ThrownBody::planet` / `as_body`, and `Planets::settle` ends it.
+- The record has NO orbit (`add_runtime_body` refuses one). Its place is in `se_core`'s `RuntimePlaces`, a shared table
+  inside the catalog (`Catalog::runtime_places()`, interior: no `catalog_mut`, `revision` and `edits` do not move): the
+  owner writes the place, velocity (the anchor's motion plus the rock's velocity against its world's main body) and
+  turn every frame and at the throw; `Ephemeris::position_depth` and `orientation` answer a runtime body from it (the
+  stored place carried by the stored velocity to the date asked), so everything that asks the ephemeris (a camera
+  binding, the hero's lock-on, the sandbox's `place_on`, a script's Go To, the HUD) finds it where it is drawn. The place
+  goes with the record. The info panel shows no orbit rows for one.
+- The record: parent the system's root; class by mix (`class_of`: rock Selena, iron Ferria, ice Glacia; under
+  `tune::PLANET_MIN_RADIUS_M`, 200 km radius, the port's generator's limit for a round body, an `Asteroid` of tag
+  Asteroid whatever the mix); radius and mass the rock's at birth; `NoAtmosphere`, `NoOcean`, `NoClouds`, `NoRings`
+  (without them SE's completion fills air and sea in on a solid planet, `climate::catalog_body_in`); no life, so no
+  trees, towns or stations; surface SE's generator's from its seeds (its name and parent). Names "Rock 1", "Iron ball
+  2", "Ice ball 3", one count over the run, never given again (a name taken by another object is skipped).
+  `SystemBody::runtime` bodies are hidden (as gone) on any frame without an override (`system.rs` `update_bodies`), and
+  the overlay draws no orbit line for one; no `BatchedSprite` is made for one (no point sprite: far away it is the rock).
+- Rock or planet (C; fix round 2): the owner alone decides. A thrown planet is a candidate for ground only while drawn
+  larger than its rock's smallest size, `draw::ROCK_LEAST_PX_RADIUS` (US's 4 px across = 2 px of `px_radius`, from
+  the same `BODY_SCALE_MULTIPLIER` the rock is drawn by); one drawn as a planet now (not `suspended`) stays one down to
+  that over `PLANET_GROUND_KEEP` (1.6 px). Every other one is `Terrain::suspended` (its rock), so the terrain's own 0.5 px
+  "resolved" test never decides for one. The planet draws while it holds ground AND its ground can draw whole
+  (`Terrain::whole`: none of it before its six roots are built, asking only for the missing roots meanwhile;
+  `Terrain::ground_ready` true exactly from the frame it first draws); else the rock is drawn (`draw.rs` draws no rock
+  for a body with `as_body`), so never both, never neither (but for a camera jump, or the first run after a
+  `planet.wesl` edit, whose ground pipelines compile for a while: then neither shows). Measured (a 100 km rock, steps
+  of 200 km, 2 frames apart): coming in it turns planet at 2.01 px, going out rock at 1.60 px; the dot's light in the
+  pictures 4,723 to 4,786 and 3,879 to 4,058 across the two switches, no empty frame. Going out the rock is drawn at 2
+  px where the planet was 1.6 (the hysteresis's 0.8 px across); coming in, no step. The cursor (`click.rs`) offers a thrown planet once: as its rock (its collision, `Spot::Place`), the
+  `SystemBody` only while it is drawn as a body.
+- Grounds (D): at most `tune::PLANET_GROUNDS` (8) hold ground, the largest on screen first, one holding keeping its
+  place against another up to `PLANET_GROUND_KEEP` (1.25) times larger (`ThrownPlanets::grounds`; `allot_grounds`, a
+  system of its own before the bridge, since `Planets` reads `Terrain` and the surface hook writes it). The others are
+  `Terrain::suspended`: unresolved to the terrain (no nodes asked), and after `PLANET_GROUND_IDLE_FRAMES` (60) their
+  nodes are freed (`terrain::free_ground`: nodes, light pages, shells; one log line "frees its ground"). A suspended
+  ground is also skipped by the planet-shine receivers (`system.rs` `update_lighting`) and the ground's eclipses
+  (`terrain.rs` `update_eclipses`): those per-resolved-body costs were most of F1's 2.4 ms. A planet holding no ground
+  owns no GPU object.
+- The heat look (G): the override carries the rock's surface temperature (`BodyOverride::temperature_k`, `None` for every
+  other body), `update_bodies` copies it onto `SystemBody::temperature_k`, and the terrain puts it in the light record
+  it already writes in place (`PatchLight::heat`, `throw::heat_record`: x the temperature, yzw the knee), relit whenever
+  it changes (`last_heat`; the temperature rounded to whole kelvin, so a cooling planet relights once a kelvin).
+  `planet.wesl` `thermal_emission` then takes its ground at that temperature, cooler with height as on SE's own hot
+  worlds (`(1 - 0.2 h) T`, the giants' branch), with SE's own emission maths (Planck against the star by luminance), through
+  `blackbody.wesl` `knee_glow` with the solid fragments'
+  knee (`GLOW_KNEE_K`, `GLOW_STEP`, `GLOW_MAX`; no `knee.w` cap for the distance to the star, which the hit ground adds:
+  a hot planet far from the Sun is brighter against its sunlit ground than near it). Every other body's record holds 0
+  there: same pipelines, same pictures (Earth from orbit against base.exe: 72 pixels differ, by at most 3). The info
+  panel's temperature for one is the temperature now. `PatchLight` grew 16 bytes (752 to 768): its twins
+  `ground_light.wesl` and `clouds.wesl` changed with it. Limit (measured): the relief shows in the glow only under about
+  2,200 K. Above it the knee's `GLOW_MAX` (3 times the knee's brightness) holds every temperature to one brightness, so a
+  3,000 K planet is one flat glow from orbit and from the ground (luminance sd 0.5 from orbit, 0.3 at 2 m) while a 1,900
+  K one shows its maria (sd 9.0 from orbit); the hit ground's glow has the same cap. A 1,000 K one shows its sunlit
+  ground and is dark at night.
+- Not built (fix round 2, item 4, stopped at its bound): the rock drawn in the planet's own far colour. SE's generator's
+  colour (`Terrain::surf_gen.color`, linear, what a point sprite is tinted with) is not what its ground looks like (the
+  ground's colour comes from its textures). Measured at the switch, the disc's mean colour, rock (frame 1) then planet:
+  rock US (183,166,148) / generator (190,187,184) then (166,152,116); iron US (178,180,180) / generator (176,167,156)
+  then (172,174,170); ice US (187,191,193) / generator (175,175,173) then (207,207,206). US's colour is the nearer in all
+  three, so the rock keeps it. A matching colour would have to be read from the drawn ground (its mean albedo map).
+- Its life: placed each frame while its rock is in its world. Not placed (merged, swallowed, broken up, removed far
+  away, its collision reset or ended) its override repeats its last one with `gone` (its runtime place frozen, velocity
+  0) for `tune::PLANET_DROP_FRAMES` (10) frames, so every reader of `gone` sees it (the walker and the camera let go, Go
+  To is refused, the hero's lock-on and the Sidewinder's destination let go: `viltrumite/hero.rs`, `sidewinder/pilot.rs`,
+  which also let go of a lock on a placeholder, `Catalog::is_placeholder`, should they not have run meanwhile); then, in
+  the world's commands, `system::despawn_member` despawns its entity with the member entities it owns (`BodyAttached`
+  nodes, a `SkyOf`), `Catalog::drop_runtime_body` leaves a placeholder (and drops its runtime place), and the camera
+  lets go of it (follow, flight, selection, history). Leaving its system drops it at once. After a takeover the planet
+  is the collision's main body and lives on. The session never names one (`session.rs` `saved_refs`: neither the
+  selection nor the bound body is saved; the binding is then free).
+- Never a target of its own: a throw aimed at it (the cursor, `throw rock ... "Rock 1" [LAT LON]`, `throw place ...
+  "Rock 1"`) joins its collision: `launch::throw_at` maps it itself (`throw_target`: in the gone frames it aims at the
+  collision's survivor), as do `throw reset` / `throw poison` with its name; `throw override` refuses it.
+- The star browser's search shares the catalog: a throw or a drop while a search runs copies the catalog once
+  ("catalog shared: copied it in 203ms", `Arc::make_mut`). With `RuntimePlaces` nothing else of a thrown planet
+  touches `catalog_mut` per frame.
+- Cost (F1, the tester's 30 rocks in real time): 6.15 ms against base.exe's 5.38 ms (+0.77 ms; 5.64 with no ground
+  held): what remains is the 8 grounds' nodes and the 30 labels and markers; the GPU counts after a reset are base's.
+- `throw state` lists the planets ("Rock 1 (Body(10015)): the rock BodyId {..} of collision 1 ...; found by its name"),
+  each one as drawn (radius, px, shown or hidden, ground held, ready, nodes) and how many the system, the search box and
+  the runtime places hold.
+- Gotchas met: a record without an orbit sat at its star's centre until it had a runtime place (lava ground); a ground
+  drawn face by face showed the rock and the ground over each other for four frames; the back face's root was never
+  asked for, so the ground was never "ready" (both fixed by `Terrain::whole`). `Catalog::retire` leaves child links:
+  the twin method takes both, or the body would spawn again when the system is entered next. Adding and dropping change
+  `revision` only, never `edits`, so no collision or override ends (`end_edited`). A query of `&mut Terrain` in the
+  bridge's `SystemParam` conflicts with the surface hook's (B0001): the allotment is its own system. The takeover scene
+  (6,000 km at the Moon) looked black from the ground at the tester's spot: it was the night side under the gas, now
+  glowing by G.
+
 ## Speed, the package, the manual (P10, 2026-12-07)
 
 - Costs at the user's settings, the first throw's frame and the GPU counts over five rounds, and how to measure again
@@ -857,4 +970,10 @@ first part). This file: what is here, who must honour it, and the gotchas.
   the override's offset; `FlyCamera::bound` is the cure), a script's own Go To flight and `GotoLocation` (`scripting.rs`:
   they fly to the catalog's place, and the binding at the flight's end takes it), the corona's colour under a star light (the catalog's temperature), the moons' eclipses on a scaled planet's flat rings (in
   catalog radii), a star light's change in the Sidewinder's star heat (`elite_sim::stars::heat_rate` takes only distance
-  and radius), a truly turned target (above).
+  and radius), a truly turned target (above). A thrown planet's spin: `RuntimePlaces` holds a turn, no spin, so the
+  ephemeris gives one a fixed turn within a frame; `ship::spin_at` (the ship's and the walker's carried velocity) and the
+  hero's smoothed spin read none for it (decided 2026-12-07, not built).
+- Measured and accepted (fix round 2): a throw's frame costs about 4 ms more than before thrown planets (the slowest
+  frame 27 ms against 22 at the first throw, 13 against 9 at the tenth: the record, its spawn and its ground's first
+  nodes); the peak GPU counts while planets hold ground (8, plus those in their idle frames) were 1,162 / 1,239 / 1,211
+  bind groups / buffers / textures against 1,066 / 1,135 / 1,163 with ten 300 km rocks, back to base after a reset.

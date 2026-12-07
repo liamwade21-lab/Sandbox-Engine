@@ -20,7 +20,7 @@ use se_core::usim::{self, RockMix, StarKind};
 
 use super::panel::distance;
 use super::worlds::{Aim, Make, TargetSpec, Throw, ThrowWorlds, check_throw, make_star, rock_noun, star_name};
-use super::{RecordId, frames, tune};
+use super::{RecordId, frames, thrown_planets, tune};
 use crate::camera::FlyCamera;
 use crate::data::SeData;
 use crate::system::{BodyLighting, SystemBody};
@@ -312,8 +312,16 @@ pub fn world_frame(world: &mut World, body: &SystemBody) -> (UPos, UPos) {
     (anchor, world.resource_mut::<ThrowWorlds>().frame_centre(body.obj, anchor))
 }
 
-/// Throws `t` at `body` (its catalog place `anchor`): into its collision, or a new one made from the catalog.
+/// Throws `t` at `body` (its catalog place `anchor`): into its collision, or a new one made from the catalog. A thrown
+/// planet is never a target of its own: a throw at one is a throw into its collision (`thrown_planets::throw_target`; `t`
+/// is a place of the game, so it starts where it was asked to).
 pub fn throw_at(world: &mut World, body: &SystemBody, lighting: Option<&BodyLighting>, t: &Throw, anchor: UPos) -> Result<String, String> {
+    let target = thrown_planets::throw_target(world.resource(), world.resource(), body.obj)?;
+    if target != body.obj {
+        let (body, lighting) = target_body(world, target)?;
+        let anchor = anchor_of(world, target);
+        return throw_at(world, &body, lighting.as_ref(), t, anchor);
+    }
     let sim = world.resource::<SimTime>().clone();
     let started = std::time::Instant::now();
     let spec = if world.resource::<ThrowWorlds>().contains(body.obj) {
@@ -325,6 +333,8 @@ pub fn throw_at(world: &mut World, body: &SystemBody, lighting: Option<&BodyLigh
     let speed = if sim.paused || !(sim.rate > 0.0) { 0.0 } else { sim.rate };
     let msg = world.resource_mut::<ThrowWorlds>().throw(body.obj, spec.as_ref(), t, speed, anchor)?;
     let world_ms = started.elapsed().as_secs_f64() * 1000.0 - spec_ms;
+    // A rock is a body of the system from this frame on.
+    thrown_planets::made(world, body.obj, t);
     Ok(format!("{msg} (the target's record {spec_ms:.2} ms, the world's part {world_ms:.2} ms)"))
 }
 

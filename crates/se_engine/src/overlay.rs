@@ -739,8 +739,8 @@ pub(crate) fn draw_orbits(
         *members = (active.root, data.catalog.system_members(&active.name));
     }
     let mut mesh = egui::Mesh::default();
-    // A gone body (`throw::BodyOverrides`) has no path.
-    let gone: Vec<ObjectRef> = if overrides.is_empty() { Vec::new() } else { bodies.iter().filter(|b| b.gone).map(|b| b.obj).collect() };
+    // A gone body (`throw::BodyOverrides`) has no path, nor has a thrown planet (made while the game runs).
+    let gone: Vec<ObjectRef> = if overrides.is_empty() { Vec::new() } else { bodies.iter().filter(|b| b.gone || b.runtime).map(|b| b.obj).collect() };
     for &obj in &members.1 {
         // A barycentre of bodies counts as its first body (the Earth-Moon one's path is a planet's,
         // a binary asteroid's an asteroid's); one of stars as a barycentre.

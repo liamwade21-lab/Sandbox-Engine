@@ -219,7 +219,7 @@ Planet \"Round\" { ParentBody \"Duo\" Radius 6000 Mass 1 Orbit { SemiMajorAxis 2
             assert!(lit.windows(2).all(|p| p[0].0 >= p[1].0) && lit.len() == want.len());
         };
         check(&bodies, &overrides);
-        let o = BodyOverride { pos: bodies[0].pos, orient: DQuat::IDENTITY, radius_m: 7.0e8, shape: DVec3::ONE, shape_frame: DQuat::IDENTITY, mass_kg: 1.0e30, gone: false, star: Some(StarLight { luminosity_w: 2.0e27, temperature_k: 9000.0 }) };
+        let o = BodyOverride { pos: bodies[0].pos, orient: DQuat::IDENTITY, radius_m: 7.0e8, shape: DVec3::ONE, shape_frame: DQuat::IDENTITY, mass_kg: 1.0e30, gone: false, temperature_k: None, star: Some(StarLight { luminosity_w: 2.0e27, temperature_k: 9000.0 }) };
         overrides.set(b, o);
         check(&bodies, &overrides);
         bodies[2].gone = true;

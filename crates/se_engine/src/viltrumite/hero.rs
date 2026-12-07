@@ -1656,6 +1656,15 @@ pub(crate) fn hero_move(
         .filter(|(b, _)| !b.gone)
         .map(|(b, terrain)| BodyInfo { obj: b.obj, pos: b.pos, orient: b.orient, radius: b.radius_m, shape: b.shape, gm: G * body_mass_now(&data, &overrides, b), terrain })
         .collect();
+    // A locked-on body that is gone is let go (a thrown planet's record goes a few frames later, `throw/thrown_planets.rs`:
+    // its placeholder too, should he not have been shown meanwhile).
+    let gone = |t: ObjectRef| data.catalog.is_placeholder(t) || (!overrides.is_empty() && q.iter().any(|(b, _)| b.obj == t && b.gone));
+    if let Some(t) = hero.lock.filter(|&t| gone(t)) {
+        hero.lock = None;
+        let name = Some(data.catalog.display_name(t)).filter(|n| !n.is_empty()).unwrap_or("The body locked on");
+        hero.note = Some(format!("{name} is gone"));
+        info!("viltrumite: lock-on let go: {name} ({t:?}) is gone");
+    }
     let decks = clouds.active.and_then(|e| q.get(e).ok()).map(|(b, _)| b.obj);
     let camera_m = hero.dist + hero.zoom;
     // F6's one support: the ground, or a roof within his step (his middle's feet, `STAND_M` under it). On a roof he's on land.

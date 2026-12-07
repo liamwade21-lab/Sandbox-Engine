@@ -62,6 +62,9 @@ pub struct BodyOverride {
     pub mass_kg: f64,
     /// Destroyed: nothing of it is drawn, it lights, shades and pulls nothing.
     pub gone: bool,
+    /// Its surface temperature now (K), which its ground glows by (`SystemBody::temperature_k`): a thrown planet's
+    /// (`thrown_planets.rs`); `None` keeps SE's own look (every other body).
+    pub temperature_k: Option<f32>,
     /// A star's light; `None` keeps the catalog's.
     pub star: Option<StarLight>,
 }
@@ -213,7 +216,7 @@ mod tests {
     fn set_get_remove_clear() {
         let mut o = BodyOverrides::default();
         assert!(o.is_empty() && o.get(ObjectRef::Body(3)).is_none());
-        let v = BodyOverride { pos: UPos::ZERO, orient: DQuat::IDENTITY, radius_m: 1.0, shape: DVec3::ONE, shape_frame: DQuat::IDENTITY, mass_kg: 2.0, gone: false, star: None };
+        let v = BodyOverride { pos: UPos::ZERO, orient: DQuat::IDENTITY, radius_m: 1.0, shape: DVec3::ONE, shape_frame: DQuat::IDENTITY, mass_kg: 2.0, gone: false, temperature_k: None, star: None };
         o.set(ObjectRef::Body(3), v);
         assert_eq!(o.get(ObjectRef::Body(3)), Some(&v));
         assert!(o.get(ObjectRef::Star(3)).is_none());

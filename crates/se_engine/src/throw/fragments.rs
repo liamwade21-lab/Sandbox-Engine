@@ -573,6 +573,8 @@ mod tests {
             black_hole: false,
             outer_material: None,
             height_maps: None,
+            planet: None,
+            as_body: false,
         }
     }
 

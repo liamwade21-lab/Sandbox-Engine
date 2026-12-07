@@ -1256,6 +1256,14 @@ pub fn fly(
     if panels.open == Some(super::panels::Side::Left) && (panels.nav.is_empty() || pilot.ticks % 60 == 0) {
         panels.nav = nav_rows(&bodies, &data, &sim, pilot, ship_u, here);
     }
+    // A locked body that is gone is let go (a thrown planet's record goes a few frames later, `throw/thrown_planets.rs`: its
+    // placeholder too, kept by a boarding while he was out).
+    let gone = |o: ObjectRef| data.catalog.is_placeholder(o) || bodies.iter().any(|(sb, _)| sb.obj == o && sb.gone);
+    if let Some(Dest::Body(o)) = pilot.locked().filter(|d| matches!(d, Dest::Body(o) if gone(*o))) {
+        pilot.unlock(false);
+        let name = Some(data.catalog.display_name(o)).filter(|n| !n.is_empty()).unwrap_or("The destination");
+        msg.show(format!("{name} is gone: destination cleared"));
+    }
     // The locked destination's place and radius this frame (a body found among this system's, or another system's star by
     // the ephemeris): its mark and the HUD's line are made from it below, once the ticks have moved the ship.
     let dest_at = match pilot.locked() {

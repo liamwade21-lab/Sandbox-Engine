@@ -16,6 +16,54 @@ pub struct Ephemeris<'a> {
     pub catalog: &'a Catalog,
 }
 
+/// Where a body made while the game runs (`Catalog::add_runtime_body`: a thrown planet) is, as its owner last gave it:
+/// at `jd` its place, velocity (m/s, universe frame) and turn. Such a record has no orbit: the ephemeris answers from
+/// this ([`RuntimePlace::at`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RuntimePlace {
+    pub jd: f64,
+    pub pos: UPos,
+    pub velocity_ms: DVec3,
+    pub orient: DQuat,
+}
+
+impl RuntimePlace {
+    /// Its place at `jd`: the given place carried by the given velocity, so a finite difference of places gives the
+    /// velocity back.
+    pub fn at(&self, jd: f64) -> UPos {
+        self.pos.offset_m(self.velocity_ms * ((jd - self.jd) * 86_400.0))
+    }
+}
+
+/// The places of the catalog's runtime bodies, by body index: a small table shared inside the catalog and written in
+/// place by the bodies' owner every frame (interior: no `catalog_mut`, so neither `Catalog::revision` nor
+/// `Catalog::edits` moves, and nothing is copied while another holder of the catalog reads it). A copy of the catalog
+/// shares the table.
+#[derive(Clone, Debug, Default)]
+pub struct RuntimePlaces(std::sync::Arc<std::sync::RwLock<std::collections::HashMap<u32, RuntimePlace>>>);
+
+impl RuntimePlaces {
+    pub fn set(&self, body: u32, place: RuntimePlace) {
+        self.0.write().unwrap_or_else(|e| e.into_inner()).insert(body, place);
+    }
+
+    pub fn get(&self, body: u32) -> Option<RuntimePlace> {
+        self.0.read().unwrap_or_else(|e| e.into_inner()).get(&body).copied()
+    }
+
+    pub fn remove(&self, body: u32) {
+        self.0.write().unwrap_or_else(|e| e.into_inner()).remove(&body);
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.read().unwrap_or_else(|e| e.into_inner()).len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
 const MAX_DEPTH: usize = 16;
 
 /// Days between the two positions a tidally locked body's pole is taken from.
@@ -46,7 +94,21 @@ impl<'a> Ephemeris<'a> {
         th.offset_m(orbit.analytic_model.as_deref()?, jd)
     }
 
+    /// The given place of a runtime body (`RuntimePlaces`): a body without an orbit, of `RUNTIME_SOURCE`, whose owner
+    /// gave one. (The orbit is looked at first, so other bodies pay one test.)
+    fn runtime_place(&self, r: ObjectRef) -> Option<RuntimePlace> {
+        let ObjectRef::Body(i) = r else { return None };
+        let b = &self.catalog.bodies[i as usize];
+        if b.orbit.is_some() || b.source != crate::catalog::RUNTIME_SOURCE {
+            return None;
+        }
+        self.catalog.runtime_places().get(i)
+    }
+
     fn position_depth(&self, r: ObjectRef, jd: f64, depth: usize) -> UPos {
+        if let Some(p) = self.runtime_place(r) {
+            return p.at(jd);
+        }
         if let Some(p) = self.de_position(self.orbit_of(r), jd) {
             return p;
         }
@@ -156,6 +218,9 @@ impl<'a> Ephemeris<'a> {
 
     /// Body orientation (body frame -> universe) at `jd`.
     pub fn orientation(&self, r: ObjectRef, jd: f64) -> DQuat {
+        if let Some(p) = self.runtime_place(r) {
+            return p.orient;
+        }
         match r {
             ObjectRef::Body(i) => {
                 let b = &self.catalog.bodies[i as usize];
@@ -298,6 +363,10 @@ impl BatchPlan {
         let mut slot = std::collections::HashMap::<ObjectRef, u32>::new();
         let mut chain = Vec::new();
         for r in objs {
+            // A runtime body's place is given, not hung from its parent: solved the plain way (`RuntimePlaces`).
+            if matches!(r, ObjectRef::Body(i) if catalog.bodies[i as usize].source == crate::catalog::RUNTIME_SOURCE) {
+                continue;
+            }
             // r, its parent, ... up to a root; at most MAX_DEPTH steps, like position_depth.
             chain.clear();
             chain.push(r);
@@ -432,6 +501,54 @@ fn fixed_frame(parent: DQuat, lon: f64, lat: f64, b: &crate::sc::Block) -> DQuat
 mod tests {
     use super::*;
     use crate::units::METERS_PER_AU;
+
+    /// A runtime body's place is the given one at the given date, carried by the given velocity at any other, so a
+    /// reader's finite difference gives the velocity back; its turn is the given one; a batch solves it the same; it is
+    /// never at its parent's centre once given a place, and its place goes with its record.
+    #[test]
+    fn a_runtime_body_is_where_its_owner_put_it() {
+        let mut c = Catalog::new();
+        c.load_sc("Star \"Sun\" { RA 0 Dec 0 Dist 0.00001 Class \"G2V\" MassSol 1 }\n", "t.sc");
+        c.finalize();
+        let block = crate::sc::parse("NoAtmosphere true");
+        let rec = crate::catalog::BodyRecord {
+            tag: crate::catalog::BodyTag::Planet,
+            names: vec!["Rock 1".to_string()],
+            parent: "Sun".to_string(),
+            class: Some("Selena".to_string()),
+            radius_km: 1737.0,
+            mass_kg: 7.3e22,
+            oblateness: 0.0,
+            color: None,
+            albedo: 0.3,
+            orbit: None,
+            rotation: RotationModel::from_body_block(&block),
+            lock: RotationLock::from_body_block(&block),
+            source: String::new(),
+            block,
+        };
+        let i = c.add_runtime_body(rec).unwrap();
+        let r = ObjectRef::Body(i);
+        let (jd, pos, v) = (2_461_000.5, UPos::from_meters(DVec3::new(1.5e11, 2.0e7, -3.0e9)), DVec3::new(-2.0e4, 1.0e3, 30.0));
+        let orient = DQuat::from_rotation_y(0.7);
+        c.runtime_places().set(i, RuntimePlace { jd, pos, velocity_ms: v, orient });
+        let eph = Ephemeris::new(&c);
+        assert_eq!(eph.position(r, jd), pos);
+        let later = eph.position(r, jd + 0.5);
+        assert!((later.delta_m(pos) - v * 43_200.0).length() < 1e-3, "{}", later.delta_m(pos));
+        let h = 10.0 / 86_400.0;
+        let fd = eph.position(r, jd + h).delta_m(eph.position(r, jd - h)) / 20.0;
+        assert!((fd - v).length() < 1e-3 * v.length(), "{fd} {v}");
+        assert_eq!(eph.orientation(r, jd), orient);
+        let sun = eph.position(c.find("Sun").unwrap(), jd);
+        assert!(eph.position(r, jd).delta_m(sun).length() > 1.0e11, "not at the star's centre");
+        let plan = BatchPlan::new(&c, [r]);
+        let mut frame = PlanFrame::default();
+        plan.solve_parents(&eph, jd, &mut frame);
+        assert_eq!(plan.solve(&eph, r, &frame), (pos, orient));
+        assert!(c.drop_runtime_body(r));
+        assert!(c.runtime_places().get(i).is_none());
+    }
 
     #[test]
     fn fixed_position_turns_with_its_parent_and_stands_upright() {

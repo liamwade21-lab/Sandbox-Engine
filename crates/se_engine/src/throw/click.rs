@@ -172,14 +172,23 @@ fn hover(view: &View, dir: DVec3, at: egui::Pos2, cam: &FlyCamera, scene: &mut S
     scene.seen.extend(seen_markers.filter(|m| m.seen(&scene.overlay, selected == Some(m.obj))).map(|m| (m.obj, m.screen)));
     let any_seen = !scene.seen.is_empty();
     for b in scene.bodies.iter().filter(|b| b.radius_m > 0.0 && !b.gone) {
+        // A thrown planet (`thrown_planets.rs`) is offered once, as its rock (a throw at it joins its collision): as
+        // this body while it draws it, else as the rock it still is (below).
+        let what = if !b.runtime {
+            What::Body(b)
+        } else if let Some(t) = scene.thrown.0.iter().find(|t| t.planet == Some(b.obj) && t.as_body) {
+            What::Thrown(t)
+        } else {
+            continue;
+        };
         if b.px_radius >= tune::SOLID_MIN_PX {
             let centre = b.pos.delta_m(cam.pos);
-            solids.push((Solid { centre, orient: b.orient, semi: b.shape * b.radius_m, gone: false }, What::Body(b)));
+            solids.push((Solid { centre, orient: b.orient, semi: b.shape * b.radius_m, gone: false }, what));
         } else if let Some(screen) = any_seen.then(|| scene.seen.get(&b.obj)).flatten() {
-            points.push((Point { centre: b.pos.delta_m(cam.pos), px: screen.distance(cursor) }, What::Body(b)));
+            points.push((Point { centre: b.pos.delta_m(cam.pos), px: screen.distance(cursor) }, what));
         }
     }
-    for t in scene.thrown.0.iter().filter(|t| t.kind == Kind::Thrown) {
+    for t in scene.thrown.0.iter().filter(|t| t.kind == Kind::Thrown && !t.as_body) {
         let centre = t.pos.delta_m(cam.pos);
         if px_of(centre, t.radius_m) >= tune::SOLID_MIN_PX {
             solids.push((Solid { centre, orient: t.orient, semi: DVec3::splat(t.radius_m), gone: false }, What::Thrown(t)));
@@ -267,9 +276,12 @@ fn plan_hover(
     Ok(p)
 }
 
-/// A thrown body's name in the panel.
+/// A thrown body's name in the panel: a thrown planet's own ("Rock 1, thrown at Earth").
 fn thrown_name(cat: &Catalog, t: &ThrownBody) -> String {
-    format!("a thrown body at {}", cat.display_name(t.collision))
+    match t.planet {
+        Some(p) => format!("{}, thrown at {}", cat.display_name(p), cat.display_name(t.collision)),
+        None => format!("a thrown body at {}", cat.display_name(t.collision)),
+    }
 }
 
 const WHITE: egui::Color32 = egui::Color32::from_rgb(235, 235, 235);

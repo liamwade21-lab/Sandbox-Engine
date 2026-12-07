@@ -350,6 +350,8 @@ pub struct Catalog {
     /// Generated records replaced in place by a later definition: their earlier names may still
     /// point at them, so [`Catalog::unload_generated`] sweeps the whole name maps for those.
     replaced_generated: std::collections::HashSet<ObjectRef>,
+    /// Where the runtime bodies ([`Catalog::add_runtime_body`]) are, given by their owner every frame.
+    runtime_places: crate::ephemeris::RuntimePlaces,
 }
 
 /// Source of [`Catalog::revision`] values, so that no two catalogs share one.
@@ -357,6 +359,9 @@ static NEXT_REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU6
 
 /// The source of a record [`Catalog::unload_generated`] emptied.
 pub const UNLOADED_SOURCE: &str = "unloaded";
+
+/// The source of a body [`Catalog::add_runtime_body`] made while the game runs (a rock the player threw).
+pub const RUNTIME_SOURCE: &str = "runtime";
 
 fn key(name: &str) -> String {
     name.trim().to_lowercase()
@@ -1453,6 +1458,69 @@ impl Catalog {
         }
     }
 
+    /// Appends a body made while the game runs (a rock the player threw, which becomes a body of the active system for as
+    /// long as it lives): its names go into the lookups and it is resolved as a loaded body is (its parent's child link),
+    /// its source becoming [`RUNTIME_SOURCE`]. It has no orbit: the ephemeris answers its place from
+    /// [`Catalog::runtime_places`], which its owner writes. Only records are added, so [`Catalog::edits`] does not
+    /// change. `None`, and nothing changed, when it has an orbit or no name, any of its names is taken or its parent is
+    /// unknown.
+    pub fn add_runtime_body(&mut self, mut rec: BodyRecord) -> Option<u32> {
+        if rec.orbit.is_some() || rec.names.is_empty() || rec.names.iter().any(|n| self.find(n).is_some()) || self.find(&rec.parent).is_none() {
+            return None;
+        }
+        rec.source = RUNTIME_SOURCE.to_string();
+        let idx = self.bodies.len() as u32;
+        self.register(&rec.names, ObjectRef::Body(idx));
+        self.bodies.push(rec);
+        self.finalize();
+        Some(idx)
+    }
+
+    /// Takes out a body [`Catalog::add_runtime_body`] made: its names, its parent's child link and its given place go
+    /// and its record is left a hidden, positionless placeholder, so no index moves (what [`Catalog::unload_generated`]
+    /// does for a system). Not an edit in place ([`Catalog::edits`] stays). `false`, and nothing changed, for any other
+    /// object.
+    pub fn drop_runtime_body(&mut self, r: ObjectRef) -> bool {
+        let ObjectRef::Body(i) = r else { return false };
+        let Some(b) = self.bodies.get(i as usize).filter(|b| b.source == RUNTIME_SOURCE) else { return false };
+        let (names, parent) = (b.names.clone(), self.canonical_key(&b.parent));
+        self.touch();
+        self.runtime_places.remove(i);
+        for n in &names {
+            let k = key(n);
+            if self.names.get(&k) == Some(&r) {
+                self.names.remove(&k);
+            }
+            if self.exact.get(n.trim()) == Some(&r) {
+                self.exact.remove(n.trim());
+            }
+        }
+        if let Some(v) = self.children.get_mut(&parent) {
+            v.retain(|c| *c != r);
+            if v.is_empty() {
+                self.children.remove(&parent);
+            }
+        }
+        self.clear_generated(&std::collections::HashSet::from([r]));
+        true
+    }
+
+    /// Whether `r` is only a placeholder now ([`UNLOADED_SOURCE`]: a generated system unloaded, a runtime body dropped):
+    /// whoever still names it (a lock, a destination) lets go, as its place is the universe's origin.
+    pub fn is_placeholder(&self, r: ObjectRef) -> bool {
+        match r {
+            ObjectRef::Body(i) => self.bodies.get(i as usize).is_some_and(|b| b.source == UNLOADED_SOURCE),
+            ObjectRef::Star(i) => self.stars.get(i as usize).is_some_and(|s| s.source == UNLOADED_SOURCE),
+            _ => false,
+        }
+    }
+
+    /// The given places of the runtime bodies (written through a shared reference: see
+    /// [`crate::ephemeris::RuntimePlaces`]).
+    pub fn runtime_places(&self) -> &crate::ephemeris::RuntimePlaces {
+        &self.runtime_places
+    }
+
     /// Case-insensitive prefix search over all names, for the search box.
     pub fn search(&self, prefix: &str, limit: usize) -> Vec<(String, ObjectRef)> {
         let p = key(prefix);
@@ -1741,6 +1809,90 @@ Galaxy "M 31/Andromeda" { Type "Sb" RA 0.7122 Dec 41.2689 Dist 778770 Radius 226
         c.finalize();
         assert!(c.find("Gen c").is_some());
         assert_eq!(c.system_members("Alpha Centauri").len(), 4);
+    }
+
+    /// A body as a thrown planet's record is made: under the system's root, no orbit of its own given.
+    fn runtime_body(name: &str, parent: &str) -> BodyRecord {
+        let block = sc::parse("NoAtmosphere true\nNoOcean true\nNoClouds true");
+        BodyRecord {
+            tag: BodyTag::Planet,
+            names: vec![name.to_string()],
+            parent: parent.to_string(),
+            class: Some("Selena".to_string()),
+            radius_km: 1737.0,
+            mass_kg: 7.3e22,
+            oblateness: 0.0,
+            color: None,
+            albedo: 0.3,
+            orbit: None,
+            rotation: RotationModel::from_body_block(&block),
+            lock: crate::rotation::RotationLock::from_body_block(&block),
+            source: String::new(),
+            block,
+        }
+    }
+
+    /// A runtime body joins the lookups, the search, its parent's children and the system's members, resolved as a
+    /// loaded body (its period from the parent's mass); only records are added, so `revision` moves and `edits` does
+    /// not. Dropping it takes all of that out and leaves a placeholder: no index moves, nothing else changes, and a
+    /// name or parent that does not fit is refused with nothing changed.
+    #[test]
+    fn a_runtime_body_comes_and_goes_without_moving_an_index() {
+        let mut c = Catalog::new();
+        c.load_sc(SYSTEM, "test.sc");
+        c.resolve();
+        let (n_stars, n_bodies, edits) = (c.stars.len(), c.bodies.len(), c.edits());
+        let members = c.system_members("Alpha Centauri");
+        let test_b = c.find("Test b");
+        let rev = c.revision();
+        let i = c.add_runtime_body(runtime_body("Rock 1", "Alpha Centauri")).expect("added");
+        let r = ObjectRef::Body(i);
+        assert_eq!((i as usize, c.bodies.len(), c.stars.len()), (n_bodies, n_bodies + 1, n_stars));
+        assert_eq!(c.find("Rock 1"), Some(r));
+        assert_eq!(c.find("rock 1"), Some(r));
+        assert_eq!(c.search("Rock", 10), vec![("Rock 1".to_string(), r)]);
+        assert!(c.children_of("Alpha Centauri").contains(&r));
+        assert_eq!(c.system_members("Alpha Centauri").len(), members.len() + 1);
+        assert_eq!(c.system_root(r), c.system_root(ObjectRef::Star(0)));
+        assert_eq!(c.bodies[i as usize].source, RUNTIME_SOURCE);
+        assert!(c.revision() != rev && c.edits() == edits);
+        // Its given place is written without changing the catalog, and goes with the record.
+        let rev = c.revision();
+        let place = crate::ephemeris::RuntimePlace { jd: 2_461_000.5, pos: crate::upos::UPos::from_meters(DVec3::new(1.0e11, 0.0, 0.0)), velocity_ms: DVec3::ZERO, orient: DQuat::IDENTITY };
+        c.runtime_places().set(i, place);
+        assert_eq!((c.revision(), c.edits()), (rev, edits));
+        // A taken name, an unknown parent, a body without a name and one with an orbit are refused, nothing changed.
+        assert_eq!(c.add_runtime_body(runtime_body("Rock 1", "Alpha Centauri")), None);
+        assert_eq!(c.add_runtime_body(runtime_body("Test b", "Alpha Centauri")), None);
+        assert_eq!(c.add_runtime_body(runtime_body("Rock 2", "Nowhere")), None);
+        assert_eq!(c.add_runtime_body(BodyRecord { names: Vec::new(), ..runtime_body("x", "Alpha Centauri") }), None);
+        let orbit = Some(KeplerOrbit { semi_major_axis: 1.5e11, ..KeplerOrbit::default() });
+        assert_eq!(c.add_runtime_body(BodyRecord { orbit, ..runtime_body("Rock 3", "Alpha Centauri") }), None);
+        assert_eq!((c.bodies.len(), c.revision()), (n_bodies + 1, rev));
+        // Dropped: out of every lookup, a placeholder in its place, every other object where it was.
+        assert!(!c.drop_runtime_body(ObjectRef::Body(0)), "a catalog body is not dropped");
+        assert!(!c.drop_runtime_body(ObjectRef::Star(0)));
+        assert!(!c.is_placeholder(r));
+        assert!(c.drop_runtime_body(r));
+        assert!(c.is_placeholder(r) && !c.is_placeholder(ObjectRef::Body(0)));
+        assert_eq!((c.bodies.len(), c.stars.len()), (n_bodies + 1, n_stars));
+        assert_eq!(c.find("Rock 1"), None);
+        assert!(c.search("Rock", 10).is_empty());
+        assert!(!c.children_of("Alpha Centauri").contains(&r));
+        assert_eq!(c.system_members("Alpha Centauri"), members);
+        assert_eq!(c.find("Test b"), test_b);
+        assert_eq!(c.bodies[i as usize].source, UNLOADED_SOURCE);
+        assert_eq!(c.bodies[i as usize].radius_km, 0.0);
+        assert!(c.runtime_places().get(i).is_none() && c.runtime_places().is_empty(), "its place goes with it");
+        assert!(c.revision() != rev && c.edits() == edits);
+        assert!(!c.drop_runtime_body(r), "only once");
+        // A later finalize links nothing twice, and the name can be given again.
+        c.finalize();
+        let j = c.add_runtime_body(runtime_body("Rock 1", "Alpha Centauri")).unwrap();
+        assert_eq!(j as usize, n_bodies + 1);
+        c.finalize();
+        assert_eq!(c.children_of("Alpha Centauri").iter().filter(|x| **x == ObjectRef::Body(j)).count(), 1);
+        assert_eq!(c.system_members("Alpha Centauri").len(), members.len() + 1);
     }
 
     /// The targeted unload leaves the catalog exactly as sweeping every map did: generated multiple

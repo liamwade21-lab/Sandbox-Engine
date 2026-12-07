@@ -247,7 +247,7 @@ fn a_suns_light_follows_its_star_and_goes_with_it() {
         s.map(|(id, light)| (light, c.world().body(id).and_then(|b| b.luminosity).map(|l| l.value)))
     };
     let (catalog, _) = given(&mut w).unwrap();
-    let base = BodyOverride { pos: UPos::ZERO, orient: DQuat::IDENTITY, radius_m: 7.0e8, shape: DVec3::ONE, shape_frame: DQuat::IDENTITY, mass_kg: 2.0e30, gone: false, star: None };
+    let base = BodyOverride { pos: UPos::ZERO, orient: DQuat::IDENTITY, radius_m: 7.0e8, shape: DVec3::ONE, shape_frame: DQuat::IDENTITY, mass_kg: 2.0e30, gone: false, temperature_k: None, star: None };
     for l in [StarLight { luminosity_w: 5.0e26, temperature_k: 6000.0 }, StarLight { luminosity_w: 9.0e26, temperature_k: 7000.0 }] {
         overrides.set(sun, BodyOverride { star: Some(l), ..base });
         game.lit_frame(&mut w, &cat, &overrides);
@@ -295,7 +295,7 @@ fn a_refused_sun_leaves_the_world() {
     w.throw(earth.obj, Some(&earth), &rock_at(DVec3::new(0.0, 0.0, 1.0e9), DVec3::ZERO), game.rate, UPos::ZERO).unwrap();
     game.lit_frame(&mut w, &cat, &overrides);
     let dark = StarLight { luminosity_w: 0.0, temperature_k: 5772.0 };
-    let o = BodyOverride { pos: UPos::ZERO, orient: DQuat::IDENTITY, radius_m: 7.0e8, shape: DVec3::ONE, shape_frame: DQuat::IDENTITY, mass_kg: 2.0e30, gone: false, star: Some(dark) };
+    let o = BodyOverride { pos: UPos::ZERO, orient: DQuat::IDENTITY, radius_m: 7.0e8, shape: DVec3::ONE, shape_frame: DQuat::IDENTITY, mass_kg: 2.0e30, gone: false, temperature_k: None, star: Some(dark) };
     overrides.set(sun, o);
     game.lit_frame(&mut w, &cat, &overrides);
     assert_eq!(w.collisions[0].suns.as_ref().map(Vec::len), Some(0), "untracked");

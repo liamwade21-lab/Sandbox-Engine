@@ -55,7 +55,7 @@ use super::bridge::{ThrowTrace, ThrownBodies, ThrownStars, state_line};
 use super::launch::{self, Launch, Pick, Spot};
 use super::panel::{self, ThrowUi};
 use super::worlds::{Kind, QuirkSet, Throw, ThrowWorlds, star_name};
-use super::{BodyOverride, BodyOverrides, RecordId, StarLight, tune};
+use super::{BodyOverride, BodyOverrides, RecordId, StarLight, frames, thrown_planets, tune};
 use crate::camera::FlyCamera;
 use crate::data::SeData;
 use crate::system::{BodyLighting, SystemBody};
@@ -204,8 +204,10 @@ fn launch_of(kind: &str, size: &str, speed_kms: f64) -> Option<Launch> {
     (size > 0.0 && size.is_finite()).then_some(Launch { pick, size, speed_kms })
 }
 
-/// The target a throw names (`name`, possibly empty for the selection) as SE draws it now, with its lighting.
-fn target_of(world: &mut World, name: &str) -> Option<(SystemBody, Option<BodyLighting>)> {
+/// The target a throw names (`name`, possibly empty for the selection) as SE draws it now, with its lighting; and, when
+/// it names a thrown planet, that planet as drawn, the target being the collision it belongs to (a thrown planet is
+/// never a target of its own: `thrown_planets.rs`).
+fn target_of(world: &mut World, name: &str) -> Option<(SystemBody, Option<BodyLighting>, Option<SystemBody>)> {
     let obj = if name.is_empty() {
         world.resource::<FlyCamera>().selected
     } else {
@@ -215,7 +217,19 @@ fn target_of(world: &mut World, name: &str) -> Option<(SystemBody, Option<BodyLi
         warn!("throw: refused: no target ('{name}' not found, or nothing selected)");
         return None;
     };
-    launch::target_body(world, obj).map_err(|e| warn!("throw: refused: {e}")).ok()
+    let (target, planet) = if thrown_planets::is_planet(world, obj) {
+        let words = world.resource::<SeData>().catalog.display_name(obj).to_string();
+        let (Some(target), Ok((planet, _))) = (thrown_planets::collision_of(world, obj), launch::target_body(world, obj)) else {
+            warn!("throw: refused: {words} is a thrown planet that is gone, or not in the system yet");
+            return None;
+        };
+        info!("throw: {words} is a thrown planet: the throw joins its collision at {}", world.resource::<SeData>().catalog.display_name(target));
+        (target, Some(planet))
+    } else {
+        (obj, None)
+    };
+    let (body, lighting) = launch::target_body(world, target).map_err(|e| warn!("throw: refused: {e}")).ok()?;
+    Some((body, lighting, planet))
 }
 
 /// `throw KIND SIZE SPEED_KMS [TARGET [LAT LON]]`: from 3 of its radii ahead of the camera, straight at the centre of the
@@ -233,20 +247,25 @@ fn throw_from_camera(world: &mut World, kind: &str, size: &str, speed: &str, res
         return bad();
     }
     let name = rest[..rest.len() - if spot.is_some() { 2 } else { 0 }].join(" ");
-    let Some((body, lighting)) = target_of(world, &name) else { return };
-    let spot = spot.map_or(Spot::Centre, |(lat, lon)| Spot::LatLon(lat, lon));
+    let Some((body, lighting, planet)) = target_of(world, &name) else { return };
+    let spot = match (planet, spot) {
+        // At a thrown planet: its centre or the spot of its surface, as places in its collision.
+        (Some(p), Some((lat, lon))) => Spot::Place(p.pos.offset_m(p.orient * (frames::surface_dir(lat, lon) * p.shape * p.radius_m))),
+        (Some(p), None) => Spot::Place(p.pos),
+        (None, s) => s.map_or(Spot::Centre, |(lat, lon)| Spot::LatLon(lat, lon)),
+    };
     let _ = launch::throw_from_camera(world, &l, &body, lighting.as_ref(), spot);
 }
 
 /// `throw place KIND SIZE X Y Z VX VY VZ [TARGET]`: at an exact place and velocity relative to the target's main body
-/// (m, m/s).
+/// (m, m/s); a thrown planet named joins its collision, the place and velocity relative to that collision's main body.
 fn throw_place(world: &mut World, kind: &str, size: &str, nums: [&&str; 6], rest: &[&str]) {
     let parsed: Vec<f64> = nums.iter().filter_map(|s| s.parse().ok()).filter(|v: &f64| v.is_finite()).collect();
     let bad = || warn!("throw place: bad arguments '{kind} {size} {}' (KIND SIZE > 0, X Y Z VX VY VZ finite [TARGET])", nums.map(|s| *s).join(" "));
     let (Some(l), [x, y, z, vx, vy, vz]) = (launch_of(kind, size, 0.0), parsed.as_slice()) else { return bad() };
     // (The ranges, `worlds::check_throw`, are checked by the world, once the body is made and its radius known.)
     let (place, velocity) = (DVec3::new(*x, *y, *z), DVec3::new(*vx, *vy, *vz));
-    let Some((body, lighting)) = target_of(world, &rest.join(" ")) else { return };
+    let Some((body, lighting, _)) = target_of(world, &rest.join(" ")) else { return };
     // From the main body: the world gets `place` relative to it exactly (`launch::world_frame`).
     let (anchor, centre) = launch::world_frame(world, &body);
     let t = Throw {
@@ -261,25 +280,26 @@ fn throw_place(world: &mut World, kind: &str, size: &str, nums: [&&str; 6], rest
     }
 }
 
-/// `throw poison [TARGET]`: the safety net's test hook ([`ThrowWorlds::poison`]).
+/// `throw poison [TARGET]`: the safety net's test hook ([`ThrowWorlds::poison`]); a thrown planet names its collision.
 fn poison(world: &mut World, name: &str) {
     let Some(obj) = (if name.is_empty() { world.resource::<FlyCamera>().selected } else { world.resource::<SeData>().catalog.find(name) }) else {
         warn!("throw: poison: no target ('{name}' not found, or nothing selected)");
         return;
     };
+    let obj = thrown_planets::collision_of(world, obj).unwrap_or(obj);
     match world.resource_mut::<ThrowWorlds>().poison(obj) {
         Ok(msg) => info!("throw: poison: {msg}"),
         Err(e) => warn!("throw: poison: refused: {e}"),
     }
 }
 
-/// `throw reset [TARGET]`.
+/// `throw reset [TARGET]` (a thrown planet names its collision).
 fn reset(world: &mut World, name: &str) {
     let target = if name.is_empty() {
         None
     } else {
         match world.resource::<SeData>().catalog.find(name) {
-            Some(o) => Some(o),
+            Some(o) => Some(thrown_planets::collision_of(world, o).unwrap_or(o)),
             None => {
                 warn!("throw: reset: '{name}' not found");
                 return;
@@ -363,6 +383,36 @@ fn log_state(world: &mut World) {
             }
         }
     });
+    // The thrown planets, the bodies made while the game runs that the system holds (as drawn), and what the search box
+    // finds of them.
+    let drawn: Vec<String> = world
+        .query::<(&SystemBody, Option<&Terrain>)>()
+        .iter(world)
+        .filter(|(b, _)| b.runtime)
+        .map(|(b, t)| {
+            let ground = t.map_or("no ground".to_string(), |t| {
+                format!("ground held {}, ready {}, {} nodes ({} loading)", !t.suspended, t.ground_ready(), t.resident().0, t.loading_nodes())
+            });
+            format!("{:?} as drawn: radius {:.3} km, {:.2} px, {}, {ground}", b.obj, b.radius_m / 1000.0, b.px_radius, if b.gone { "hidden" } else { "shown" })
+        })
+        .collect();
+    let spawned = drawn.len();
+    for line in drawn {
+        info!("throw: state: {line}");
+    }
+    let cat = &world.resource::<SeData>().catalog;
+    let found: usize = ["Rock ", "Iron ball ", "Ice ball "].iter().map(|p| cat.search(p, 1000).len()).sum();
+    let table = world.resource::<thrown_planets::ThrownPlanets>();
+    let lines = table.state_lines(cat);
+    info!(
+        "throw: state: {} thrown planet(s), {} holding ground; the system holds {spawned} body(ies) made while the game runs; the search box finds {found}; {} given place(s)",
+        lines.len(),
+        table.holding(),
+        cat.runtime_places().len()
+    );
+    for line in lines {
+        info!("throw: state: {line}");
+    }
     log_selected_star(world);
     let (bodies, stars) = (world.resource::<ThrownBodies>(), world.resource::<ThrownStars>());
     let cat = &world.resource::<SeData>().catalog;
@@ -448,6 +498,10 @@ fn override_body(world: &mut World, words: &[&str]) {
         warn!("throw override: '{name}' not found, or not a body or a star");
         return;
     };
+    if thrown_planets::is_planet(world, obj) {
+        warn!("throw override: refused: {name} is a thrown planet, which its collision places");
+        return;
+    }
     let mut dev = world.resource_mut::<DevOverrides>();
     let edit = &mut dev.edits.entry(obj).or_insert_with(|| (record, DevEdit::default())).1;
     match arm {
@@ -519,6 +573,7 @@ pub(super) fn apply_dev_overrides(dev: Res<DevOverrides>, data: Res<SeData>, sim
                 shape_frame: bevy::math::DQuat::IDENTITY,
                 mass_kg: crate::ship::body_mass(&data, obj, radius),
                 gone: e.gone,
+                temperature_k: None,
                 star: e.star,
             },
         );

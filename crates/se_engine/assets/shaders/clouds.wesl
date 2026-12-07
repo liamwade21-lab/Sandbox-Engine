@@ -26,6 +26,8 @@ struct PatchLight {
     levels: vec4<f32>,
     // x: atmosphere enabled.
     flags: vec4<f32>,
+    // The ground's (unused here).
+    heat: vec4<f32>,
 };
 
 // The fixed part of the material; the lighting is in `lit`.

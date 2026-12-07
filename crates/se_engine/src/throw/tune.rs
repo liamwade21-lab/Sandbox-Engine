@@ -25,6 +25,29 @@ pub const SPAWN_CLEAR_RADII: f64 = 1.0;
 /// hole of 14.8 km taking over from a broken Earth put the line at 14,800 km and emptied the view of its debris).
 pub const FAR_RADII: f64 = 1000.0;
 
+/// A thrown planet (`thrown_planets.rs`, B10) whose rock is gone for good stays in its system this many frames as a gone
+/// body before it is taken out: every reader of `gone` (the walker and the hero let go, the camera stops going to it, a
+/// ship flies on) sees it at least once, whatever order they run in, before its `SystemBody` and record disappear.
+pub const PLANET_DROP_FRAMES: u32 = 10;
+
+/// At most this many thrown planets hold ground at once (B10 "Few hold ground"), the largest on screen first: every
+/// planet holding ground keeps nodes, their materials and a light page alive, and the peak of live GPU objects never
+/// comes down (`docs/notes/rendering.md`). The rest are drawn as their rocks.
+pub const PLANET_GROUNDS: usize = 8;
+
+/// A planet holding ground keeps its place among the [`PLANET_GROUNDS`] until another is this many times larger on
+/// screen, so two of a size never swap every frame.
+pub const PLANET_GROUND_KEEP: f64 = 1.25;
+
+/// A thrown planet that stopped holding ground (not resolved, or its place taken) frees its ground's nodes this many
+/// frames later (a second at 60 fps: a glance away and back finds the ground still there).
+pub const PLANET_GROUND_IDLE_FRAMES: u32 = 60;
+
+/// A thrown rock under this radius (m) is an asteroid of its system (SE's `Asteroid` class and tag), larger ones a world
+/// classed by their mix: the port's system generator's limit for a round body (`procgen` makes a moon under 200 km an
+/// asteroid).
+pub const PLANET_MIN_RADIUS_M: f64 = 200_000.0;
+
 /// The ranges every `throw` number is checked against (refused outside them, so no number the physics cannot hold ever
 /// reaches a world): a thrown body's diameter (km; ten billion km holds the panel's heaviest black hole, 1e9 solar
 /// masses, 5.9e9 km across), its speed (m/s; light's), and its start's distance from the target (m; 1e14 is about 670

@@ -28,6 +28,9 @@ struct PatchLight {
     levels: vec4<f32>,
     // x atm_flags.x (atmosphere enabled), y soil_tile.w (geomorph split distance).
     flags: vec4<f32>,
+    // A simulated body's glow (terrain.rs `throw::heat_record`, a thrown planet): x its surface temperature now (K; 0
+    // for every other body), yzw blackbody.wesl `knee_glow`'s knee. planet.wesl `thermal_emission`.
+    heat: vec4<f32>,
 };
 
 // The volumetric clouds' shadow record (volumetric_clouds.rs CloudShadow). Its last fields are `hero`, `hero_end`, `beam` and

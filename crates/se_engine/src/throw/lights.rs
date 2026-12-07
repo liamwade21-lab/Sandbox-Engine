@@ -79,7 +79,8 @@ pub(super) fn publish_lights(
     // Hot thrown bodies (also what swallowed a target): not fragments, not star-like (they shine as stars), not black holes.
     for (i, b) in thrown.0.iter().enumerate() {
         if b.kind == Kind::Thrown && !b.black_hole && stars.at(i).is_none() && hot(b.temperature_k) {
-            hot_list.push(LooseLight { pos: b.pos, radius_m: b.radius_m, light: hot_light(b.radius_m, f64::from(b.temperature_k)), full: false, on: None });
+            // (A thrown planet's own light does not light it: its body's ground would be lit from its centre.)
+            hot_list.push(LooseLight { pos: b.pos, radius_m: b.radius_m, light: hot_light(b.radius_m, f64::from(b.temperature_k)), full: false, on: b.planet });
         }
     }
     // Hot catalog targets (planets, moons: a star thrown at shines through its override), lighting all but themselves.

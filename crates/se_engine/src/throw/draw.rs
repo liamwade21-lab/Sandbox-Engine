@@ -79,6 +79,11 @@ const MAPS: usize = 16;
 // US's own numbers (SpaceGoggles, port guide §9.4; FR §6).
 /// `VisualBodyScaleMultiplier`: Exaggerated, 4 (`TransformToRenderSpaceSystem.cs:101-115`).
 const BODY_SCALE_MULTIPLIER: f64 = 4.0;
+/// The smallest a rock is drawn, as a radius on screen in px (`SystemBody::px_radius`'s measure): US's `px` (`record`) is
+/// the radius over the distance times the screen's height over the half-angle's tangent, twice the radius on screen, so
+/// its 4 is 4 px across. A thrown planet holds ground only above it (`thrown_planets.rs` `allot_grounds`): the rock and
+/// the planet meet at one size.
+pub(super) const ROCK_LEAST_PX_RADIUS: f64 = BODY_SCALE_MULTIPLIER / 2.0;
 /// `Roughness` is 1 below this mass and 0 from the next (kg), linear between (`DetermineStateSystem.cs:99-123`).
 const LUMPY_BELOW_KG: f64 = 1.0e17;
 const ROUND_FROM_KG: f64 = 1.0e19;
@@ -268,9 +273,9 @@ fn record(b: &ThrownBody, view: View, k: f64, light: u32, colors: &[(i32, [f32; 
 
 /// Whether a body (`star`: its star-like entry, if it has one) is drawn here: thrown (a main body after a takeover too),
 /// and not a star, white dwarf, neutron star (`stars.rs` draws those) or black hole (US draws no body for one: its lens
-/// takes its place, `lens.rs`; port guide §9.2 row 15).
+/// takes its place, `lens.rs`; port guide §9.2 row 15), nor a thrown planet its `SystemBody` draws (`thrown_planets.rs`).
 fn drawn(b: &ThrownBody, star: Option<&ThrownStar>) -> bool {
-    b.kind == Kind::Thrown && !b.black_hole && star.is_none()
+    b.kind == Kind::Thrown && !b.black_hole && star.is_none() && !b.as_body
 }
 
 /// The frame's records: at most `cap` (the biggest on screen kept; `true` when some were left out), grouped by level.
@@ -578,6 +583,8 @@ mod tests {
             black_hole: false,
             outer_material: Some(-215752588),
             height_maps: None,
+            planet: None,
+            as_body: false,
         }
     }
 
@@ -652,6 +659,15 @@ mod tests {
         assert!(changed(&mut w));
         assert!(w.resource::<RockFrame>().is_empty());
         assert!(!changed(&mut w));
+    }
+
+    /// A thrown planet its `SystemBody` draws gets no rock; until then its rock is drawn (`thrown_planets.rs`).
+    #[test]
+    fn a_thrown_planet_drawn_as_a_body_is_no_rock() {
+        let rock = body(Kind::Thrown, 5.0e3, 1.8e16, -1.0e7);
+        let mut w = world(vec![rock, ThrownBody { planet: Some(ObjectRef::Body(77)), as_body: true, ..rock }, ThrownBody { planet: Some(ObjectRef::Body(78)), ..rock }]);
+        w.run_system_once(build_frame).unwrap();
+        assert_eq!(w.resource::<RockFrame>().instances.len(), 2, "the plain rock and the planet not drawn as a body");
     }
 
     /// More bodies than the pool: the biggest on screen are kept, the draws are in bounds and by level.

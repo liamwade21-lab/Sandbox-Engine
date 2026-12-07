@@ -937,3 +937,96 @@ is added to `se_core` without the orchestrator's yes (it has glam, libm, serde, 
     KIND SIZE X Y Z VX VY VZ [TARGET]`, `throw reset [TARGET]`, `throw state`, `throw trace FILE`, `throw quirks
     us|game`. The camera is the launch point for `throw rock`: 3 radii of the thrown body ahead of it, on the line
     to the target.
+- **B10 Thrown rocks are bodies of the system (2026-12-07; the user: "i can't land on the planets i throw, there is
+  no collision at all ... just reuse space engine terrain for the planets that are thrown").**
+  - **The decision.** A rock the player throws (`Make::Rock`, any mix, any size) is, while it lives, a real body of
+    the active star system: a runtime catalog record and a `SystemBody`, placed every frame by a `BodyOverride`
+    (place, turn, radius, shape, mass, `gone`) that the bridge writes, exactly as a collision's target is. Nothing new
+    draws its ground or answers its heights: SE's ground, the camera's floor, Land and Go To, the walker, the hero,
+    ships, light, eclipses, labels, picking and the info panel serve it through what already honours overrides (the
+    notes' "Who honours it"). Thrown stars, dead stars and black holes, and every fragment, stay as they are.
+  - **One owner.** `throw/thrown_planets.rs` (a folder once it passes 800 lines) owns the life of these records and
+    nothing else does: making the record for a throw, asking the system to spawn it, the table from a collision's
+    `BodyId` to its `ObjectRef`, and dropping it. The bridge asks it for a thrown body's `ObjectRef` and writes that
+    body's override; `ThrownBody` gains `planet: Option<ObjectRef>`, set once its `SystemBody` exists. `draw.rs` draws
+    no rock for a body whose `planet` is set and draws it as before until then: never a frame with neither, never
+    both. The cursor (`click.rs`) offers such a body once. `system.rs` gets one public way to spawn one more member
+    of the active system; nobody else touches `SystemLoad`.
+  - **The record.** Made through ONE new catalog method (`Catalog::add_runtime_body`, in `se_core`) and taken out by
+    its twin (`drop_runtime_body`: its names and its parent's child link go and the record is left a hidden,
+    positionless placeholder, so no index moves; what `unload_generated` does for a whole system). Its parent is the
+    active system's root. Its class follows the mix, as SE's own generator names such a world (rock: Selena; iron:
+    Ferria; ice: IceWorld; SE's asteroid class under SE's size limit for it, if the port's ground draws that class).
+    Radius and mass are the thrown body's at birth. No air, sea, life, clouds, rings or moons. Its surface is SE's
+    generator's, seeded by its name. Names: "Rock 1", "Iron ball 2", "Ice ball 3", counted over the run, never
+    reused. Its catalog orbit is never shown: on a frame without its override it is hidden (size 0 on screen), and
+    it has no orbit line ever.
+  - **Its life.** Made in the frame of the throw. When its world body is gone for good (merged, swallowed, broken
+    up, or removed far away) its override says `gone` for `tune::PLANET_DROP_FRAMES` frames, so every "gone" rule
+    runs first (the walker and the hero let go, the camera's follow ends); then its entity is despawned the way a
+    change of system despawns a member, and the record dropped. Reset, a collision's end and a change of system drop
+    all of a collision's at once. After a takeover the thrown planet is the collision's main body and lives on as
+    its own `SystemBody`; the old target stays gone.
+  - **Never a target of its own.** A thrown planet belongs to the collision it was thrown into. A throw aimed at it
+    (the cursor, the panel, the dev commands, by its name too) joins that collision, as a throw at a thrown rock did
+    before; no second world is ever started on it, and no dev `override` is taken for it.
+  - **What must hold.** A throw never respawns or rebuilds another body (Earth's ground is not made again). With no
+    collision: no cost per frame, the same pictures. The catalog changes only through its methods. Dropping a record
+    ends no other collision or override (`end_edited` compares `RecordId`s; the dropped body's own entries are
+    removed first). The GPU's object count comes back to what it was once a thrown planet is dropped (pools; no
+    objects made per throw that stay).
+  - **Not in this step:** heat and craters on the thrown planet's own ground (it is drawn cold; as a rock it glowed
+    by its temperature). Decided once the first step is seen.
+  - **Changed after the first review (2026-12-07); these replace what is written above where they differ.**
+    - *Its place is given, not computed.* A runtime record has NO orbit. `se_core`'s `Ephemeris` answers a runtime
+      body's place, velocity and turn from `RuntimePlaces`, a small shared table inside the catalog that the body's
+      owner writes every frame (interior, so no `catalog_mut`: `revision()` and `edits()` do not move, and the
+      catalog is not copied while a search holds it). `position(obj, jd)` is the stored place carried by the stored
+      velocity to `jd`, so a reader's finite difference gives its true velocity. So EVERY reader of the ephemeris
+      (145 of them: the hero's hand-back and lock, the sandbox's `place_on`, scripts, ships, the Sidewinder) is
+      right, not only those that take the `SystemBody`. The first design gave the record a round orbit: the hero
+      turned off near a thrown planet put the camera 29 million km away. The info panel shows no orbit rows for it.
+    - *Far away it is the rock.* `ThrownBody::planet` is set only while the body is resolved (over 0.5 px) and its
+      ground can draw whole; otherwise the rock is drawn and offered to the cursor exactly as before B10. A runtime
+      body has no point sprite of its own (SE gives an asteroid under 20 km none, and two points would add up).
+    - *Few hold ground.* At most `tune::PLANET_GROUNDS` (8) thrown planets hold ground at once, the largest on
+      screen first; one that is not resolved, or loses its place, frees its ground's nodes after
+      `tune::PLANET_GROUND_IDLE_FRAMES` and is the rock again. A thrown planet holding no ground owns no GPU object
+      (the peak of live buffers and textures never comes down: `docs/notes/rendering.md`).
+    - *Its own light does not light it:* a hot thrown planet's light is `on: Some(its body)`.
+    - *Who lets go:* in the `gone` frames the hero's lock and the Sidewinder's destination let go as for any gone
+      body; a saved session never names a runtime body; `ThrowWorlds`' one entry for a throw maps a thrown planet
+      to its collision itself (callers need not); a throw at one in its `gone` frames aims at the survivor; the
+      order of the members' spawn and the bridge is fixed, so a drop never misses an entity spawned that frame.
+    - *Its heat shows (was "not in this step").* A thrown planet's `BodyOverride` carries its surface temperature;
+      the ground's own thermal emission (planet.wesl `thermal_emission`) reads the temperature now for such a body
+      from a per-body record written in place every frame (never a material rewritten every frame, never a new
+      pipeline), under the one glow rule (`blackbody.wesl` `knee_glow`); the info panel reads it too. Craters on a
+      thrown planet's own ground stay out.
+    - *Accepted as built:* ice is class Glacia (the port reads "IceWorld" as Terra); under 200 km radius the class is
+      SE's Asteroid; Reset and a collision's end go through the `gone` frames too, a change of system drops at once;
+      `system::despawn_member` beside `spawn_member`; the thrown planet carries its tidal shape as a target does.
+  - **Decided after the second review (2026-12-07; both reviewers and the tester passed it).**
+    - *The heat's record:* the ground's light record carries it (`PatchLight::heat`, 16 bytes more: 752 to 768);
+      every shader twin and every record that embeds it follows by derivation, never by a hand-written size.
+    - *The glow's rule:* the solid fragments' knee (no cap for the distance to the star), so the planet glows as
+      the rock that stands in for it; the temperature varies with the height as SE's own hot worlds' does
+      (`(1 - 0.2 h)`), so the relief shows up to about 2,200 K (above it every temperature is at the knee's cap,
+      one flat glow, as the hit ground's is); it is rounded to whole kelvin, so the records are rewritten only
+      when it changes.
+    - *The switch is the owner's alone,* at the rock's smallest drawn size (2 px of radius, the rock's own
+      constant): one size on screen across it, never a frame with neither. The terrain's own 0.5 px test never
+      decides for a thrown planet.
+    - *The rock keeps Universe Sandbox's colour (tried, measured, not built):* drawing the stand-in rock in SE's
+      generator's far colour was built and taken out again: that tint is not what the ground looks like (its look
+      comes from its textures), and US's material colour was nearer to the drawn planet for rock, iron and ice. So
+      the colour steps a little where the rock becomes the planet (a frame or two after a throw from close by). A
+      real match would need the drawn ground's mean colour.
+    - *Letting go:* the hero's lock and the Sidewinder's destination let go of ANY gone body and of a placeholder
+      (a destroyed catalog planet too).
+    - *A suspended ground* is skipped by planet-shine and by the ground's eclipses (per-resolved-body costs).
+    - *Accepted limits:* a throw's frame costs about 4 ms more (the record, the catalog's index, the body's
+      spawn); the peak of GPU objects rises by the held grounds (8 and those in their idle frames) and the live
+      counts are back to the old game's after a reset; the ephemeris gives a thrown planet a fixed turn within a
+      frame (a reader differencing turns over time reads no spin); the written velocity while paused is the
+      rock's last one; craters on a thrown planet's own ground stay out.

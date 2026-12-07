@@ -203,6 +203,15 @@ fn resolve_pending_ref(
 /// (DAT_1406d5100; read back times DAT_1406d4698 0.01).
 const SAVE_ACCEL_SCALE: f64 = 100.0;
 
+/// What a saved session names: the body the camera is bound to (if it is kept), and SE's RefBody (that body, else the
+/// selection). A body made while the game runs (a thrown planet) is never named: it does not outlive the run, and a new
+/// one thrown after a restore would take its name.
+fn saved_refs(cat: &se_core::catalog::Catalog, bound: Option<se_core::catalog::ObjectRef>, selected: Option<se_core::catalog::ObjectRef>) -> (Option<se_core::catalog::ObjectRef>, Option<se_core::catalog::ObjectRef>) {
+    let lasting = |r: &se_core::catalog::ObjectRef| !matches!(*r, se_core::catalog::ObjectRef::Body(i) if cat.bodies[i as usize].source == se_core::catalog::RUNTIME_SOURCE);
+    let bound = bound.filter(lasting);
+    (bound, bound.or(selected.filter(lasting)))
+}
+
 pub(crate) fn save_on_exit(
     mut exits: MessageReader<AppExit>,
     cfg: Res<EngineConfig>,
@@ -229,11 +238,12 @@ pub(crate) fn save_on_exit(
     };
     // SE's RefBody: the body the camera is bound to, else the selection (else a saved one still
     // waited for, so quitting early does not lose it).
-    let ref_body = cam.follow.map(|f| f.target).or(cam.selected).map(|r| cat.display_name(r).to_string());
+    let (bound, named) = saved_refs(cat, cam.follow.map(|f| f.target), cam.selected);
+    let ref_body = named.map(|r| cat.display_name(r).to_string());
     let still_pending = pending.as_ref().filter(|_| ref_body.is_none() && cam.follow.is_none());
     let s = Session {
         move_mode,
-        bind_mode: still_pending.map_or(cam.bind_mode(), |p| p.bind_mode),
+        bind_mode: still_pending.map_or(if bound.is_some() { cam.bind_mode() } else { 0 }, |p| p.bind_mode),
         ref_body: ref_body.or(still_pending.map(|p| p.name.clone())).unwrap_or_default(),
         pos: [cam.pos.x, cam.pos.y, cam.pos.z],
         rot: [rot.w, rot.x, rot.y, rot.z],
@@ -275,6 +285,38 @@ mod tests {
         // A bad MoveMode falls back to Free mode.
         let bad = s.to_cfg().replace("MoveMode    3", "MoveMode    7");
         assert_eq!(Session::parse(&bad).unwrap().move_mode, 1);
+    }
+
+    /// A thrown planet (a runtime body) selected or bound is never named by a saved session; a catalog body is.
+    #[test]
+    fn a_runtime_body_is_never_saved() {
+        use se_core::catalog::{BodyRecord, BodyTag, Catalog, ObjectRef};
+        let mut cat = Catalog::new();
+        cat.load_sc("Star \"Sun\" { RA 0 Dec 0 Dist 0.00001 Class \"G2V\" }\nPlanet \"Earth\" { ParentBody \"Sun\" Radius 6378 Mass 1 Orbit { SemiMajorAxis 1 } }\n", "t.sc");
+        cat.finalize();
+        let earth = cat.find("Earth").unwrap();
+        let block = se_core::sc::parse("NoAtmosphere true");
+        let rec = BodyRecord {
+            tag: BodyTag::Planet,
+            names: vec!["Rock 1".into()],
+            parent: "Sun".into(),
+            class: None,
+            radius_km: 1737.0,
+            mass_kg: 7e22,
+            oblateness: 0.0,
+            color: None,
+            albedo: 0.3,
+            orbit: None,
+            rotation: se_core::rotation::RotationModel::from_body_block(&block),
+            lock: se_core::rotation::RotationLock::from_body_block(&block),
+            source: String::new(),
+            block,
+        };
+        let rock = ObjectRef::Body(cat.add_runtime_body(rec).unwrap());
+        assert_eq!(saved_refs(&cat, Some(rock), Some(rock)), (None, None));
+        assert_eq!(saved_refs(&cat, Some(rock), Some(earth)), (None, Some(earth)));
+        assert_eq!(saved_refs(&cat, Some(earth), Some(rock)), (Some(earth), Some(earth)));
+        assert_eq!(saved_refs(&cat, None, Some(earth)), (None, Some(earth)));
     }
 
     #[test]

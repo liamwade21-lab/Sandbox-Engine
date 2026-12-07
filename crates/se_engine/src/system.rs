@@ -53,6 +53,12 @@ pub struct SystemBody {
     /// once from the radius (the ground, sea, clouds, sky, scatter) is in these units, drawn [`Self::scale`] times.
     pub catalog_radius_m: f64,
     pub catalog_shape: DVec3,
+    /// Made while the game runs (`Catalog::add_runtime_body`: a thrown planet, `throw/thrown_planets.rs`): hidden, as a
+    /// gone body is, on any frame without its override, so its catalog orbit is never shown.
+    pub runtime: bool,
+    /// Its surface temperature now (K) while a simulation has one for it (`throw::BodyOverride::temperature_k`, a thrown
+    /// planet's): its ground glows by it (`terrain.rs` `PatchLight::heat`). `None`: SE's own look.
+    pub temperature_k: Option<f32>,
 }
 
 impl SystemBody {
@@ -70,6 +76,8 @@ impl SystemBody {
             gone: false,
             catalog_radius_m: radius_m,
             catalog_shape: shape,
+            runtime: false,
+            temperature_k: None,
         }
     }
 
@@ -454,6 +462,9 @@ fn load_lighting_fade(mut commands: Commands, cfg: Res<crate::config::EngineConf
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub enum SystemSteps {
     Select,
+    /// The members' spawn (`spawn_system_members`): after `Select`, before `Bodies`. Throw's bridge runs after it, so a
+    /// member spawned this frame (a thrown planet) exists when the bridge looks for it or drops it.
+    Members,
     Bodies,
     Lighting,
 }
@@ -474,7 +485,7 @@ impl Plugin for SystemPlugin {
                 PostUpdate,
                 (
                     select_active_system.in_set(SystemSteps::Select),
-                    spawn_system_members,
+                    spawn_system_members.in_set(SystemSteps::Members),
                     attach_pending_atmospheres,
                     update_bodies.in_set(SystemSteps::Bodies),
                     update_lighting.in_set(SystemSteps::Lighting),
@@ -643,9 +654,40 @@ struct SystemLoad {
     /// The system's stars (for the light on its bodies) and the sphere mesh of its stars.
     lit: Vec<u32>,
     sphere: Option<Handle<Mesh>>,
-    /// Time spent and bodies spawned so far.
+    /// Time spent and bodies spawned so far, and whether the system's entry was logged (a member added later,
+    /// [`spawn_member`], is not an entry).
     spent: std::time::Duration,
     bodies: u32,
+    entered: bool,
+}
+
+/// The one way to add a member to the active system once it is entered: `obj` (a body `Catalog::add_runtime_body`
+/// made under its root) is spawned by the members' own code, as an entry spawns them, at the next `spawn_system_members`.
+pub fn spawn_member(world: &mut World, obj: ObjectRef) {
+    world.resource_mut::<SystemLoad>().pending.push_back(obj);
+}
+
+/// Takes one member made by [`spawn_member`] out of the active system as a change of system takes them all: its entity
+/// goes with every member entity it owns (its ground's and clouds' nodes, its sprite, its sky shell; such a body has no
+/// rings, aurora or model), or, not spawned yet, its turn to spawn. Nothing when it is in neither.
+pub fn despawn_member(world: &mut World, obj: ObjectRef) {
+    world.resource_mut::<SystemLoad>().pending.retain(|o| *o != obj);
+    let mut bodies = world.query::<(Entity, &SystemBody)>();
+    let Some(body) = bodies.iter(world).find(|(_, b)| b.obj == obj).map(|(e, _)| e) else { return };
+    let mut members = world.query_filtered::<
+        (Entity, Option<&crate::terrain::BodyAttached>, Option<&BatchedSprite>, Option<&SkyOf>),
+        (With<SystemMember>, bevy::ecs::query::Allow<bevy::ecs::entity_disabling::Disabled>),
+    >();
+    let owned: Vec<Entity> = members
+        .iter(world)
+        .filter(|(_, a, s, k)| a.is_some_and(|a| a.body == body) || s.is_some_and(|s| s.owner == body) || k.is_some_and(|k| k.body == body))
+        .map(|(e, ..)| e)
+        .collect();
+    // (A child, a node's sea, goes with its parent.)
+    for e in owned.into_iter().chain([body]) {
+        let _ = world.try_despawn(e);
+    }
+    world.resource_mut::<ActiveSystem>().bodies.retain(|e| *e != body);
 }
 
 /// Spawning time per frame for a system's members (the port's; SE's loader allows 10 ms for all
@@ -848,9 +890,14 @@ fn spawn_system_members(
         let orient = eph.orientation(obj, sim.jd);
         let star = matches!(obj, ObjectRef::Star(_));
         let shape = catalog_shape(cat, obj);
+        // A body made while the game runs starts hidden: its override places it from its first frame (`update_bodies`).
+        let runtime = matches!(obj, ObjectRef::Body(i) if cat.bodies[i as usize].source == se_core::catalog::RUNTIME_SOURCE);
+        if runtime {
+            info!("{} joins the system {} (made while the game runs)", cat.display_name(obj), active.name);
+        }
         let mut ec = commands.spawn((
             SystemMember,
-            SystemBody::new(obj, radius_m, star, pos, orient, shape),
+            SystemBody { runtime, gone: runtime, ..SystemBody::new(obj, radius_m, star, pos, orient, shape) },
             BodyLighting::default(),
             UPosition(pos),
             UOrientation(orient),
@@ -905,8 +952,9 @@ fn spawn_system_members(
             let greenhouse = b.block.sub("Atmosphere").and_then(|a| a.f64("Greenhouse")).unwrap_or(0.0);
             let (gen_in, given) = se_core::surface_gen::catalog_input(cat, i as usize, temperature - greenhouse, greenhouse, light.flux_mean, completion.as_ref());
             let surf_gen = se_core::surface_gen::generate(&gen_in, &given);
-            // Only reasonably large bodies get a sprite; tiny ones are invisible at a distance.
-            if radius_m >= 20_000.0 || matches!(b.tag, BodyTag::Planet | BodyTag::DwarfPlanet | BodyTag::Moon) {
+            // Only reasonably large bodies get a sprite; tiny ones are invisible at a distance. A thrown planet gets none:
+            // far away its rock is drawn (two points would add up).
+            if !runtime && (radius_m >= 20_000.0 || matches!(b.tag, BodyTag::Planet | BodyTag::DwarfPlanet | BodyTag::Moon)) {
                 let c = b.color.map(|c| [c[0] as f32, c[1] as f32, c[2] as f32]).or(surf_gen.color).unwrap_or([1.0, 0.97, 0.92]);
                 commands.spawn((SystemMember, BatchedSprite { owner: body_entity, rgb: c }));
             }
@@ -918,6 +966,9 @@ fn spawn_system_members(
             terrain.tidal_lock = body_in.as_ref().is_some_and(|c| c.tidally_locked);
             terrain.land_plants = crate::scatter::land_plants(&b.block);
             terrain.pressure_atm = gen_in.pressure_atm;
+            // (A thrown planet's rock stands in until its ground can be drawn whole; it holds no ground until its owner
+            // gives it some.)
+            (terrain.whole, terrain.suspended) = (runtime, runtime);
             // `SE_CIV_TEST=LEVEL` (tests only) gives every body with land plants a civilization of that
             // level: the nearby real ones all orbit deep-red dwarfs, whose light hides the towns by day.
             terrain.civ = b
@@ -1025,7 +1076,8 @@ fn spawn_system_members(
     load.lit = lit;
     load.spent += t.elapsed();
     load.bodies += n_bodies;
-    if load.pending.is_empty() {
+    if load.pending.is_empty() && !load.entered {
+        load.entered = true;
         info!("entered system {} ({} bodies) in {:.0} ms", active.name, load.bodies, load.spent.as_secs_f64() * 1e3);
     }
 }
@@ -1398,11 +1450,13 @@ fn update_bodies(
         match overrides.get(b.obj) {
             Some(o) => {
                 (b.pos, b.orient, b.radius_m, b.shape, b.shape_frame, b.gone) = (o.pos, o.orient, o.radius_m, o.shape, o.shape_frame, o.gone);
+                b.temperature_k = o.temperature_k;
                 pos.0 = b.pos;
                 rot.0 = b.orient;
             }
-            None if b.radius_m != b.catalog_radius_m || b.shape != b.catalog_shape || b.shape_frame != DQuat::IDENTITY || b.gone => {
-                (b.radius_m, b.shape, b.shape_frame, b.gone) = (b.catalog_radius_m, b.catalog_shape, DQuat::IDENTITY, false);
+            // (A body made while the game runs is hidden without its override.)
+            None if b.radius_m != b.catalog_radius_m || b.shape != b.catalog_shape || b.shape_frame != DQuat::IDENTITY || b.gone != b.runtime || b.temperature_k.is_some() => {
+                (b.radius_m, b.shape, b.shape_frame, b.gone, b.temperature_k) = (b.catalog_radius_m, b.catalog_shape, DQuat::IDENTITY, b.runtime, None);
             }
             None => continue,
         }
@@ -1586,7 +1640,8 @@ fn update_lighting(
         let end_flux = fade.end_flux() / fade.planet_shine_bright.max(1e-30);
         let mut colors: Option<std::collections::HashMap<Entity, Vec3>> = None;
         let mut sources = Vec::new();
-        for (e, b, _) in q.iter().filter(|(_, b, _)| !b.star && !b.gone && b.px_radius >= 0.5) {
+        // (A thrown planet holding no ground is drawn as its rock: its own lighting, none of this.)
+        for (e, b, _) in q.iter().filter(|(e, b, _)| !b.star && !b.gone && b.px_radius >= 0.5 && !terrains.get(*e).is_ok_and(|t| t.suspended)) {
             let Some(&i) = tree.index.get(&e) else { continue };
             let mut lights: Vec<Lit> = star_lights(b.pos, b.obj).into_iter().map(|l| star_light(b.pos, l)).collect();
             tree.sources(i, b.obj, &mut sources);

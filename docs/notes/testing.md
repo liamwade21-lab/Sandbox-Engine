@@ -47,6 +47,10 @@ out of it on 2026-11-29, word for word. Read it before working in this area; kee
   Two runs of one exe: `town_day` identical; `forest` and `mars` differ in a few HUD digits (0.03 % of pixels by 1-2
   levels); `earth` and `jupiter` carry cloud noise (2-4 % by 1-2 levels: don't judge by them); `town_night` has its two
   states (the Viltrumite notes).
+- Never compare a picture taken with the camera resting on the ground inside a forest: two builds with no change in the
+  drawing differed by 1.2 % of pixels (Throw's fix round 2), because the camera's floor leaves it centimetres apart
+  (6.097 m against 6.078 m over the ground, by which ground nodes had loaded when it was pushed up) and it stands inside
+  a tree. Compare from a fixed place above the trees instead (`surface 48.0 8.2 3 -45`: new against base 0.0000 %, max 7).
 - `.audit/tools/proof/` holds scripted runs for the sandbox and the mods (`PORT_BIN=... bash SCRIPT OUTDIR`);
   `cmp_dirs.sh A B` compares two runs' text files line for line and their pictures, `cmp_csv.py A B` a trace column by
   column. What each repeats to on one exe:

@@ -183,6 +183,10 @@ pub struct PatchLight {
     pub levels: Vec4,
     /// x `atm_flags.x`, y `soil_tile.w`.
     pub flags: Vec4,
+    /// The glow of a body whose surface temperature a simulation gives (`SystemBody::temperature_k`, a thrown planet):
+    /// `throw::heat_record` (x the temperature now, K; yzw the knee that caps it). All 0 for every other body, which glows
+    /// as SE's own (`planet.wesl` `thermal_emission`). Written in place each frame it changes, never into a material.
+    pub heat: Vec4,
 }
 
 /// Records per light page.
@@ -439,7 +443,8 @@ fn update_eclipses(
         let (Ok((_, body)), Ok(light)) = (bodies.get(entity), lights.get(entity)) else { continue };
         let mut e = EclipseUniform::default();
         let star_dist = light.star_pos.delta_m(body.pos).length();
-        if switches.eclipses && body.px_radius > 0.5 && light.star_radius_m > 0.0 && star_dist > 0.0 {
+        // (A ground that draws nothing, a thrown planet holding none, takes no eclipse.)
+        if switches.eclipses && body.px_radius > 0.5 && !terrain.suspended && light.star_radius_m > 0.0 && star_dist > 0.0 {
             let a_s = (light.star_radius_m / star_dist).min(1.0).asin();
             let mut found: Vec<(f64, Vec4)> = Vec::new();
             for &(occ, obj, pos, r_o) in &occluders {
@@ -1117,6 +1122,12 @@ pub struct Terrain {
     pub civ: Option<(u8, u32)>,
     /// A colony without air: its towns stand under domes (`city.wesl` `ct_dome`).
     pub domes: bool,
+    /// Its ground shows whole or not at all: none of it is drawn before its six root nodes are built
+    /// ([`Terrain::ground_ready`]; a thrown planet, whose rock stands in until then).
+    pub whole: bool,
+    /// Draws and loads nothing, as when unresolved (a thrown planet holding no ground: `throw/thrown_planets.rs`, which
+    /// frees its nodes with [`free_ground`] once it has not held ground for a while).
+    pub suspended: bool,
     /// What a collision dug or piled up on this ground (`throw/surface/walk.rs`, set only while one has a CPU copy of
     /// it): added to every height this terrain answers, as the ground's vertices are moved by it (`planet.wesl`).
     dent: Option<Arc<dyn GroundDent>>,
@@ -1132,6 +1143,8 @@ pub struct Terrain {
     /// The vegetation the light records last told the ground (`PatchLight::flags` z, w).
     last_veg: Vec2,
     last_street: f32,
+    /// The glow the light records last told the ground (`PatchLight::heat`).
+    last_heat: Vec4,
     /// SE's own height generator on the GPU (`terrain_gen`), for worlds with SE surface parameters
     /// and no height data: requested grids (job id, frame) and the grids read back (with the frame
     /// they last served a request).
@@ -1201,6 +1214,13 @@ impl Terrain {
     /// The terrain's resident nodes and kept generated grids (perf.rs).
     pub fn resident(&self) -> (usize, usize) {
         (self.nodes.len(), self.gen_tiles.len())
+    }
+
+    /// Whether its six root nodes draw at its next update (`update_terrain`): from then on its ground always draws (a node
+    /// stands in for its children until they are built), so a thrown planet's rock gives way to it in that frame
+    /// (`throw/thrown_planets.rs`; [`Terrain::whole`]).
+    pub fn ground_ready(&self) -> bool {
+        roots_ready(self, self.frame + 1)
     }
 
     /// Whether the body draws from a colour map (Earth), not SE's generator.
@@ -1378,10 +1398,13 @@ impl Terrain {
             pressure_atm: 0.0,
             civ: None,
             domes: false,
+            whole: false,
+            suspended: false,
             dent: None,
             dent_revision: 0,
             last_veg: Vec2::ZERO,
             last_street: 0.0,
+            last_heat: Vec4::ZERO,
             gen_jobs: NodeMap::new(),
             gen_tiles: NodeMap::new(),
             gen_failed: false,
@@ -2852,7 +2875,7 @@ fn update_terrain(
         }
         terrain.frame += 1;
         let frame = terrain.frame;
-        let resolved = body.px_radius > 0.5;
+        let resolved = body.px_radius > 0.5 && !terrain.suspended;
         // The body's rings, for their shadow on the surface.
         let ring = rings
             .iter()
@@ -3035,6 +3058,7 @@ fn update_terrain(
                     glow_atmo: glow_atmo_u,
                     levels: Vec4::new(u.base_color.w, u.params.x, u.thermal2.w, u.ice.w),
                     flags: Vec4::new(u.atm_flags.x, u.soil_tile.w, terrain.last_veg.x, terrain.last_veg.y),
+                    heat: terrain.last_heat,
                 },
             );
             terrain.body_uniform = Some(u);
@@ -3239,6 +3263,13 @@ fn update_terrain(
         let mut visible: Vec<TileKey> = Vec::new();
         let mut requests: Vec<TileKey> = Vec::new();
         select_all(terrain, &cam_body, frame, &mut visible, &mut requests, quality.split_scale);
+        // A ground shown whole draws nothing while a root is still loading, and loads only its missing roots meanwhile (the
+        // walk asks for the finer nodes in view first, and never for a root whose face is all past the horizon).
+        if terrain.whole && !roots_ready(terrain, frame) {
+            visible.clear();
+            requests.clear();
+            requests.extend(CubeFace::ALL.map(TileKey::root).into_iter().filter(|k| !terrain.nodes.contains_key(k)));
+        }
         // Under a gas giant's flat bands (its cloud tops' surface) while the volumetric clouds draw its
         // decks, the bands are hidden: seen from below only the nodes' skirts showed, a grid of lines
         // over the sky (the user's 2026-11-04 video). (Its nodes still load, for the way back up.)
@@ -3493,6 +3524,7 @@ fn update_terrain(
         // A new LandLOD, graphics preset or window height changes the split distance: the nodes
         // built before morph over the old one unless it is set again (with the lighting).
         let split_scale = quality.split_scale;
+        let heat = crate::throw::heat_record(body.temperature_k);
         // The vegetation the ground draws its forest floor and canopy for (planet.wesl): the
         // scatter's kind for this body while the scatter is on, and the trees' range.
         let veg = match scatter.as_deref() {
@@ -3513,9 +3545,11 @@ fn update_terrain(
             || terrain.last_split != split_scale
             || terrain.last_veg != veg
             || terrain.last_street != street
+            || terrain.last_heat != heat
         {
             terrain.last_veg = veg;
             terrain.last_street = street;
+            terrain.last_heat = heat;
             terrain.last_sun = sun;
             terrain.last_extra = extra_dir;
             terrain.last_casters = eclipse;
@@ -3534,6 +3568,7 @@ fn update_terrain(
             glow_atmo,
             levels: Vec4::new(ambient.0, glow_bright, emission.scale(), water_display.level),
             flags: Vec4::new(atm_on, 0.0, veg.x, veg.y),
+            heat,
         };
         terrain.body_light = lit;
         terrain.body_light_fresh = true;
@@ -3673,9 +3708,31 @@ fn drop_node(commands: &mut Commands, terrain: &mut Terrain, k: TileKey) {
     }
 }
 
+/// Frees all of a ground: every node goes as [`drop_node`] drops one (the loading ones too), and its light pages with
+/// them, so the terrain owns no GPU object until it is drawn again (a thrown planet that holds no ground,
+/// `throw/thrown_planets.rs`).
+pub fn free_ground(commands: &mut Commands, terrain: &mut Terrain) {
+    for k in terrain.nodes.keys().copied().collect::<Vec<_>>() {
+        drop_node(commands, terrain, k);
+    }
+    terrain.loading.clear();
+    terrain.shell_jobs.clear();
+    terrain.drawn.clear();
+    terrain.visible.clear();
+    terrain.visible_rev += 1;
+    terrain.vis_inputs = None;
+    terrain.drawn_lit = None;
+    terrain.lights = LightPages::default();
+}
+
 /// Nodes to evict from `total` over the cache size `cap`: the excess, at least 64 at a time.
 pub fn evict_count(total: usize, cap: usize) -> usize {
     if total > cap { (total - cap).max(64) } else { 0 }
+}
+
+/// Whether all six root nodes are drawable in frame `frame` (built in an earlier one, as [`select`] asks).
+fn roots_ready(t: &Terrain, frame: u64) -> bool {
+    CubeFace::ALL.iter().all(|f| t.nodes.get(&TileKey::root(*f)).is_some_and(|s| matches!(s.state, NodeState::Ready(..)) && s.ready_frame < frame))
 }
 
 /// Walks the quadtrees of all six faces ([`select`]); `visible` comes back sorted.
@@ -4254,9 +4311,9 @@ mod tests {
         pages.set(67, rec);
         assert!(!pages.pages[1].dirty);
         // A page is always the same size (a resize would rebuild its materials), and reads back.
-        assert_eq!(PatchLight::min_size().get(), 752);
+        assert_eq!(PatchLight::min_size().get(), 768);
         for p in &pages.pages {
-            assert_eq!(buffers.get(&p.buffer).unwrap().buffer_size(), 752 * LIGHT_PAGE_SLOTS as u64);
+            assert_eq!(buffers.get(&p.buffer).unwrap().buffer_size(), 768 * LIGHT_PAGE_SLOTS as u64);
         }
         let b = buffers.get(&pages.pages[1].buffer).unwrap();
         let bevy::render::storage::ShaderBufferData::Initialized { data, .. } = &b.data else { panic!() };

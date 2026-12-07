@@ -1,7 +1,8 @@
 //! Throw (Universe Sandbox's physics in free flight, `docs/spec-throw.md`, `docs/architecture-throw.md`). A core plugin,
 //! not a mod. [`BodyOverrides`], through which a simulation moves, resizes, reshapes and destroys catalog bodies for a
 //! while; up to four collisions, each a `se_core::usim` world run round its target (`worlds.rs`), stepped every frame by
-//! the bridge (`bridge.rs`, its clock `clock.rs`, the conversions in `frames.rs`), its fragments drawn as Universe Sandbox
+//! the bridge (`bridge.rs`, its clock `clock.rs`, the conversions in `frames.rs`), its thrown rocks bodies of the system
+//! while they live (`thrown_planets.rs`), its fragments drawn as Universe Sandbox
 //! draws them (`fragments.rs`, `fragments/gpu.rs`), its thrown bodies as it draws a fresh rock (`draw.rs`,
 //! `draw/gpu.rs`), its thrown stars with SE's own star sphere and sprite (`stars.rs`), their light and the hot bodies'
 //! on everything else through SE's own lighting (`lights.rs`), its black holes as US's lens
@@ -36,6 +37,7 @@ mod shake;
 mod sound;
 mod stars;
 mod surface;
+mod thrown_planets;
 mod tune;
 mod worlds;
 
@@ -47,6 +49,7 @@ pub use body_override::{BodyOverride, BodyOverrides, LooseLights, RecordId, Star
 pub use bridge::ThrownBodies;
 pub use panel::ThrowUi;
 pub use stars::RedrawPace;
+pub use thrown_planets::heat_record;
 pub use surface::{GroundMaps, SurfaceDraw, SurfaceGridSetting};
 pub use worlds::ThrowWorlds;
 
@@ -67,6 +70,7 @@ impl Plugin for ThrowPlugin {
             .init_resource::<ThrowWorlds>()
             .init_resource::<ThrownBodies>()
             .init_resource::<bridge::ThrownStars>()
+            .init_resource::<thrown_planets::ThrownPlanets>()
             .init_resource::<stars::StarPool>()
             .init_resource::<bridge::ThrowTrace>()
             .init_resource::<draw::RockFrame>()
@@ -82,10 +86,12 @@ impl Plugin for ThrowPlugin {
             .init_resource::<ThrowUi>()
             .add_systems(
                 PostUpdate,
-                (end_overrides, dev::apply_dev_overrides, bridge::step_worlds, carry_camera_with_scale)
+                (end_overrides, dev::apply_dev_overrides, thrown_planets::allot_grounds, bridge::step_worlds, carry_camera_with_scale)
                     .chain()
                     .after(crate::universe::advance_time)
                     .after(SystemSteps::Select)
+                    // (A thrown planet spawned this frame exists when the bridge looks for it or drops it.)
+                    .after(SystemSteps::Members)
                     .before(SystemSteps::Bodies)
                     .in_set(UniverseSet::Simulate),
             )
@@ -296,7 +302,7 @@ Planet \"Gamma\" { ParentBody \"Sol\" Radius 2000 Mass 0.05 }
         let place = se_core::upos::UPos::from_meters(DVec3::new(0.0, 1.0e8, 0.0));
         let t = Throw { make: Make::Rock(RockMix::Rock, 1.0e4), place, velocity_ms: DVec3::ZERO, surface_temperature_k: 200.0 };
         worlds.throw(g, Some(&spec), &t, 1.0, se_core::upos::UPos::ZERO).unwrap();
-        let o = BodyOverride { pos: se_core::upos::UPos::ZERO, orient: DQuat::IDENTITY, radius_m: 1.0, shape: DVec3::ONE, shape_frame: DQuat::IDENTITY, mass_kg: 1.0, gone: false, star: None };
+        let o = BodyOverride { pos: se_core::upos::UPos::ZERO, orient: DQuat::IDENTITY, radius_m: 1.0, shape: DVec3::ONE, shape_frame: DQuat::IDENTITY, mass_kg: 1.0, gone: false, temperature_k: None, star: None };
         for x in [a, b, g] {
             overrides.set(x, o);
         }

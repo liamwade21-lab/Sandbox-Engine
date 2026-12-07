@@ -933,8 +933,9 @@ fn draw_hud(
                     if thermal.as_ref().is_none_or(|(r, _)| *r != sel) {
                         *thermal = Some((sel, climate_model(&eph, cat, i as usize, sim.jd, system.map_or(&[][..], |s| &s.lit))));
                     }
-                    // A body in a collision has the simulation's surface temperature; with no override, SE's.
-                    let simulated = now.and_then(|_| collisions.target_temperature_k(sel));
+                    // A body in a collision has the simulation's surface temperature (a thrown planet's now, as its
+                    // ground glows by); with no override, SE's.
+                    let simulated = now.and_then(|o| o.temperature_k.or_else(|| collisions.target_temperature_k(sel)));
                     if let Some(t) = simulated {
                         line(ui, "Average temperature", format!("{:.1} °C ({t:.0} K, simulated)", f64::from(t) - 273.15));
                     } else if let Some((_, m)) = thermal.as_ref() {

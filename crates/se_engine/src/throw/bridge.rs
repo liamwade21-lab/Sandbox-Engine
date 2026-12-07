@@ -2,7 +2,8 @@
 //! the rest of the game reads is written, in the frame of the collision's main body (`frames::Shown`). A body that
 //! stands for a catalog body writes its `BodyOverride` (its place, the anchor while it is the main body; turn, radius,
 //! mass; a star's light; gone when it died); every other body goes into [`ThrownBodies`], rebuilt each frame, which is
-//! all the drawing reads, the star-like ones listed again in [`ThrownStars`] with their kind and light. A collision just
+//! all the drawing reads, the star-like ones listed again in [`ThrownStars`] with their kind and light; a thrown rock that
+//! is a body of the system gets its override too, through `thrown_planets.rs` (which also ends it). A collision just
 //! started gets its system's suns first, and after each frame they are put where their stars are and given their light
 //! (`worlds/suns.rs`). Nothing non-finite is ever written: a collision whose world turns non-finite is ended first. Runs
 //! in `PostUpdate` after `SystemSteps::Select` and before `SystemSteps::Bodies`, so it asks the ephemeris for the
@@ -13,7 +14,7 @@ use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::Path;
 
-use bevy::math::{DQuat, DVec3};
+use bevy::math::{DMat3, DQuat, DVec3};
 use bevy::prelude::*;
 use se_core::catalog::ObjectRef;
 use se_core::ephemeris::Ephemeris;
@@ -22,6 +23,7 @@ use se_core::usim::surface::HeightMaps;
 use se_core::usim::{Body, BodyId, FrameOutput, StarKind, Tags};
 
 use super::surface::{Gate, SurfaceHook};
+use super::thrown_planets::Planets;
 use super::worlds::{Collision, End, GameFrame, Kind, ThrowWorlds};
 use super::{BodyOverrides, clock, frames, tune};
 use crate::data::SeData;
@@ -67,6 +69,12 @@ pub struct ThrownBody {
     /// For a thrown body, its own height maps as the core made them (`Body::height_maps`: the maps its surface tile is
     /// seeded from), which the drawing uses; `None` for a fragment or a body without an appearance.
     pub height_maps: Option<HeightMaps>,
+    /// A thrown rock that is a body of the system (`thrown_planets.rs`): its catalog body (its own light does not light
+    /// it, `lights.rs`).
+    pub planet: Option<ObjectRef>,
+    /// Its `SystemBody` draws it this frame (resolved, holding ground, the ground able to draw whole): no rock is drawn
+    /// for it and the cursor offers it as that body. Otherwise the rock is drawn and offered, as before B10.
+    pub as_body: bool,
 }
 
 /// This frame's thrown bodies and fragments of every collision.
@@ -202,20 +210,20 @@ struct Rest {
     drawn: DVec3,
 }
 
-/// Every collision target's [`Rest`].
+/// Every collision target's and thrown planet's [`Rest`].
 #[derive(Default)]
 pub(super) struct TargetRest(HashMap<ObjectRef, Rest>);
 
 impl TargetRest {
-    /// The target's drawn shape this frame, from its catalog shape (`catalog`), `dt` s after the last: stretched along
-    /// its own axes (the nearest shape without a turn: the readers of a planet's shape take no turned one yet,
-    /// `throw/CLAUDE.md`), smoothed over [`tune::STRETCH_SMOOTHING_S`]. The catalog's exactly while its deformation is
-    /// within [`tune::STRETCH_AT_REST`] of the one it began with, and for a body without one (a black hole).
-    fn shape(&mut self, c: &mut Collision, catalog: DVec3, dt: f64) -> DVec3 {
-        let (target, frames) = (c.target, c.stats.frames);
-        let Some(f) = c.main_body().and_then(|b| b.deformation_state.as_deref()).map(|d| d.deformation) else { return catalog };
+    /// The drawn shape this frame of `key` (a collision's target, or a thrown planet: `thrown_planets.rs`), whose
+    /// deformation after its collision's frame `frames` is `f`, from its catalog shape (`catalog`), `dt` s after the
+    /// last: stretched along its own axes (the nearest shape without a turn: the readers of a planet's shape take no
+    /// turned one yet, `throw/CLAUDE.md`), smoothed over [`tune::STRETCH_SMOOTHING_S`]. The catalog's exactly while its
+    /// deformation is within [`tune::STRETCH_AT_REST`] of the one it began with, and for a body without one (a black hole).
+    pub(super) fn shape(&mut self, key: ObjectRef, frames: u64, f: Option<DMat3>, catalog: DVec3, dt: f64) -> DVec3 {
+        let Some(f) = f else { return catalog };
         let lengths = frames::axis_lengths(&f);
-        let rest = self.0.entry(target).or_insert(Rest { frames, lengths, drawn: DVec3::ONE });
+        let rest = self.0.entry(key).or_insert(Rest { frames, lengths, drawn: DVec3::ONE });
         // Not stepped since it was seen (a world held for its seed, or a new collision): what it is now is its rest.
         if rest.frames >= frames {
             (rest.lengths, rest.drawn) = (lengths, DVec3::ONE);
@@ -223,6 +231,11 @@ impl TargetRest {
         rest.frames = frames;
         rest.drawn = follow(rest.drawn, frames::target_stretch(lengths, rest.lengths), dt);
         catalog * rest.drawn
+    }
+
+    /// `key`'s rest is dropped (a thrown planet taken out of its system).
+    pub(super) fn forget(&mut self, key: ObjectRef) {
+        self.0.remove(&key);
     }
 }
 
@@ -251,6 +264,7 @@ pub(super) fn step_worlds(
     mode: Res<TimingMode>,
     (mut rate, mut rest, mut seen_jd): (Local<FrameRate>, Local<TargetRest>, Local<Option<f64>>),
     mut surface: SurfaceHook,
+    mut planets: Planets,
 ) {
     surface.begin(&worlds);
     // The date moved by more than its clock runs in a frame: set, not run (`clock::is_date_jump`), and not owed.
@@ -265,6 +279,8 @@ pub(super) fn step_worlds(
         if !stars.0.is_empty() {
             stars.0.clear();
         }
+        // The thrown planets of a collision that ended go on as gone bodies for a few frames (one test while none is left).
+        planets.settle(&mut overrides, &mut rest, &data.catalog, sim.jd);
         return;
     }
     let (origin, n) = (worlds.origin(), worlds.len() as f64);
@@ -322,13 +338,16 @@ pub(super) fn step_worlds(
         let shown = c.shown(eph.position(c.target, sim.jd));
         let mut o = c.target_override(&shown);
         if !o.gone {
-            o.shape = rest.shape(c, o.shape, f64::from(g.dt));
+            let f = c.main_body().and_then(|b| b.deformation_state.as_deref()).map(|d| d.deformation);
+            o.shape = rest.shape(c.target, c.stats.frames, f, o.shape, f64::from(g.dt));
         }
         overrides.set(c.target, o);
+        // Its thrown planets where their rocks are (`thrown_planets.rs`).
+        planets.place(c, &shown, &eph, sim.jd, &mut overrides, &mut rest, f64::from(g.dt));
         // The suns where the next frame's light comes from: their stars at this frame's end, with their light now (a star
         // in a collision of its own: its override's, written above if its collision ran first, else the frame before).
         c.place_suns(&eph, sim.jd, &overrides);
-        let target = c.target;
+        let (target, serial) = (c.target, c.serial);
         for (id, b, kind) in c.others() {
             if let Some(kind) = StarKind::of(b) {
                 stars.0.push(ThrownStar { index: thrown.0.len(), kind, luminosity_w: b.luminosity.map_or(0.0, |l| l.value) });
@@ -337,6 +356,7 @@ pub(super) fn step_worlds(
             // A thrown body's tidal shape, truly turned (a fragment is drawn round).
             let stretch = if kind == Kind::Thrown { b.deformation_state.as_deref().and_then(|d| frames::stretch(d.eigenvectors, d.eigenvalues)) } else { None };
             let stretch = stretch.unwrap_or(frames::Stretch::NONE);
+            let (planet, as_body) = if kind == Kind::Thrown { planets.planet_of(serial, id) } else { (None, false) };
             thrown.0.push(ThrownBody {
                 pos: shown.to_se(b.position.value),
                 radius_m: b.radius.value,
@@ -357,6 +377,8 @@ pub(super) fn step_worlds(
                 black_hole: b.tags.contains(Tags::BLACK_HOLE),
                 outer_material: if kind == Kind::Thrown { outer_material(b) } else { None },
                 height_maps: if kind == Kind::Thrown { b.height_maps } else { None },
+                planet,
+                as_body,
             });
         }
     }
@@ -371,6 +393,8 @@ pub(super) fn step_worlds(
             ),
         }
     }
+    // The thrown planets not placed this frame are gone: their last frames, or taken out.
+    planets.settle(&mut overrides, &mut rest, &data.catalog, sim.jd);
     trace.flush();
 }
 

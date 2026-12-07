@@ -346,8 +346,12 @@ touched (a miss that flew away). Thrown bodies that miss, fly off and are more t
 
 It looks the way Universe Sandbox draws it, on Sandbox Engine's own planets, sky and clouds:
 
-- **A thrown rock** is a ball coloured by what it is made of: lumpy when small, round from about 100 km. Two of Universe
-  Sandbox's 16 height maps give it its own surface.
+- **A thrown rock** is a real body of the star system while it lives, named **Rock 1**, **Iron ball 2**, **Ice ball 3**
+  and so on, with Sandbox Engine's own ground: find it by name, select it, Go To (G) and Land (Shift+G) on it and walk
+  on it, even while it flies. A hot one glows by its temperature, and the info panel gives its temperature now. While
+  its ground builds, far away, or when more than 8 are on screen (the smaller ones), it shows as Universe Sandbox draws
+  a fresh rock, a ball coloured by what it is made of. When it merges,
+  breaks up or flies off it leaves the system a moment later, and the camera stays where it was.
 - **A thrown star, white dwarf or neutron star** is drawn as Sandbox Engine draws a star, and lights everything round it
   like any other sun.
 - **A black hole** bends the picture round it out to 4 of its radii and is black inside; no disc, no glow. Three slips

@@ -1,6 +1,39 @@
 # Progress
 
-## Now (2026-12-07, latest): the Omni-Man lock-on takes him straight to the most he can go
+## Now (2026-12-07): you can land on the rocks you throw (they have the game's own ground)
+
+Your words: "i can't land on the planets i throw, there is no collision at all. fix this so there is collision and just
+reuse space engine terrain for the planets that are thrown."
+
+- **Why it was so:** a thrown rock was only a picture drawn by the Universe Sandbox part. The game's ground, the
+  camera's floor and landing only know the star system's own bodies, so the camera flew straight through it.
+- **How it works (design B10 in `docs/architecture-throw.md`):** a rock you throw becomes a real, temporary body of the
+  star system ("Rock 1", "Iron ball 2", "Ice ball 3"), moved every frame by its collision, the way the planet you
+  throw at already is. So the game's own ground, the camera's floor, Go To and Land, walking and Omni-Man all work on
+  it with no second copy of any of them. When it merges or breaks up it leaves the system again. Thrown stars and
+  black holes, and the fragments, stay as they were.
+- **State:** done. Committed (not pushed), and `target\release\spaceengine-rs.exe` is rebuilt with it. It passed
+  two rounds of review (the first failed it on four faults, all fixed: the camera thrown 29 million km away when
+  Omni-Man was turned off near a rock, a hot thrown planet lighting its own night side, small rocks vanishing in
+  flight, graphics memory kept for good). Tested in the game: landing on rock, iron and ice balls from 1 km to
+  Earth's size; a floor the camera cannot pass; riding one into Earth; walking on one on foot and as Omni-Man; a hot
+  one glows by its temperature and the info panel shows that temperature.
+- **How to try it:** free flight (V), the Universe Sandbox button, throw a rock at a planet. Click the rock or search
+  "Rock 1", press G to go to it and Shift+G to land.
+- **Known limits:**
+  - Far away (under 4 pixels across), and past the 8 largest on screen, a thrown planet is drawn as the old
+    Universe Sandbox rock; it becomes a planet with ground when you come near. Its colour steps a little at that
+    moment (also for a frame or two right after a throw from close by).
+  - Above about 2,200 K a hot one is one flat glow; its relief shows again in the glow as it cools.
+  - A rock under 400 km across gets one of SpaceEngine's lumpy asteroid grounds.
+  - Craters from hits on a thrown planet are not drawn on its ground (the physics still runs them).
+  - A throw's frame costs about 4 ms more than before; thirty rocks cost about 0.8 ms a frame more.
+  - Not tried in play (code and unit tests only): starting the game from a session saved while following a rock
+    (rocks are never saved, so it starts unbound), and the Sidewinder's destination set on a rock.
+- **Next:** nothing is owed. It is not pushed and no release was made: say so if you want a version 1.5.1 on GitHub
+  and the Wadeball site.
+
+## Before (2026-12-07): the Omni-Man lock-on takes him straight to the most he can go
 
 Your words: "the viltrumites lock on feature to fly to another planet is not right, all the stars are 5 minutes away but
 when i start flying for a while to gain speed then its not anymore. i want the lock on feature to immediately speed up

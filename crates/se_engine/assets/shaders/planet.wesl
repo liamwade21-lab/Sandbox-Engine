@@ -6,6 +6,7 @@ import bevy_pbr::render::view_transformations::position_world_to_clip;
 import bevy_pbr::render::mesh_view_bindings::globals;
 import super::atmosphere_common::{AtmParams, ATM_AMBIENT_SCALE, atm_surface_irradiance, atm_apply_aerial, atm_transmittance_sun};
 import super::eclipse::{EclipseLight, eclipse_light};
+import super::usim::blackbody::{knee_glow};
 import super::cloud_cover::{weather_cover, weather_shaped, climb_dist};
 import super::gas_giant::{GiantParams, gas_giant_albedo, gg_fbm, gg_hash, gg_hash1, gg_isf, gg_noise, gg_rotate};
 // The light record, the clouds' shadow, the terminator and the haze, shared with the objects on the
@@ -526,8 +527,13 @@ fn proc_albedo(dir: vec3<f32>, height: f32, slope: f32, footprint_m: f32) -> vec
 fn thermal_emission(dir: vec3<f32>, height: f32, nl: f32, e_sun: vec3<f32>) -> vec3<f32> {
     let t0 = planet.thermal.x;
     let h = clamp(height / max(planet.proc_params.y, 1.0), 0.0, 1.0);
+    // A body whose surface temperature a simulation gives (a thrown planet, terrain.rs PatchLight `heat`): its temperature
+    // now, cooler with height as SE's own hot worlds (the giants' branch), capped by the one knee Throw's hot things use.
+    let heat = lit[planet.slot].heat;
     var t = 0.0;
-    if planet.thermal.w > 0.5 {
+    if heat.x > 0.0 {
+        t = (1.0 - 0.2 * h) * heat.x / 1000.0;
+    } else if planet.thermal.w > 0.5 {
         t = (1.0 - 0.2 * h) * t0;
     } else if planet.thermal.y > 0.01 {
         let lava = planet.thermal.y;
@@ -547,6 +553,9 @@ fn thermal_emission(dir: vec3<f32>, height: f32, nl: f32, e_sun: vec3<f32>) -> v
     let ts = planet.thermal2.y;
     let c = vec3<f32>(23587.0, 26160.0, 30942.0);
     let ratio = exp(c * (1.0 / ts - 1.0 / tk)) * (1.0 - exp(-c / ts)) / (1.0 - exp(-c / tk));
+    if heat.x > 0.0 {
+        return luma(e_sun) * planet.thermal2.x * knee_glow(ratio, tk, ts, vec4<f32>(heat.yzw, 0.0));
+    }
     return luma(e_sun) * planet.thermal2.x * ratio;
 }
 
@@ -2241,7 +2250,7 @@ fn lit_ground(in: VertexOut, n_se: vec3<f32>, up: vec3<f32>, l: vec3<f32>, pos_k
     }
     // Thermal emission, by the unshadowed star (the heating is from its light at the surface).
     // SE's SelfEmissionBright scales it (SurfParams4.w), EnableSelfEmission off drops it.
-    if (planet.thermal.x > 0.45 || planet.thermal.z > 0.04) && lit[planet.slot].levels.z > 0.0 {
+    if (planet.thermal.x > 0.45 || planet.thermal.z > 0.04 || lit[planet.slot].heat.x > 0.0) && lit[planet.slot].levels.z > 0.0 {
         emission = thermal_emission(bdir, in.height, dot(up, l), lit[planet.slot].sun_color.rgb * lit[planet.slot].sun_dir.w * planet.atm_flags.y) * lit[planet.slot].levels.z;
     }
     // The soils, chosen by the map's colour and recoloured to the ground's, take over within 2 km
