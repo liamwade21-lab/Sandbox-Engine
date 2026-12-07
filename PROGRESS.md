@@ -47,17 +47,25 @@ until the feature is complete unless you say so.
     does not glow" in `tune.rs:56` is wrong (0.51, not 0.11); one wrong line at `throw/CLAUDE.md:145`.
   - The panel's fixes were re-tested: all seven pass. To weigh in step 8: at 100,000x a fast rock is swallowed
     while still 30,000 km out, which is Universe Sandbox's own behaviour.
-  - Step 5, first of three parts, built (c00ca97), NOT reviewed yet: a hit planet shows a crater as a real dent
+  - Step 5, first of three parts, built (c00ca97), reviewed: FAIL, being repaired by the builder of the second
+    part (holes in the ground near the edges of the view over a crater; the sea cut away over a wet crater;
+    a 50 ms frame at the first throw; a lumpy crater floor). What it does: a hit planet shows a crater as a real dent
     in the ground, glowing where it is hot, on the night side too; untouched ground looks as before; no hitch
     at the first throw. Pictures: `.optimize\scratch\run\throw_p6a`. Known: the glow is a flat pink disc
     from orbit and outshines sunlit ground for weeks; trees and buildings do not follow the dent yet and the
     camera does not know it is there (next part); gas giants only partly.
   - The surface map's crash is repaired: its out-of-memory net is removed (it could not be made safe beside
     Bevy's own); 60 runs without a panic.
-  - RIGHT NOW the game cannot run a collision from the working tree: the core's builder is half-way through
-    giving bodies their height maps, and a builder is making the game bind them. Everything committed is
-    consistent. After that: the review of the craters, walking in them, the game side of stars, the rest of
-    the look, sound and shake, step 8.
+  - A body's height maps are in on both sides (de3e702, reviewed: pass with notes): a thrown rock's own surface
+    is no longer flat and its look uses the same maps; Solar System bodies thrown at from afar stay flat (their
+    13 named maps are not shipped). The recorded black-hole scene R8 is a test.
+  - A release exe was built at 21:35 on 2026-12-06 from de3e702 and smoke-tested (yesterday's is kept as
+    `.optimize\scratch\restore_141\spaceengine-rs-throw-1205.exe`). While builders edit shaders the exe may
+    show broken ground: it reads the shaders from this folder as it runs.
+  - Two builders are on: step 5's second part (walking in craters, trees and cities there, the review's
+    repairs), and the game side of stars (the panel's star row, throwing and drawing stars). After them: the
+    rest of the look (a thrown star's light, the black-hole lens, the supernova, the crater's glow), sound and
+    shake, step 8.
   - If a session ends mid-wave: `git status` shows a builder's unfinished files. Do not throw them away; start a
     fresh builder on the same step and tell it to carry on from what is there. The reviews' reports are kept as
     files in `.optimize\scratch\throw_briefs` (builders are pointed at them).
@@ -124,6 +132,9 @@ until the feature is complete unless you say so.
     digit off on 17-digit numbers: tools copy numbers as text.
   - In Universe Sandbox a planet's surface temperature comes only from its surface map; without the map it reads
     100,000 K after a hit.
+  - A reviewer that runs the game needs its own copy of the exe AND of the committed `assets\shaders` beside
+    it (the exe looks beside itself first): shaders are read at run time, so a builder's half-edited shader
+    reaches a reviewer's runs otherwise (it happened in the craters' review).
   - Agents share one scratch folder and delete each other's files: the coordinator's tools are in its
     `orchestrator` subfolder.
 
