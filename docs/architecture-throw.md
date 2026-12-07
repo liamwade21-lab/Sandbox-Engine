@@ -492,7 +492,8 @@ is added to `se_core` without the orchestrator's yes (it has glam, libm, serde, 
       and a target nothing ever touched ends by itself and frees its slot.
     - *Refusals.* A throw whose start (3 of its radii ahead of the camera) would touch the target, lie inside it or
       beyond it is refused with how far to back away. `throw place` and every speed are range-checked (finite; a
-      speed at most that of light; a place within 1e13 m).
+      speed at most that of light; a place within 1e14 m and a diameter up to 1e10 km, raised from 1e13 m when
+      stars came: a black hole of 1e9 solar masses is 6e9 km across).
     - *A safety net.* If any body of a world turns non-finite, that collision is ended and its target restored,
       with one line in the log saying so and the command sequence's last throw; the game never draws NaN.
     - *Gas stand-ins* are dots of at most 4 px until P8 draws real puffs (as opaque spheres at their true size they
@@ -502,7 +503,10 @@ is added to `se_core` without the orchestrator's yes (it has glam, libm, serde, 
       Earth at 100,000x): US checks for contact once a frame from the substeps' places, so at very high time speeds
       a fast body can step over its target (US does the same). While a thrown body is closing on the main body and
       would cover more than a quarter of their combined radii in the coming frame, the bridge asks that world for
-      less time, so the contact is seen; the world lags for those few frames and then catches up.
+      less time, so the contact is seen; the world lags for those few frames and then catches up. The guard
+      looks only at bodies the player threw (never fragments, puffs or what is left of a former target) and is
+      off while the main body is a black hole (decided 2026-12-06: with a hole 30 km across as the main body it
+      froze the world while fragments fell in).
     - *Aiming beside a body* (P3's addition, kept): a cursor ray that passes within 2 radii of a body aims at the
       nearest point beside it, so a miss or a capture can be thrown on purpose.
   - **Starting a collision**: the target is made with `usim::create::from_mass_and_radius` from the catalog's mass,
