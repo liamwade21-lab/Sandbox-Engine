@@ -150,8 +150,18 @@ until the feature is complete unless you say so.
     scene holds 60 fps. The very first throw takes one 29 ms frame. The goal of adding at most 3 ms a frame is
     NOT met after an impact (about 6.4 ms, the physics on the main thread).
   - THE RELEASE EXE (`target\release`) is from 2026-12-07 07:07 and holds everything above.
-  - RUNNING: a last speed task (only changes that leave every result bit for bit the same); the two final
-    reviews of the whole feature (the physics and the bridge; the game as played).
+  - THE FIRST FINAL REVIEW (the physics and the bridge) is in: it passes with notes and ONE SERIOUS FAULT: with
+    the surface map on (the normal game), an Earth hit by a Moon-sized rock ends about 700 K hotter than in
+    Universe Sandbox's own recording of that collision, so it never stops shedding gas (the fragments match the
+    recording up to about an hour, then keep coming). It is not one of the bug fixes. It also explains most of
+    the frame cost an hour after a hit. RUNNING: a builder finding the cause
+    (`.optimize/scratch/throw_briefs/brief_surface_heat.txt`).
+  - Also from that review, decided and waiting for a builder: jumping the date during a collision leaves it
+    days behind and the planet drawn turned wrong (a date jump will simply not be simulated); the info panel
+    shows the catalog's temperature and light for a body in a collision, not the simulated ones; two test
+    gaps in the physics; stale notes.
+  - RUNNING: a last speed task (only changes that leave every result bit for bit the same); the second final
+    review (the game as played).
   - The final pass's brief: `.optimize/scratch/throw_briefs/brief_p10_final.txt`. After it: a release build,
     the scratch exes to the Recycle Bin, and both reviewers over the whole feature.
   - The ground's look (built, committed 4fdde4c, REVIEWED: passes; small repairs queued for the same builder,

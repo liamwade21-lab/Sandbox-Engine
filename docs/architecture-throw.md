@@ -543,6 +543,30 @@ is added to `se_core` without the orchestrator's yes (it has glam, libm, serde, 
     0.6 ms). Task speed-2 (`.optimize/scratch/throw_briefs/brief_speed2.txt`) cuts what can be cut bit for bit:
     the step's redone work, the worlds of several collisions stepped in parallel, the marks' scan, the sounds
     decoded at start-up. The texture set is NOT made early (1.6 GB of video memory).
+  - **The final review, part 1: the physics, the bridge, the organisation (2026-12-07): passes with notes; one
+    HIGH.** Every way a collision ends (by itself, Reset, the net, leaving the system, a takeover) leaves "no
+    collision" and no loose light; bad input is refused cleanly; `throw selftest` 46 checks, 0 failed.
+    - *HIGH: with the surface map on, a hit Earth ends hotter than US's.* R3b's recording: 1,595 births, the
+      surface 1,727 to 1,833 K from 3,010 s on, no volatile births. The game: the births match at 4,030 s
+      (1,578) and then climb for ever (3,194 at 7,050 s; 1,810 gas fragments alive) with the surface at 2,440 to
+      2,500 K; the same under US's set; 1,436 births with no grid. The core's acceptance never held the real
+      kernels' temperatures against a recording (it is fed the recorded readbacks, or runs with no grid). Task
+      surface-heat (`.optimize/scratch/throw_briefs/brief_surface_heat.txt`). This is also most of the frame
+      cost "an hour after" in P10's table.
+    - *Decided, for the last repairs task (after speed-2):* (a) Verification 4: all six golden collisions are
+      replayed under `Quirks::game()` against the Bugs table's bands, not only R3b. (b) Verification 5: a
+      conservation test with fragments and gravity on, under both sets, asserting the honest bound (US gives no
+      recoil at all and the T3.3 fix pays none below its floor, so the spec's 1e-6 is checked for what it can
+      hold and corrected in the spec where it cannot). (c) The info panel shows the override's temperature and
+      light for a body in a collision (`hud.rs:892`, `:930`), as the spec says. (d) A DATE JUMP IS NOT OWED: when
+      the game's date is set or jumps (not the clock running at a rate), the collision's clock is re-based: the
+      world does not simulate the jump, the lag is dropped, and the target's turn is re-anchored so it stays in
+      step with the catalog at the new date (today 7 days jumped left it 604,314 s behind at 5 s a frame, the
+      target drawn 5 to 8 degrees off). (e) The heaviest piece that takes over as main body after a target is
+      destroyed can be aimed at, whatever its kind (`worlds/collision.rs:202`, `click.rs:182`). (f) Stale notes
+      and dead code the review lists. Accepted: seeding the grid moves Earth's mass by 1.6e-5 before anything
+      touches it (invisible at the panel's four digits); steps 14 to 16 of Verification 1 are checked only by
+      `throw selftest`; 13 of US's 28 self-tests cannot run without parts that are not ported.
 - **B9 The changed ground (P6): craters and heat drawn on the planet, and walked on.**
   - *What the surface module hands out* (as built by P5c): `SurfaceAtlases::maps(target)` gives a collision's
     `datamap` and `accumulated_phase` (RGBA32F), `normalmap` (RGBA8: xy the ground's normal, zw the water's) and
