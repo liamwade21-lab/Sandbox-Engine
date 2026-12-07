@@ -364,6 +364,13 @@ is added to `se_core` without the orchestrator's yes (it has glam, libm, serde, 
     (default `false`) keeps a body that should have a tile but has none out of atmospheric mass loss and
     volatilization. Only the acceptance's "fed" replays set it. It is the port's own rule, not a quirk: US has
     no such body.
+  - *Found by P7a-game's review (2026-12-06), for P7b-game:* a planet that US's table of known bodies does not
+    hold gets no magnetic field, and US's stellar-wind loss then makes it shed tiny gas puffs for ever (2 a frame
+    for Kepler-16 b, 500 a second for a hot Jupiter): US's own behaviour, kept. But the game's rule that ends an
+    untouched collision must not count those puffs (the core has to mark them), and they must not use up the
+    fragment budget a real impact needs. `system_suns` must leave out black holes and rogue planets' centres as
+    the game's own lighting does (`climate.rs:2105`). A sun's light must follow its star's `BodyOverride.star`
+    each frame through `BodyEdit::LightOnlySunLight`. `worlds.rs` is over 800 lines.
   - *The game's side, after each:* P7a-game: the suns in the bridge (`worlds.rs`, `bridge.rs`), catalog albedo and
     atmosphere into the made target. P7b-game: the panel's star row and making thrown stars (`panel.rs`,
     `launch.rs`), a star target's `StarLight` written each frame, thrown stars drawn with SE's own star sphere,

@@ -25,7 +25,10 @@ until the feature is complete unless you say so.
     built too (8a70737, reviewed: pass with notes): every star of the system lights every collision, so a
     simulated Earth holds its 288 K instead of slowly cooling; the lit side is the right one. Left for the
     stars' game side: black holes and rogue planets' centres must not count as suns (`worlds/suns.rs:41-62`),
-    `worlds.rs` is 894 lines. Being looked into: the planet Kepler-16 b sheds gas puffs with nothing hitting it.
+    `worlds.rs` is 894 lines. Found: a planet Universe Sandbox does not know (Kepler-16 b, any hot Jupiter)
+    sheds tiny gas puffs for ever, because it gets no magnetic field and the star's wind strips it: Universe
+    Sandbox's own behaviour, kept; but those puffs must not keep an untouched collision alive or use up the
+    fragment budget (the architecture file's B8 has the list).
   - A CRASH found by that review, in the surface map (2 of 12 runs, as a collision's textures are made:
     "Mismatched pop_error_scope call", `surface/atlas.rs:147`): sent to the builder who owns those files now,
     to repair before anything else.
