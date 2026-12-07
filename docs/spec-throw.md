@@ -435,7 +435,7 @@ How it is drawn, whatever the look:
 | T2.9 | The flow limiter creates mass when a step is under 1 s (STF §5.4.2) | at 1x a frame is 1/60 s: oceans would grow; liquid and gas |
 | T3.1 | Radiation pressure divides by 4d², not 4πd² (therm §5.2) | plainly a slip |
 | T3.2 | Supernova flux only grows and is counted twice (therm §5.9) | a planet stays cooked for ever |
-| T3.3 | Gas fragments copy the parent's whole mix and give no recoil (frag §5.10) | rock leaves as "gas"; momentum is lost |
+| T3.3 | Gas fragments copy the parent's whole mix and give no recoil (frag §5.10) | rock leaves as "gas"; momentum is lost. The fix's recoil is skipped for a body already emptied of its mass in the same frame (dividing by a mass of 0 made its speed infinite and ended the collision: found and repaired 2026-12-07) |
 | T3.4 | Radiation force piles up while paused; star flux stays with no star (therm §7) | pausing pushes bodies; a dead star still heats |
 | T3.5 | Neutron-star luminosity is raised to the power twice; the Type Ia progenitor shines 1 W (stars §7) | a thrown neutron star would cook everything |
 | T3.6 | A black hole's mass gain is undone next frame (stars §5.7, coll §5.4) | black holes never grow. FR: medium risk, and it departs from the recording R8 on purpose; checked again in P10 |

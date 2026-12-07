@@ -678,6 +678,25 @@ is added to `se_core` without the orchestrator's yes (it has glam, libm, serde, 
       looks only at bodies the player threw (never fragments, puffs or what is left of a former target) and is
       off while the main body is a black hole (decided 2026-12-06: with a hole 30 km across as the main body it
       froze the world while fragments fell in).
+    - *The net fired: found and repaired (core-NF, dc78975).* The T3.3 fix divided a parent's recoil by its
+      mass (`fragment/volatilization.rs:232`; FR's own fix text). A body that `TransferMassSystem` empties earlier
+      in the same frame has mass 0 and still sheds volatiles, so its velocity became infinite. US has no recoil
+      there and cannot fail this way. Repaired inside the fix: no recoil when the mass is 0 or less (confirmed by
+      the orchestrator; the spec's T3.3 row says so). As built: `Body::first_non_finite`, and the watch
+      `UsWorld::watch_finite`, `finite_fault`, `FiniteFault` (`frame/watch.rs`: the frame, the group of systems
+      just run, the body, the field). The game turns the watch on for every collision (0.1 ms a frame at 1,000
+      bodies: kept on, a fault caught the first time is worth it) and the net's message (`worlds/collision.rs`)
+      gives what it found. US has no guard that deletes a non-finite body; the net is ours. No flight recorder
+      was built (a `Body` cannot be serialised; a replay would need the making's random streams and a 32 MB seed).
+    - *The catch-up is spread (decided 2026-12-07; replaces "made up at once" above).* Making up a lag in one
+      frame handed the world a giant frame at the worst moment, when the arrival guard lets go (frames of 1.7e5
+      to 1.8e6 s were seen), and US gives a fragment ONE prediction step for a whole frame
+      (`ImpactEventFragmentationSystem.cs:313`), so fragments ran away at 1e9 m/s and more and one swallowed Earth
+      from 4.8e20 km. Now a frame asks a world for at most `CATCH_UP` (2) times what the game's speed asks for
+      one frame, and a frame's real length counts for at most `LONG_FRAME_S` (0.1 s) of that; the rest of the lag
+      is made up over the following frames, so the target's turn still ends in step with the catalog. Both
+      numbers are ours, in `tune.rs`. What US's single fragment step does at very long ORDINARY frames (very
+      high time speeds) is US's own and is measured before anything is decided about it.
     - *Aiming beside a body* (P3's addition, kept): a cursor ray that passes within 2 radii of a body aims at the
       nearest point beside it, so a miss or a capture can be thrown on purpose.
   - **Starting a collision**: the target is made with `usim::create::from_mass_and_radius` from the catalog's mass,
