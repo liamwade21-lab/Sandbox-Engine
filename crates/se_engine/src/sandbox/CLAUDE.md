@@ -129,7 +129,11 @@ one pack in the assets folder since 2026-11-12 (see the rules below).
     static cuts the last one there (`ChannelVoice`: without it the SMG's shots piled up to the ceiling); each wave of a set
     plays before any plays again (`SoundScripts::pick`); step times are Garry's Mod's (350 ms, 250 running). Placed sounds
     are spatial voices half a metre from the ears in their direction, their loudness by `distance_gain` (Source's
-    `SND_GetGainFromMult`). **rodio's `Spatial` makes the ear FURTHER from a sound the louder one, so `spawn_ears` swaps the
+    `SND_GetGainFromMult`). The ears (`audio::Ears`) are the game's ONE listener and are made with the sandbox on or off
+    (`SandboxPlugin` adds `spawn_ears` before its `enabled()` return; the collision sounds and the mods' are heard by them):
+    on, `play_cues` turns them with the view; with `SE_SANDBOX=0`, `ears_follow_view` does (the log says once "the listener
+    rides the camera (1 listener in the game)"). Never spawn a second `SpatialListener`.
+    **rodio's `Spatial` makes the ear FURTHER from a sound the louder one, so `spawn_ears` swaps the
     ears' offsets on purpose** (measured: don't "fix" it). The ground is concrete among buildings, grass or dirt elsewhere. **Never pass a speed to rodio** (`with_speed`, `AudioSink::set_speed`, `PlaybackSettings { speed }`): rodio 0.22's resampler overflows a u32 for odd rate pairs and hangs the audio thread about ten seconds a sound when Windows' output is 176.4 or 192 kHz and a sound has a random pitch (a player's sound cut off for good at the crowbar, 2026-11-26). Pitched or looping voices of the sandbox, the Viltrumite mod and the Skate 3 mod are `pitched_audio::PitchedSound` (decoded once, the speed applied by us with linear interpolation, the wave's own standard rate reported) played with `PlaybackMode::Once` (a loop loops inside the source: rodio's `repeat_infinite` buffers the first pass and would freeze a changing pitch), their `Speed` handle set where a sink's speed was; the test `no_speed_reaches_rodio` fails otherwise, and `the_worst_case_plays_at_once` drives rodio's own mixer at 192 kHz (the dev-only `rodio` line in `crates/se_engine/Cargo.toml` is for it).
   - Measuring sound (no test can listen, but the speakers can be recorded): `.audit/tools/loopback` (its `Cargo.toml` says
     how to build it) records the default output device to a WAV and `analyze.py` lists each sound's time, peak and

@@ -96,6 +96,10 @@ pub struct FlyCamera {
     /// one from one already under way, or a binding already there, when it began waiting.
     pub travel_serial: u32,
     pub bind_serial: u32,
+    /// Each body changed for a while (`throw::BodyOverrides`) as drawn against its catalog self: its place's offset (m)
+    /// and its turn (drawn = turn * catalog), as `travel_and_move` last saw them; empty with no override. [`Self::bind`]
+    /// takes a binding made from the ephemeris to the body as drawn by them, so it does not jump on its first frame.
+    pub drawn_offsets: Vec<(ObjectRef, DVec3, DQuat)>,
 }
 
 /// One FOV animation over `ZoomTime`.
@@ -228,6 +232,7 @@ impl Default for FlyCamera {
             zoom_anim: None,
             travel_serial: 0,
             bind_serial: 0,
+            drawn_offsets: Vec::new(),
         }
     }
 }
@@ -248,8 +253,19 @@ impl FlyCamera {
         if self.locks.travel() {
             return;
         }
-        self.follow = target.map(|t| Follow::new(t, sync, eph, jd));
+        self.follow = target.map(|t| self.bound(t, sync, eph, jd));
         self.bind_serial = self.bind_serial.wrapping_add(1);
+    }
+
+    /// A binding to `target` made from the ephemeris ([`Follow::new`]), on the body as drawn while `throw::BodyOverrides`
+    /// changes it (`drawn_offsets`): every binding by the ephemeris goes through this, or the camera jumps by the
+    /// override's offset on the binding's first frame. With no override exactly [`Follow::new`].
+    pub fn bound(&self, target: ObjectRef, sync: bool, eph: &Ephemeris, jd: f64) -> Follow {
+        let f = Follow::new(target, sync, eph, jd);
+        match self.drawn_offsets.iter().find(|d| d.0 == target) {
+            Some(&(_, off, turn)) => Follow { last_pos: f.last_pos.offset_m(off), last_rot: if sync { (turn * f.last_rot).normalize() } else { f.last_rot }, ..f },
+            None => f,
+        }
     }
 
     /// Switch the movement mode (FUN_14057a740): leaving Spacecraft or Aircraft mode multiplies the
@@ -1152,14 +1168,25 @@ pub fn travel_and_move(
     // A ship's camera, or the Viltrumite mod's, unless a Go To or the like is running: that carries him. (Until he's placed
     // it goes on as it's bound, so he appears at its spot against this frame's bodies, not one frame of their motion off.)
     let his = control.hero && hero.placed;
+    let eph = Ephemeris::new(&data.catalog);
+    // (A body changed for a while is followed and gone to where and as large as it is now: `throw::BodyOverrides`.)
+    let overridden = !overrides.is_empty();
+    // (What a binding from the ephemeris must be moved by to stand on the body as drawn: `FlyCamera::bind`.)
+    if overridden || !cam.drawn_offsets.is_empty() {
+        cam.drawn_offsets.clear();
+        if overridden {
+            let drawn = bodies.iter().filter(|(b, _)| overrides.get(b.obj).is_some());
+            let offsets: Vec<_> = drawn
+                .map(|(b, _)| (b.obj, b.pos.delta_m(eph.position(b.obj, sim.jd)), (b.orient * eph.orientation(b.obj, sim.jd).inverse()).normalize()))
+                .collect();
+            cam.drawn_offsets = offsets;
+        }
+    }
     // (The sandbox's walking player writes the camera each frame, and nothing may carry it meanwhile; the Sidewinder's seat too.)
     if hold.0 || control.walker || control.pilot || (his && cam.travel.is_none()) {
         return;
     }
     let dt = time.delta_secs_f64();
-    let eph = Ephemeris::new(&data.catalog);
-    // (A body changed for a while is followed and gone to where and as large as it is now: `throw::BodyOverrides`.)
-    let overridden = !overrides.is_empty();
     let now = |obj: ObjectRef| target_now(&eph, sim.jd, overridden, &bodies, obj);
     // Nothing goes to a gone body.
     if let Some(target) = cam.travel.as_ref().map(|tr| tr.target).filter(|&t| overridden && now(t).gone) {

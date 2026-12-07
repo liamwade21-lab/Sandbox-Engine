@@ -23,6 +23,8 @@ use se_core::upos::UPos;
 
 use crate::camera::{FlyCamera, MainCamera};
 use crate::data::SeData;
+use crate::system::SystemBody;
+use crate::throw::BodyOverrides;
 use crate::universe::SimTime;
 
 pub struct WaypointsPlugin;
@@ -154,14 +156,9 @@ impl Waypoints {
         self.selected.as_deref().and_then(|n| self.find(n))
     }
 
-    /// Where a waypoint is, and its radius in metres.
-    pub fn place(w: &Waypoint, eph: &Ephemeris, jd: f64) -> (UPos, f64) {
-        Self::place_on(w, eph, jd, None)
-    }
-
-    /// [`Self::place`] on its parent as drawn now (`parent`, while `throw::BodyOverrides` changes it): at the parent's
-    /// place, turned with it, its offset scaled with the parent's size (so it keeps its place against the ground), its
-    /// own radius kept. `None`: the ephemeris, as always.
+    /// Where a waypoint is, and its radius in metres: on its parent as drawn now (`parent`, while `throw::BodyOverrides`
+    /// changes it: at the parent's place, turned with it, its offset scaled with the parent's size so it keeps its place
+    /// against the ground, its own radius kept), or with `None` by the ephemeris, as always.
     fn place_on(w: &Waypoint, eph: &Ephemeris, jd: f64, parent: Option<&ParentNow>) -> (UPos, f64) {
         let off = w.pos_km * 1000.0;
         let pos = match (w.parent, parent) {
@@ -174,16 +171,38 @@ impl Waypoints {
         };
         (pos, (w.radius_km * 1000.0).max(1e-3))
     }
+
+    /// Where a waypoint is drawn, and its radius (m): on its parent as drawn now (`parents`, from [`parents_now`]), else by
+    /// the ephemeris; `None` when its parent is gone (nothing is drawn, a script finds no such waypoint). Everything that
+    /// draws or aims at a waypoint goes through this.
+    pub(crate) fn drawn_place(w: &Waypoint, eph: &Ephemeris, jd: f64, parents: &[(ObjectRef, ParentNow)]) -> Option<(UPos, f64)> {
+        let now = w.parent.and_then(|p| parents.iter().find(|n| n.0 == p)).map(|n| &n.1);
+        (!now.is_some_and(|n| n.gone)).then(|| Self::place_on(w, eph, jd, now))
+    }
 }
 
 /// A waypoint's parent as drawn while `throw::BodyOverrides` changes any body: its `SystemBody`.
-struct ParentNow {
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ParentNow {
     pos: UPos,
     orient: DQuat,
     radius_m: f64,
     /// `SystemBody::scale`.
     scale: f64,
     gone: bool,
+}
+
+/// The parents of `wps`' waypoints as drawn now: empty while no `throw::BodyOverrides` entry is set (then the
+/// ephemeris, exactly as always: no lookup), and for a parent outside the active system.
+pub(crate) fn parents_now<'a>(wps: &Waypoints, overrides: &BodyOverrides, bodies: impl IntoIterator<Item = &'a SystemBody>) -> Vec<(ObjectRef, ParentNow)> {
+    if overrides.is_empty() || wps.list.is_empty() {
+        return Vec::new();
+    }
+    bodies
+        .into_iter()
+        .filter(|b| wps.list.iter().any(|w| w.parent == Some(b.obj)))
+        .map(|b| (b.obj, ParentNow { pos: b.pos, orient: b.orient, radius_m: b.radius_m, scale: b.scale(), gone: b.gone }))
+        .collect()
 }
 
 /// Selecting an object replaces a selected waypoint.
@@ -225,7 +244,7 @@ fn draw_waypoints(
     sim: Res<SimTime>,
     cams: Query<&Camera, With<MainCamera>>,
     control: Res<crate::mods::ModControl>,
-    (overrides, bodies): (Res<crate::throw::BodyOverrides>, Query<&crate::system::SystemBody>),
+    (overrides, bodies): (Res<BodyOverrides>, Query<&SystemBody>),
 ) -> Result {
     // (Nor over the main menu.)
     if wps.list.is_empty() || control.main_menu || control.tunnel {
@@ -240,17 +259,10 @@ fn draw_waypoints(
     let font = egui::FontId::proportional(13.0);
     let max_px = vp.length() * 2.0;
     // A parent changed for a while (`throw::BodyOverrides`) is taken as drawn; one that is gone takes its waypoints with it.
-    let overridden = !overrides.is_empty();
-    let parent_now = |w: &Waypoint| {
-        let b = bodies.iter().find(|b| Some(b.obj) == w.parent)?;
-        Some(ParentNow { pos: b.pos, orient: b.orient, radius_m: b.radius_m, scale: b.scale(), gone: b.gone })
-    };
+    let parents = parents_now(&wps, &overrides, &bodies);
     for w in wps.list.iter().filter(|w| w.visible) {
-        let now = if overridden { parent_now(w) } else { None };
-        if now.as_ref().is_some_and(|n| n.gone) {
-            continue;
-        }
-        let (pos, r) = Waypoints::place_on(w, &eph, sim.jd, now.as_ref());
+        let Some((pos, r)) = Waypoints::drawn_place(w, &eph, sim.jd, &parents) else { continue };
+        let now = w.parent.and_then(|p| parents.iter().find(|n| n.0 == p)).map(|n| &n.1);
         let local = view.local(pos.delta_m(cam.pos));
         let selected = wps.selected.as_deref().is_some_and(|s| s.eq_ignore_ascii_case(&w.name));
         let Some(c) = view.project(local) else {
@@ -270,7 +282,7 @@ fn draw_waypoints(
         // Hidden behind its parent body (SE draws the shapes in the scene, under the bodies); the
         // selection pointer still shows where it is.
         if let Some(p) = w.parent {
-            let (centre, radius) = now.as_ref().map_or_else(|| (eph.position(p, sim.jd), eph.radius_m(p)), |n| (n.pos, n.radius_m));
+            let (centre, radius) = now.map_or_else(|| (eph.position(p, sim.jd), eph.radius_m(p)), |n| (n.pos, n.radius_m));
             if behind_sphere(pos.delta_m(cam.pos), centre.delta_m(cam.pos), radius) {
                 if selected {
                     ticks(&painter, c, r_px);
@@ -427,9 +439,13 @@ mod tests {
         w.fixed = true;
         let (pos, _) = Waypoints::place_on(&w, &eph, 2.46e6, Some(&n));
         assert!((pos.delta_m(n.pos) - n.orient * DVec3::new(7.7e6, 0.0, 0.0)).length() < 1e-3);
+        // Where it is drawn (and where scripts aim): there; on a gone parent nowhere.
+        let gone = ParentNow { gone: true, ..n };
+        assert_eq!(Waypoints::drawn_place(&w, &eph, 2.46e6, &[(ObjectRef::Body(3), n)]), Some((pos, r)));
+        assert_eq!(Waypoints::drawn_place(&w, &eph, 2.46e6, &[(ObjectRef::Body(3), gone)]), None);
         // Without a parent nothing changes.
         w.parent = None;
-        assert_eq!(Waypoints::place_on(&w, &eph, 2.46e6, Some(&n)), Waypoints::place(&w, &eph, 2.46e6));
+        assert_eq!(Waypoints::place_on(&w, &eph, 2.46e6, Some(&n)), Waypoints::place_on(&w, &eph, 2.46e6, None));
     }
 
     #[test]

@@ -16,7 +16,8 @@
 //! name, never from a world's (that would change the physics), so a test run repeats.
 //!
 //! Played through `pitched_audio.rs` (two clips are at 6,210 Hz, a rate rodio's own converter is not safe at), heard by
-//! the sandbox's ears (`sandbox/audio.rs` `spawn_ears`, the game's one listener, turned with the view). With no collision
+//! the sandbox's ears (`sandbox/audio.rs` `spawn_ears`, the game's one listener, made with or without the sandbox and
+//! turned with the view by `audio::play_cues`, or without the sandbox by `sandbox::ears_follow_view`). With no collision
 //! and no sound playing the system returns after one test; the clips are decoded at the first collision.
 
 use std::f64::consts::PI;

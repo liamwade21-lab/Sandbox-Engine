@@ -112,6 +112,21 @@ pub fn enabled() -> bool {
     env_switch() != Some(false)
 }
 
+/// Without the sandbox: the game's one listener turned with the view (with it, `audio::play_cues` does that), so what
+/// is heard from the side of the view is heard on that side. Says once how many listeners there are (one).
+fn ears_follow_view(cam: Res<FlyCamera>, mut ears: Query<&mut Transform, With<audio::Ears>>, listeners: Query<(), With<SpatialListener>>, mut told: Local<bool>) {
+    if !*told {
+        *told = true;
+        info!("sandbox: off; the listener rides the camera ({} listener in the game)", listeners.iter().count());
+    }
+    if let Ok(mut t) = ears.single_mut() {
+        let rot = cam.rot.as_quat();
+        if t.rotation != rot {
+            t.rotation = rot;
+        }
+    }
+}
+
 /// This launch starts on Earth's ground in first person: any launch the user makes. Test runs (`--run`, `--screenshot`,
 /// `--script`) and `--start NAME` keep the port's own start unless `SE_SANDBOX=1`.
 pub fn starts_on_earth(cfg: &EngineConfig) -> bool {
@@ -386,13 +401,17 @@ pub struct SandboxPlugin;
 impl Plugin for SandboxPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Sandbox>().init_resource::<WalkInput>().init_resource::<assets::GmodAssets>().init_resource::<props::Props>().init_resource::<menu::Menu>().init_resource::<weapons::Arsenal>().init_resource::<main_menu::MainMenu>();
+        // The game's one listener (`audio::Ears`), with the sandbox or without: the collision sounds (`throw/sound.rs`) and
+        // the mods' are heard by it too. With the sandbox `audio::play_cues` turns it with the view, without it this does.
+        app.add_systems(Startup, audio::spawn_ears);
         if !enabled() {
+            app.add_systems(PostUpdate, ears_follow_view.after(UniverseSet::Camera));
             return;
         }
         light::build(app);
         main_menu::build(app);
         viewmodel::build(app);
-        app.add_systems(Startup, (find_gmod, audio::spawn_ears))
+        app.add_systems(Startup, find_gmod)
             .add_systems(Update, (gmod_found.run_if(resource_exists::<GmodSearch>), props::handle_requests))
             .add_systems(bevy_egui::EguiPrimaryContextPass, (weapons::draw_hud, menu::draw_menu).chain().in_set(crate::skin::UiSet::Draw))
             .add_systems(PostUpdate, (weapons::weapon_frame, audio::play_cues).chain().after(sandbox_step))
@@ -1621,6 +1640,23 @@ pub fn dev_command(world: &mut World, arg: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Without the sandbox the one listener turns with the view: a sound placed (as the collision sounds place their
+    /// voices: universe axes from the camera) to the right of the view is on the listener's right, whichever way the
+    /// view turns.
+    #[test]
+    fn the_listener_rides_the_view_without_the_sandbox() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        let ears = world.spawn((audio::Ears, SpatialListener::default(), Transform::IDENTITY)).id();
+        for rot in [DQuat::from_rotation_y(1.2), DQuat::from_euler(EulerRot::YXZ, -2.0, 0.4, 0.3)] {
+            world.insert_resource(FlyCamera { rot, ..default() });
+            world.run_system_once(ears_follow_view).unwrap();
+            let t = *world.get::<Transform>(ears).unwrap();
+            let right = (rot * DVec3::X * 100.0).as_vec3();
+            assert!((t.rotation.inverse() * right - Vec3::X * 100.0).length() < 1e-3, "{rot:?}");
+        }
+    }
 
     #[test]
     fn every_spot_is_a_place_on_earth() {

@@ -660,7 +660,10 @@ first part). This file: what is here, who must honour it, and the gotchas.
   size; on a gone body he is put in a hover where he was (his old rule); `ground::footing` asks `Terrain::sea_at` (a dry
   crater below sea level is land).
 - Waypoints (`waypoints.rs`): drawn on their parent as drawn (place, turn, the offset times `scale()`, their own radius);
-  a gone parent's are not drawn. Places are unchanged: an absolute spot and date (`hud.rs`): on a gone body the camera
+  a gone parent's are not drawn. Scripts aim where they are drawn (`Waypoints::drawn_place`, from `parents_now`: the
+  approach, see and select triggers, Center, the selection pointer's highlight); one whose parent is gone is no waypoint
+  to a script, as a name never defined: a trigger on it warns and passes after `UNSUPPORTED_WAIT_S` (4 s), Center does
+  nothing. Places are unchanged: an absolute spot and date (`hud.rs`): on a gone body the camera
   arrives where it was, in empty space.
 - Skate 3 (`skate/`): on a size change `Skater::origin` goes with the ground and his height over the sandbox's field is
   kept (no remake waited for); his planet gone ends the session (the mod off, one log line). The Sidewinder (`sidewinder/`): masses
@@ -763,17 +766,20 @@ first part). This file: what is here, who must honour it, and the gotchas.
   a second. Anything kept in body-frame metres across frames (the walker's frame, a waiting set-down, the probe's list,
   the hero's `Frame::Attached` place) must be carried with the size, or it ends far over or under the ground.
 - The camera's `Follow` stores where its target was last frame. `Follow::new` takes the ephemeris (the orbit's place);
-  `Follow::at` takes a place you give it. Binding to a body moved by an override must use `Follow::at` with its
-  `SystemBody` place, or the first frame jumps by the override's offset (`camera.rs` does; see "Not honoured yet").
+  `Follow::at` takes a place you give it. A binding by the ephemeris goes through `FlyCamera::bind` or
+  `FlyCamera::bound` (hud.rs, session.rs, scripting.rs, camera.rs), which move it by the body's drawn offset and turn
+  (`FlyCamera::drawn_offsets`, written each frame by `travel_and_move` while an override is set): binding during an
+  override jumped the camera by the override's offset (1,313 km over the ground instead of 2,000 under a 5,000 km offset;
+  now 2,000,000.003 m before and after). A collision starting, ending or reset never moved a bound camera (the override
+  stands at the orbit's place): measured 2,000,000.003 m over the ground every frame across `throw rock` and `throw reset`.
 - The sandbox's carry (found in the second round): a field carried by a factor is exact for a scale (the terrain scales
   with the planet), so "is it still the right ground" is the existing check against the terrain (`terrain_changed`, 3
   cm, every 40 ticks); the field only gets coarser or smaller. Its cell follows the factor, so at 0.05 a fresh 120 m field
   is remade every few metres of walking: fine, each is sampled for the size of its start. While he waits to be set down
   elsewhere (`sbx walk LAT LON` far away) the camera must stay at the waiting spot: the walker's frame used to write it
   back at his old eyes every frame, so the ground there never loaded and he was never set down.
-- Not honoured yet (files outside this work): a camera bound by `hud.rs` (a place's binding too), `session.rs`,
-  `scripting.rs` or `viltrumite/mod.rs` (they use `Follow::new`: one frame's jump by the override's offset), a script's
-  waiting for a waypoint and its Approach (`scripting.rs`, `script_gui.rs`: `Waypoints::place`, the ephemeris), the
-  corona's colour under a star light (the catalog's temperature), the moons' eclipses on a scaled planet's flat rings (in
+- Not honoured yet (files outside this work): a camera bound by `viltrumite/mod.rs` (`Follow::new`: one frame's jump by
+  the override's offset; `FlyCamera::bound` is the cure), a script's own Go To flight and `GotoLocation` (`scripting.rs`:
+  they fly to the catalog's place, and the binding at the flight's end takes it), the corona's colour under a star light (the catalog's temperature), the moons' eclipses on a scaled planet's flat rings (in
   catalog radii), a star light's change in the Sidewinder's star heat (`elite_sim::stars::heat_rate` takes only distance
   and radius), a truly turned target (above).

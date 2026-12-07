@@ -458,6 +458,8 @@ struct Cx<'a, 'w, 's, 'd> {
     quit: bool,
     /// The script ended (finished or `CheckVersion` stopped it): undo its effects.
     ended: bool,
+    /// The waypoints' parents as drawn now (`waypoints::parents_now`: empty with no `throw::BodyOverrides` entry).
+    parents: &'a [(ObjectRef, crate::waypoints::ParentNow)],
 }
 
 impl<'a> Cx<'a, '_, '_, '_> {
@@ -485,11 +487,13 @@ pub(crate) fn run_script(
     (mut shots, shot_settings): (ResMut<crate::screenshot::ScriptShots>, Res<crate::screenshot::ScreenshotSettings>),
     windows: Query<&Window, With<PrimaryWindow>>,
     mut exit: MessageWriter<AppExit>,
+    (overrides, bodies): (Res<crate::throw::BodyOverrides>, Query<&crate::system::SystemBody>),
 ) {
     let pending = runner.pending.take();
     if runner.frames.is_empty() && !runner.stop && pending.is_none() {
         return;
     }
+    let parents = crate::waypoints::parents_now(&vars.waypoints, &overrides, &bodies);
     let aspect = windows.single().map(|w| (w.width() / w.height().max(1.0)) as f64).unwrap_or(16.0 / 9.0);
     let mut cx = Cx {
         cam: &mut cam,
@@ -506,6 +510,7 @@ pub(crate) fn run_script(
         aspect,
         quit: false,
         ended: false,
+        parents: &parents,
     };
     if let Some(path) = pending {
         // Another script replaces a running one as if it had been stopped.
@@ -574,10 +579,12 @@ pub(crate) fn stop_on_exit(
     mut dialogs: Dialogs,
     mut music: ResMut<ScriptMusic>,
     (mut shots, shot_settings): (ResMut<crate::screenshot::ScriptShots>, Res<crate::screenshot::ScreenshotSettings>),
+    (overrides, bodies): (Res<crate::throw::BodyOverrides>, Query<&crate::system::SystemBody>),
 ) {
     if exits.read().count() == 0 || !runner.running() {
         return;
     }
+    let parents = crate::waypoints::parents_now(&vars.waypoints, &overrides, &bodies);
     let mut cx = Cx {
         cam: &mut cam,
         sim: &mut sim,
@@ -593,6 +600,7 @@ pub(crate) fn stop_on_exit(
         aspect: 16.0 / 9.0,
         quit: false,
         ended: false,
+        parents: &parents,
     };
     runner.finish(&mut cx, true);
     info!("script {} stopped on exit", runner.name);
@@ -741,7 +749,7 @@ impl ScriptRunner {
                     let eph = Ephemeris::new(cx.cat());
                     let sync = matches!(cmd.op, Op::SyncRot);
                     cx.cam.travel = None;
-                    cx.cam.follow = Some(Follow::new(sel, sync, &eph, eph_jd));
+                    cx.cam.follow = Some(cx.cam.bound(sel, sync, &eph, eph_jd));
                 }
             }
             Op::Free if !cx.cam.locks.travel() => cx.cam.follow = None,
@@ -1454,7 +1462,7 @@ impl ScriptRunner {
             }
         }
         if let (Some(b), mode @ 1..) = (body, loc.bind_mode) {
-            cx.cam.follow = Some(Follow::new(b, mode >= 2, &eph, jd));
+            cx.cam.follow = Some(cx.cam.bound(b, mode >= 2, &eph, jd));
         }
     }
 
@@ -1618,10 +1626,10 @@ enum Target {
     Waypoint(UPos, f64),
 }
 
-/// Waypoints first (scripts name them explicitly), then the catalog.
+/// Waypoints first (scripts name them explicitly), then the catalog. A waypoint is where it is drawn: on its parent as a
+/// collision has it (`throw::BodyOverrides`), and one whose parent is gone is taken as no waypoint at all.
 fn find_target(cx: &Cx, name: &str) -> Option<Target> {
-    if let Some(w) = cx.wps().find(name) {
-        let (p, r) = Waypoints::place(w, &Ephemeris::new(cx.cat()), cx.sim.jd);
+    if let Some((p, r)) = cx.wps().find(name).and_then(|w| Waypoints::drawn_place(w, &Ephemeris::new(cx.cat()), cx.sim.jd, cx.parents)) {
         return Some(Target::Waypoint(p, r));
     }
     resolve_object(cx.cat(), name).map(Target::Object)
@@ -1642,7 +1650,7 @@ fn selection_pos(cx: &Cx) -> Option<UPos> {
     let eph = Ephemeris::new(cx.cat());
     match (cx.cam.selected, cx.wps().selected()) {
         (Some(s), _) => Some(eph.position(s, cx.sim.jd)),
-        (None, Some(w)) => Some(Waypoints::place(w, &eph, cx.sim.jd).0),
+        (None, Some(w)) => Waypoints::drawn_place(w, &eph, cx.sim.jd, cx.parents).map(|p| p.0),
         _ => None,
     }
 }

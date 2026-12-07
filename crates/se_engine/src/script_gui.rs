@@ -337,6 +337,7 @@ fn draw_gui(
     data: Res<SeData>,
     wps: Res<crate::waypoints::Waypoints>,
     cams: Query<&Camera, With<MainCamera>>,
+    (overrides, bodies): (Res<crate::throw::BodyOverrides>, Query<&crate::system::SystemBody>),
 ) -> Result {
     let ctx = contexts.ctx_mut()?;
     let screen = ctx.content_rect();
@@ -398,7 +399,8 @@ fn draw_gui(
         let eph = Ephemeris::new(&data.catalog);
         let target = match (cam.selected, wps.selected()) {
             (Some(s), _) => Some((eph.position(s, sim.jd), eph.radius_m(s))),
-            (None, Some(w)) => Some(crate::waypoints::Waypoints::place(w, &eph, sim.jd)),
+            // (Where it is drawn: `throw::BodyOverrides`; on a gone body nowhere.)
+            (None, Some(w)) => crate::waypoints::Waypoints::drawn_place(w, &eph, sim.jd, &crate::waypoints::parents_now(&wps, &overrides, &bodies)),
             _ => None,
         };
         if let Some((pos, r)) = target {
