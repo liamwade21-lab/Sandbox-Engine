@@ -92,22 +92,26 @@ until the feature is complete unless you say so.
     fragments, 0.014 ms for a quiet Earth. Two thirds of the merge's cost is Earth's 100-layer radius model
     rebuilt each frame; that model is now a third faster with every result unchanged (the merge: about 1.2 ms
     a step). Going under 1 ms would need its results to change slightly (fewer iterations): not done.
-  - Step 7 is built, NOT committed and NOT reviewed: the collision sound as Universe Sandbox plays it (every live
-    impact re-heard each frame, a train of hits; small impacts nearly silent, as there) and the camera shake.
-    Its files sit in the working folder together with the next item's unfinished ones, so both are committed
-    together.
+  - Step 7 is built and committed (4fdde4c), IN REVIEW: the collision sound as Universe Sandbox plays it (every
+    live impact re-heard each frame, a train of hits; small impacts nearly silent, as there) and the camera
+    shake.
   - Step 5's third part (a stretched body drawn stretched; the hero, Skate 3, the Sidewinder and waypoints
-    following a changed planet) was stopped by accident part-way; a fresh builder carries on from its files
-    (started 2026-12-07 with a short hand-over; RUNNING). Its files and step 7's are committed together when
-    it ends.
-  - The ground's look, first round (built, NOT committed, NOT reviewed): the camera is no longer left high
+    following a changed planet) is built and committed (4fdde4c), IN REVIEW. A Moon-sized rock grazing Earth
+    stretches toward it; Earth under a black hole stretches 14 to 25% with no gaps and is exactly itself again
+    after Reset; the hero, the skater, the Sidewinder and waypoints all cope with a planet that shrinks, moves
+    or is destroyed.
+  - A FAULT FOUND, being hunted next: in 4 of 7 heavy runs the physics produced a broken number and the
+    collision ended by itself (Earth simply went back to normal), though the same throw worked another time.
+    A builder is to find the cause in the physics.
+  - The ground's look (built and committed, 4fdde4c; IN REVIEW): the camera is no longer left high
     above a crater floor after a jump; the dent is right at the poles; crater floors are much smoother (the
     lumps are Universe Sandbox's own; they are smoothed for drawing only); lava no longer counts as sea; trees
     and towns do come back on cooled ground. The glow is now red with detail from day 14 on, but it turned the
-    whole view white for the first days after a hit. Decided: a soft limit (hotter is still brighter and
-    whiter, but never a white screen). RUNNING: the same builder adds that limit and the crater heat on gas
-    giants' cloud decks.
-  - After those two: the look for stars in two parts that can run side by side. Lights (a thrown star lighting
+    whole view white for the first days after a hit. A soft limit now stops that (hotter is still brighter and
+    whiter, but never a white screen), and a hit on a gas giant leaves a hot patch on its clouds that cools
+    over days. One thing left: far from the Sun (Jupiter) a fresh patch still turns the view white; the fix
+    is decided and goes in after the review.
+  - Next: the look for stars in two parts. Lights (a thrown star lighting
     planets, hot bodies lighting neighbours, the supernova's light, the stars review's repairs) and drawn
     things (the supernova's blobs, the ring on a hit star, the black-hole lens, the small glow marks where
     fragments land). Then step 8.

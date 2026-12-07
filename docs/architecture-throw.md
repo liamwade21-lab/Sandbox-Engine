@@ -556,6 +556,36 @@ is added to `se_core` without the orchestrator's yes (it has glam, libm, serde, 
   - *Glow marks (US's row 11)* are separate marks, one per fragment landing, lasting 1,500 to 3,000 simulated
     seconds: not the tile's heat. They are drawn with the other drawn things of a collision (the fragments'
     passes), fed from the core's impact events through one pooled buffer: P8d-A2's.
+  - *As built by P8d-B, second round (4fdde4c; in review):* the knee lives in `draw_maps.wesl` `glow_of`, its
+    only copy; the three numbers reach it through a `knee` field of the pass's constants (the two-file test
+    covers it). The stored glow is already multiplied by the texel's weight, so `planet.wesl` no longer
+    multiplies. Gas giants: `volumetric_clouds.rs` binds the giant's draw map on the trace pass (binding 32,
+    plus the map's size and turn in the clouds' per-frame uniform; a 1x1 stand-in on every other body) and
+    `deck_tile_glow` reads the stored glow; where the tile changed the deck shows the hotter of the giant's own
+    glow and the tile's. Measured: minutes after a big hit, from 250 km, 30.6% of the picture was near white
+    before the knee and 0% after.
+  - *The knee far from the star (decided 2026-12-07, to build after the review):* the knee was measured in the
+    star's light at the body, so at Jupiter (sunlight 27 times dimmer) it sits 15 times above the sunlit deck
+    and a fresh patch still whites out. The knee's brightness becomes the LOWER of the 1,500 K brightness and
+    `GLOW_KNEE_LOCAL` times the local sunlit ground, with `GLOW_KNEE_LOCAL` set to Earth's own ratio (about
+    0.56: measure it), so a fresh patch looks at Jupiter as it does at Earth and nothing changes at Earth. With
+    no sun at all, the first rule alone.
+  - *As built by P6c (4fdde4c; in review):* `TargetRest` (bridge) holds each target's resting shape, smoothed
+    over 0.3 s and snapped back to the exact catalog shape within 1e-5 (at 100,000x the shape breathed 1.2%
+    at 5 Hz without it); `frames::stretch` gives a sphere the identity frame. The hero stands on the dented
+    ground (`footing` asks `sea_at`) and hovers where he was when his planet goes. Skate 3's ground follows the
+    sandbox's ground exactly; a destroyed planet ends the session. The Sidewinder takes every mass from the
+    overrides, ignores gone bodies, and a ship whose body is gone flies on in the nearest body's frame (a
+    parked ship with nobody in it goes with its body). A waypoint rides its parent as drawn and vanishes with
+    it; places are unchanged (a fixed spot and date). Left, accepted: a star's changed light cannot reach the
+    Sidewinder's heat (`elite_sim::stars::heat_rate` takes distance and radius only; nothing in that mod is
+    tuned by feel); a gone star gives no heat. Left for the final pass's small list: `scripting.rs` and
+    `script_gui.rs` still wait for a waypoint at `Waypoints::place` (the orbit's place); a camera bound by
+    `hud.rs`, `session.rs` or `scripting.rs` jumps for one frame by the override's offset.
+  - *Found by P6c (2026-12-07): the net fires.* In 4 of 7 heavy runs a body "turned non-finite" and its
+    collision ended (the target under a black hole, thrown rocks, a fragment), though the same throw ran clean
+    another time. Task core-NF hunts it (`.optimize/scratch/throw_briefs/brief_core_nonfinite.txt`): the net
+    names the field, the core reproduces it or a recorder in the game (`throw/worlds/record.rs`) replays it.
   - *Three tasks.* P6a: the draw maps and the ground's shader. P6b: walking and the scatter. P6c (other files,
     can run beside them): the tidal shape into `BodyOverride.shape` (from the core's deformation eigenvectors and
     eigenvalues), and the hero, the Skate 3 mod, the Sidewinder and waypoints following a changed or gone body
