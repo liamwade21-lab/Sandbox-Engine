@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # Makes the players' zip: `Sandbox Engine/` holding the exe and its `assets` folder beside it (the port's shaders,
-# textures, models, Megaton Rainfall's copy, the mods and Garry's Mod's pack; see CLAUDE.md "What players get"), zipped to
-# OUT_DIR/Sandbox-Engine-VERSION-windows.zip.
+# textures, models, Megaton Rainfall's copy, the mods, Garry's Mod's pack and Universe Sandbox's files for Throw; see
+# CLAUDE.md "What players get"), zipped to OUT_DIR/Sandbox-Engine-VERSION-windows.zip.
 # Usage: bash .audit/tools/package_release.sh VERSION OUT_DIR   (OUT_DIR outside the project)
+# PACKAGE_EXE=PATH packages another exe than the release build (to test a package made from an agent build).
 set -euo pipefail
 VERSION="${1:?version, e.g. 1.0.1}"
 OUT="${2:?output folder outside the project}"
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-EXE="$ROOT/target/release/spaceengine-rs.exe"
+EXE="${PACKAGE_EXE:-$ROOT/target/release/spaceengine-rs.exe}"
 [ -f "$EXE" ] || { echo "build first: cargo build --release"; exit 1; }
 ZIP="$OUT/Sandbox-Engine-$VERSION-windows.zip"
 mkdir -p "$OUT"
@@ -17,7 +18,7 @@ rm -f "$ZIP"
 python -I - "$ZIP" "$EXE" "$ROOT/crates/se_engine/assets" <<'PY'
 import os, sys, zipfile
 zip_path, exe, assets = sys.argv[1:4]
-parts = ["shaders", "textures", "models", "mr", "mods", "gmod"]
+parts = ["shaders", "textures", "models", "mr", "mods", "gmod", "usim"]
 stored = {".pak", ".ogg", ".jpg", ".png"}
 def add(z, full):
     rel = os.path.relpath(full, assets).replace(os.sep, "/")

@@ -744,6 +744,12 @@ first part). This file: what is here, who must honour it, and the gotchas.
   shape stretches the ground unevenly: when that error passes 3 cm a new field is made (`CARRY_ERROR_M`). A waiting
   set-down (`Pending::drawn`) is carried from its own size. `sbx where` logs his place to 9 decimals.
 
+## Speed, the package, the manual (P10, 2026-12-07)
+
+- Costs at the user's settings, the first throw's frame and the GPU counts over five rounds, and how to measure again
+  (`.optimize/bench/throw_scenes.sh`, `throw_table.py`): `docs/notes/testing.md` "Throw's cost". The release package
+  carries `assets/usim` (`package_release.sh`). The players' words are `docs/manual.md` "Throw": keep it in step.
+
 ## Gotchas
 
 - Collisions (P2b, found while building the bridge):

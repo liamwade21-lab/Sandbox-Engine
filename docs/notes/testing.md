@@ -88,3 +88,29 @@ out of it on 2026-11-29, word for word. Read it before working in this area; kee
 - A release build of `se_engine` takes about 11 minutes and its tests' build 4 more. `cargo check -p se_engine --release
   --tests` answers in about a minute once its first run is done: find a refactor's compile errors and unused imports with
   it first (`--message-format=json` carries the compiler's own removal of each unused import).
+
+## Throw's cost (P10, 2026-12-07)
+
+- `.optimize/bench/throw_scenes.sh` (`PORT_BIN=EXE bash ... OUTDIR [SCENE...]`) runs the scenes at 3440x1440 with
+  `vclouds 2`, uncapped, in fixed frames; `python -I .optimize/bench/throw_table.py OUTDIR` makes the table. Under
+  `timing frame` perf.rs's own frame times are the fixed 1/60 s (Bevy's `ManualDuration` drives `Time<Real>` too), so the
+  table's real frame time is the log's wall clock between `perf` commands over the frames; `firstrt` runs in real time.
+- Release exe of 4ef6300 (real ms a frame / main-thread CPU / Throw's GPU passes): no collision 5.8 (orbit) and 6.3
+  (ground), no Throw pass recorded; a Moon-sized rock on its way 5.4 (surface 2.9); around its contact at 300x 6.7,
+  10-frame peaks 8.4 (surface up to 4.3, draw maps 0.35); an hour after, 20,000 km 12.2 / 11.6 CPU (surface 2.9, draw
+  maps 1.0, gas 0.8), inside the gas 12.8 (gas 1.3); a 100 km rock seen from the ground 2,000 km away, after 12.7
+  (surface 6.0: the fragments' many small impacts); two Suns inside the novas 5.6 (effects 0.7); four collisions 12.5
+  (surface 6.1 over the four sets). Every scene holds 60 fps. What grows after a contact is the main thread: the
+  trace (`bevy/trace_chrome`, agent profile) gives `bridge::step_worlds` (the core's step) 1.6 ms a frame at contact,
+  3.6 to 6.2 ms an hour after, `marks::build_impact_look` 0.6-0.7, `fragments::build_frame` 0.5.
+- With no collision the 48 Throw systems run their one test each: 1-3 µs a system in the trace build (the span's own
+  cost), about 0.1 ms a frame all together there; no render node records time.
+- The first throw (real time, release): one frame of 29 ms against 8 ms before. Where (trace and log): the throw itself
+  2.6 ms (the target's record 1.5, the world 1.2), making the 4096x2048 set 5 ms, the seed 4.3 ms on the main thread,
+  the first jobs and their ~100 bind groups 2.4 ms, decoding the three collision WAVs 5.7 ms (`sound.rs`, on the first
+  collision), packing the seed 1.7 ms in the render world. No pipeline is built then (all at start).
+- GPU objects: peak 833 bind groups, 943 buffers before a throw; 460 textures and 494 views from round 1 (the set) and
+  the same after five throw-and-reset rounds; the live counts are flat from round 2 (round 1 is 5 bind groups and 5
+  buffers under: the bind-group cache's working set).
+- The package (`.audit/tools/package_release.sh`) carries `assets/usim` since P10 (it did not before: a player's throw
+  would have found no textures, meshes, sounds or stellar tables). The zip 918 MB (91 MB of it `usim`).

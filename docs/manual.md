@@ -73,7 +73,7 @@ cargo run --release -p se_engine -- --se-path "D:/SteamLibrary/steamapps/common/
 | env `SE_NO_PROCGAL=1` | disable procedural galaxies, clusters and nebulae; `SE_PROC=g`, `c`, `n` (or a mix) enables only those |
 | env `SE_NO_VSYNC=1` | uncap the frame rate, for performance measurements |
 | env `SE_SHOW_FPS=1` | show the frame rate in the camera toolbar (off by default, as in SE; the filters toolbar's "FPS" saves it) |
-| env `SE_SKIN=NAME`, `SE_UI_OPEN=settings,graphics,...`, `SE_OVERLAY=orbits,labels=2,...` | testing: start with another interface skin; open windows (settings, graphics, find, places, wiki, help) at start; switch overlays on (`orbits`, `labels`, `labels=2`, `markers`, or SE's filter names such as `ShowLabelsGalaxies`) |
+| env `SE_SKIN=NAME`, `SE_UI_OPEN=settings,graphics,...`, `SE_OVERLAY=orbits,labels=2,...` | testing: start with another interface skin; open windows (settings, graphics, find, places, wiki, help, mods, throw) at start; switch overlays on (`orbits`, `labels`, `labels=2`, `markers`, or SE's filter names such as `ShowLabelsGalaxies`) |
 | env `SE_TONEMAP=NAME`, `SE_PHOTOMODE=N` | testing: start with another of SE's tone shaders (`ACES_Fitted`, `Reinhard`, ...; default AgX) / photo mode (0 HDR, 1 Manual, 2 Auto) |
 | env `SE_FRAMETIME_LOG=FILE` | write one line per frame (`frame ms nearest-star`) to FILE, to find hitches |
 
@@ -266,8 +266,8 @@ The interface follows SE's layout: the selection's info table as text in the upp
 (diameter, magnitudes, luminosity, gravity, density, albedo, temperature, pressure, orbit, rotation,
 apparent size, the ground under the camera; brief or full, saved as `TextMode`), and four toolbars:
 tools (Find object, **Places** with SpaceEngine's own saved places, **Scripts** for the shipped `.se`
-scripts, Search, Wiki, **Settings**, **Graphics** for quality presets, bloom and lens flares, Help, **Mods**)
-bottom left, filters (orbits, labels, markers, selection pointer, full info, FPS) on the right,
+scripts, Search, Wiki, **Settings**, **Graphics** for quality presets, bloom and lens flares, Help, **Mods**, and in free
+flight **Throw**, below) bottom left, filters (orbits, labels, markers, selection pointer, full info, FPS) on the right,
 navigation (date, time rate, Go to, Center, Clear) and camera (nearest body, velocity, FOV, and SE's
 "Mag limit": the star limit raised by the zoom, which typing sets back) along the bottom. They stay pinned (SE can auto-hide them) and use text, not SE's icons.
 The interface wears SE's skins (Settings, "Interface skin"; default Flat Blue, all 25 of `Skins.pak`): each sets
@@ -277,6 +277,151 @@ Orbits, labels and markers follow SE's overlay filters (off by default; per kind
 objects) in the skin's colour for each kind: orbits are SE's glowing lines with a trail behind the body, the
 selected one red; labels have SE's brief and detail modes and also name galaxies, clusters and nebulae. Key actions
 (time, overlays) show SE's short message in the middle of the screen.
+
+## Throw
+
+Throw a rock, a star or a black hole at any planet, moon or star you can see, and watch what happens. The physics is
+Universe Sandbox's own, rebuilt in Rust: gravity, merging, fragments, heat and melting, tides and break-up, the surface
+with its craters, lava and seas, stars, supernovae and black holes. The hit planet keeps Sandbox Engine's own ground,
+with Universe Sandbox's craters and glowing melt on it, and the ground you walk on really changes. Nothing is saved:
+**Reset**, leaving the star system or restarting the game puts everything back as it was.
+
+### Opening it
+
+In free flight (V) a **Throw** button sits in the tools toolbar, after Mods. It opens a narrow panel at the top right,
+left of the filters toolbar. The panel hides with the rest of the interface (Ctrl+`), in photo mode (B) and while a mod
+is playing; collisions already running carry on whatever you do. If the panel would cover an open window (Settings, for
+example) it moves below it, or waits until the window is closed.
+
+### The panel
+
+| Row | What it does |
+|---|---|
+| **Rock** | Six sizes: **10 km**, **100 km**, **Dwarf planet** (Pluto's size, 2,377 km), **Moon** (3,475 km), **Mars** (6,779 km), **Earth** (12,742 km). Below them what it is made of: **Rock** (two thirds rock, one third iron), **Iron** (pure iron) or **Ice** (pure water ice) |
+| **Stars** | **Red dwarf** (0.2 solar masses), **Sun** (1), **Giant** (5), **White dwarf** (0.6), **Neutron** (a neutron star, 1.4), **Black hole** (5) |
+| **Size** | A slider for the size, shown beside it: a rock's diameter, 1 to 40,000 km; a star's mass, 0.08 to 10.99 solar masses; a white dwarf's 0.2 to 1.35; a neutron star's 1.1 to 1.95; a black hole's 3 to 1,000,000,000. Picking another kind keeps the size if it fits that kind, else takes the kind's preset |
+| **Speed** | The speed it is thrown at, measured against the target: a slider from 0.1 to 1,000 km/s, and a box to type any speed up to light's, 299,792 km/s. It starts at 10 km/s, Universe Sandbox's own default |
+| **Target** | What the cursor points at: its name and distance, then where and when the throw lands ("lands at 23.3 N 28.7 W in 1 h 22 min", and how long that is in real time at the time speed now), or "misses" and how close it passes, or, in red, why it cannot be thrown from here and how far to back away |
+| **Collisions (N of 4)** | Each running collision: its target, how many bodies were thrown at it, and whether the throw is **on its way**, **merging** or **settled**, with a **Reset** button; **Reset all** below. A collision whose physics cannot keep up says it **lags** and how fast it really runs. "physics is frozen" shows while time is paused or running backwards |
+
+The choices last until you quit the game. A refused click shows why in the panel for 5 seconds.
+
+**Why no star of 11 solar masses or more:** Universe Sandbox's own way of making a star turns any star that heavy into
+one of about 11.4 solar masses that explodes as a supernova the moment it appears (and between 11 and 12 its tables
+break). So the Size slider stops just under 11. White dwarfs stop at 1.35 (heavier ones explode too) and neutron stars
+under 1.95 (Universe Sandbox has none from 1.977).
+
+### Aiming and throwing
+
+With the panel open, point at a body: the cursor becomes a crosshair, and a line shows the path the throw will take,
+with a ring where it lands and the arrival time beside it (or the closest approach marked and "misses"). The path is
+worked out from the target's gravity alone, so it is a guide; the real flight is the simulation's. It lands within a
+second or so of the preview and a few km of the ring. The latitude and longitude in the panel are those of the ground
+that will be under the ring when it arrives (the planet turns meanwhile).
+
+- Point at the body itself to hit that spot. Point just beside a body (within 2 of its radii) to aim past it: a near
+  miss, a graze or a throw into orbit. A body too small to see is aimed at by its marker or label, when those are
+  shown.
+- Anything with a mass and a size can be hit: planets, moons, dwarf planets, asteroids, comets, stars, and the bodies
+  already thrown.
+- A short left click throws (a drag still looks around, a click on empty sky still selects as before). The body appears
+  three of its own radii ahead of the camera, on the line to the spot, flying at it at the chosen speed. The throw also
+  selects the target, so the info panel and Go To (G) work on it.
+- When the crosshair turns red the throw would start touching or inside the target (or another body of its collision):
+  the panel says how far to back away. A star needs millions of km.
+
+**Four collisions at once.** Each target gets a collision of its own, up to four at a time. Further throws at the same
+target join its collision and take part in everything already happening there. A fifth target is refused: "Four
+collisions are running. Reset one first."
+
+**Reset** (each row, or Reset all) ends a collision: its thrown bodies and fragments go and the target is back on its
+orbit as the catalog has it. A collision also ends by itself once nothing thrown is left and the target was never
+touched (a miss that flew away). Thrown bodies that miss, fly off and are more than 1,000 target radii away are removed.
+
+### What you will see
+
+It looks the way Universe Sandbox draws it, on Sandbox Engine's own planets, sky and clouds:
+
+- **A thrown rock** is a ball coloured by what it is made of: lumpy when small, round from about 100 km. Two of Universe
+  Sandbox's 16 height maps give it its own surface.
+- **A thrown star, white dwarf or neutron star** is drawn as Sandbox Engine draws a star, and lights everything round it
+  like any other sun.
+- **A black hole** bends the picture round it out to 4 of its radii and is black inside; no disc, no glow. Three slips
+  of Universe Sandbox's lens are fixed: the hole no longer vanishes when you come within 4 radii of it, a planet in
+  front of the hole is not bent, and the picture is pulled toward the hole, not toward the middle of the screen.
+- **Fragments** are rocks in dull browns and greys that glow by their heat (dull red to white). They don't fade; they
+  vanish when they are gone. **Gas** is soft puffs that fade as they cool.
+- **The hit planet** keeps its own ground, with lava, water, ice, snow, heat glow and crater shading laid over it only
+  where the simulation changed it. Craters really sink into the ground (broad, smooth bowls: on Earth one point of the
+  simulated map is 20 to 40 km across). Trees and towns go where the ground was dug out or burned; trees come back on
+  ground that has cooled, unless it was dug out.
+- **Two bodies merging** cut into each other, and the contact glows on both. There is no flash or fireball (Universe
+  Sandbox has none): what shows is the glow, the fragments and small glow marks where fragments land. A star that is
+  hit shows a shockwave ring.
+- **A supernova** is up to 60 glowing blobs flying out, and its light lights the planets for about four weeks.
+- **Hot bodies:** anything hotter than about 676 K lights its neighbours, in the colour of its heat; a glowing rock
+  never dims the daylight.
+
+### Time speed
+
+A throw never changes the time speed: use the usual keys (K, L, Space; see Controls). While time is paused or running
+backwards every collision is frozen. At a high time speed a collision is held back for the last few frames before a
+contact, so a fast body cannot step right over the planet, then catches up; the panel shows it lagging for those
+frames.
+
+**Keep the time speed at 10,000x or less for a faithful collision.** At 100,000x and more a collision is coarse (Earth
+can be torn apart by a throw it survives at 1,000x), and from about 10,000,000x fragments fly off faster than light.
+Universe Sandbox does exactly the same.
+
+### Sound and shake
+
+As in Universe Sandbox there is one sound, the collision: while two big bodies are in contact you hear a train of hits,
+10 to 15 a second, bigger and louder as the crater opens, quieter with distance (silent from 100 target radii away), at
+the Sound effects volume. An ice ball makes none (Universe Sandbox only sounds impactors denser than 2,000 kg/m³), and
+throwing, a break-up and a supernova are silent. The view shakes (Sandbox Engine's own) when you are within 5 target
+radii of a contact, more for a bigger impact, dying away in under 5 seconds; never in photo mode.
+
+### With the sandbox and the mods
+
+- Press V after a throw and you stand on the changed ground: walk into the crater. The sandbox, the hero and the
+  Sidewinder all stand on it. If the planet under you is destroyed you are put in free flight where you were.
+- **Viltrumite powers:** he is carried with his planet as it grows or shrinks; on a destroyed planet he hovers where he
+  was. **Skate 3:** the skater follows the ground as it grows or shrinks; if his planet is destroyed the mod turns off.
+  **The Sidewinder:** gravity uses each body's mass now; a destroyed body is gone from navigation, gravity and targets,
+  and a ship whose planet is gone flies on. Neither the hero nor ships collide with fragments.
+- **Waypoints** stay on their planet as it is drawn; a destroyed planet's waypoints are gone (a script waiting on one
+  goes on after 4 seconds).
+
+### Known limits
+
+- Only the target and what is thrown at it take part. Moons, the parent planet and the other planets stay on their
+  orbits untouched; a thrown body or a fragment passes through them, and a destroyed planet's moons keep circling its
+  empty place. Fragments pass through each other (as in Universe Sandbox).
+- A Solar System body thrown at from far away, before its ground has loaded (Mars from Earth's orbit), starts with a
+  flat simulated surface: Universe Sandbox's own maps of those bodies are not shipped. Close enough to have loaded its
+  ground, it starts from Sandbox Engine's real relief.
+- A target stretched by tides is drawn with its nearest plain shape (stretched along its own axes, not turned toward
+  the other body). Thrown bodies are drawn truly stretched.
+- A white dwarf from the catalog takes Universe Sandbox's own size and temperature for its mass and age: Sirius B's
+  disc grows by half when a collision starts on it; its light stays the same.
+- Glow marks and gas puffs show through the 3D clouds.
+- Right beside a black hole about one fragment in eight is flung away faster than light, even at slow time speeds; so
+  are fragments at very high time speeds (above). Universe Sandbox does the same. Speeds near light's are plain
+  Newtonian physics, as there.
+
+### Video memory, and switching the surface off
+
+The simulated surface (craters, melt, seas) uses video memory by Universe Sandbox's own rule: on a card with more than
+6 GB the first collision takes about 1.6 GB, each further one about 0.4 GB, kept until you quit; smaller cards get a
+coarser map. To run without it put `ThrowSurfaceGrid "off"` in `settings.cfg` (or start with `SE_THROW_SURFACE=0`):
+collisions then work out one temperature per body, the ground does not change, and the panel says so.
+
+### Credit
+
+Throw's physics is a port of Universe Sandbox's, made from a decompile of the game. Its textures, meshes and collision
+sounds are Universe Sandbox's own files, copied once from an installed Universe Sandbox 2 into `assets/usim` by the
+ignored test `copy_universe_sandbox` (`assets/usim/SOURCES.txt` lists every file); the game never reads the Universe
+Sandbox install. Universe Sandbox and its files belong to Giant Army.
 
 ## Mods
 

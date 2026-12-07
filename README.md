@@ -25,6 +25,7 @@ You need a Windows PC that can run SpaceEngine.
 - **The whole universe.** Fly from a planet's surface out past moons, stars and nebulae to other galaxies.
 - **Volumetric clouds.** Real 3D clouds and nebulae you can fly into, through and above.
 - **Alien civilizations.** Inhabited worlds with city lights from orbit and megacities on the ground.
+- **Throw.** In free flight, throw rocks, stars and black holes at any planet, moon or star, run by Universe Sandbox's physics.
 - **Mods.** Three come with the game, and you can add your own.
 
 <p>

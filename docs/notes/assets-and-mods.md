@@ -7,8 +7,8 @@ out of it on 2026-11-29, word for word. Read it before working in this area; kee
 
 - What players get (since 2026-11-12, the user's: "the exe smaller and the big files in the folder where the exe is", for
   every file that isn't SpaceEngine's): a `Sandbox Engine` folder with the exe (code only, nothing built in) and an `assets`
-  folder beside it holding `shaders`, `textures`, `models`, `mr`, `mods` and `gmod` (copied from
-  `crates/se_engine/assets`). From 1.0.1 to 2026-11-12 these were built into the exe (`build.rs`, `embedded_assets.rs`,
+  folder beside it holding `shaders`, `textures`, `models`, `mr`, `mods`, `gmod` and `usim` (Throw's Universe Sandbox
+  files, since 2026-12-07; copied from `crates/se_engine/assets`). From 1.0.1 to 2026-11-12 these were built into the exe (`build.rs`, `embedded_assets.rs`,
   unpacked to `%LOCALAPPDATA%\SpaceEngine-rs-v2\assets`): gone, and a player's old unpacked copy there is no longer read.
   Order (`config::asset_dir`, found once): an `assets` folder beside the exe with `shaders` in it, then the source tree but
   ONLY for an exe inside the project folder (`config::source_assets`: `target\release`, tests, bench copies in
@@ -19,6 +19,10 @@ out of it on 2026-11-29, word for word. Read it before working in this area; kee
   `bash .audit/tools/package_release.sh VERSION OUT_FOLDER` makes the zip (Python's zipfile: PowerShell's Compress-Archive
   writes backslashes in the paths); unzip it in a folder outside the project and run it with `LOCALAPPDATA` and `APPDATA`
   set to empty scratch folders (a new PC: it must find SE through Steam and log its files' folder there).
+  `PACKAGE_EXE=PATH` packages another exe (an agent build) for such a test. Measured 2026-12-07: the zip is 918 MB (91
+  MB of it `usim`, 117 MB unpacked, its largest file `molten_01.ktx2` 11 MB); a throw at Earth from the unzipped copy read
+  everything from its own `assets` (the log's "The port's own files" line is the only root: an exe outside the project
+  never reads the source tree), decoded the three collision sounds and ran the surface map, with no error.
 - Publishing a release (only when the user asks for it; done this way for 1.1.0 to 1.4.1): `cargo build --release`;
   `bash .audit/tools/package_release.sh VERSION release` (the version is only the zip's and the tag's name: the code's
   own stays 0.1.0); test the zip as above with one short run; `git push origin main`; `gh release create vVERSION
