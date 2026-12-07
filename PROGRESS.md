@@ -189,8 +189,12 @@ until the feature is complete unless you say so.
     same time (four collisions' physics 5.3 ms down to about 2), and three smaller costs are gone. Nothing
     more can be cut from the physics without changing results.
   - RUNNING: a builder on the physics' open questions and test gaps, the fragment replay included
-    (`.optimize/scratch/throw_briefs/brief_repairs_core.txt`), and a builder on the game-side repairs
-    (`brief_repairs_game.txt`).
+    (`.optimize/scratch/throw_briefs/brief_repairs_core.txt`).
+  - The game-side repairs are IN (50c308f): jumping the date during a collision no longer leaves it behind;
+    the info panel shows the simulated temperature and light of a body in a collision; the faint panel lines
+    are readable; the panel keeps its width; plainer wording; the log is no longer flooded; the manual says
+    what a molten planet does at slow time speeds and that a rock thrown from far hits harder than the speed
+    set. Its builder is finishing four small leftovers in other files.
   - The final pass's brief: `.optimize/scratch/throw_briefs/brief_p10_final.txt`. After it: a release build,
     the scratch exes to the Recycle Bin, and both reviewers over the whole feature.
   - The ground's look (built, committed 4fdde4c, REVIEWED: passes; small repairs queued for the same builder,
