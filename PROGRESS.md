@@ -62,19 +62,27 @@ until the feature is complete unless you say so.
   - A release exe was built at 21:35 on 2026-12-06 from de3e702 and smoke-tested (yesterday's is kept as
     `.optimize\scratch\restore_141\spaceengine-rs-throw-1205.exe`). While builders edit shaders the exe may
     show broken ground: it reads the shaders from this folder as it runs.
-  - The game side of stars is built (c5efeae), NOT reviewed yet: the panel's star row throws a red dwarf, a Sun,
+  - The game side of stars is built (c5efeae), reviewed: pass with notes (to repair in the look task for stars: a
+    catalog white dwarf or neutron star changes the moment a collision starts at it, because it is made with a
+    thrown one's age (Sirius B: 0.0115 to 0.6 Sun lights); after the Sun dies and is reset, Earth's own
+    collision stays unlit until it is reset too; a few small ones). What it does: the panel's star row throws a red dwarf, a Sun,
     a giant, a white dwarf, a neutron star or a black hole; a star can be the target and its sphere and light
     follow the simulation; reset puts the Sun back exactly. Thrown stars cast no light yet and a black hole is
     a black ball. With Universe Sandbox's slips all still on: a Sun thrown into the Sun makes it go supernova
     and vanish; the Sun reads up to 160,000 K for two seconds after swallowing an Earth.
-  - Step 5's second part is built (227b00c), NOT reviewed yet: the player, props and the camera stand on the
+  - Step 5's second part is built (227b00c), reviewed: pass with notes (to repair in the look task for the
+    ground: after a jump straight into a crater the camera is left 1.26 km over its floor; within 20 km of a
+    pole the dent is drawn but not stood on). What it does: the player, props and the camera stand on the
     dented ground (to a few centimetres, on a crater's floor 1,263 m down too); a rock thrown at your feet
     carries you down with the ground; trees and buildings stand on it and are gone where it burned (Manhattan
     in the hot zone has no buildings or lights, Boston outside is unchanged); the review's holes and the sea
     are repaired. Open: crater floors are lumpy; trees never come back where a collision touched; the first
     throw has one slow frame (48 ms); the hero's walk there was not tried.
-  - The game's set of fixes is ON (cbcd542, 8f0a9c7): every fix of the spec's bug table but the boiling point
-    (a black hole now keeps what it swallows). A tester is checking it against the table row by row. What it changes: a neutron star thrown at
+  - The game's set of fixes is ON (cbcd542, 8f0a9c7; tested: all 35 switches agree with the spec's table, the
+    speed-up changed no result): every fix of the spec's bug table but the boiling point (a black hole now
+    keeps what it swallows).
+  - THE RELEASE EXE IS STALE: it fails on the current shaders (the ground's shader changed after it was
+    built). It is rebuilt at the next moment no builder is mid-edit. What it changes: a neutron star thrown at
     Earth survives (with Universe Sandbox's slip both vanish); an ice ball bigger than Earth no longer swallows
     Earth; a black hole inside a planet breaks it into 1,536 pieces, not 10; Earth and the Moon head-on leave
     1,465 fragments, not 1,592. What it does NOT change, because it is Universe Sandbox's own rule: a Sun
