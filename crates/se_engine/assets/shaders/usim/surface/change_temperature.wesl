@@ -1,6 +1,6 @@
 // `ChangeTemperature/ChangeTemperature` (STF §5.2.4; ChangeTemperature__v0.asm): a user edit of the datamap's
 // temperature, in place.
-import super::grid::{tile_texel, inside, atlas_skip, d3d_ftoi};
+import super::grid::{tile_texel, inside, atlas_skip, d3d_ftoi, d3d_max, d3d_min};
 import super::records::{PerObjectData, Float3};
 
 // se_core `GridConstants`.
@@ -49,8 +49,9 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         sl = o.sea_level_elevation;
         lr = o.lapse_rate;
     }
-    let h = max(d.y * er - sl, 0.0);
-    let t_surface = max(-h * lr + d.x, 0.0);
+    // (D3D's max and min drop a NaN: the guards are written out, here and below.)
+    let h = d3d_max(d.y * er - sl, 0.0);
+    let t_surface = d3d_max(-h * lr + d.x, 0.0);
     let off = lr * h;
     let t_ref = select(d.x, t_surface, sc == 1);
     let sc_on = select(0.0, 1.0, 0 < sc);
@@ -60,9 +61,9 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     cand[0] = t_ref;
     cand[1] = value * t_ref;
     cand[2] = value;
-    cand[3] = select(max(value, t_ref), value, abs(t_ref - bounds.value_0) < 0.1);
-    cand[4] = select(min(value, t_ref), value, abs(t_ref - bounds.value_1) < 0.1);
-    cand[5] = max(value + t_ref, 0.0);
+    cand[3] = select(d3d_max(value, t_ref), value, abs(t_ref - bounds.value_0) < 0.1);
+    cand[4] = select(d3d_min(value, t_ref), value, abs(t_ref - bounds.value_1) < 0.1);
+    cand[5] = d3d_max(value + t_ref, 0.0);
     let mode = clamp(d3d_ftoi(min(rec.w, 5.0)), 0, 5);
     d.x = off * sc_on + cand[mode];
     textureStore(datamap, p, d);

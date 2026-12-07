@@ -1,8 +1,7 @@
 // `ImpactArea/ImpactArea` (SI §5.5; ImpactArea__v0.asm, line numbers below are the .asm's instruction lines): an impact
 // heats its area, digs its crater and marks the rim, in place on the datamap. Quirk bits T2.2 (the crater's centre
 // texel) and T2.3 (the atlas-index guard).
-import super::grid::{tile_texel, inside, atlas_skip, d3d_sat, d3d_min, d3d_max, fxc_atan_poly, hav_angle, PI, TAU, HALF_PI,
-    QUIRK_T2_2};
+import super::grid::{tile_texel, inside, atlas_skip, d3d_sat, d3d_min, d3d_max, fxc_atan_poly, hav_angle, PI, TAU, HALF_PI, QUIRK_T2_2};
 import super::records::{GpuImpact, IndexEntry};
 
 // se_core `ImpactAreaConstants`.
@@ -155,7 +154,8 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         }
         if 0.0 < r.kinetic {
             let kk = r.kinetic / t_now;
-            heat = min(kk * kk, 1.0) * heat;
+            // (D3D's min drops a NaN: the guard is written out.)
+            heat = d3d_min(kk * kk, 1.0) * heat;
         }
         let t1 = select(t_now, heat + t_now, d < 0.0);
         // (98-233) the crater.

@@ -136,6 +136,8 @@ struct Live<'w, 's> {
     switches: ResMut<'w, RenderSwitches>,
     post: (ResMut<'w, PhotoMode>, ResMut<'w, ExposureComp>, ResMut<'w, FinalImage>, ResMut<'w, ScreenshotSettings>),
     planets: (Option<ResMut<'w, crate::terrain::SelfEmission>>, Option<ResMut<'w, crate::terrain::WaterDisplay>>),
+    /// Throw's surface grid (`ThrowSurfaceGrid`: auto, off or an atlas height; no menu entry).
+    throw_surface: Option<ResMut<'w, crate::throw::SurfaceGridSetting>>,
     deep_sky: (ResMut<'w, crate::procgalaxies::ProcSettings>, Option<ResMut<'w, crate::clusters::ClusterSettings>>),
     color: Query<'w, 's, &'static ColorCorrection, With<MainCamera>>,
     capture: (ResMut<'w, crate::projection::ProjectionSettings>, ResMut<'w, crate::capture::SkyboxSettings>),
@@ -200,6 +202,8 @@ struct Snapshot {
     /// `EnableSelfEmission`, `SelfEmissionBright`.
     self_emission: (bool, f32),
     show_water: bool,
+    /// `ThrowSurfaceGrid`.
+    throw_surface: String,
     shots: ScreenshotSettings,
     /// SE's `Export` `SkyboxFormat`.
     skybox_format: String,
@@ -255,6 +259,7 @@ impl Snapshot {
             sharpness: fi.sharpness,
             self_emission: l.planets.0.as_ref().map_or((true, 1.0), |e| (e.enabled, e.bright)),
             show_water: l.planets.1.as_ref().is_none_or(|w| w.show),
+            throw_surface: l.throw_surface.as_deref().copied().unwrap_or_default().cfg_value(),
             shots: (**shots).clone(),
             skybox_format: l.capture.1.format.clone(),
             projection: (*l.capture.0).clone(),
@@ -265,7 +270,7 @@ impl Snapshot {
     fn to_cfg(&self) -> String {
         let b = |v: bool| if v { "true" } else { "false" };
         format!(
-            "// SpaceEngine-rs user settings (overrides of the install's config/main-def.cfg)\nVersion \"{}\"\nSettings\n{{\n\tStarMagnLimit   {}\n\tPointOverbright {}\n\tPointScale      {}\n\tStarColorSaturation {}\n\tPointDesaturation {}\n\tStarColorShift  {}\n\tSunIllumSaturation {}\n\tIllumSaturationAuto {}\n\tStarPointMethod {}\n\tMotionBlurLength {}\n\tPointFlareBright {}\n\tPointFlareDecay {}\n\tLinkScaleToScreenRes {}\n\tFOV             {}\n\tAutoHorizon     {}\n\tShowOrbits      {}\n\tLabelsMode      {}\n\tShowMarkers     {}\n\tStarNameMagn    {}\n\tFPS             {}\n\tTextMode        {}\n\tMusic           {}\n\tMusicVolume     {}\n\tSoundVolume     {}\n{}\tLanguage        \"{}\"\n\tSkin            \"{}\"\n\tEnableSelfEmission {}\n\tSelfEmissionBright {}\n\tShowWater       {}\n{}}}\n",
+            "// SpaceEngine-rs user settings (overrides of the install's config/main-def.cfg)\nVersion \"{}\"\nSettings\n{{\n\tStarMagnLimit   {}\n\tPointOverbright {}\n\tPointScale      {}\n\tStarColorSaturation {}\n\tPointDesaturation {}\n\tStarColorShift  {}\n\tSunIllumSaturation {}\n\tIllumSaturationAuto {}\n\tStarPointMethod {}\n\tMotionBlurLength {}\n\tPointFlareBright {}\n\tPointFlareDecay {}\n\tLinkScaleToScreenRes {}\n\tFOV             {}\n\tAutoHorizon     {}\n\tShowOrbits      {}\n\tLabelsMode      {}\n\tShowMarkers     {}\n\tStarNameMagn    {}\n\tFPS             {}\n\tTextMode        {}\n\tMusic           {}\n\tMusicVolume     {}\n\tSoundVolume     {}\n{}\tLanguage        \"{}\"\n\tSkin            \"{}\"\n\tEnableSelfEmission {}\n\tSelfEmissionBright {}\n\tShowWater       {}\n\tThrowSurfaceGrid \"{}\"\n{}}}\n",
             env!("CARGO_PKG_VERSION"),
             self.mag_limit,
             self.star_overbright,
@@ -297,6 +302,7 @@ impl Snapshot {
             b(self.self_emission.0),
             self.self_emission.1,
             b(self.show_water),
+            self.throw_surface,
             self.filters_cfg()
         ) + &self.post_cfg()
             + &self.graphics_cfg()
@@ -518,6 +524,12 @@ fn load_settings(mut commands: Commands, cfg: Res<EngineConfig>, data: Res<SeDat
             if let (Some(w), Some(show)) = (live.planets.1.as_mut(), b.bool("ShowWater")) {
                 w.show = show;
                 w.level = if show { 1.0 } else { 0.0 };
+            }
+            if let Some(s) = live.throw_surface.as_mut() {
+                let value = b.str("ThrowSurfaceGrid").map(str::to_string).or_else(|| b.f64("ThrowSurfaceGrid").map(|v| v.to_string()));
+                if let Some(v) = value.as_deref().and_then(crate::throw::SurfaceGridSetting::parse) {
+                    **s = v;
+                }
             }
             bo("Music", &mut saved_music);
             if let Some(s) = b.str("Skin") {

@@ -1,6 +1,6 @@
 // `ReduceSeaLevelCurve/ReduceSeaLevelCurve` and `ComputeSumReduction` (STF §5.6.2; their __v0.asm): the volume to fill
 // the tile to levels 0.3, 0.4, 0.6, 0.8 (first pass), then plain sums.
-import super::grid::{tile_origin, inside, d3d_ftou, local_row, band_area, PI, TAU};
+import super::grid::{tile_origin, inside, d3d_ftou, local_row, band_area, PI, TAU, d3d_max4};
 
 // se_core `SeaLevelCurveConstants`.
 struct SeaLevelCurveConstants {
@@ -56,7 +56,8 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         let y = load_source(vec2<u32>(d3d_ftou(at.x), d3d_ftou(at.y))).y;
         let positive = select(0.0, 1.0, 0.0 < y);
         let area = band_area(local_row(at.y, c.tile_size_1), d_lat, d_lon);
-        let fill = max(-positive * y + vec4<f32>(0.3, 0.4, 0.6, 0.8), vec4<f32>(0.0));
+        // (D3D's max drops a NaN: the guard is written out.)
+        let fill = d3d_max4(-positive * y + vec4<f32>(0.3, 0.4, 0.6, 0.8), vec4<f32>(0.0));
         acc = fill * area + acc;
     }
     if inside(t, textureDimensions(target_map)) {

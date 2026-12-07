@@ -69,7 +69,8 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     var y = data.y;
     for (var k = 0; k < entry.count; k++) {
         let r = data_buffer[entry.start + k];
-        let rr = max(min_radius, r.radius);
+        // (D3D's max drops a NaN: the guards are written out, here and below.)
+        let rr = d3d_max(min_radius, r.radius);
         let reach = rr * c.inflation;
         let hp = vec2<f32>((r.position_1 + -0.5) * 3.1415927, (r.position_0 + -0.5) * 6.2831855);
         let ds = sin((cell * vec2<f32>(3.1415927, 6.2831855) - hp) * 0.5);
@@ -115,7 +116,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         } else {
             // (174-212)
             let qd = th / reach;
-            let q = max(-(qd * qd) * (qd * qd) + 1.0, 0.0);
+            let q = d3d_max(-(qd * qd) * (qd * qd) + 1.0, 0.0);
             let base = q * r.value;
             // (181-184) `eq r8.w, r8.y, r8.y`: a share that is not a number is left out.
             let share = overlap / pix_area;

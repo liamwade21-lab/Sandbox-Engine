@@ -149,15 +149,24 @@ pub fn equilibrium_temperature(heat: f64) -> f32 {
     (EQUILIBRIUM_AT_1_AU * heat.max(0.0).powf(0.25)).max(BACKGROUND_K) as f32
 }
 
-// ---- The surface grid on the GPU (P5b, `surface/`) ----------------------------------------------------------------
+// ---- The surface grid on the GPU (P5b, P5c, `surface/`) -----------------------------------------------------------
 
-/// The video memory (MB) US's atlas-size rule (SI §3.1 `DetermineBestAtlasSize`) is given for a discrete GPU, an
-/// integrated one and any other: wgpu does not report video memory. 8 GB gives US's largest atlas (2048 × 4096, 1.4 GB
-/// for the first collision's set); an integrated GPU shares the system's memory, so it is given 2 GB (512 × 1024).
-/// `SE_THROW_SURFACE_RES` overrides the first set's resolution.
-pub const SURFACE_VRAM_MB_DISCRETE: u32 = 8192;
-pub const SURFACE_VRAM_MB_INTEGRATED: u32 = 2048;
-pub const SURFACE_VRAM_MB_OTHER: u32 = 1536;
+/// The video memory US's atlas-size rule (SI §3.1 `DetermineBestAtlasSize`, `usim::surface::determine_best_atlas_size`)
+/// is given for a discrete graphics card: wgpu cannot tell the video memory, and 8 GB is the least that gets US's
+/// largest atlas (2048 × 4096, about 1.6 GB for the first collision's set, ~400 MB for each of the others), which is
+/// what a discrete card of the last years has.
+pub const SURFACE_DISCRETE_VIDEO_MEMORY: u64 = 8 << 30;
+
+/// The first collision's atlas height (`settings.cfg`'s `ThrowSurfaceGrid auto`): US's size for 8 GB on a discrete
+/// adapter; US's smallest (256 × 512, about 30 MB a set) on any other (an integrated card shares the system's memory
+/// and its speed, a software one has neither to spare). A set that cannot be made is tried one size smaller anyway.
+pub fn surface_resolution(discrete: bool) -> u32 {
+    if discrete {
+        se_core::usim::surface::determine_best_atlas_size(SURFACE_DISCRETE_VIDEO_MEMORY) as u32
+    } else {
+        se_core::usim::surface::ATLAS_RESOLUTIONS[0] as u32
+    }
+}
 
 const EQUILIBRIUM_AT_1_AU: f64 = 278.6;
 /// The cosmic microwave background (US's `_cmbTemperature`, `Settings::cmb_temperature`).
@@ -174,5 +183,12 @@ mod tests {
         assert!((equilibrium_temperature(1.0 / (1.524 * 1.524)) - 225.7).abs() < 0.2);
         assert_eq!(equilibrium_temperature(0.0), 2.725);
         assert_eq!(equilibrium_temperature(f64::NAN), 2.725);
+    }
+
+    #[test]
+    fn surface_sizes() {
+        // SI §3.1: > 6051 MB gives 2048; US's smallest is 256.
+        assert_eq!(surface_resolution(true), 2048);
+        assert_eq!(surface_resolution(false), 256);
     }
 }

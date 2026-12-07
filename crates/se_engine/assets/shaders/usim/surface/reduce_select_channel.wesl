@@ -66,8 +66,9 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         let v = load_source(vec2<u32>(d3d_ftou(at.x), d3d_ftou(at.y)));
         var value = dot(v, one_hot);
         let w = use_area * (band_area(local_row(at.y, c.tile_size_1), d_lat, d_lon) + -1.0) + 1.0;
-        let h = max(v.y * er - sl, 0.0);
-        let lapsed = max(-h * lr + value, 0.0);
+        // (D3D's max drops a NaN: the guards are written out.)
+        let h = d3d_max(v.y * er - sl, 0.0);
+        let lapsed = d3d_max(-h * lr + value, 0.0);
         value = use_lapse * (lapsed - value) + value;
         mx = d3d_max(value, mx);
         mn = d3d_min(value, mn);

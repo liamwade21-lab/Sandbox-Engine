@@ -160,3 +160,89 @@ struct PerObjectTransform {
     prev_rotation_2: f32,
     prev_rotation_3: f32,
 }
+
+// SI §3.4 `GPUMaterialTransfer` (144 B): Unity's two `float4x4` as their 16 floats in memory order (slot k at index k).
+struct GpuMaterialTransfer {
+    position_0: f32,
+    position_1: f32,
+    atlas_index: f32,
+    radius: f32,
+    mat_radius: array<f32, 16>,
+    mat_value: array<f32, 16>,
+}
+
+// SI §3.4 `GPUVolumeChange` (24 B).
+struct GpuVolumeChange {
+    mode: f32,
+    index_0: f32,
+    index_1: f32,
+    value_0: f32,
+    value_1: f32,
+    value_2: f32,
+}
+
+// STF §3.3 `GPURamPressure` (40 B).
+struct GpuRamPressure {
+    direction_0: f32,
+    direction_1: f32,
+    direction_2: f32,
+    motion_0: f32,
+    motion_1: f32,
+    motion_2: f32,
+    atlas_index: f32,
+    temperature_change: f32,
+    distance_to_atmosphere: f32,
+    radius: f32,
+}
+
+// STF §3.3 the `materialData` element (88 B, mat §3.1 `MaterialParams`), in se_core `material_params_gpu_bytes`'s order.
+struct MaterialParams {
+    liquid_density: f32,
+    solid_density: f32,
+    heat_of_fusion: f32,
+    heat_of_vaporization: f32,
+    specific_gas_constant: f32,
+    reference_temp: f32,
+    reference_pressure: f32,
+    normal_melting_point: f32,
+    normal_boiling_point: f32,
+    melting_point_pressure: f32,
+    triple_point_temp: f32,
+    triple_point_pressure: f32,
+    critical_point_temp: f32,
+    critical_point_pressure: f32,
+    reference_high_pressure_point: f32,
+    reference_high_pressure_melting_temperature: f32,
+    reference_density_liquid: f32,
+    snow_gas_threshold: f32,
+    heat_capacity: f32,
+    molecular_weight: f32,
+    layer_depth: f32,
+    eos_type: i32,
+}
+
+// STF §3.3 `materialIndices`: per atlas index a `float4x4` of material indices, slot k at memory index k.
+struct MaterialIndices {
+    value: array<f32, 16>,
+}
+
+// US's `MaterialColors` record (60 B), render data the core does not describe (it sends none): read by
+// `ComputePhaseColors` at the byte offsets its `.asm` uses (liquid colour @16, gas colour @0, solid colour @32, the
+// liquid's alpha source @48, the gas's alpha @56).
+struct MaterialColors {
+    gas_0: f32,
+    gas_1: f32,
+    gas_2: f32,
+    pad0: f32,
+    liquid_0: f32,
+    liquid_1: f32,
+    liquid_2: f32,
+    pad1: f32,
+    solid_0: f32,
+    solid_1: f32,
+    solid_2: f32,
+    solid_3: f32,
+    liquid_alpha: f32,
+    pad2: f32,
+    gas_alpha: f32,
+}

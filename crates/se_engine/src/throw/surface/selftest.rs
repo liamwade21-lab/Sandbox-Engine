@@ -21,6 +21,9 @@ use super::executor::{Executor, Run};
 use super::kernels::{self, Kernels};
 use super::readback::{self, Inbox, row_pitch, unpad};
 
+mod materials;
+mod us_tests;
+
 /// The self-test atlas: Res 1024, a 2×2 grid's tile 1024×512.
 const RES: u32 = 1024;
 const G: u32 = 2;
@@ -124,16 +127,18 @@ impl Tester<'_> {
         self.atlas.domain()
     }
 
-    /// Runs the jobs (one frame) and waits for the GPU; readbacks land in the inbox.
+    /// Runs the jobs (one frame, each as the game splits it) and waits for the GPU; readbacks land in the inbox.
     fn run(&mut self, jobs: &[GpuJob]) -> Result<(), String> {
+        let jobs: Vec<GpuJob> = jobs.iter().cloned().flat_map(kernels::expand).collect();
         let mut encoder = self.device.create_command_encoder(&CommandEncoderDescriptor { label: Some("usim_selftest") });
         let mut pending = Vec::new();
+        let mut failures = Vec::new();
         {
-            let mut runs = [Run { atlas: &self.atlas, roles: &mut self.roles, jobs, set: 0, generation: 1 }];
-            self.exec.run(self.device, self.queue, &mut encoder, &self.kernels, &mut runs, &mut pending);
+            let mut runs = [Run { atlas: &self.atlas, roles: &mut self.roles, jobs: &jobs, set: 0, generation: 1 }];
+            self.exec.run(self.device, self.queue, &mut encoder, &self.kernels, &mut runs, &mut pending, &mut failures);
         }
-        if let Some((k, n)) = self.exec.skipped.iter().next() {
-            return Err(format!("{n} {k} jobs not run"));
+        if let Some(f) = failures.first() {
+            return Err(f.why.clone());
         }
         self.queue.submit([encoder.finish()]);
         readback::map_pending(pending, &self.exec.staging, &self.inbox);
@@ -202,14 +207,14 @@ pub(super) fn run_all(device: &RenderDevice, queue: &RenderQueue, read: &dyn Fn(
         Ok(k) => k,
         Err(e) => return vec![fail("kernels", e)],
     };
-    let atlas = match atlas::make_set(device, queue, RES, 4, true) {
+    let atlas = match atlas::make_set(device, queue, RES, 4) {
         Ok(a) => a,
         Err(e) => return vec![fail("atlas", e)],
     };
     let mut t = Tester { device, queue, kernels, atlas, roles: Roles::identity(4), exec: Executor::default(), inbox: Inbox::default() };
     let mut out = Vec::new();
     type Step = fn(&mut Tester) -> Result<Vec<Check>, String>;
-    let steps: [(&str, Step); 9] = [
+    let steps: [(&str, Step); 24] = [
         ("CopyFromArray", copy_round_trip),
         ("ClearData", clear_data),
         ("StartingTemperature", starting_temperature),
@@ -219,6 +224,21 @@ pub(super) fn run_all(device: &RenderDevice, queue: &RenderQueue, read: &dyn Fn(
         ("Reorder", reorder),
         ("ComputeTemperature", compute_temperature),
         ("reductions", reductions),
+        ("ClearFlow", materials::clear_and_scale_flow),
+        ("ReplaceMaterial", materials::replace_material),
+        ("RedistributeGas", materials::redistribute_gas),
+        ("ChangeSeaLevel", materials::change_sea_level),
+        ("ChangeMaterialVolume", materials::change_material_volume),
+        ("MaterialTransfer", materials::material_transfer),
+        ("RamPressure", materials::ram_pressure),
+        ("MaterialDiffusion", materials::material_diffusion),
+        ("flows", materials::flows),
+        ("MaterialPhaseChange", materials::phase_change),
+        ("InstantPhaseChange", materials::instant_phase_change),
+        ("render kernels", materials::render_kernels),
+        ("LiquidDiffusionTest", us_tests::liquid_diffusion_test),
+        ("GasDiffusionTest", us_tests::gas_diffusion_test),
+        ("MaterialTransferTest", us_tests::material_transfer_test),
     ];
     for (name, step) in steps {
         match step(&mut t) {
@@ -706,6 +726,23 @@ mod tests {
         let failed: Vec<&str> = checks.iter().filter(|c| !c.pass).map(|c| c.name.as_str()).collect();
         assert!(failed.is_empty(), "failed: {failed:?}");
         assert!(checks.len() >= 15, "{} checks", checks.len());
+    }
+
+    /// The recorded scene R6b replayed with the grid on (`us_tests::r6b_replay`; needs a Vulkan GPU with 2 GB free and
+    /// the decompile: `US_DECOMP`, default `C:/Users/liamw/Desktop/us decomp`). Prints Earth's numbers by frame.
+    #[test]
+    #[ignore]
+    fn r6b_replay_with_the_grid() {
+        let root = std::env::var("US_DECOMP").unwrap_or_else(|_| "C:/Users/liamw/Desktop/us decomp".to_string());
+        let csv = std::fs::read_to_string(format!("{root}/runtime/captures/R6/R6b_asteroid10km_30kms/frames.csv")).expect("R6b's frames.csv");
+        let RenderResources(device, queue, ..) =
+            bevy::tasks::block_on(bevy::render::renderer::initialize_renderer(Backends::VULKAN, None, &WgpuSettings::default()));
+        let kernels = kernels::build_direct(&device, &shader_file).expect("the kernels");
+        let atlas = atlas::make_set(&device, &queue, 2048, 4).expect("a 4096×2048 set");
+        let mut t = Tester { device: &device, queue: &queue, kernels, atlas, roles: Roles::identity(4), exec: Executor::default(), inbox: Inbox::default() };
+        for line in us_tests::r6b_replay(&mut t, &csv).expect("the replay") {
+            println!("{line}");
+        }
     }
 
     #[test]

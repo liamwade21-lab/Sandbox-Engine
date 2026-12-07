@@ -144,6 +144,7 @@ pub(super) fn draw_panel(
     mut overrides: ResMut<BodyOverrides>,
     sim: Res<SimTime>,
     real: Res<Time<Real>>,
+    surface: Res<super::surface::SurfaceGpu>,
 ) -> Result {
     if !state.active {
         return Ok(());
@@ -239,6 +240,9 @@ pub(super) fn draw_panel(
                         }
                     });
                 });
+            }
+            if let Some(line) = surface.panel_line() {
+                ui.label(egui::RichText::new(line).weak());
             }
             if sim.paused || !(sim.rate > 0.0) {
                 let why = if sim.paused { "paused" } else { "time runs backwards" };

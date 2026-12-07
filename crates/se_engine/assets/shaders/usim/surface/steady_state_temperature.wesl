@@ -1,7 +1,6 @@
 // `SteadyStateTemperature/SteadyStateTemperature` (STF §5.2.3; SteadyStateTemperature__v0.asm): the "stabilize
 // temperature" solution written over the datamap's temperature, in place.
-import super::grid::{tile_texel, inside, atlas_skip, fmod_a, d3d_ftoi, d3d_sat, fxc_acos, PI, TAU, HALF_PI, FOUR_PI,
-    INV_PI, SIGMA};
+import super::grid::{tile_texel, inside, atlas_skip, fmod_a, d3d_ftoi, d3d_sat, fxc_acos, PI, TAU, HALF_PI, FOUR_PI, INV_PI, SIGMA, d3d_max, d3d_min};
 import super::records::{GpuRadiationSource, PerObjectData, PerObjectTransform};
 
 // se_core `SteadyStateConstants`.
@@ -103,11 +102,12 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     let cmb = pod.non_directional_power / ((pod.radius * pod.radius) * FOUR_PI);
     let f = sum4 * albedo + cmb;
     let es = (1.0 - pod.emissivity_factor) * SIGMA;
-    let teq = exp2(log2(max(f / es, 0.0)) * 0.25);
+    // (D3D's max and min drop a NaN: the guards are written out, here and below.)
+    let teq = exp2(log2(d3d_max(f / es, 0.0)) * 0.25);
     let src = radiative_sources[best];
     let to = vec3<f32>(src.position_0, src.position_1, src.position_2) - pos;
     let l = inverseSqrt(dot(to, to)) * to;
-    let decl = fxc_acos(min(max(dot(l, pole), -1.0), 1.0)) + -HALF_PI;
+    let decl = fxc_acos(d3d_min(d3d_max(dot(l, pole), -1.0), 1.0)) + -HALF_PI;
     let sin_d = sin(decl);
     let cos_d = cos(decl);
     let tan_d = sin_d / cos_d;
@@ -115,7 +115,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     let sin_lat = sin(lat);
     let cos_lat = cos(lat);
     let tan_lat = sin_lat / cos_lat;
-    let h0 = fxc_acos(min(max(-(tan_lat * tan_d), -1.0), 1.0));
+    let h0 = fxc_acos(d3d_min(d3d_max(-(tan_lat * tan_d), -1.0), 1.0));
     let avg = (sin_lat * h0) * sin_d + sin(h0) * (cos_d * cos_lat);
     let inst = d3d_sat(dot(l, normal));
     var fac = not_locked * (avg * INV_PI - inst) + inst;

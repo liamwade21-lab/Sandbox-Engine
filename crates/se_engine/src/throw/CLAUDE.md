@@ -278,61 +278,58 @@ first part). This file: what is here, who must honour it, and the gotchas.
   also flips the tangents' w). Play the sounds through `pitched_audio.rs` (two are at 6,210 Hz), never with a speed
   given to rodio.
 
-## The surface map on the GPU (`surface/`, P5b)
+## The surface map on the GPU (`surface/`, P5b, P5c)
 
 - What it is: in Universe Sandbox every planet, moon and thrown rock (not stars, black holes or fragments) has a tile in
   a big set of float textures, its surface map: per texel the sea-level temperature, the height, the crater's dent, a
-  rim mark, four material layers, flows. Small GPU programs ("kernels") heat it, dig craters and melt it; sums of it are
-  read back and give the body its surface temperature. The core (`se_core::usim::surface`) does everything US does on
-  the CPU and lists each frame's GPU jobs; `surface/` runs them. With it, a hit Earth reads a few hundred to ~1,800 K
-  (the recordings' range) instead of the single-point path's ~100,000 K, and gas fragments are born at sane sizes.
-- What runs where: the bridge's hook (`surface/mod.rs` `SurfaceHook`, called from `bridge.rs`) gives a new collision a
-  texture set and switches its world's grid on before its first step (a world made at another resolution is made again
-  with the same bodies: the core reads the resolution when a world is made), gives arrived readbacks back before each
-  step, and after each step sends the frame's jobs to the render world with the roles the maps play. The render world
-  runs them in the render graph (`executor.rs`: one compute pass per job, in order), copies readbacks into pooled
-  staging buffers and maps them after the submit (`readback.rs`); answers come back 1-3 frames later. Pipelines: built
-  by Bevy's pipeline cache from `assets/shaders/usim/surface/*.wesl` at start (`kernels.rs`; a file's `import
-  super::X::{..}` lines are replaced by `X.wesl` itself, so the files are plain WGSL once composed). `SurfaceAtlases`
-  (render world) gives each collision's datamap texture, for the drawing task.
-- The pool (`atlas.rs`): at most 4 sets, made the first time a collision needs one, reused after (cleared by the core's
-  own jobs), never freed. The first set is US's size for the video memory (8 GB assumed for a discrete GPU: 4096×2048,
-  1.4 GB with its temporaries), the others one step smaller (2048×1024, ~360 MB each); `SE_THROW_SURFACE_RES=N` sets
-  the first one's height (256-2048, a power of two). **The surface grid is OFF by default** (2026-12-05, until P5c ports
-  the rest of the kernels): `SE_THROW_SURFACE=1` switches it on. A set:
-  9 RGBA32F maps (datamap, tempSurface, the flows, accumulatedPhase, 4 material slots), the R32F influence map, 8
-  reduction temporaries (4 big ones also carry seed uploads), Unity's black and grey 4×4 textures and a 4×4 scratch for
-  writes US drops. If no set can be had (all in use, the kernels not built, the GPU cannot read-write RGBA32F storage)
-  the collision runs without a grid, the single-point path, and `throw state` says why.
-- Seeding (`seed.rs`): the target's tile gets its heights from the game's own loaded terrain nodes (`Terrain::
-  ground_sampler`, sampled off the main thread in 16 bands) and the game's sea level (0 m with an ocean), datum the
-  lowest ground. The core takes a seed only between the target's first frame and its seeding frame, so the world waits
-  (is not stepped; its clock catches up) until the seed is sampled; in a test run's fixed frames it waits on the spot,
-  so runs repeat. Heights are only as fine as the nodes loaded (coarse far from the camera).
-- Ported kernels (from the D3D `.asm`, the code the decompile's f32 oracles emulate, with the binaries' exact
-  constants; quirk bits T2.2 and T2.3 beside US's code): ClearData, Reorder, InitializeElevation, CopyFromArray (seeds
-  copied straight), StartingTemperature, ComputeTemperature, SteadyStateTemperature, ChangeTemperature, ImpactArea,
-  ImpactInfluence, HeatArea, CombineMaterials, and the reductions (ReduceElevation + SecondPass, SelectChannel +
-  ComputeReduction, ReduceSeaLevelCurve + ComputeSumReduction, ReduceMaterialSums). Skipped for now (P5c), counted per
-  kernel in `throw state`, their clears still applied but NOT their swaps (a skipped ping-pong kernel is the identity;
-  swapping without it handed a material map tempSurface's stale datamap: Earth's mass tripled and its radius grew to
-  10,900 km before contact): material transfer and volume changes, flows,
-  diffusion, phases, sea level change, ram pressure, gas redistribution, the render-only colour and normal kernels.
-- The material-sums readback is NOT answered until P5c (`executor.rs` `answered`): the core sets the tracked bucket
-  masses to the measured sums, and the maps are still empty (ChangeSeaLevel, ChangeMaterialVolume skipped), so an
-  answer would change the planet's mass. Unanswered, the core keeps the request in flight and the body as it is.
-  With that, Earth's mass and radius stay put to 1e-6 over 10,000 s with nothing hitting it.
-- Tests: `cargo test -p se_engine --profile agent throw::surface` (the two-file tests of every constants struct and
-  record against se_core's own source, the bindings against the WESL, the core's real jobs against the binding table,
-  the pool, the readback queue); `... throw::surface -- --ignored --nocapture` runs the kernels on this GPU against the
-  worked values; the dev command `throw selftest` does the same in the game. `throw surface dump FILE [BODY]` writes a
-  collision target's datamap tile as raw f32 (x y z w per texel, rows from the south pole; the log gives the size).
-- Gotchas found: the decompile's `.asm` text can be wrong in a swizzle (ComputeTemperature's quaternion cross product
-  reads `r11.xywx` where the binary has `.xyxw`): check doubtful lines against the `.dxbc` or the naga translation.
-  Its printed constants have 6 digits: take the exact ones from the binary. `target`, `common`, `filter` and other
-  words are reserved in WGSL. Area sums take each row's solid angle as a difference of two nearly equal sines, so the
-  GPU's sine moves them by ~1e-4 relative (as on D3D). A shader error in a kernel stops the renderer if the pipeline is
-  made straight on Bevy's device: the game builds them through the pipeline cache only.
+  rim mark, four material layers (liquid, gas pressure, solid, snow), flows. Small GPU programs ("kernels") heat it, dig
+  craters, move, mix, melt and boil the materials; sums of it are read back and give the body its surface temperature,
+  sea level and material masses. The core (`se_core::usim::surface`) does everything US does on the CPU and lists each
+  frame's GPU jobs; `surface/` runs all 35 kernels. **On by default** (since P5c).
+- Switches: `SE_THROW_SURFACE=0`, or `ThrowSurfaceGrid "off"` in `settings.cfg` (`auto`, `off` or 256/512/1024/2048;
+  no menu entry; `settings.rs`). Off, or on a graphics card that cannot read and write float textures in place: no
+  kernel, texture or buffer of this module is made (the log says so once), every collision uses the single-point
+  temperature and the panel shows one line why. The decision is made on the first frame (after the settings load):
+  switch, then the adapter, then the shaders, whose pipelines Bevy's cache builds in the background.
+- Size (`tune::surface_resolution`): a discrete card gets US's size for 8 GB (the first collision's set 4096×2048, 1.6
+  GB; the other three sets 2048×1024, ~400 MB each); any other card US's smallest (512×256, ~30 MB a set): a small or
+  integrated card runs the same physics on a coarser map. `SE_THROW_SURFACE_RES=N` (a US size) overrides. A set that
+  cannot be made (out of memory: it is made inside wgpu error scopes) is tried one size smaller down to 256; failing
+  that the collision runs without a grid. The set is made, and the world's grid switched on at its size
+  (`set_surface_resolution`, `set_surface_grid`), before the world's first step.
+- Runs: the bridge's hook (`surface/mod.rs` `SurfaceHook`) gives each new collision a set, readbacks back before each
+  step, the frame's jobs to the render world after it. The render world (`executor.rs`) runs them in the render graph,
+  each as `kernels::expand` splits it (MaterialInFlow one slot at a time from the slot's map into tempSurface, then a
+  swap: the core asks for old-value neighbour reads, US races in place; a CopyFromArray of several seeds one seed each),
+  and maps readbacks after the submit (`readback.rs`). A swap happens only after its job ran; a job that cannot run
+  stops that world's frame and the bridge ends the collision like the NaN safety net (`worlds.rs` `Collision::broken`).
+  The render-only kernels (normals, phase colours) are skipped until the drawing calls `SurfaceGpu::draw_surface_maps`
+  (their influence-map clear still runs). `SurfaceAtlases::maps(target)` gives the drawing the textures playing each
+  role now (`SurfaceViews`).
+- Pool (`atlas.rs`): at most 4 sets, made on first need, reused, never freed (24 textures a set). Bind groups: an LRU
+  cache capped at 640 (one Earth collision uses ~100). Constants and records go into two pooled buffers written once a
+  frame (the record buffer's first 1 MB is never written: empty buffers bind there and read 0); seeds are packed straight
+  into the upload buffer (32 MB in ~1 ms).
+- Seeding (`seed.rs`): the target's tile gets its heights from the game's loaded terrain (16 bands sampled and cleaned
+  off the main thread) and the game's sea level; the world waits for it (in a test run's fixed frames on the spot).
+  Starting a collision on Earth is NOT invisible yet: the readbacks give 286.95 K (the lapse-corrected mean of the
+  289.14 K profile), a sea level 25 m below the seeded one (US's 4-point curve) and 6.8 % less water (US sets the water
+  mass from the ocean the seeded relief holds): core-side questions, reported 2026-12-06.
+- Kernels: one WESL file each in `assets/shaders/usim/surface/` (+ `grid.wesl`, `records.wesl` appended to each), ported
+  op for op from the `.asm` (ChangeSeaLevel and ChangeMaterialVolume from their own folders' `.asm`; same-named kernels in
+  `ComputeUtils` are older ones), constants from the naga literals. Every D3D `max`/`min`/`saturate` that drops a NaN is a
+  `d3d_*` call. Quirk bits T2.2, T2.3, T2.7 (cap, boiling point), T2.9 (liquid, gas) beside US's code.
+- Tests: `cargo test -p se_engine --profile agent throw::surface` (two-file tests of every constants struct and record,
+  bindings against the WESL, the core's jobs bind and split, the bind-group working set); `... throw::surface --
+  --ignored --nocapture` runs `throw selftest`'s 45 checks on this GPU (SI §8, STF §8, FR T2.7/T2.9's worked values,
+  US's LiquidDiffusionTest, GasDiffusionTest, MaterialTransferTest through the whole loop) and `r6b_replay_with_the_grid`
+  (needs the decompile). `throw surface dump FILE [BODY]` writes a target's datamap tile; `throw state` lists each
+  target's sea level, surface temperature and surface materials as the core holds them.
+- Speed (3440×1440, one Earth collision at 4096×2048): the grid's GPU time 2.0 ms before contact, 2.8 ms after
+  (`throw_surface/elapsed_gpu`); its CPU time ~0.1 ms.
+- Gotchas: the `.asm` text can misprint a swizzle (check the `.dxbc` or naga); `target`, `common`, `filter`, `out` are
+  reserved in WGSL; Vulkan may round 0.5 to 127 or 128 in an RGBA8 write; area sums move ~1e-4 relative with the GPU's
+  sine (as on D3D).
 
 ## Who honours it (keep this list current)
 

@@ -1,15 +1,18 @@
 //! The atlas sets (SI §3.2, architecture-throw.md B5): one set of textures per collision, from a pool of at most
 //! [`MAX_SETS`] that are made the first time a collision needs one and then reused, never freed (the GPU object rule:
 //! a fixed handful of textures). The first set takes US's resolution for the video memory (SI §3.1
-//! `DetermineBestAtlasSize`), the others one step smaller. A set holds the simulated maps at the domain size (RGBA32F
-//! but the R32F influence map; the render-only normal and phase-colour maps are left out until a drawing task needs
-//! them), eight reduction temporaries that also carry seed uploads, and Unity's small black and grey textures.
+//! `DetermineBestAtlasSize`, by our rule in `tune.rs`), the others one step smaller. A set holds the simulated maps at
+//! the domain size (RGBA32F but the R32F influence map), the render-only normal map and the two phase-colour arrays
+//! (RGBA8, SI §3.2's ARGB32), eight reduction temporaries that also carry seed uploads, and Unity's small black and
+//! grey textures. A set is made inside wgpu error scopes (out of memory, validation): a set that cannot be made is an
+//! `Err`, never a lost device.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use bevy::render::render_resource::*;
 use bevy::render::renderer::{RenderDevice, RenderQueue};
-use se_core::usim::surface::Map;
+use se_core::usim::surface::{ATLAS_RESOLUTIONS, Map};
+use wgpu::ErrorFilter;
 
 use super::super::tune;
 
@@ -17,12 +20,14 @@ use super::super::tune;
 pub(super) const MAX_SETS: usize = tune::MAX_COLLISIONS;
 
 /// The swappable atlas maps' roles, in this order: datamap, tempSurface, liquidFlow, gasFlow, accumulatedPhase, then
-/// the material slots. A set has one RGBA32F texture per role; which texture plays which role changes with every job's
-/// `swap_after` (`Roles`).
+/// the material slots, then phasecolors and phasecolorsTemp. A set has one texture per role (RGBA32F, the phase colours
+/// RGBA8 arrays); which texture plays which role changes with every job's swap (`Roles`; swaps only pair maps of one
+/// kind).
 pub(super) const FIXED_ROLES: usize = 5;
 
 /// The role a map plays, if it is one of the swappable atlas maps.
 pub(super) fn role_of(map: Map, slots: u32) -> Option<usize> {
+    let phase = FIXED_ROLES + slots as usize;
     match map {
         Map::Datamap => Some(0),
         Map::TempSurface => Some(1),
@@ -30,6 +35,8 @@ pub(super) fn role_of(map: Map, slots: u32) -> Option<usize> {
         Map::GasFlow => Some(3),
         Map::AccumulatedPhase => Some(4),
         Map::Material(k) if u32::from(k) < slots => Some(FIXED_ROLES + k as usize),
+        Map::PhaseColors => Some(phase),
+        Map::PhaseColorsTemp => Some(phase + 1),
         _ => None,
     }
 }
@@ -40,7 +47,7 @@ pub(super) struct Roles(pub Vec<usize>);
 
 impl Roles {
     pub(super) fn identity(slots: u32) -> Roles {
-        Roles((0..FIXED_ROLES + slots as usize).collect())
+        Roles((0..FIXED_ROLES + slots as usize + 2).collect())
     }
 
     /// US's `SwapDispatch`: the two maps exchange textures (maps that are not swappable atlas maps are left alone).
@@ -60,9 +67,11 @@ pub(super) enum Tex {
     /// The atlas map texture `k` (not a role: `Roles` maps roles to these).
     Map(usize),
     Influence,
+    /// The render-only normal map (RGBA8).
+    Normal,
     /// Reduction temporaries: 0-3 the large ones (even passes, and seeds), 4-7 the quarter-size ones (odd passes).
     Temp(usize),
-    /// Unity's black texture: 4×4 zeros, only ever read.
+    /// Unity's black texture: 4×4 zeros (RGBA8, so it can also stand in a filtered slot), only ever read.
     Black,
     /// A 4×4 RGBA32F storage texture for write slots US would drop (a batch's slots past the last material).
     Scratch,
@@ -86,6 +95,7 @@ pub(super) struct AtlasSet {
     pub slots: u32,
     pub maps: Vec<GpuTexture>,
     pub influence: GpuTexture,
+    pub normal: GpuTexture,
     pub temps: Vec<GpuTexture>,
     pub black: GpuTexture,
     pub scratch: GpuTexture,
@@ -104,6 +114,7 @@ impl AtlasSet {
         match t {
             Tex::Map(k) => &self.maps[k],
             Tex::Influence => &self.influence,
+            Tex::Normal => &self.normal,
             Tex::Temp(k) => &self.temps[k],
             Tex::Black => &self.black,
             Tex::Scratch => &self.scratch,
@@ -114,65 +125,43 @@ impl AtlasSet {
 
 static NEXT_UID: AtomicU64 = AtomicU64::new(1);
 
-/// US's `DetermineBestAtlasSize`, its "otherwise" row (SI §3.1): the atlas height for `vram_mb` of video memory.
-pub(super) fn determine_best_atlas_size(vram_mb: u32) -> u32 {
-    match vram_mb {
-        v if v > 6051 => 2048,
-        v if v > 4000 => 1024,
-        v if v > 1536 => 512,
-        _ => 256,
-    }
-}
-
-/// The first set's resolution: US's rule on the video memory wgpu cannot report, guessed from the device type
-/// (`tune::SURFACE_VRAM_MB_*`), or `SE_THROW_SURFACE_RES` (a power of two from 256 to 2048); never wider than the
-/// device's largest texture.
-pub(super) fn first_resolution(device_type: DeviceKind, max_texture: u32, env: Option<&str>) -> u32 {
-    let wanted = env.and_then(|v| v.trim().parse::<u32>().ok()).filter(|r| r.is_power_of_two() && (256..=2048).contains(r));
-    let vram = match device_type {
-        DeviceKind::Discrete => tune::SURFACE_VRAM_MB_DISCRETE,
-        DeviceKind::Integrated => tune::SURFACE_VRAM_MB_INTEGRATED,
-        DeviceKind::Other => tune::SURFACE_VRAM_MB_OTHER,
-    };
-    let mut res = wanted.unwrap_or_else(|| determine_best_atlas_size(vram));
-    while res > 256 && res * 2 > max_texture {
-        res /= 2;
-    }
-    res
-}
-
-/// What kind of GPU the adapter is (for `first_resolution`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum DeviceKind {
-    Discrete,
-    Integrated,
-    Other,
-}
-
-/// Set `index`'s resolution: the first set's, the others one step smaller (at least 256).
+/// Set `index`'s resolution: the first set's, the others one step smaller (at least US's smallest).
 pub(super) fn set_resolution(index: usize, first: u32) -> u32 {
-    if index == 0 { first } else { (first / 2).max(256) }
+    if index == 0 { first } else { (first / 2).max(SMALLEST) }
 }
 
-/// Makes a set. Refused before anything is made when the device's limits do not allow it, or the adapter cannot read
-/// and write RGBA32F storage textures in place.
-pub(super) fn make_set(device: &RenderDevice, queue: &RenderQueue, res: u32, slots: u32, read_write: bool) -> Result<AtlasSet, String> {
-    if !read_write {
-        return Err("the GPU cannot read and write RGBA32F storage textures in place".to_string());
-    }
-    if !res.is_power_of_two() || !(16..=2048).contains(&res) {
-        return Err(format!("resolution {res} is not a power of two from 16 to 2048"));
+/// US's smallest atlas height (`surface::ATLAS_RESOLUTIONS`).
+pub(super) const SMALLEST: u32 = ATLAS_RESOLUTIONS[0] as u32;
+
+/// Makes a set of `res` (its height) inside wgpu's out-of-memory and validation error scopes: `Err` when the GPU's
+/// limits do not allow it or wgpu reports an error while making it (the textures made are dropped again).
+pub(super) fn make_set(device: &RenderDevice, queue: &RenderQueue, res: u32, slots: u32) -> Result<AtlasSet, String> {
+    if !ATLAS_RESOLUTIONS.contains(&(res as i32)) {
+        return Err(format!("resolution {res} is not one US can have ({ATLAS_RESOLUTIONS:?})"));
     }
     let limits = device.limits();
     if res * 2 > limits.max_texture_dimension_2d {
         return Err(format!("{}×{res} is wider than the GPU's largest texture ({})", res * 2, limits.max_texture_dimension_2d));
     }
+    let wgpu = device.wgpu_device();
+    let out_of_memory = wgpu.push_error_scope(ErrorFilter::OutOfMemory);
+    let validation = wgpu.push_error_scope(ErrorFilter::Validation);
+    let set = build_set(device, queue, res, slots);
+    let invalid = bevy::tasks::block_on(validation.pop());
+    let no_memory = bevy::tasks::block_on(out_of_memory.pop());
+    match (no_memory, invalid) {
+        (Some(e), _) | (None, Some(e)) => Err(format!("{}×{res} could not be made: {e}", res * 2)),
+        (None, None) => Ok(set),
+    }
+}
+
+fn build_set(device: &RenderDevice, queue: &RenderQueue, res: u32, slots: u32) -> AtlasSet {
     let usage = TextureUsages::STORAGE_BINDING | TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_SRC | TextureUsages::COPY_DST;
     let mut bytes = 0u64;
-    let mut make = |label: &'static str, size: [u32; 2], format: TextureFormat, usage: TextureUsages| {
+    let mut make = |label: &'static str, size: [u32; 2], layers: u32, format: TextureFormat, usage: TextureUsages| {
         let texture = device.create_texture(&TextureDescriptor {
             label: Some(label),
-            size: Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
+            size: Extent3d { width: size[0], height: size[1], depth_or_array_layers: layers },
             mip_level_count: 1,
             sample_count: 1,
             dimension: TextureDimension::D2,
@@ -180,18 +169,23 @@ pub(super) fn make_set(device: &RenderDevice, queue: &RenderQueue, res: u32, slo
             usage,
             view_formats: &[],
         });
-        bytes += u64::from(size[0]) * u64::from(size[1]) * u64::from(format.block_copy_size(None).unwrap_or(16));
-        let view = texture.create_view(&TextureViewDescriptor::default());
+        bytes += u64::from(size[0]) * u64::from(size[1]) * u64::from(layers) * u64::from(format.block_copy_size(None).unwrap_or(16));
+        let dimension = if layers > 1 { TextureViewDimension::D2Array } else { TextureViewDimension::D2 };
+        let view = texture.create_view(&TextureViewDescriptor { dimension: Some(dimension), ..Default::default() });
         GpuTexture { texture, view, size }
     };
     let domain = [res * 2, res];
-    let maps = (0..FIXED_ROLES + slots as usize).map(|_| make("usim_surface_map", domain, TextureFormat::Rgba32Float, usage)).collect();
-    let influence = make("usim_surface_influence", domain, TextureFormat::R32Float, usage);
-    let mut temps: Vec<GpuTexture> = (0..4).map(|_| make("usim_surface_temp", [res, res / 2], TextureFormat::Rgba32Float, usage)).collect();
-    temps.extend((0..4).map(|_| make("usim_surface_temp_small", [(res / 2).max(1), (res / 4).max(1)], TextureFormat::Rgba32Float, usage)));
-    let black = make("usim_surface_black", [4, 4], TextureFormat::Rgba32Float, TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST);
-    let scratch = make("usim_surface_scratch", [4, 4], TextureFormat::Rgba32Float, usage);
-    let gray = make("usim_surface_gray", [4, 4], TextureFormat::Rgba8Unorm, TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST);
+    let mut maps: Vec<GpuTexture> = (0..FIXED_ROLES + slots as usize).map(|_| make("usim_surface_map", domain, 1, TextureFormat::Rgba32Float, usage)).collect();
+    // phasecolors and phasecolorsTemp (3 layers: solid, liquid, gas).
+    let colours = TextureUsages::STORAGE_BINDING | TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_SRC;
+    maps.extend((0..2).map(|_| make("usim_surface_phase_colors", domain, 3, TextureFormat::Rgba8Unorm, colours)));
+    let normal = make("usim_surface_normalmap", domain, 1, TextureFormat::Rgba8Unorm, colours);
+    let influence = make("usim_surface_influence", domain, 1, TextureFormat::R32Float, usage);
+    let mut temps: Vec<GpuTexture> = (0..4).map(|_| make("usim_surface_temp", [res, res / 2], 1, TextureFormat::Rgba32Float, usage)).collect();
+    temps.extend((0..4).map(|_| make("usim_surface_temp_small", [(res / 2).max(1), (res / 4).max(1)], 1, TextureFormat::Rgba32Float, usage)));
+    let black = make("usim_surface_black", [4, 4], 1, TextureFormat::Rgba8Unorm, TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST);
+    let scratch = make("usim_surface_scratch", [4, 4], 1, TextureFormat::Rgba32Float, usage);
+    let gray = make("usim_surface_gray", [4, 4], 1, TextureFormat::Rgba8Unorm, TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST);
     // Unity's grey texture: 0.5 in every channel as 8-bit (128). The textures above start at 0 (wgpu clears them).
     queue.write_texture(
         TexelCopyTextureInfo { texture: &gray.texture, mip_level: 0, origin: Origin3d::ZERO, aspect: TextureAspect::All },
@@ -207,19 +201,20 @@ pub(super) fn make_set(device: &RenderDevice, queue: &RenderQueue, res: u32, slo
         min_filter: FilterMode::Linear,
         ..Default::default()
     });
-    Ok(AtlasSet {
+    AtlasSet {
         uid: NEXT_UID.fetch_add(1, Ordering::Relaxed),
         res,
         slots,
         maps,
         influence,
+        normal,
         temps,
         black,
         scratch,
         gray,
         sampler,
         bytes,
-    })
+    }
 }
 
 /// One place of the pool.
@@ -280,16 +275,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn us_rule_for_video_memory() {
-        // SI §3.1, "Otherwise": > 6051 MB 2048, > 4000 1024, > 1536 512, else 256.
-        assert_eq!([16384, 6052, 6051, 4001, 4000, 1537, 1536, 512].map(determine_best_atlas_size), [2048, 2048, 1024, 1024, 512, 512, 256, 256]);
-        assert_eq!(first_resolution(DeviceKind::Discrete, 16384, None), 2048);
-        assert_eq!(first_resolution(DeviceKind::Discrete, 16384, Some("512")), 512);
-        // Not a power of two, or out of range: US's rule.
-        assert_eq!(first_resolution(DeviceKind::Discrete, 16384, Some("700")), 2048);
-        assert_eq!(first_resolution(DeviceKind::Discrete, 2048, None), 1024);
+    fn later_sets_are_one_size_smaller() {
         assert_eq!([0, 1, 2, 3].map(|i| set_resolution(i, 2048)), [2048, 1024, 1024, 1024]);
         assert_eq!(set_resolution(1, 256), 256);
+        assert_eq!(SMALLEST, 256);
+    }
+
+    #[test]
+    fn a_phase_colour_pair_swaps_and_nothing_else_moves() {
+        let mut r = Roles::identity(4);
+        assert_eq!(r.0.len(), FIXED_ROLES + 4 + 2);
+        assert_eq!((role_of(Map::PhaseColors, 4), role_of(Map::PhaseColorsTemp, 4)), (Some(9), Some(10)));
+        r.swap(Map::PhaseColors, Map::PhaseColorsTemp, 4);
+        assert_eq!(r.0[9..], [10, 9]);
+        assert_eq!(r.0[..9], (0..9).collect::<Vec<_>>()[..]);
     }
 
     #[test]
@@ -327,9 +326,9 @@ mod tests {
         r.swap(Map::Material(2), Map::TempSurface, 4);
         assert_eq!(r.0[..3], [1, 7, 2]);
         assert_eq!(r.0[7], 0);
-        // A render-only map has no texture here: nothing changes.
+        // A map with no role (the normal map, a seed) changes nothing.
         let before = r.clone();
-        r.swap(Map::PhaseColors, Map::PhaseColorsTemp, 4);
+        r.swap(Map::Normalmap, Map::TempSurface, 4);
         assert_eq!(r, before);
     }
 }

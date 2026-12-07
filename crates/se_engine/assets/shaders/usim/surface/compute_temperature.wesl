@@ -1,8 +1,7 @@
 // `SurfaceTemperature/ComputeTemperature` (STF §5.2.2; ComputeTemperature__v0.asm): each cell's energy balance for the
 // frame (lateral heat flow, insolation, radiation, volume heating) from the datamap into tempSurface (the roles swap
 // after the job).
-import super::grid::{tile_origin, inside, atlas_skip, fmod_a, d3d_ftou, d3d_sat, fxc_acos, band_area, PI, TAU, HALF_PI,
-    FOUR_PI, INV_PI, SIGMA};
+import super::grid::{tile_origin, inside, atlas_skip, fmod_a, d3d_ftou, d3d_sat, fxc_acos, band_area, PI, TAU, HALF_PI, FOUR_PI, INV_PI, SIGMA, d3d_max, d3d_min};
 import super::records::{GpuRadiationSource, PerObjectData, PerObjectTransform};
 
 // se_core `ComputeTemperatureConstants`.
@@ -146,15 +145,16 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     let in_e = select(0.0, a_c * ((t_e - tc) * cx), tc < t_e);
     let in_n = select(0.0, a_n * (cy_n * (t_n - tc)), tc < t_n);
     let in_w = select(0.0, a_c * ((t_w - tc) * cx), tc < t_w);
-    let heat_in = max(in_w + (in_n + (in_e + in_s)), 0.0) / a_c;
+    // (D3D's max and min drop a NaN: the guards are written out, here and below.)
+    let heat_in = d3d_max(in_w + (in_n + (in_e + in_s)), 0.0) / a_c;
     let o_s = select(0.0, (tc - t_s) * cy, t_s < tc);
     let o_e = select(0.0, (tc - t_e) * cx, t_e < tc);
     let o_n = select(0.0, (tc - t_n) * cy, t_n < tc);
     let o_w = select(0.0, (tc - t_w) * cx, t_w < tc);
-    let heat_out = min(max(o_w + (o_n + (o_e + o_s)), 0.0), tc);
+    let heat_out = d3d_min(d3d_max(o_w + (o_n + (o_e + o_s)), 0.0), tc);
     // (NaN heat_in fails the test: 0.)
     let dt_flow = select(0.0, heat_in - heat_out, heat_in < 887000.0);
-    let t = max(dt_flow * select(0.0, 1.0, flow_on) + tc, 0.0);
+    let t = d3d_max(dt_flow * select(0.0, 1.0, flow_on) + tc, 0.0);
     // (d) insolation
     let pole = rotate_cell(q, vec3<f32>(0.0, 0.0, 1.0));
     let lat = lj * dlat_h + -HALF_PI;
@@ -178,11 +178,11 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             continue;
         }
         let l = inverseSqrt(d2) * d;
-        let decl = fxc_acos(min(max(dot(l, pole), -1.0), 1.0)) + -HALF_PI;
+        let decl = fxc_acos(d3d_min(d3d_max(dot(l, pole), -1.0), 1.0)) + -HALF_PI;
         let sin_d = sin(decl);
         let cos_d = cos(decl);
         let tan_d = sin_d / cos_d;
-        let h0 = fxc_acos(min(max(-tan_lat * tan_d, -1.0), 1.0));
+        let h0 = fxc_acos(d3d_min(d3d_max(-tan_lat * tan_d, -1.0), 1.0));
         let avg = (sin_lat * h0) * sin_d + sin(h0) * (cos_lat * cos_d);
         let inst = d3d_sat(dot(l, normal));
         let fac = pod.rotation_average * (avg * INV_PI - inst) + inst;
@@ -208,12 +208,12 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     let mcp = pod.mass * pod.specific_heat_capacity;
     let rate = num / den + select(0.0, pod.volume_power / mcp, 0.0 < mcp);
     var dt = select(rate * c.delta, t * -0.99, rate * c.delta + t < t * 0.01);
-    let teq = exp2(log2(max(f / es, 0.0)) * 0.25);
+    let teq = exp2(log2(d3d_max(f / es, 0.0)) * 0.25);
     let tn = t + dt;
     let over = (teq < t && tn < teq) || (t < teq && teq < tn);
     let gap = teq - t;
     dt = select(0.0, 1.0, over) * (gap * 0.8 - dt) + dt;
     dt = inst_c * (gap - dt) + dt;
-    let t_out = min(dt * select(0.0, 1.0, heat_on) + t, 100000000.0);
+    let t_out = d3d_min(dt * select(0.0, 1.0, heat_on) + t, 100000000.0);
     textureStore(target_map, p, vec4<f32>(t_out, centre.y, centre.z, centre.w));
 }

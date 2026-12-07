@@ -46,41 +46,52 @@ pub(super) struct SeedReport {
     pub highest_m: f64,
 }
 
-/// The seed from the sampled heights: the datum `base` is the lowest ground (or the sea, if lower), so `y >= 0`;
-/// heights above `base + ER` are clamped to it (`y <= 1`: seeding.md §4.3), texels with nothing loaded take the
-/// datum's 0 m. Fails when nothing at all was loaded.
-pub(super) fn assemble(mut heights: Vec<f32>, size: [u32; 2], er_m: f64, sea_level_m: Option<f64>) -> Result<(SurfaceSeed, SeedReport), String> {
+/// A band's heights with the texels nothing was loaded for at the datum's 0 m, and the band's report (`clamped` 0):
+/// the part of `assemble` done off the main thread.
+fn clean(mut heights: Vec<f32>) -> (Vec<f32>, SeedReport) {
     let missing = heights.iter().filter(|h| h.is_nan()).count();
-    if missing == heights.len() {
-        return Err("none of the planet's ground is loaded".to_string());
-    }
     for h in heights.iter_mut().filter(|h| h.is_nan()) {
         *h = 0.0;
     }
-    let lowest = heights.iter().fold(f64::INFINITY, |m, &h| m.min(f64::from(h)));
-    let highest = heights.iter().fold(f64::NEG_INFINITY, |m, &h| m.max(f64::from(h)));
-    let base = sea_level_m.map_or(lowest, |s| lowest.min(s)).floor();
+    let lowest_m = heights.iter().fold(f64::INFINITY, |m, &h| m.min(f64::from(h)));
+    let highest_m = heights.iter().fold(f64::NEG_INFINITY, |m, &h| m.max(f64::from(h)));
+    (heights, SeedReport { missing, clamped: 0, lowest_m, highest_m })
+}
+
+/// The seed from cleaned heights and their report: the datum `base` is the lowest ground (or the sea, if lower), so
+/// `y >= 0`; heights above `base + ER` are clamped to it (`y <= 1`: seeding.md §4.3), texels with nothing loaded take
+/// the datum's 0 m. Fails when nothing at all was loaded.
+fn finish_seed(mut heights: Vec<f32>, mut report: SeedReport, size: [u32; 2], er_m: f64, sea_level_m: Option<f64>) -> Result<(SurfaceSeed, SeedReport), String> {
+    if report.missing == heights.len() {
+        return Err("none of the planet's ground is loaded".to_string());
+    }
+    let base = sea_level_m.map_or(report.lowest_m, |s| report.lowest_m.min(s)).floor();
     let top = base + er_m;
-    let mut clamped = 0;
     for h in heights.iter_mut() {
         if f64::from(*h) > top {
             *h = top as f32;
-            clamped += 1;
+            report.clamped += 1;
         }
     }
-    let report = SeedReport { missing, clamped, lowest_m: lowest, highest_m: highest };
     Ok((SurfaceSeed { width: size[0], height: size[1], heights_m: heights, base_m: base, sea_level_m }, report))
+}
+
+/// `clean` then `finish_seed` in one (the tests' way).
+#[cfg(test)]
+fn assemble(heights: Vec<f32>, size: [u32; 2], er_m: f64, sea_level_m: Option<f64>) -> Result<(SurfaceSeed, SeedReport), String> {
+    let (heights, report) = clean(heights);
+    finish_seed(heights, report, size, er_m, sea_level_m)
 }
 
 /// A seed being sampled.
 pub(super) struct SeedJob {
     pub size: [u32; 2],
     sea_level_m: Option<f64>,
-    bands: Vec<Task<Vec<f32>>>,
+    bands: Vec<Task<(Vec<f32>, SeedReport)>>,
 }
 
 impl SeedJob {
-    /// Starts sampling `ground` for a `size` tile.
+    /// Starts sampling `ground` for a `size` tile (each band sampled and cleaned off the main thread).
     pub(super) fn start(ground: GroundSampler, size: [u32; 2]) -> SeedJob {
         let sea_level_m = ground.has_ocean.then_some(0.0);
         let pool = AsyncComputeTaskPool::get();
@@ -90,7 +101,7 @@ impl SeedJob {
             .map(|j0| {
                 let ground = ground.clone();
                 let rows = j0..(j0 + step).min(size[1]);
-                pool.spawn(async move { band(&|d| ground.ground_height(d), rows, size) })
+                pool.spawn(async move { clean(band(&|d| ground.ground_height(d), rows, size)) })
             })
             .collect();
         SeedJob { size, sea_level_m, bands }
@@ -100,13 +111,19 @@ impl SeedJob {
         self.bands.iter().all(|t| t.is_finished())
     }
 
-    /// The seed for a tile of elevation range `er_m` (waits for the bands still running).
+    /// The seed for a tile of elevation range `er_m` (waits for the bands still running): the bands joined, their
+    /// reports merged, the clamp applied.
     pub(super) fn finish(self, er_m: f64) -> Result<(SurfaceSeed, SeedReport), String> {
         let mut heights = Vec::with_capacity((self.size[0] * self.size[1]) as usize);
+        let mut report = SeedReport { missing: 0, clamped: 0, lowest_m: f64::INFINITY, highest_m: f64::NEG_INFINITY };
         for t in self.bands {
-            heights.extend(block_on(t));
+            let (h, r) = block_on(t);
+            heights.extend_from_slice(&h);
+            report.missing += r.missing;
+            report.lowest_m = report.lowest_m.min(r.lowest_m);
+            report.highest_m = report.highest_m.max(r.highest_m);
         }
-        assemble(heights, self.size, er_m, self.sea_level_m)
+        finish_seed(heights, report, self.size, er_m, self.sea_level_m)
     }
 }
 

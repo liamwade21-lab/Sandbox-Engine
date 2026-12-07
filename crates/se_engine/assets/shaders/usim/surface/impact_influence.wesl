@@ -1,6 +1,6 @@
 // `ImpactArea/ImpactInfluence` (SI §5.5; ImpactInfluence__v0.asm): an impact's pressure influence added to the influence
 // map. Quirk bit T2.3.
-import super::grid::{tile_texel, inside, atlas_skip, hav_angle};
+import super::grid::{tile_texel, inside, atlas_skip, hav_angle, d3d_max};
 import super::records::{GpuImpact, IndexEntry};
 
 // se_core `GridConstants48` (its own 48-byte cbuffer).
@@ -56,7 +56,8 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     var acc = 0.0;
     for (var k = 0; k < entry.count; k++) {
         let r = data_buffer[entry.start + k];
-        let reach = max(two_dx, r.main_radius);
+        // (D3D's max drops a NaN: the guard is written out.)
+        let reach = d3d_max(two_dx, r.main_radius);
         let main_lat = (r.main_position_1 + -0.5) * 3.1415927;
         let main_lon = (r.main_position_0 + -0.5) * 6.2831855;
         let ms = sin((vec2<f32>(v + -0.5, u + -0.5) * vec2<f32>(3.1415927, 6.2831855) - vec2<f32>(main_lat, main_lon)) * 0.5);

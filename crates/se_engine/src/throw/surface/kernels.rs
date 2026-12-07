@@ -7,16 +7,19 @@
 use std::collections::HashMap;
 use bevy::render::render_resource::*;
 use bevy::render::renderer::RenderDevice;
-use se_core::usim::surface::{Access, GpuJob, Kernel, Map};
+use se_core::usim::surface::{Access, BufferBinding, GpuJob, Kernel, Map, TextureBinding};
 
 /// Where the kernels' sources sit under the game's assets.
 pub(super) const SHADER_DIR: &str = "shaders/usim/surface";
 
-/// A storage texture's format: the atlas maps are RGBA32F, the influence map R32F.
+/// A storage texture's format: the atlas maps are RGBA32F (read-write), the influence map R32F (read-write), the
+/// render-only normal map RGBA8 and the phase colours RGBA8 arrays of 3 layers (both written only: SI §3.2's ARGB32).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Format {
     Rgba,
     R,
+    Rgba8,
+    Rgba8Array,
 }
 
 impl Format {
@@ -24,6 +27,21 @@ impl Format {
         match self {
             Format::Rgba => TextureFormat::Rgba32Float,
             Format::R => TextureFormat::R32Float,
+            Format::Rgba8 | Format::Rgba8Array => TextureFormat::Rgba8Unorm,
+        }
+    }
+
+    fn access(self) -> StorageTextureAccess {
+        match self {
+            Format::Rgba | Format::R => StorageTextureAccess::ReadWrite,
+            Format::Rgba8 | Format::Rgba8Array => StorageTextureAccess::WriteOnly,
+        }
+    }
+
+    fn dimension(self) -> TextureViewDimension {
+        match self {
+            Format::Rgba8Array => TextureViewDimension::D2Array,
+            _ => TextureViewDimension::D2,
         }
     }
 }
@@ -35,6 +53,8 @@ pub(super) enum Slot {
     Buffer(&'static str),
     /// A `t` texture read with `textureLoad`.
     Read(&'static str),
+    /// A `t` texture array (the phase colours' 3 layers) read with `textureLoad`.
+    ReadArray(&'static str),
     /// A `t` texture sampled with the kernel's linear repeat sampler (the last binding).
     Filtered(&'static str),
     /// A `u` texture, read-write in place.
@@ -44,7 +64,7 @@ pub(super) enum Slot {
 impl Slot {
     fn name(self) -> &'static str {
         match self {
-            Slot::Buffer(n) | Slot::Read(n) | Slot::Filtered(n) | Slot::Storage(n, _) => n,
+            Slot::Buffer(n) | Slot::Read(n) | Slot::ReadArray(n) | Slot::Filtered(n) | Slot::Storage(n, _) => n,
         }
     }
 }
@@ -58,8 +78,8 @@ pub(super) struct KernelDef {
     pub sampler: bool,
 }
 
-use Format::{R, Rgba};
-use Slot::{Buffer, Filtered, Read, Storage};
+use Format::{R, Rgba, Rgba8, Rgba8Array};
+use Slot::{Buffer, Filtered, Read, ReadArray, Storage};
 
 const MAPS4: [Slot; 4] = [Storage("map0", Rgba), Storage("map1", Rgba), Storage("map2", Rgba), Storage("map3", Rgba)];
 
@@ -152,11 +172,128 @@ static CHANGE_TEMPERATURE: KernelDef = def(
     &[Buffer("seaLvlTmpBuffer"), Buffer("dataBuffer"), Buffer("perObjectData"), Storage("datamap", Rgba)],
 );
 
+static MATERIAL_TRANSFER: KernelDef =
+    def("material_transfer.wesl", "main", &[Buffer("indexBuffer"), Buffer("dataBuffer"), MAPS4[0], MAPS4[1], MAPS4[2], MAPS4[3]]);
+static CHANGE_MATERIAL_VOLUME: KernelDef = def(
+    "change_material_volume.wesl",
+    "main",
+    &[Buffer("indexBuffer"), Buffer("dataBuffer"), Buffer("perObjectData"), MAPS4[0], MAPS4[1], MAPS4[2], MAPS4[3]],
+);
+static REPLACE_MATERIAL: KernelDef = def(
+    "replace_material.wesl",
+    "main",
+    &[Buffer("indexBuffer"), Buffer("dataBuffer"), Storage("map0", Rgba), Storage("map1", Rgba)],
+);
+static RAM_PRESSURE: KernelDef =
+    def("ram_pressure.wesl", "main", &[Buffer("indexBuffer"), Buffer("dataBuffer"), Storage("datamap", Rgba)]);
+static MATERIAL_OUT_FLOW: KernelDef = def(
+    "material_out_flow.wesl",
+    "main",
+    &[
+        Read("datamap"),
+        Read("totalmaterialmap"),
+        Read("influencemap"),
+        Buffer("perObjectData"),
+        Buffer("indexBuffer"),
+        Storage("liquidflowmap", Rgba),
+        Storage("gasflowmap", Rgba),
+    ],
+);
+/// One slot of a `MaterialInFlow` job (`expand`): the slot's map read as it was before the dispatch (`map`), its new
+/// values written to tempSurface (`target`), then the two swapped (the core's contract: double-buffer US's race).
+static MATERIAL_IN_FLOW: KernelDef = def(
+    "material_in_flow.wesl",
+    "main",
+    &[
+        Read("liquidflowmap"),
+        Read("gasflowmap"),
+        Read("totalmaterialmap"),
+        Buffer("perObjectData"),
+        Buffer("indexBuffer"),
+        Read("map"),
+        Storage("target", Rgba),
+    ],
+);
+static MATERIAL_DIFFUSION: KernelDef = def(
+    "material_diffusion.wesl",
+    "main",
+    &[Read("source"), Read("totalmaterialmap"), Buffer("indexBuffer"), Storage("target", Rgba)],
+);
+static CLEAR_FLOW: KernelDef =
+    def("clear_flow.wesl", "main", &[Buffer("dataBuffer"), Storage("liquidFlowMap", Rgba), Storage("gasFlowMap", Rgba)]);
+static SCALE_FLOW: KernelDef =
+    def("clear_flow.wesl", "scale_flow", &[Buffer("dataBuffer"), Storage("liquidFlowMap", Rgba), Storage("gasFlowMap", Rgba)]);
+static REDISTRIBUTE_GAS: KernelDef =
+    def("redistribute_gas.wesl", "main", &[Buffer("indexBuffer"), Buffer("dataBuffer"), MAPS4[0], MAPS4[1], MAPS4[2], MAPS4[3]]);
+static MATERIAL_PHASE_CHANGE: KernelDef = def(
+    "material_phase_change.wesl",
+    "main",
+    &[
+        Read("datamap"),
+        Read("totalmaterialmap"),
+        Buffer("materialIndices"),
+        Buffer("perObjectData"),
+        Buffer("materialData"),
+        Buffer("indexBuffer"),
+        MAPS4[0],
+        MAPS4[1],
+        MAPS4[2],
+        MAPS4[3],
+    ],
+);
+static INSTANT_PHASE_CHANGE: KernelDef = def(
+    "instant_phase_change.wesl",
+    "main",
+    &[
+        Read("datamap"),
+        Buffer("indexBuffer"),
+        Buffer("dataBuffer"),
+        Buffer("perObjectData"),
+        Buffer("materialIndices"),
+        Buffer("materialData"),
+        MAPS4[0],
+        MAPS4[1],
+        MAPS4[2],
+        MAPS4[3],
+    ],
+);
+static CHANGE_SEA_LEVEL: KernelDef = def(
+    "change_sea_level.wesl",
+    "main",
+    &[Buffer("indexBuffer"), Buffer("dataBuffer"), Read("datamap"), MAPS4[0], MAPS4[1], MAPS4[2], MAPS4[3]],
+);
+static COMPUTE_PHASE_COLORS: KernelDef = def(
+    "compute_phase_colors.wesl",
+    "main",
+    &[
+        Buffer("materialIndices"),
+        Buffer("_MaterialColors"),
+        Buffer("indexBuffer"),
+        Read("accumulatedPhase"),
+        Read("source0"),
+        Read("source1"),
+        Read("source2"),
+        Read("source3"),
+        ReadArray("sourceArray"),
+        Storage("target", Rgba8Array),
+    ],
+);
+static COMPUTE_PHASE_COLOR_BORDERS: KernelDef = def(
+    "compute_phase_color_borders.wesl",
+    "main",
+    &[Buffer("indexBuffer"), Read("accumulatedPhase"), ReadArray("sourceArray"), Storage("target", Rgba8Array)],
+);
+static COMPUTE_NORMALS: KernelDef = def(
+    "compute_normals.wesl",
+    "main",
+    &[Read("_DataMap"), Read("_WaterMap"), Buffer("perObjectData"), Buffer("indexBuffer"), Storage("target", Rgba8)],
+);
+
 /// Ours: a job's `clear_after` of the influence map (`clear_map.wesl`; its map is binding 0, no constants).
 pub(super) static CLEAR_MAP: KernelDef = def("clear_map.wesl", "main", &[Storage("map", R)]);
 
-/// The kernels this task ports, in no particular order.
-pub(super) const PORTED: [Kernel; 19] = [
+/// Every kernel the core's jobs name (the game runs them all), in no particular order.
+pub(super) const PORTED: [Kernel; 35] = [
     Kernel::ClearData,
     Kernel::Reorder,
     Kernel::InitializeElevation,
@@ -176,9 +313,26 @@ pub(super) const PORTED: [Kernel; 19] = [
     Kernel::ComputeTemperature,
     Kernel::SteadyStateTemperature,
     Kernel::ChangeTemperature,
+    Kernel::MaterialTransfer,
+    Kernel::ChangeMaterialVolume,
+    Kernel::ReplaceMaterial,
+    Kernel::RamPressure,
+    Kernel::MaterialOutFlow,
+    Kernel::MaterialInFlow,
+    Kernel::MaterialDiffusion,
+    Kernel::ClearFlow,
+    Kernel::ScaleFlow,
+    Kernel::RedistributeGas,
+    Kernel::MaterialPhaseChange,
+    Kernel::InstantPhaseChange,
+    Kernel::ChangeSeaLevel,
+    Kernel::ComputePhaseColors,
+    Kernel::ComputePhaseColorBorders,
+    Kernel::ComputeNormals,
 ];
 
-/// A ported kernel's definition; `None` for a kernel the executor skips.
+/// A kernel's definition (every kernel the core names has one; the `Option` keeps a future one the game lacks a
+/// contract break, not a panic).
 pub(super) fn kernel_def(kernel: Kernel) -> Option<&'static KernelDef> {
     Some(match kernel {
         Kernel::ClearData => &CLEAR_DATA,
@@ -200,7 +354,22 @@ pub(super) fn kernel_def(kernel: Kernel) -> Option<&'static KernelDef> {
         Kernel::ComputeTemperature => &COMPUTE_TEMPERATURE,
         Kernel::SteadyStateTemperature => &STEADY_STATE,
         Kernel::ChangeTemperature => &CHANGE_TEMPERATURE,
-        _ => return None,
+        Kernel::MaterialTransfer => &MATERIAL_TRANSFER,
+        Kernel::ChangeMaterialVolume => &CHANGE_MATERIAL_VOLUME,
+        Kernel::ReplaceMaterial => &REPLACE_MATERIAL,
+        Kernel::RamPressure => &RAM_PRESSURE,
+        Kernel::MaterialOutFlow => &MATERIAL_OUT_FLOW,
+        Kernel::MaterialInFlow => &MATERIAL_IN_FLOW,
+        Kernel::MaterialDiffusion => &MATERIAL_DIFFUSION,
+        Kernel::ClearFlow => &CLEAR_FLOW,
+        Kernel::ScaleFlow => &SCALE_FLOW,
+        Kernel::RedistributeGas => &REDISTRIBUTE_GAS,
+        Kernel::MaterialPhaseChange => &MATERIAL_PHASE_CHANGE,
+        Kernel::InstantPhaseChange => &INSTANT_PHASE_CHANGE,
+        Kernel::ChangeSeaLevel => &CHANGE_SEA_LEVEL,
+        Kernel::ComputePhaseColors => &COMPUTE_PHASE_COLORS,
+        Kernel::ComputePhaseColorBorders => &COMPUTE_PHASE_COLOR_BORDERS,
+        Kernel::ComputeNormals => &COMPUTE_NORMALS,
     })
 }
 
@@ -228,7 +397,7 @@ pub(super) fn bind(def: &KernelDef, job: &GpuJob) -> Result<Vec<Bound>, String> 
     for t in &job.textures {
         let slot = def.slots.iter().find(|s| s.name() == t.name && !matches!(s, Slot::Buffer(_)));
         match (slot, t.access) {
-            (Some(Slot::Read(_) | Slot::Filtered(_)), Access::Read) | (Some(Slot::Storage(..)), Access::ReadWrite) => {}
+            (Some(Slot::Read(_) | Slot::ReadArray(_) | Slot::Filtered(_)), Access::Read) | (Some(Slot::Storage(..)), Access::ReadWrite) => {}
             _ => return Err(format!("{:?}: no {:?} texture binding {}", job.kernel, t.access, t.name)),
         }
     }
@@ -242,10 +411,83 @@ pub(super) fn bind(def: &KernelDef, job: &GpuJob) -> Result<Vec<Bound>, String> 
                 .map(Bound::Buffer)
                 .ok_or_else(|| format!("{:?}: the job has no buffer {n}", job.kernel)),
             Slot::Read(n) | Slot::Filtered(n) => Ok(job.textures.iter().find(|t| t.name == n).map_or(Bound::ReadFallback, |t| Bound::Texture(t.map))),
+            Slot::ReadArray(n) => job
+                .textures
+                .iter()
+                .find(|t| t.name == n)
+                .map(|t| Bound::Texture(t.map))
+                .ok_or_else(|| format!("{:?}: the job has no texture array {n}", job.kernel)),
             Slot::Storage(n, _) => Ok(job.textures.iter().find(|t| t.name == n).map_or(Bound::StorageFallback, |t| Bound::Texture(t.map))),
         })
         .collect()
 }
+
+/// A job as the game runs it: one dispatch, or (`MaterialInFlow`, a `CopyFromArray` carrying several seeds) several in
+/// a row, each a job of its own. The core's job is taken by value, so a seed's texels are moved, never copied.
+/// - `MaterialInFlow`: one job per slot of the batch that is a material map (a slot past the last material, Unity's
+///   black texture, has nothing to move), reading the slot's map (`map`) and writing tempSurface (`target`), then
+///   swapping the two: the double buffer the core's contract asks for (STF §5.4.2).
+/// - `CopyFromArray`: one job per seed, its texture as `texture0` and its record `(atlas index, 0)`.
+pub(super) fn expand(mut job: GpuJob) -> Vec<GpuJob> {
+    match job.kernel {
+        Kernel::MaterialInFlow => {
+            let shared: Vec<TextureBinding> = job.textures.iter().filter(|t| !MAP_NAMES.contains(&t.name)).cloned().collect();
+            job.textures
+                .iter()
+                .filter(|t| MAP_NAMES.contains(&t.name) && matches!(t.map, Map::Material(_)))
+                .map(|t| {
+                    let mut one = GpuJob { textures: shared.clone(), uploads: Vec::new(), ..job.clone() };
+                    one.textures.push(TextureBinding { name: "map", map: t.map, access: Access::Read, size: t.size });
+                    one.textures.push(TextureBinding { name: "target", map: Map::TempSurface, access: Access::ReadWrite, size: t.size });
+                    one.swap_after = Some((t.map, Map::TempSurface));
+                    one
+                })
+                .collect()
+        }
+        Kernel::CopyFromArray if job.uploads.len() > 1 => {
+            let records = job.buffers.iter().find(|b| b.name == "dataBuffer").map(|b| b.bytes.clone()).unwrap_or_default();
+            let target = job.textures.iter().find(|t| t.name == "target").cloned();
+            let black = job.textures.iter().find(|t| t.map == Map::Black).map_or([4, 4], |t| t.size);
+            let uploads = std::mem::take(&mut job.uploads);
+            let mut out = Vec::with_capacity(uploads.len());
+            for (k, upload) in uploads.into_iter().enumerate() {
+                // The record naming this seed's texture (`int2(atlas index, k)`).
+                let atlas = records.chunks_exact(8).find(|r| i32::from_le_bytes([r[4], r[5], r[6], r[7]]) == k as i32).map(|r| [r[0], r[1], r[2], r[3]]);
+                let mut one = GpuJob { buffers: Vec::new(), textures: Vec::new(), uploads: Vec::new(), groups: [job.groups[0], job.groups[1], 1], ..job.clone() };
+                let mut record = atlas.map_or_else(Vec::new, |a| a.to_vec());
+                record.extend_from_slice(&0i32.to_le_bytes());
+                one.buffers.push(BufferBinding { name: "dataBuffer", bytes: record });
+                one.textures.push(TextureBinding { name: "texture0", map: upload.map, access: Access::Read, size: upload.size });
+                for name in ["texture1", "texture2", "texture3", "texture4"] {
+                    one.textures.push(TextureBinding { name, map: Map::Black, access: Access::Read, size: black });
+                }
+                one.textures.extend(target.clone());
+                one.uploads.push(upload);
+                out.push(one);
+            }
+            out
+        }
+        _ => vec![job],
+    }
+}
+
+/// The maps a job swaps once it has run, in order, as `expand`'s jobs do them (the main world keeps the same roles as
+/// the render world with it, without expanding).
+pub(super) fn swaps_of(job: &GpuJob) -> Vec<(Map, Map)> {
+    match job.kernel {
+        // (A job `expand` made carries its own swap.)
+        Kernel::MaterialInFlow if job.textures.iter().any(|t| MAP_NAMES.contains(&t.name)) => job
+            .textures
+            .iter()
+            .filter(|t| MAP_NAMES.contains(&t.name) && matches!(t.map, Map::Material(_)))
+            .map(|t| (t.map, Map::TempSurface))
+            .collect(),
+        _ => job.swap_after.into_iter().collect(),
+    }
+}
+
+/// The batch textures' names in the core's jobs.
+const MAP_NAMES: [&str; 4] = ["map0", "map1", "map2", "map3"];
 
 /// The bind group layout of a kernel: binding 0 the constants (a uniform with a dynamic offset), then its slots, then
 /// its sampler. `CLEAR_MAP` has no constants: its map is binding 0.
@@ -269,16 +511,17 @@ pub(super) fn layout_entries(def: &KernelDef) -> Vec<BindGroupLayoutEntry> {
                 view_dimension: TextureViewDimension::D2,
                 multisampled: false,
             },
+            Slot::ReadArray(_) => BindingType::Texture {
+                sample_type: TextureSampleType::Float { filterable: false },
+                view_dimension: TextureViewDimension::D2Array,
+                multisampled: false,
+            },
             Slot::Filtered(_) => BindingType::Texture {
                 sample_type: TextureSampleType::Float { filterable: true },
                 view_dimension: TextureViewDimension::D2,
                 multisampled: false,
             },
-            Slot::Storage(_, f) => BindingType::StorageTexture {
-                access: StorageTextureAccess::ReadWrite,
-                format: f.texture_format(),
-                view_dimension: TextureViewDimension::D2,
-            },
+            Slot::Storage(_, f) => BindingType::StorageTexture { access: f.access(), format: f.texture_format(), view_dimension: f.dimension() },
         };
         entries.push(entry(binding, ty));
     }

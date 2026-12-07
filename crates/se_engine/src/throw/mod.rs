@@ -35,9 +35,9 @@ use se_core::catalog::{Catalog, ObjectRef};
 pub use body_override::{BodyOverride, BodyOverrides, RecordId, StarLight, TEMPERATURE_STEP, star_redraw};
 pub use bridge::ThrownBodies;
 pub use panel::ThrowUi;
-// (Read by the surface's drawing, a later task.)
+// (`SurfaceAtlases` is read by the surface's drawing, a later task.)
 #[allow(unused_imports)]
-pub use surface::SurfaceAtlases;
+pub use surface::{SurfaceAtlases, SurfaceGridSetting, SurfaceViews};
 pub use worlds::ThrowWorlds;
 
 use crate::camera::FlyCamera;

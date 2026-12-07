@@ -321,6 +321,15 @@ impl Collision {
         &mut self.world
     }
 
+    /// The safety net's ending for a fault found outside the world's own step (a surface job that could not run, B5):
+    /// the same line and the same restoring as a body turned non-finite.
+    pub fn broken(&self, why: &str) -> End {
+        End::Broken(format!(
+            "throw: {}'s collision ends: {why} in its frame {} (its last throw: {}); {} is back on its catalog orbit",
+            self.name, self.stats.frames, self.last_throw, self.name
+        ))
+    }
+
     /// The collision's main body (the target, or what swallowed it), if it is still there.
     pub fn main_body(&mut self) -> Option<&Body> {
         let main = self.main;

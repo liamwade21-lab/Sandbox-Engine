@@ -17,6 +17,10 @@ const FLT_MAX: f32 = 3.4028235e38;
 // The kernel fixes' bits (se_core `surface::jobs` QUIRK_*), the word after US's cbuffer: 0 is US.
 const QUIRK_T2_2: u32 = 1u;
 const QUIRK_T2_3: u32 = 2u;
+const QUIRK_T2_7_JOINT_PHASE_CAP: u32 = 4u;
+const QUIRK_T2_7_BOILING_POINT: u32 = 8u;
+const QUIRK_T2_9_FLOW_LIMITER_LIQUID: u32 = 16u;
+const QUIRK_T2_9_FLOW_LIMITER_GAS: u32 = 32u;
 
 // A NaN by its bits (WGSL lets a compiler assume no NaN reaches `x != x`).
 fn is_nan(x: f32) -> bool {
@@ -47,6 +51,10 @@ fn d3d_max(a: f32, b: f32) -> f32 {
         return a;
     }
     return max(a, b);
+}
+
+fn d3d_max4(a: vec4<f32>, b: vec4<f32>) -> vec4<f32> {
+    return vec4<f32>(d3d_max(a.x, b.x), d3d_max(a.y, b.y), d3d_max(a.z, b.z), d3d_max(a.w, b.w));
 }
 
 // D3D: `ftou` of a NaN or a negative is 0, of 2^32 or more 0xffffffff.
@@ -155,4 +163,32 @@ fn local_row(y: f32, tsy: f32) -> f32 {
 // D3D drops an out-of-range texture write and reads 0 out of range; a Vulkan device clamps or writes elsewhere.
 fn inside(p: vec2<u32>, dims: vec2<u32>) -> bool {
     return p.x < dims.x && p.y < dims.y;
+}
+
+// STF §5.4's neighbour addressing (MaterialOutFlow/InFlow/Diffusion `.asm` 28-58, ComputeNormals 32-89): the texel
+// (dx, dy) away from global texel `p` inside its own tile. The column wraps in longitude; a row past a pole is the same
+// row again with the column mirrored (`x → TSx − 1 − x`, not +180°). The asm works in floats on whole numbers, so every
+// step here is exact as it is there.
+fn neighbour(p: vec2<u32>, ts: vec2<f32>, dx: f32, dy: f32) -> vec2<u32> {
+    let pf = vec2<f32>(p);
+    let tile = floor(pf / ts);
+    var x = fmod_a(pf.x, ts.x) + dx;
+    let y = fmod_a(pf.y, ts.y) + dy;
+    x = select(x, 0.0, x >= ts.x);
+    x = select(x, ts.x - 1.0, x < 0.0);
+    let pole = y >= ts.y || y < 0.0;
+    x = select(x, (ts.x - 1.0) - x, pole);
+    // S (dy −1) steps back up to row 0, N (dy +1) back down to the last row.
+    let yy = select(y, y - dy, pole);
+    return vec2<u32>(d3d_ftou(tile.x * ts.x + x), d3d_ftou(tile.y * ts.y + yy));
+}
+
+// The tile's (dLon, dLat) as the fluid, phase and volume kernels compute them: `(2π, π) / float(uint(TS))`.
+fn cell_angles(ts: vec2<f32>) -> vec2<f32> {
+    return vec2<f32>(TAU / f32(d3d_ftou(ts.x)), PI / f32(d3d_ftou(ts.y)));
+}
+
+// A texel's local row inside its tile (`fmod` of the global row, the asm's `frc` path).
+fn local_y(p: vec2<u32>, ts: vec2<f32>) -> f32 {
+    return fmod_a(f32(p.y), ts.y);
 }

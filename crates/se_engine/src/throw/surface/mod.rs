@@ -1,13 +1,20 @@
-//! Throw's surface grid on the GPU (architecture-throw.md B5, task P5b): US's surface maps of a collision (SI §3.2) and
-//! the kernels that heat them, dig craters and reduce them for the readbacks. The core (`se_core::usim::surface`) does
-//! everything US does on the CPU and lists each frame's GPU jobs; this module runs them.
+//! Throw's surface grid on the GPU (architecture-throw.md B5, tasks P5b and P5c): US's surface maps of a collision
+//! (SI §3.2) and the kernels that heat them, dig craters, move, mix and melt their material, and reduce them for the
+//! readbacks. The core (`se_core::usim::surface`) does everything US does on the CPU and lists each frame's GPU jobs;
+//! this module runs them.
 //!
-//! - Main world (the bridge's hook, [`SurfaceHook`]): a collision that starts while the kernels are ready and a set is
-//!   free gets a set from the pool (`atlas.rs`) and its world the surface grid at the set's resolution; after each step
-//!   its jobs go to the render world with the roles the maps play; arrived readbacks are given back before the next
-//!   step; the target's tile is seeded from the game's own terrain (`seed.rs`). A collision that ends gives its set back.
+//! - At start (the first frame, once the settings are read): the switch (`SE_THROW_SURFACE=0`, `settings.cfg`'s
+//!   `ThrowSurfaceGrid`), then whether the adapter can read and write RGBA32F storage textures; only then are the
+//!   kernels' shaders made and their pipelines queued (so the first throw has no compile hitch). Off, or on an adapter
+//!   that cannot: nothing of this module is made, every collision runs without a grid and the panel says why.
+//! - Main world (the bridge's hook, [`SurfaceHook`]): a new collision gets a set from the pool (`atlas.rs`, made inside
+//!   wgpu's error scopes, one size smaller down to US's smallest when it cannot be made) BEFORE its world's first step,
+//!   and only then its world the grid at the set's size; after each step its jobs go to the render world with the
+//!   roles the maps play; arrived readbacks are given back before the next step; the target's tile is seeded from the
+//!   game's own terrain (`seed.rs`). A job the render world could not run ends that collision (the NaN safety net's
+//!   way). A collision that ends gives its set back.
 //! - Render world: the jobs run in order (`executor.rs`) in the render graph, readbacks are mapped after the submit
-//!   (`readback.rs`); [`SurfaceAtlases`] says which texture is each collision's datamap now (for a drawing task).
+//!   (`readback.rs`); [`SurfaceAtlases`] says which textures are each collision's maps now (for the drawing).
 //! - `throw selftest` and the ignored GPU tests run the kernels on a small atlas against the worked values
 //!   (`selftest.rs`).
 //!
@@ -22,6 +29,7 @@ mod selftest;
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use bevy::ecs::system::SystemParam;
@@ -33,22 +41,78 @@ use bevy::render::renderer::{RenderAdapter, RenderAdapterInfo, RenderContext, Re
 use bevy::render::{Extract, ExtractSchedule, Render, RenderApp, RenderSystems};
 use bevy::shader::{Shader, ShaderCacheError};
 use se_core::catalog::ObjectRef;
-use se_core::usim::surface::{GpuJob, Kernel};
-use se_core::usim::{BodyId, Settings, UsWorld};
+use se_core::usim::BodyId;
+use se_core::usim::surface::{ATLAS_RESOLUTIONS, GpuJob, Kernel};
 
-use self::atlas::{AtlasSet, DeviceKind, Pool, Roles};
-use self::executor::{Executor, Run};
+use self::atlas::{AtlasSet, Pool, Roles};
+use self::executor::{Executor, Failure, Run};
 use self::readback::{Inbox, Pending};
 use self::seed::SeedJob;
-use super::worlds::{Collision, ThrowWorlds};
+use super::tune;
+use super::worlds::{Collision, End, ThrowWorlds};
 use crate::system::SystemBody;
 use crate::terrain::Terrain;
+
+/// `settings.cfg`'s `ThrowSurfaceGrid`: `auto` (the size rule in `tune.rs`), `off`, or one of US's atlas heights.
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SurfaceGridSetting {
+    #[default]
+    Auto,
+    Off,
+    Size(u32),
+}
+
+impl SurfaceGridSetting {
+    /// The setting a `settings.cfg` value names (`None` for one it does not).
+    pub fn parse(value: &str) -> Option<SurfaceGridSetting> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "auto" => Some(SurfaceGridSetting::Auto),
+            "off" => Some(SurfaceGridSetting::Off),
+            v => v.parse::<u32>().ok().filter(|r| ATLAS_RESOLUTIONS.contains(&(*r as i32))).map(SurfaceGridSetting::Size),
+        }
+    }
+
+    /// The value `settings.cfg` stores.
+    pub fn cfg_value(self) -> String {
+        match self {
+            SurfaceGridSetting::Auto => "auto".to_string(),
+            SurfaceGridSetting::Off => "off".to_string(),
+            SurfaceGridSetting::Size(r) => r.to_string(),
+        }
+    }
+}
+
+/// Whether the grid runs, and why not: `Ok(first set's height)` or `Err(why)` (B5's order: the switch, then the
+/// adapter). `SE_THROW_SURFACE=0` is off; `SE_THROW_SURFACE_RES` (one of US's heights) wins over the setting; `auto` is
+/// `tune::surface_resolution`; never wider than the device's largest texture.
+fn choose(off: Option<&str>, res: Option<&str>, setting: SurfaceGridSetting, discrete: bool, read_write: bool, max_texture: u32) -> Result<u32, String> {
+    if off.is_some_and(|v| v.trim() == "0") {
+        return Err("off (SE_THROW_SURFACE=0)".to_string());
+    }
+    let forced = res.and_then(|v| SurfaceGridSetting::parse(v)).and_then(|s| match s {
+        SurfaceGridSetting::Size(r) => Some(r),
+        _ => None,
+    });
+    let mut size = match (forced, setting) {
+        (Some(r), _) => r,
+        (None, SurfaceGridSetting::Off) => return Err("off (settings.cfg: ThrowSurfaceGrid \"off\")".to_string()),
+        (None, SurfaceGridSetting::Size(r)) => r,
+        (None, SurfaceGridSetting::Auto) => tune::surface_resolution(discrete),
+    };
+    if !read_write {
+        return Err("off: this graphics card cannot read and write float textures in place".to_string());
+    }
+    while size > atlas::SMALLEST && size * 2 > max_texture {
+        size /= 2;
+    }
+    Ok(size)
+}
 
 /// What the main world sends the render world.
 enum Message {
     /// A collision's frame of jobs.
     Work(Box<Work>),
-    /// A collision ended: its datamap is no longer drawn from.
+    /// A collision ended: its maps are no longer drawn from.
     Released(ObjectRef),
 }
 
@@ -67,6 +131,10 @@ struct Work {
 
 #[derive(Resource, Clone, Default)]
 struct Outbox(Arc<Mutex<Vec<Message>>>);
+
+/// Frames the render world stopped at a job that could not run, for the main world to end their collisions.
+#[derive(Resource, Clone, Default)]
+struct Failures(Arc<Mutex<Vec<Failure>>>);
 
 /// Whether the kernels' pipelines are built (the render world says).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -95,7 +163,10 @@ impl KernelStatus {
 #[derive(Resource, Clone, Default)]
 struct InboxRes(Inbox);
 
-/// The kernels' shaders, made from the asset files at start-up.
+#[derive(Resource, Clone, Default)]
+struct GroupCount(Arc<AtomicUsize>);
+
+/// The kernels' shaders, made from the asset files once the grid is on.
 #[derive(Resource, Clone, Default, ExtractResource)]
 #[extract_app(RenderApp)]
 struct KernelShaders(Vec<(Option<Kernel>, Handle<Shader>)>);
@@ -110,6 +181,7 @@ enum SeedState {
 /// One collision's surface.
 struct CollisionSurface {
     target: ObjectRef,
+    name: String,
     user: u64,
     /// The collision's frame count when last seen (a new collision at the same target starts again at 0).
     frames: u64,
@@ -119,46 +191,55 @@ struct CollisionSurface {
     target_body: Option<BodyId>,
     seed: SeedState,
     seed_line: String,
-    /// Jobs sent, by kernel: run (ported) and skipped (not ported yet).
+    /// Jobs sent, by kernel.
     ran: BTreeMap<&'static str, u64>,
-    skipped: BTreeMap<&'static str, u64>,
     answers: u64,
     failed_answers: u64,
     held_frames: u64,
 }
 
+/// Whether the grid runs (decided on the first frame).
+#[derive(Clone, Debug, PartialEq)]
+enum Grid {
+    Undecided,
+    /// On: the first set's height.
+    On(u32),
+    Off(String),
+}
+
 /// The main world's side.
 #[derive(Resource)]
 pub struct SurfaceGpu {
-    /// `Err(why)` when the surface grid is off for every collision (the default; `SE_THROW_SURFACE=1` switches it on).
-    enabled: Result<(), String>,
+    grid: Grid,
     pool: Pool<Arc<AtlasSet>>,
     collisions: Vec<CollisionSurface>,
     outbox: Outbox,
     inbox: Inbox,
+    failures: Failures,
     status: KernelStatus,
-    first_res: Option<u32>,
-    read_write: Option<bool>,
+    /// The render world's bind groups kept (`throw state`).
+    groups: Arc<AtomicUsize>,
     next_user: u64,
     /// `throw surface dump FILE [BODY]` waiting for the next frame.
     dump: Option<(PathBuf, Option<String>)>,
+    /// Whether the render-only maps (normals, phase colours) are made each frame: only while something draws them.
+    render_maps: bool,
 }
 
 impl Default for SurfaceGpu {
     fn default() -> Self {
-        // Off by default until the rest of the kernels exist (P5c): `SE_THROW_SURFACE=1` switches it on.
-        let on = std::env::var("SE_THROW_SURFACE").is_ok_and(|v| v.trim() == "1");
         SurfaceGpu {
-            enabled: if on { Ok(()) } else { Err("off (SE_THROW_SURFACE=1 switches it on)".to_string()) },
+            grid: Grid::Undecided,
             pool: Pool::default(),
             collisions: Vec::new(),
             outbox: Outbox::default(),
             inbox: Inbox::default(),
+            failures: Failures::default(),
             status: KernelStatus::default(),
-            first_res: None,
-            read_write: None,
+            groups: Arc::default(),
             next_user: 1,
             dump: None,
+            render_maps: false,
         }
     }
 }
@@ -167,10 +248,16 @@ impl SurfaceGpu {
     /// The lines `throw state` adds: the pool and each collision's surface.
     fn state_lines(&self) -> Vec<String> {
         let mut out = Vec::new();
-        let kernels = match self.status.get() {
-            KernelState::Building => "kernels building".to_string(),
-            KernelState::Ready => "kernels ready".to_string(),
-            KernelState::Failed(e) => format!("kernels failed: {e}"),
+        let grid = match &self.grid {
+            Grid::Undecided => "not decided yet".to_string(),
+            Grid::On(r) => format!("on (first set {}×{r})", r * 2),
+            Grid::Off(why) => why.clone(),
+        };
+        let kernels = match (&self.grid, self.status.get()) {
+            (Grid::On(_), KernelState::Building) => "kernels building".to_string(),
+            (Grid::On(_), KernelState::Ready) => "kernels ready".to_string(),
+            (Grid::On(_), KernelState::Failed(e)) => format!("kernels failed: {e}"),
+            _ => "no kernel built".to_string(),
         };
         let sets: Vec<String> = self
             .pool
@@ -187,28 +274,37 @@ impl SurfaceGpu {
                 )
             })
             .collect();
-        let on = match &self.enabled {
-            Ok(()) => "on".to_string(),
-            Err(e) => e.clone(),
-        };
-        out.push(format!("throw: surface: {on}; {kernels}; {} of {} sets made: {}", self.pool.slots.len(), atlas::MAX_SETS, sets.join("; ")));
+        out.push(format!("throw: surface: {grid}; {kernels}; {} of {} sets made: {}", self.pool.slots.len(), atlas::MAX_SETS, sets.join("; ")));
         for c in &self.collisions {
-            let skipped: Vec<String> = c.skipped.iter().map(|(k, n)| format!("{k} {n}")).collect();
             let ran: Vec<String> = c.ran.iter().map(|(k, n)| format!("{k} {n}")).collect();
             out.push(format!(
-                "throw: surface of collision {} ({:?}): {}; {}; readbacks answered {} ({} failed); held {} frames for the seed; jobs run: {}; skipped jobs: {}",
+                "throw: surface of collision {} ({}): {}; {}; readbacks answered {} ({} failed); held {} frames for the seed; jobs run: {}",
                 c.user,
-                c.target,
+                c.name,
                 c.status,
                 c.seed_line,
                 c.answers,
                 c.failed_answers,
                 c.held_frames,
                 ran.join(", "),
-                if skipped.is_empty() { "none".to_string() } else { skipped.join(", ") }
             ));
         }
         out
+    }
+
+    /// The surface's drawing asks for the render-only maps (normals, phase colours) to be made each frame from now on
+    /// (off: they are skipped, `after_step`).
+    #[allow(dead_code)] // (called by the surface's drawing, a later task)
+    pub fn draw_surface_maps(&mut self, on: bool) {
+        self.render_maps = on;
+    }
+
+    /// The panel's one line about the surface map, when a collision runs without one: why.
+    pub(super) fn panel_line(&self) -> Option<String> {
+        if let Grid::Off(why) = &self.grid {
+            return (!self.collisions.is_empty()).then(|| format!("Surface map {why}"));
+        }
+        self.collisions.iter().find(|c| c.set.is_none()).map(|c| format!("{}: no surface map ({})", c.name, c.status.trim_start_matches("no surface grid: ")))
     }
 
     fn release(&mut self, index: usize) {
@@ -218,31 +314,24 @@ impl SurfaceGpu {
             if let Ok(mut o) = self.outbox.0.lock() {
                 o.push(Message::Released(c.target));
             }
-            info!("throw: surface: collision {} at {:?} gives its set back to the pool", c.user, c.target);
+            info!("throw: surface: collision {} at {} gives its set back to the pool", c.user, c.name);
         }
         let in_use: Vec<(usize, u32)> = self.collisions.iter().filter_map(|c| c.set).collect();
         self.inbox.retain_users(&in_use);
+        if let Ok(mut f) = self.failures.0.lock() {
+            f.retain(|x| in_use.contains(&(x.set, x.generation)));
+        }
     }
 }
 
-/// Makes `world`'s surface grid run at `res` (before its first step). The core reads the resolution when a world is
-/// made, so a world made at another one is made again with the same bodies, which keep their ids (all are still
-/// waiting to join).
-fn enable_grid(world: &mut UsWorld, res: u32) -> Result<(), String> {
-    if world.settings().surface_resolution as u32 != res {
-        let settings = Settings { surface_grid: true, surface_resolution: res as i32, ..world.settings().clone() };
-        let mut fresh = UsWorld::new(settings, *world.quirks(), world.simulation().target_time_step_per_real_sec);
-        let bodies: Vec<(BodyId, se_core::usim::Body)> = world.bodies().map(|(id, b)| (id, b.clone())).collect();
-        for (id, b) in bodies {
-            let again = fresh.add_body(b).map_err(|e| format!("the world could not be made again: {e}"))?;
-            if again != id {
-                return Err(format!("the world made again gave body {id:?} the id {again:?}"));
-            }
-        }
-        *world = fresh;
-    }
-    world.settings_mut().surface_grid = true;
-    Ok(())
+/// What the bridge does with a collision this frame.
+pub(super) enum Gate {
+    /// Step it.
+    Step,
+    /// Hold it (its seed is being sampled; its clock makes the time up afterwards).
+    Hold,
+    /// End it, as the NaN safety net does.
+    End(End),
 }
 
 /// The bridge's hook (`bridge.rs` `step_worlds`).
@@ -251,8 +340,6 @@ pub(super) struct SurfaceHook<'w, 's> {
     gpu: ResMut<'w, SurfaceGpu>,
     device: Option<Res<'w, RenderDevice>>,
     queue: Option<Res<'w, RenderQueue>>,
-    adapter: Option<Res<'w, RenderAdapter>>,
-    adapter_info: Option<Res<'w, RenderAdapterInfo>>,
     terrains: Query<'w, 's, (&'static SystemBody, &'static Terrain)>,
 }
 
@@ -264,9 +351,9 @@ impl SurfaceHook<'_, '_> {
         }
     }
 
-    /// Before a collision's step: a new collision gets its set; arrived readbacks are given to its world. False while
-    /// its world waits for its seed (the world is not stepped; its clock makes the time up afterwards).
-    pub(super) fn before_step(&mut self, c: &mut Collision, fixed: bool) -> bool {
+    /// Before a collision's step: a new collision gets its set (before its world's first step); a job of it the render
+    /// world could not run ends it; arrived readbacks are given to its world; it is held while its seed is sampled.
+    pub(super) fn before_step(&mut self, c: &mut Collision, fixed: bool) -> Gate {
         let fresh = c.stats.frames == 0;
         if let Some(i) = self.gpu.collisions.iter().position(|s| s.target == c.target)
             && fresh
@@ -277,8 +364,12 @@ impl SurfaceHook<'_, '_> {
         if !self.gpu.collisions.iter().any(|s| s.target == c.target) {
             self.start(c, fresh);
         }
-        let Some(i) = self.gpu.collisions.iter().position(|s| s.target == c.target) else { return true };
-        let Some((set, generation)) = self.gpu.collisions[i].set else { return true };
+        let Some(i) = self.gpu.collisions.iter().position(|s| s.target == c.target) else { return Gate::Step };
+        let Some((set, generation)) = self.gpu.collisions[i].set else { return Gate::Step };
+        let failed = self.gpu.failures.0.lock().ok().and_then(|f| f.iter().find(|x| x.set == set && x.generation == generation).cloned());
+        if let Some(f) = failed {
+            return Gate::End(c.broken(&format!("its surface grid stopped ({})", f.why)));
+        }
         for (id, data) in self.gpu.inbox.take_for(set, generation) {
             let s = &mut self.gpu.collisions[i];
             s.answers += 1;
@@ -291,10 +382,10 @@ impl SurfaceHook<'_, '_> {
             self.try_seed(i, c, fixed);
             if matches!(self.gpu.collisions[i].seed, SeedState::Sampling(_)) {
                 self.gpu.collisions[i].held_frames += 1;
-                return false;
+                return Gate::Hold;
             }
         }
-        true
+        Gate::Step
     }
 
     /// After a collision's step: its jobs go to the render world; after its first frame its target is seeded.
@@ -308,22 +399,33 @@ impl SurfaceHook<'_, '_> {
         }
         let dump = self.dump_request(i, c);
         let slots = self.gpu.pool.get(set).map_or(4, |p| p.item.slots);
+        let mut jobs = frame.jobs;
+        if !self.gpu.render_maps {
+            // The render-only jobs (normals, phase colours: SI §3.2) are skipped while nothing draws the surface (the
+            // core: the game may); a skipped job's clear of the influence map still runs (its dispatch emptied), its
+            // swap does not.
+            jobs.retain_mut(|j| {
+                if !j.render_only {
+                    return true;
+                }
+                j.groups = [0, 0, 0];
+                j.swap_after = None;
+                j.clear_after.is_some()
+            });
+        }
         let s = &mut self.gpu.collisions[i];
         let roles = s.roles.clone();
-        for job in &frame.jobs {
-            let counts = if kernels::kernel_def(job.kernel).is_some() { &mut s.ran } else { &mut s.skipped };
-            *counts.entry(job.kernel.kernel_name()).or_default() += 1;
-            if let Some((a, b)) = job.swap_after
-                && executor::swaps(job.kernel)
-            {
+        for job in &jobs {
+            *s.ran.entry(job.kernel.kernel_name()).or_default() += 1;
+            for (a, b) in kernels::swaps_of(job) {
                 s.roles.swap(a, b, slots);
             }
         }
-        if frame.jobs.is_empty() && dump.is_none() {
+        if jobs.is_empty() && dump.is_none() {
             return;
         }
         let Some(atlas) = self.gpu.pool.get(set).map(|p| p.item.clone()) else { return };
-        let work = Work { target: c.target, set, generation, atlas, roles, jobs: frame.jobs, dump };
+        let work = Work { target: c.target, set, generation, atlas, roles, jobs, dump };
         if let Ok(mut o) = self.gpu.outbox.0.lock() {
             o.push(Message::Work(Box::new(work)));
         }
@@ -335,6 +437,7 @@ impl SurfaceHook<'_, '_> {
         self.gpu.next_user += 1;
         let mut s = CollisionSurface {
             target: c.target,
+            name: c.name.clone(),
             user,
             frames: c.stats.frames,
             set: None,
@@ -344,7 +447,6 @@ impl SurfaceHook<'_, '_> {
             seed: SeedState::Idle,
             seed_line: "not seeded by the game".to_string(),
             ran: BTreeMap::new(),
-            skipped: BTreeMap::new(),
             answers: 0,
             failed_answers: 0,
             held_frames: 0,
@@ -377,57 +479,58 @@ impl SurfaceHook<'_, '_> {
         self.gpu.collisions.push(s);
     }
 
-    /// A set for a new collision and its world switched to the grid: (set, generation, resolution, made now).
+    /// A set for a new collision, then its world switched to the grid at the set's size (the world has not stepped:
+    /// no body has a tile yet): (set, generation, resolution, made now). A set that cannot be made at its size is tried
+    /// one size smaller, down to US's smallest; failing that, the world keeps the grid off.
     fn grid_for(&mut self, c: &mut Collision, user: u64) -> Result<(usize, u32, u32, bool), String> {
-        self.gpu.enabled.clone()?;
+        let first = match &self.gpu.grid {
+            Grid::On(r) => *r,
+            Grid::Off(why) => return Err(why.clone()),
+            Grid::Undecided => return Err("the surface grid is not decided yet".to_string()),
+        };
         match self.gpu.status.get() {
             KernelState::Ready => {}
             KernelState::Building => return Err("the kernels are still being built".to_string()),
             KernelState::Failed(e) => return Err(format!("the kernels failed: {e}")),
         }
         let (Some(device), Some(queue)) = (self.device.as_deref(), self.queue.as_deref()) else { return Err("no GPU".to_string()) };
-        let read_write = *self.gpu.read_write.get_or_insert_with(|| {
-            let ok = |f| self.adapter.as_ref().is_some_and(|a| a.get_texture_format_features(f).flags.contains(TextureFormatFeatureFlags::STORAGE_READ_WRITE));
-            let rw = ok(TextureFormat::Rgba32Float) && ok(TextureFormat::R32Float);
-            info!("throw: surface: the GPU {} read and write RGBA32F and R32F storage textures in place", if rw { "can" } else { "cannot" });
-            rw
-        });
-        let first = *self.gpu.first_res.get_or_insert_with(|| {
-            let kind = match self.adapter_info.as_ref().map(|i| format!("{:?}", i.device_type)) {
-                Some(t) if t.contains("Discrete") => DeviceKind::Discrete,
-                Some(t) if t.contains("Integrated") => DeviceKind::Integrated,
-                _ => DeviceKind::Other,
-            };
-            let res = atlas::first_resolution(kind, device.limits().max_texture_dimension_2d, std::env::var("SE_THROW_SURFACE_RES").ok().as_deref());
-            info!("throw: surface: a {kind:?} GPU: the first set is {}×{res}, the others {}×{}", res * 2, atlas::set_resolution(1, res) * 2, atlas::set_resolution(1, res));
-            res
-        });
         let slots = match c.world().settings().surface_material_slots {
             s if s <= 0 => 4,
             s => s as u32,
         };
-        if slots > 4 {
+        if slots != 4 {
             return Err(format!("{slots} material slots (this game makes 4)"));
         }
         let (set, generation, made) = self.gpu.pool.acquire(user, |i| {
-            let res = atlas::set_resolution(i, first);
-            let t0 = std::time::Instant::now();
-            let made = atlas::make_set(device, queue, res, slots, read_write)?;
-            info!(
-                "throw: surface: set {i} made: {}×{res}, {:.0} MB of video memory, in {:.1} ms",
-                res * 2,
-                made.bytes as f64 / 1048576.0,
-                t0.elapsed().as_secs_f64() * 1000.0
-            );
-            Ok((Arc::new(made), res))
+            let mut res = atlas::set_resolution(i, first);
+            loop {
+                let t0 = std::time::Instant::now();
+                match atlas::make_set(device, queue, res, slots) {
+                    Ok(made) => {
+                        info!(
+                            "throw: surface: set {i} made: {}×{res}, {:.0} MB of video memory, in {:.1} ms",
+                            res * 2,
+                            made.bytes as f64 / 1048576.0,
+                            t0.elapsed().as_secs_f64() * 1000.0
+                        );
+                        return Ok((Arc::new(made), res));
+                    }
+                    Err(e) if res > atlas::SMALLEST => {
+                        warn!("throw: surface: set {i}: {e}; trying one size smaller");
+                        res /= 2;
+                    }
+                    Err(e) => return Err(format!("no surface set could be made ({e})")),
+                }
+            }
         })?;
         let res = self.gpu.pool.slots[set].res;
         if !made {
             info!("throw: surface: set {set} ({}×{res}) reused from the pool: no texture made", res * 2);
         }
-        if let Err(e) = enable_grid(c.world(), res) {
+        let switched = c.world().set_surface_resolution(res as i32).and_then(|()| c.world().set_surface_grid(true));
+        if let Err(e) = switched {
             self.gpu.pool.release(user);
-            return Err(e);
+            return Err(format!("the world refused the grid: {e}"));
         }
         Ok((set, generation, res, made))
     }
@@ -461,19 +564,21 @@ impl SurfaceHook<'_, '_> {
         }
         let SeedState::Sampling(job) = std::mem::replace(&mut s.seed, SeedState::Idle) else { return };
         let er = f64::from(surface.elevation_range);
+        let t0 = std::time::Instant::now();
         s.seed_line = match job.finish(er) {
             Ok((seed, r)) => {
                 let (base, sea) = (seed.base_m, seed.sea_level_m);
                 match c.world().seed_surface(id, seed) {
                     Ok(()) => format!(
                         "seeded from the terrain at {:?}: ground {:.0}..{:.0} m, datum {base:.0} m, sea {}, elevation range {er:.0} m, \
-                         {} texels unloaded, {} clamped",
+                         {} texels unloaded, {} clamped, {:.1} ms on the main thread",
                         atlas.tile_size,
                         r.lowest_m,
                         r.highest_m,
                         sea.map_or("none".to_string(), |v| format!("{v:.0} m")),
                         r.missing,
-                        r.clamped
+                        r.clamped,
+                        t0.elapsed().as_secs_f64() * 1000.0
                     ),
                     Err(e) => format!("not seeded: {e}"),
                 }
@@ -514,37 +619,53 @@ struct RenderSurface {
     done: bool,
 }
 
-/// Each collision's datamap as the render world has it now (the texture playing the role after its last frame ran),
-/// for drawing the surface (a later task).
+/// One collision's maps as the render world has them now (the textures playing each role after its last frame ran).
+#[derive(Clone)]
+#[allow(dead_code)] // (read by the surface's drawing, a later task)
+pub struct SurfaceViews {
+    /// RGBA32F: x sea-level temperature K, y elevation / ER, z displacement / ER, w crater mark (SI §3.2).
+    pub datamap: TextureView,
+    /// RGBA32F: Σ of the material maps (x liquid / ER, y gas Pa, z solid / ER, w snow).
+    pub accumulated_phase: TextureView,
+    /// RGBA8: xy the ground's normal (blended toward the crater's), zw the water surface's (STF `ComputeNormals`).
+    pub normalmap: TextureView,
+    /// RGBA8 array of 3 layers (0 solid, 1 liquid, 2 gas): the phase colours (`ComputePhaseColors`, borders bled).
+    pub phase_colors: TextureView,
+}
+
+/// Each collision's surface maps, for drawing the surface (a later task).
 #[derive(Resource, Default)]
 pub struct SurfaceAtlases {
-    datamaps: HashMap<ObjectRef, TextureView>,
+    maps: HashMap<ObjectRef, SurfaceViews>,
 }
 
 impl SurfaceAtlases {
-    /// The datamap of the collision at `target` (RGBA32F: x sea-level temperature K, y elevation / ER, z displacement
-    /// / ER, w crater mark; SI §3.2), if it has a surface grid.
+    /// The maps of the collision at `target`, if it has a surface grid. Its tile in them: `UsWorld::surface_atlas`.
     #[allow(dead_code)] // (read by the surface's drawing, a later task)
-    pub fn datamap(&self, target: ObjectRef) -> Option<&TextureView> {
-        self.datamaps.get(&target)
+    pub fn maps(&self, target: ObjectRef) -> Option<&SurfaceViews> {
+        self.maps.get(&target)
     }
 }
 
 /// Wires the surface grid into the app (called from `ThrowPlugin`).
 pub(super) fn build(app: &mut App) {
     let gpu = SurfaceGpu::default();
-    let (outbox, inbox, status) = (gpu.outbox.clone(), InboxRes(gpu.inbox.clone()), gpu.status.clone());
+    let (outbox, inbox, status, failures) = (gpu.outbox.clone(), InboxRes(gpu.inbox.clone()), gpu.status.clone(), gpu.failures.clone());
+    let groups = GroupCount(gpu.groups.clone());
     app.insert_resource(gpu)
+        .init_resource::<SurfaceGridSetting>()
         // (The render world's extract reads it from the main world.)
         .insert_resource(outbox.clone())
         .init_resource::<KernelShaders>()
         .add_plugins(ExtractResourcePlugin::<KernelShaders>::default())
-        .add_systems(Startup, load_shaders);
+        .add_systems(Update, decide_grid.run_if(|gpu: Res<SurfaceGpu>| gpu.grid == Grid::Undecided));
     let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
     render_app
         .insert_resource(outbox)
         .insert_resource(inbox)
         .insert_resource(status)
+        .insert_resource(failures)
+        .insert_resource(groups)
         .init_resource::<RenderSurface>()
         .init_resource::<SurfaceAtlases>()
         .add_systems(ExtractSchedule, extract_work)
@@ -553,8 +674,44 @@ pub(super) fn build(app: &mut App) {
         .add_systems(RenderGraph, run_jobs);
 }
 
+/// The first frame (the settings are read at `PostStartup`): the switch, then the adapter; only with both the kernels'
+/// shaders are made (their pipelines are then queued by the render world).
+fn decide_grid(
+    mut gpu: ResMut<SurfaceGpu>,
+    setting: Res<SurfaceGridSetting>,
+    adapter: Option<Res<RenderAdapter>>,
+    info: Option<Res<RenderAdapterInfo>>,
+    device: Option<Res<RenderDevice>>,
+    mut shaders: ResMut<Assets<Shader>>,
+    mut out: ResMut<KernelShaders>,
+) {
+    let read_write = |f| adapter.as_ref().is_some_and(|a| a.get_texture_format_features(f).flags.contains(TextureFormatFeatureFlags::STORAGE_READ_WRITE));
+    let rw = read_write(TextureFormat::Rgba32Float) && read_write(TextureFormat::R32Float);
+    let discrete = info.as_ref().is_some_and(|i| format!("{:?}", i.device_type).contains("Discrete"));
+    let max_texture = device.as_ref().map_or(0, |d| d.limits().max_texture_dimension_2d);
+    let env = |k| std::env::var(k).ok();
+    gpu.grid = match choose(env("SE_THROW_SURFACE").as_deref(), env("SE_THROW_SURFACE_RES").as_deref(), *setting, discrete, rw, max_texture) {
+        Ok(res) => Grid::On(res),
+        Err(why) => Grid::Off(why),
+    };
+    match &gpu.grid {
+        Grid::On(res) => {
+            info!(
+                "throw: surface: the grid is on: a {} GPU, the first set {}×{res}, the others {}×{}",
+                if discrete { "discrete" } else { "non-discrete" },
+                res * 2,
+                atlas::set_resolution(1, *res) * 2,
+                atlas::set_resolution(1, *res)
+            );
+            load_shaders(&mut shaders, &mut out, &gpu.status);
+        }
+        Grid::Off(why) => info!("throw: surface: the surface grid is {why}: no kernel or surface texture is made"),
+        Grid::Undecided => {}
+    }
+}
+
 /// The kernels' shaders from the asset files (each file composed with its imports once).
-fn load_shaders(mut shaders: ResMut<Assets<Shader>>, mut out: ResMut<KernelShaders>, gpu: Res<SurfaceGpu>) {
+fn load_shaders(shaders: &mut Assets<Shader>, out: &mut KernelShaders, status: &KernelStatus) {
     let mut by_file: HashMap<&str, Handle<Shader>> = HashMap::new();
     for (kernel, def) in kernels::all_defs() {
         let handle = match by_file.get(def.file) {
@@ -567,7 +724,8 @@ fn load_shaders(mut shaders: ResMut<Assets<Shader>>, mut out: ResMut<KernelShade
                 }
                 Err(e) => {
                     error!("throw: surface: {e}");
-                    gpu.status.set(KernelState::Failed(e));
+                    status.set(KernelState::Failed(e));
+                    out.0.clear();
                     return;
                 }
             },
@@ -576,7 +734,8 @@ fn load_shaders(mut shaders: ResMut<Assets<Shader>>, mut out: ResMut<KernelShade
     }
 }
 
-/// Queues the pipelines once the shaders are here; when every one is built, the executor gets them.
+/// Queues the pipelines once the shaders are here (only when the grid is on); when every one is built, the executor
+/// gets them.
 fn prepare_kernels(shaders: Option<Res<KernelShaders>>, cache: Res<PipelineCache>, mut rs: ResMut<RenderSurface>, status: Res<KernelStatus>) {
     if rs.done {
         return;
@@ -585,7 +744,7 @@ fn prepare_kernels(shaders: Option<Res<KernelShaders>>, cache: Res<PipelineCache
     if rs.queued.is_empty() {
         for (kernel, handle) in &shaders.0 {
             let def = match kernel {
-                Some(k) => kernels::kernel_def(*k).expect("a ported kernel"),
+                Some(k) => kernels::kernel_def(*k).expect("every kernel has a definition"),
                 None => &kernels::CLEAR_MAP,
             };
             let layout = BindGroupLayoutDescriptor::new(def.file, &kernels::layout_entries(def));
@@ -639,14 +798,22 @@ fn extract_work(outbox: Extract<Res<Outbox>>, mut rs: ResMut<RenderSurface>, mut
         match m {
             Message::Work(w) => rs.works.push(w),
             Message::Released(t) => {
-                atlases.datamaps.remove(&t);
+                atlases.maps.remove(&t);
             }
         }
     }
 }
 
-/// Runs the frame's jobs of every collision, in the order they came.
-fn run_jobs(mut ctx: RenderContext, device: Res<RenderDevice>, queue: Res<RenderQueue>, mut rs: ResMut<RenderSurface>, mut atlases: ResMut<SurfaceAtlases>) {
+/// Runs the frame's jobs of every collision, in the order they came (each job as `kernels::expand` splits it).
+fn run_jobs(
+    mut ctx: RenderContext,
+    device: Res<RenderDevice>,
+    queue: Res<RenderQueue>,
+    mut rs: ResMut<RenderSurface>,
+    mut atlases: ResMut<SurfaceAtlases>,
+    failures: Res<Failures>,
+    groups: Res<GroupCount>,
+) {
     if rs.works.is_empty() {
         return;
     }
@@ -656,24 +823,40 @@ fn run_jobs(mut ctx: RenderContext, device: Res<RenderDevice>, queue: Res<Render
         return;
     };
     let mut works = std::mem::take(works);
+    for w in works.iter_mut() {
+        w.jobs = std::mem::take(&mut w.jobs).into_iter().flat_map(kernels::expand).collect();
+    }
     // (`SE_PERF` lists the jobs' GPU time as `throw_surface`.)
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
     let span = diagnostics.time_span(ctx.command_encoder(), "throw_surface");
     let encoder = ctx.command_encoder();
+    let mut failed = Vec::new();
     {
         let mut runs: Vec<Run> = works
             .iter_mut()
             .map(|w| Run { atlas: &w.atlas, roles: &mut w.roles, jobs: &w.jobs, set: w.set, generation: w.generation })
             .collect();
-        exec.run(&device, &queue, encoder, kernels, &mut runs, pending);
+        exec.run(&device, &queue, encoder, kernels, &mut runs, pending, &mut failed);
+    }
+    groups.0.store(exec.cached_groups(), Ordering::Relaxed);
+    for f in &failed {
+        error!("throw: surface: set {}: {}", f.set, f.why);
+    }
+    if !failed.is_empty()
+        && let Ok(mut all) = failures.0.lock()
+    {
+        all.extend(failed);
     }
     for w in works {
         if let Some((path, origin, size)) = w.dump {
             exec.dump(&device, encoder, &w.atlas, &w.roles, origin, size, path, pending);
         }
-        if let Some(&t) = w.roles.0.first() {
-            atlases.datamaps.insert(w.target, w.atlas.maps[t].view.clone());
+        let view = |role: usize| w.roles.0.get(role).map(|&t| w.atlas.maps[t].view.clone());
+        let phase = atlas::role_of(se_core::usim::surface::Map::PhaseColors, w.atlas.slots).and_then(view);
+        if let (Some(datamap), Some(accumulated_phase), Some(phase_colors)) = (view(0), view(4), phase) {
+            let normalmap = w.atlas.normal.view.clone();
+            atlases.maps.insert(w.target, SurfaceViews { datamap, accumulated_phase, normalmap, phase_colors });
         }
     }
     span.end(ctx.command_encoder());
@@ -692,6 +875,31 @@ pub(super) fn log_state(world: &mut World) {
     for line in world.resource::<SurfaceGpu>().state_lines() {
         info!("{line}");
     }
+    let groups = world.resource::<SurfaceGpu>().groups.load(Ordering::Relaxed);
+    info!("throw: surface: {groups} bind groups kept");
+    // Each target's readbacks as the core holds them: its sea level, its surface temperature, its surface materials.
+    let mut worlds = world.resource_mut::<ThrowWorlds>();
+    for c in worlds.iter_mut() {
+        let name = c.name.clone();
+        let ids: Vec<BodyId> = c.world().bodies().map(|(id, _)| id).collect();
+        let Some(id) = ids.into_iter().find(|&id| c.label(id) == name) else { continue };
+        let Some(b) = c.world().body(id) else { continue };
+        let Some(s) = b.surface else { continue };
+        let materials: Vec<String> = b
+            .material_buckets
+            .iter()
+            .filter_map(|k| se_core::usim::materials::material(k.material_id).filter(|m| m.surface_simulated).map(|m| (m.name, k)))
+            .map(|(m, k)| format!("{m} {:.6e} kg (solid {:.4}, liquid {:.4}, gas {:.4})", k.mass, k.phases.x, k.phases.y, k.phases.z))
+            .collect();
+        info!(
+            "throw: surface: {name}: sea level {:.3} m, elevation (min, max, mean) {:?} m, surface T (max, min, mean) {:?} K, readback received {}; {}",
+            s.sea_level,
+            s.elevation.to_array(),
+            s.temperature_surface.to_array(),
+            s.readback_received,
+            materials.join("; ")
+        );
+    }
 }
 
 /// `throw surface dump FILE [BODY]`: the next frame writes that collision's (or the first one's) target datamap tile.
@@ -705,9 +913,15 @@ pub(super) fn dump_command(world: &mut World, file: &str, body: Option<&str>) {
     info!("throw: surface dump: {file} requested");
 }
 
-/// `throw selftest`: the kernels against their worked values on a small atlas of its own.
+/// `throw selftest`: the kernels against their worked values on a small atlas of their own (only when the grid is on:
+/// with it off, nothing of this module may be made).
 pub(super) fn selftest_command(world: &mut World) {
-    if world.resource::<SurfaceGpu>().status.get() != KernelState::Ready {
+    let gpu = world.resource::<SurfaceGpu>();
+    if let Grid::Off(why) = &gpu.grid {
+        warn!("throw: selftest: the surface grid is {why}: nothing is run");
+        return;
+    }
+    if gpu.status.get() != KernelState::Ready {
         warn!("throw: selftest: the kernels are not built (yet); try again in a moment");
         return;
     }
@@ -721,4 +935,37 @@ pub(super) fn selftest_command(world: &mut World) {
         info!("{}", r.line());
     }
     info!("throw: selftest: {} checks, {} failed", results.len(), failed);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_switch_comes_before_the_adapter() {
+        use SurfaceGridSetting::{Auto, Off, Size};
+        // `auto`: US's size for an 8 GB card on a discrete adapter, US's smallest on any other.
+        assert_eq!(choose(None, None, Auto, true, true, 16384), Ok(2048));
+        assert_eq!(choose(None, None, Auto, false, true, 16384), Ok(256));
+        assert_eq!(choose(None, None, Size(512), true, true, 16384), Ok(512));
+        // The environment wins: off, or a size US can have.
+        assert!(choose(Some("0"), Some("512"), Auto, true, true, 16384).unwrap_err().contains("SE_THROW_SURFACE=0"));
+        assert_eq!(choose(Some("1"), Some("512"), Off, true, true, 16384), Ok(512));
+        assert_eq!(choose(None, Some("700"), Auto, true, true, 16384), Ok(2048));
+        assert!(choose(None, None, Off, true, false, 16384).unwrap_err().contains("ThrowSurfaceGrid"));
+        // An adapter that cannot read and write float storage in place: off, with why.
+        assert!(choose(None, None, Auto, true, false, 16384).unwrap_err().contains("cannot read and write"));
+        // Never wider than the GPU's largest texture.
+        assert_eq!(choose(None, None, Auto, true, true, 2048), Ok(1024));
+    }
+
+    #[test]
+    fn the_setting_reads_back_what_it_writes() {
+        for s in [SurfaceGridSetting::Auto, SurfaceGridSetting::Off, SurfaceGridSetting::Size(256), SurfaceGridSetting::Size(2048)] {
+            assert_eq!(SurfaceGridSetting::parse(&s.cfg_value()), Some(s));
+        }
+        assert_eq!(SurfaceGridSetting::parse(" OFF "), Some(SurfaceGridSetting::Off));
+        assert_eq!(SurfaceGridSetting::parse("300"), None);
+        assert_eq!(SurfaceGridSetting::parse("4096"), None);
+    }
 }
