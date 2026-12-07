@@ -32,10 +32,15 @@ until the feature is complete unless you say so.
   - A CRASH found by that review, in the surface map (2 of 12 runs, as a collision's textures are made:
     "Mismatched pop_error_scope call", `surface/atlas.rs:147`): sent to the builder who owns those files now,
     to repair before anything else.
-  - Step 4, second half, a builder is on it: stars, black holes, supernovae and making them; a rule for a
-    collision that runs without the surface map (the hit planet is kept out of the mass loss, which would blow
-    it away at the 100,000 K it reads there); switches P2 and P3 for two small slips of Universe Sandbox's
-    seeding (a started Earth reads 2 K cool, its sea 25 m low).
+  - Step 4, second half, built in the core (6bf82e7), a reviewer is on it: stars, black holes, supernovae and
+    making them (the Sun comes out at its real radius and light; a 20 solar mass star dies as a supernova and
+    leaves a neutron star); a rule for a collision that runs without the surface map (the hit planet is kept
+    out of the mass loss, which would blow it away at the 100,000 K it reads there); switches P2 and P3 for
+    two small slips of Universe Sandbox's seeding (a started Earth reads 2 K cool, its sea 25 m low); the
+    scene R4c's early break-up traced to how the test rebuilt the scene (13 frames early now, not yet exact).
+    Its game side (the panel's star row, thrown stars drawn and lighting) is not built yet.
+  - A builder is on the core's last pieces: a body's height maps (so a thrown rock's own surface and a far
+    target's are not flat), and the recorded black-hole scene R8 as a test.
   - From step 6, done and reviewed (0d4f9e0): thrown rocks drawn as Universe Sandbox draws them (small ones
     lumpy, big ones round), gas at half resolution (9 ms down to 2 to 3 ms inside the cloud), the glow's fixes.
     Left for step 6's rest: fragments at 3,000 K are still flat cream shapes; the number behind "a 1,000 K rock

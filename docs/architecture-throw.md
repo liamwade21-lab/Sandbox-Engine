@@ -364,6 +364,18 @@ is added to `se_core` without the orchestrator's yes (it has glam, libm, serde, 
     (default `false`) keeps a body that should have a tile but has none out of atmospheric mass loss and
     volatilization. Only the acceptance's "fed" replays set it. It is the port's own rule, not a quirk: US has
     no such body.
+  - As built by P7b (6bf82e7), in `usim::create`: `create_star(mass_kg: f64, age_draw: f64)`,
+    `database_to_star(name: &str, mass_kg: f64, radius_m: f64, age_s: Option<f64>, luminosity_w: Option<f64>,
+    spin: Option<Spin>)`, `create_white_dwarf(mass_kg: f64, age_s: f64)`, `create_neutron_star(mass_kg: f64,
+    age_s: f64, day_length_hours: f64)`, `database_to_black_hole(mass_kg: f64)`, each
+    `-> Result<Body, UsimError>`. `StarKind::of(&Body) -> Option<StarKind>`; a star's light is
+    `body.luminosity`, its temperature `body.temperature.surface`. The frame's report:
+    `ReportEvent::Supernova { id, kind, shell, position, velocity, progenitor_radius, total_cloud_mass }`,
+    `ReportEvent::SupernovaLight { shell, luminosity }` each frame, `ShellDissipated { shell }` at its end.
+    `BodyEdit::LightOnlySunLight { luminosity_w, temperature_k }`. US's 20 to 60 nova blobs are visual particles
+    of US's own, not bodies: the core does not spawn them (the game draws them from the report). The writer found
+    that `create_star` at 11 solar masses and above comes back at about 11.4 (being checked by the review). The
+    switches `p2_seed_temperature_lapse` and `p3_seeded_sea_level_kept` exist.
   - *Found by P7a-game's review (2026-12-06), for P7b-game:* a planet that US's table of known bodies does not
     hold gets no magnetic field, and US's stellar-wind loss then makes it shed tiny gas puffs for ever (2 a frame
     for Kepler-16 b, 500 a second for a hot Jupiter): US's own behaviour, kept. But the game's rule that ends an

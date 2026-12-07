@@ -442,6 +442,8 @@ How it is drawn, whatever the look:
 | N2 | The merged spin is divided by the moment of inertia from before the merge (FR §7) | a slip; one argument |
 | N4 | A black hole inside a planet breaks it into only 10 pieces (FR §7) | a slip; one field |
 | P1 | A body that joins a running collision can read 0 K for 3 to 5 frames: a sea-level answer that arrives in the frame its surface tile is handed out marks its temperature as "received" before any temperature came (found by the port, 2026-12-06; `ResolveTemperatureReadbackJob.cs:132`, `TemperatureSystem.cs:1893`) | a slip: fragments made in that window would be at 0 K. The fix keeps the body's starting temperature until a real one arrives |
+| P2 | A body whose surface map has just been made reads cooler than it started (Earth: 286.95 K against 289.14 K; US's own Earth drops from 287 K to 281 K): the starting temperature is stored as the sea-level temperature, and the first answer subtracts the cooling with height over the land (found by the port, 2026-12-06; `SurfaceInitTemperatureSystem.cs:142`, `ResolveTemperatureReadbackJob.cs:118`) | a slip: starting a collision must not change the planet. The fix stores the sea-level temperature that reads back as the starting one |
+| P3 | The same body's sea level reads a little off what it was given (Earth: 25 m low): the first answer replaces it through a four-point curve (found by the port, 2026-12-06; `ResolveElevationReadbackJob.cs:158-191`) | a slip, for the same reason. The fix keeps the given sea level until the amount of liquid changes |
 
 Built as switches but off by default: T2.7b, the boiling point (FR: needs a clamp at the critical temperature and US's
 behaviour is partly tuned around the bug; tried in P10).
