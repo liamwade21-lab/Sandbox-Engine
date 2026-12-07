@@ -2,8 +2,8 @@
 //! not a mod. [`BodyOverrides`], through which a simulation moves, resizes, reshapes and destroys catalog bodies for a
 //! while; up to four collisions, each a `se_core::usim` world run round its target (`worlds.rs`), stepped every frame by
 //! the bridge (`bridge.rs`, its clock `clock.rs`, the conversions in `frames.rs`), its fragments drawn as Universe Sandbox
-//! draws them (`fragments.rs`, `fragments/gpu.rs`) and its thrown bodies as it draws a fresh rock (`draw.rs`,
-//! `draw/gpu.rs`), its surface grid's
+//! draws them (`fragments.rs`, `fragments/gpu.rs`), its thrown bodies as it draws a fresh rock (`draw.rs`,
+//! `draw/gpu.rs`) and its thrown stars with SE's own star sphere and sprite (`stars.rs`), its surface grid's
 //! kernels run on the GPU (`surface/`); the
 //! Throw panel (`panel.rs`), aiming and the click (`aim.rs`, `click.rs`), the path preview (`preview.rs`) and the one way a
 //! throw from the camera is made (`launch.rs`); the `throw` dev command (`dev.rs`); Universe Sandbox's own files for the
@@ -24,6 +24,7 @@ mod frames;
 mod launch;
 mod panel;
 mod preview;
+mod stars;
 mod surface;
 mod tune;
 mod worlds;
@@ -56,6 +57,8 @@ impl Plugin for ThrowPlugin {
             .init_resource::<dev::DevOverrides>()
             .init_resource::<ThrowWorlds>()
             .init_resource::<ThrownBodies>()
+            .init_resource::<bridge::ThrownStars>()
+            .init_resource::<stars::StarPool>()
             .init_resource::<bridge::ThrowTrace>()
             .init_resource::<draw::RockFrame>()
             .init_resource::<fragments::FragmentFrame>()
@@ -72,7 +75,7 @@ impl Plugin for ThrowPlugin {
                     .before(SystemSteps::Bodies)
                     .in_set(UniverseSet::Simulate),
             )
-            .add_systems(PostUpdate, (draw::build_frame, fragments::build_frame).in_set(UniverseSet::FloatingOrigin))
+            .add_systems(PostUpdate, (draw::build_frame, fragments::build_frame, stars::draw_stars).in_set(UniverseSet::FloatingOrigin))
             // After the overlay's click hand-over (`overlay.rs` `pick_on_click`, in `Update`).
             .add_systems(PostUpdate, click::take_click)
             .add_systems(EguiPrimaryContextPass, (click::track_aim, panel::draw_panel).chain().in_set(crate::skin::UiSet::Draw));
@@ -210,7 +213,7 @@ mod tests {
     use bevy::math::{DQuat, DVec3};
     use se_core::usim::RockMix;
 
-    use super::worlds::{TargetSpec, Throw};
+    use super::worlds::{Make, TargetSpec, Throw};
     use super::*;
 
     /// A record edited in place ends the override and the collision set on it; an edit of another record ends nothing.
@@ -238,9 +241,10 @@ Planet \"Gamma\" { ParentBody \"Sol\" Radius 2000 Mass 0.05 }
             surface_temperature_k: 200.0,
             record,
             jd: 2_461_000.5,
+            star: None,
         };
         let place = se_core::upos::UPos::from_meters(DVec3::new(0.0, 1.0e8, 0.0));
-        let t = Throw { mix: RockMix::Rock, radius_m: 1.0e4, place, velocity_ms: DVec3::ZERO, surface_temperature_k: 200.0 };
+        let t = Throw { make: Make::Rock(RockMix::Rock, 1.0e4), place, velocity_ms: DVec3::ZERO, surface_temperature_k: 200.0 };
         worlds.throw(g, Some(&spec), &t, 1.0, se_core::upos::UPos::ZERO).unwrap();
         let o = BodyOverride { pos: se_core::upos::UPos::ZERO, orient: DQuat::IDENTITY, radius_m: 1.0, shape: DVec3::ONE, mass_kg: 1.0, gone: false, star: None };
         for x in [a, b, g] {

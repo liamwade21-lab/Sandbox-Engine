@@ -1,8 +1,9 @@
 //! The bridge: each frame every collision's world is stepped (its clock keeps it on the game's: `clock.rs`), then what
 //! the rest of the game reads is written, in the frame of the collision's main body (`frames::Shown`). A body that
 //! stands for a catalog body writes its `BodyOverride` (its place, the anchor while it is the main body; turn, radius,
-//! mass; gone when it died); every other body goes into [`ThrownBodies`], rebuilt each frame, which is all the drawing
-//! reads. A collision just started gets its system's suns first, and after each frame they are put where their stars are
+//! mass; a star's light; gone when it died); every other body goes into [`ThrownBodies`], rebuilt each frame, which is
+//! all the drawing reads, the star-like ones listed again in [`ThrownStars`] with their kind and light. A collision just
+//! started gets its system's suns first, and after each frame they are put where their stars are and given their light
 //! (`worlds/suns.rs`). Nothing non-finite is ever written: a collision whose world turns non-finite is ended first. Runs
 //! in `PostUpdate` after `SystemSteps::Select` and before `SystemSteps::Bodies`, so it asks the ephemeris for the
 //! anchors itself. With no collision it returns at once.
@@ -17,7 +18,7 @@ use se_core::catalog::ObjectRef;
 use se_core::ephemeris::Ephemeris;
 use se_core::upos::UPos;
 use se_core::usim::surface::HeightMaps;
-use se_core::usim::{Body, BodyId, FrameOutput, SubstepBudget, Tags};
+use se_core::usim::{Body, BodyId, FrameOutput, StarKind, SubstepBudget, Tags};
 
 use super::surface::{Gate, SurfaceHook};
 use super::worlds::{Collision, End, GameFrame, Kind, ThrowWorlds};
@@ -65,6 +66,30 @@ pub struct ThrownBody {
 /// This frame's thrown bodies and fragments of every collision.
 #[derive(Resource, Default)]
 pub struct ThrownBodies(pub Vec<ThrownBody>);
+
+/// A star-like body among this frame's [`ThrownBodies`] (a thrown star, white dwarf, neutron star or black hole, or
+/// what a star thrown at left when it died): its kind and light. Its place, radius and temperature are its
+/// `ThrownBodies` entry's, at `index`. `stars.rs` draws the stars, white dwarfs and neutron stars, `draw.rs` the black
+/// holes; neither draws them as rocks.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ThrownStar {
+    /// Its entry in `ThrownBodies` this frame.
+    pub index: usize,
+    pub kind: StarKind,
+    /// Its luminosity (W; US's `Luminosity`, 0 for a black hole).
+    pub luminosity_w: f64,
+}
+
+/// This frame's star-like bodies of every collision, rebuilt with [`ThrownBodies`].
+#[derive(Resource, Default)]
+pub struct ThrownStars(pub Vec<ThrownStar>);
+
+impl ThrownStars {
+    /// The star-like body at `ThrownBodies` entry `index`, if it is one.
+    pub fn at(&self, index: usize) -> Option<&ThrownStar> {
+        self.0.iter().find(|s| s.index == index)
+    }
+}
 
 /// `throw trace FILE`: one row per world body per frame, with the columns of the recordings' `frames.csv` (the
 /// decompile's `docs/golden-traces.md` §1). `frame` counts the collision's frames from 0; `bodyId` is the entity index
@@ -174,7 +199,7 @@ impl FrameRate {
 #[allow(clippy::too_many_arguments)]
 pub(super) fn step_worlds(
     mut worlds: ResMut<ThrowWorlds>,
-    mut thrown: ResMut<ThrownBodies>,
+    (mut thrown, mut stars): (ResMut<ThrownBodies>, ResMut<ThrownStars>),
     mut overrides: ResMut<BodyOverrides>,
     mut trace: ResMut<ThrowTrace>,
     data: Res<SeData>,
@@ -189,6 +214,9 @@ pub(super) fn step_worlds(
     if worlds.is_empty() {
         if !thrown.0.is_empty() {
             thrown.0.clear();
+        }
+        if !stars.0.is_empty() {
+            stars.0.clear();
         }
         return;
     }
@@ -209,6 +237,7 @@ pub(super) fn step_worlds(
     worlds.light(&data.catalog, &eph, &overrides, sim.jd);
     let mut ended = Vec::new();
     thrown.0.clear();
+    stars.0.clear();
     for c in worlds.iter_mut() {
         // Each world takes its share of the frame's real time: its clock runs N times fast for N worlds.
         let mut clock = || origin.elapsed().as_secs_f64() * n;
@@ -234,12 +263,16 @@ pub(super) fn step_worlds(
         }
         let shown = c.shown(eph.position(c.target, sim.jd));
         overrides.set(c.target, c.target_override(&shown));
-        // The suns where the next frame's light comes from: their stars at this frame's end.
-        c.place_suns(&eph, sim.jd);
+        // The suns where the next frame's light comes from: their stars at this frame's end, with their light now (a star
+        // in a collision of its own: its override's, written above if its collision ran first, else the frame before).
+        c.place_suns(&eph, sim.jd, &overrides);
         let target = c.target;
-        thrown.0.extend(c.others().map(|(id, b, kind)| {
+        for (id, b, kind) in c.others() {
+            if let Some(kind) = StarKind::of(b) {
+                stars.0.push(ThrownStar { index: thrown.0.len(), kind, luminosity_w: b.luminosity.map_or(0.0, |l| l.value) });
+            }
             let particle = b.managed.as_ref().and_then(|m| m.particle.as_ref());
-            ThrownBody {
+            thrown.0.push(ThrownBody {
                 pos: shown.to_se(b.position.value),
                 radius_m: b.radius.value,
                 mass_kg: b.mass.value,
@@ -257,8 +290,8 @@ pub(super) fn step_worlds(
                 black_hole: b.tags.contains(Tags::BLACK_HOLE),
                 outer_material: if kind == Kind::Thrown { outer_material(b) } else { None },
                 height_maps: if kind == Kind::Thrown { b.height_maps } else { None },
-            }
-        }));
+            });
+        }
     }
     for (target, end) in ended {
         let names = worlds.reset(Some(target), &mut overrides);

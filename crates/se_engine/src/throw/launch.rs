@@ -1,8 +1,9 @@
-//! A throw from the camera at an aimed point: the one way the `throw rock|iron|ice` dev command (`dev.rs`) and the
-//! panel's click (`click.rs`) make a throw, with the same refusals and messages. The body starts
-//! [`tune::SPAWN_RADII`] of its radii ahead of the camera on the line to the aimed point and flies straight at it at the
-//! set speed, relative to the body aimed at (the spec's "The click"). [`plan`] and [`clear_of`] are the pure part, which
-//! the panel's hover also asks every frame (the red crosshair, the back-away distance, the path preview's start).
+//! A throw from the camera at an aimed point: the one way the `throw KIND` dev command (`dev.rs`) and the panel's click
+//! (`click.rs`) make a throw, with the same refusals and messages. The body starts [`tune::SPAWN_RADII`] of its radii
+//! ahead of the camera on the line to the aimed point and flies straight at it at the set speed, relative to the body
+//! aimed at (the spec's "The click"). [`plan`] and [`clear_of`] are the pure part, which the panel's hover also asks
+//! every frame (the red crosshair, the back-away distance, the path preview's start). A star-like body's radius is the
+//! one it will have: [`made_size`] makes it from the stream its throw will draw from.
 //!
 //! One instant, one frame: a throw is worked out as the camera's place RELATIVE TO the body aimed at, both as the
 //! player sees them drawn ([`Planned`]), and that relative start and velocity are what the world gets, from its main
@@ -14,21 +15,96 @@ use bevy::prelude::*;
 use se_core::catalog::ObjectRef;
 use se_core::ephemeris::Ephemeris;
 use se_core::upos::UPos;
-use se_core::usim::RockMix;
+use se_core::usim::rng::NRandom;
+use se_core::usim::{self, RockMix, StarKind};
 
-use super::worlds::{Aim, TargetSpec, Throw, ThrowWorlds, check_throw, mix_name};
-use super::{frames, tune};
+use super::worlds::{Aim, Make, TargetSpec, Throw, ThrowWorlds, check_throw, make_star, mix_name, star_name};
+use super::{RecordId, frames, tune};
 use crate::camera::FlyCamera;
 use crate::data::SeData;
 use crate::system::{BodyLighting, SystemBody};
 use crate::universe::SimTime;
 
-/// What is thrown: a rock of a mix, its diameter and its speed relative to the target.
+/// What kind of body is thrown: a rock of a mix, or a star-like body (the panel's Rock and Stars rows).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pick {
+    Rock(RockMix),
+    Star(StarKind),
+}
+
+impl Pick {
+    /// Its kind in words ("rock", "white dwarf").
+    pub fn name(self) -> &'static str {
+        match self {
+            Pick::Rock(mix) => mix_name(mix),
+            Pick::Star(kind) => star_name(kind),
+        }
+    }
+
+    /// The range of its size: a rock's diameter (km), a star-like body's mass (solar masses).
+    pub fn size_range(self) -> (f64, f64) {
+        match self {
+            Pick::Rock(_) => tune::SIZE_KM,
+            Pick::Star(kind) => tune::star_mass_range_suns(kind),
+        }
+    }
+
+    /// The dev command's word for it (`throw KIND`, `throw ui KIND`).
+    pub fn parse(word: &str) -> Option<Pick> {
+        Some(match word {
+            "rock" => Pick::Rock(RockMix::Rock),
+            "iron" => Pick::Rock(RockMix::Iron),
+            "ice" => Pick::Rock(RockMix::Ice),
+            "star" => Pick::Star(StarKind::Star),
+            "whitedwarf" => Pick::Star(StarKind::WhiteDwarf),
+            "neutron" => Pick::Star(StarKind::NeutronStar),
+            "blackhole" => Pick::Star(StarKind::BlackHole),
+            _ => return None,
+        })
+    }
+}
+
+/// What is thrown: its kind, its size (a rock's diameter in km, a star-like body's mass in solar masses) and its speed
+/// relative to the target.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Launch {
-    pub mix: RockMix,
-    pub diam_km: f64,
+    pub pick: Pick,
+    pub size: f64,
     pub speed_kms: f64,
+}
+
+impl Launch {
+    /// What the throw makes.
+    pub fn make(&self) -> Make {
+        match self.pick {
+            Pick::Rock(mix) => Make::Rock(mix, self.size * 500.0),
+            Pick::Star(kind) => Make::Star(kind, self.size * tune::US_SOLAR_MASS_KG),
+        }
+    }
+
+    /// Its size in words: "3,475 km", "1.4 solar masses".
+    pub fn size_words(&self) -> String {
+        match self.pick {
+            Pick::Rock(_) => format!("{} km", super::panel::thousands(self.size)),
+            Pick::Star(_) => format!("{} solar masses", super::panel::significant(self.size)),
+        }
+    }
+}
+
+/// The radius (m) and mass (kg) of what `make` makes when thrown at a target whose thread stream is `thread`
+/// (`ThrowWorlds::thread_stream`): a rock's radius and the mass the core gives it; a star-like body as `make_star`
+/// makes it from a copy of the stream, which is what its throw will make. `Err`: it cannot be made (the words say why).
+pub fn made_size(make: Make, mut thread: NRandom) -> Result<(f64, f64), String> {
+    match make {
+        Make::Rock(mix, r) => usim::rock(r, mix, true, None).map(|b| (r, b.mass.value)).map_err(|e| format!("the {} cannot be made: {e}", mix_name(mix))),
+        Make::Star(kind, m) => make_star(kind, m, &mut thread).map(|b| (b.radius.value, b.mass.value)),
+    }
+}
+
+/// The thread stream a throw at `obj` draws from now (its collision's, or a new one's).
+pub fn thread_for(worlds: &ThrowWorlds, data: &SeData, obj: ObjectRef) -> NRandom {
+    let name = RecordId::of(&data.catalog, obj).map(|r| r.name).unwrap_or_default();
+    worlds.thread_stream(obj, &name)
 }
 
 /// Where on the target a throw is aimed.
@@ -55,8 +131,8 @@ pub enum Refusal {
     /// The start would touch, lie inside or lie behind another body of the target's collision (a thrown body, a big
     /// fragment): back away so many km along the line.
     Crowded { back_km: f64 },
-    /// A star: the physics cannot make one yet (P7).
-    Star,
+    /// The body cannot be made (a mass outside its kind's range, the physics refusing every age drawn): why.
+    Unmade(String),
 }
 
 impl Refusal {
@@ -70,7 +146,7 @@ impl Refusal {
             Refusal::Crowded { back_km } => {
                 format!("the {what} would start touching, inside or behind another body of {target}'s collision: back away {back_km:.0} km")
             }
-            Refusal::Star => "Stars can't be thrown at yet.".to_string(),
+            Refusal::Unmade(e) => e.clone(),
         }
     }
 }
@@ -167,13 +243,12 @@ fn logged(result: Result<String, String>) -> Result<String, String> {
 }
 
 /// The plan of a throw of `l` from the camera at `spot` on `body`, from the camera and what it aims at (its collision's
-/// main body, or the body) as they are drawn now.
+/// main body, or the body) as they are drawn now, with the radius the thrown body will have.
 fn plan_from_camera(world: &mut World, l: &Launch, body: &SystemBody, spot: Spot) -> Result<Planned, String> {
     let name = world.resource::<SeData>().catalog.display_name(body.obj).to_string();
-    let what = mix_name(l.mix);
-    if body.star {
-        return Err(Refusal::Star.words(what, &name));
-    }
+    let what = l.pick.name();
+    let thread = thread_for(world.resource::<ThrowWorlds>(), world.resource::<SeData>(), body.obj);
+    let (radius, _) = made_size(l.make(), thread)?;
     let aim = drawn_aim(world, body);
     let aimed = match spot {
         Spot::Centre => DVec3::ZERO,
@@ -181,23 +256,20 @@ fn plan_from_camera(world: &mut World, l: &Launch, body: &SystemBody, spot: Spot
         Spot::Place(p) => p.delta_m(aim.centre),
     };
     let camera = world.resource::<FlyCamera>().pos.delta_m(aim.centre);
-    plan(camera, aimed, l.diam_km * 500.0, l.speed_kms * 1000.0, aim.radius_m * aim.shape.max_element()).map_err(|r| r.words(what, &name))
+    plan(camera, aimed, radius, l.speed_kms * 1000.0, aim.radius_m * aim.shape.max_element()).map_err(|r| r.words(what, &name))
 }
 
-/// Throws as planned: refused as a star, or when the start would touch, lie inside or behind another body of the
-/// collision ([`clear_of`]; the main body was checked by the plan, and the world checks every body again).
+/// Throws as planned: refused when the body cannot be made, or the start would touch, lie inside or behind another body
+/// of the collision ([`clear_of`]; the main body was checked by the plan, and the world checks every body again).
 fn launch(world: &mut World, l: &Launch, body: &SystemBody, lighting: Option<&BodyLighting>, p: &Planned) -> Result<String, String> {
     let name = world.resource::<SeData>().catalog.display_name(body.obj).to_string();
-    let what = mix_name(l.mix);
-    if body.star {
-        return Err(Refusal::Star.words(what, &name));
-    }
-    let radius = l.diam_km * 500.0;
+    let what = l.pick.name();
+    let thread = thread_for(world.resource::<ThrowWorlds>(), world.resource::<SeData>(), body.obj);
+    let (radius, _) = made_size(l.make(), thread)?;
     clear_of(p, radius, &world.resource::<ThrowWorlds>().others_round(body.obj)).map_err(|r| r.words(what, &name))?;
     let (anchor, centre) = world_frame(world, body);
     let t = Throw {
-        mix: l.mix,
-        radius_m: radius,
+        make: l.make(),
         place: centre.offset_m(p.start),
         velocity_ms: p.velocity,
         surface_temperature_k: tune::equilibrium_temperature(lighting.map_or(0.0, |l| l.heat as f64)),
@@ -273,7 +345,26 @@ mod tests {
         assert_eq!(plan(aimed, aimed, 1.0e5, 1.0e4, EARTH_M), Err(Refusal::AtAim));
         // Out of range: faster than light.
         assert!(matches!(plan(camera, aimed, 1.0e5, 3.0e8, EARTH_M), Err(Refusal::Range(e)) if e.contains("light")));
-        assert_eq!(Refusal::Star.words("rock", "Sun"), "Stars can't be thrown at yet.");
+    }
+
+    /// The size a throw will have: a rock's own radius; a star-like body's as its throw makes it from the same stream (a
+    /// copy, so asking changes nothing), refused outside its kind's range with why.
+    #[test]
+    fn a_throws_size_is_the_made_bodys() {
+        let thread = super::super::worlds::thread_stream("Earth");
+        let (r, m) = made_size(Launch { pick: Pick::Rock(RockMix::Iron), size: 100.0, speed_kms: 10.0 }.make(), thread).unwrap();
+        assert!(r == 5.0e4 && m > 1.0e18, "{r} {m}");
+        let sun = Launch { pick: Pick::Star(StarKind::Star), size: 1.0, speed_kms: 10.0 };
+        let (r, m) = made_size(sun.make(), thread).unwrap();
+        let mut copy = thread;
+        let made = make_star(StarKind::Star, tune::US_SOLAR_MASS_KG, &mut copy).unwrap();
+        assert_eq!((r, m), (made.radius.value, made.mass.value));
+        assert!(r > 5.0e8 && r < 2.0e9, "{r}");
+        let e = made_size(Launch { size: 0.05, ..sun }.make(), thread).unwrap_err();
+        assert!(e.contains("0.08 to 10.99 solar masses"), "{e}");
+        assert_eq!(Pick::parse("whitedwarf"), Some(Pick::Star(StarKind::WhiteDwarf)));
+        assert_eq!(Pick::parse("wd"), None);
+        assert_eq!(sun.size_words(), "1.0 solar masses");
     }
 
     /// The reviewer's ten quick clicks: the first rock sits where the next would start, so each of those is refused with

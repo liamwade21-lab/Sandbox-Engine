@@ -21,7 +21,9 @@ first part). This file: what is here, who must honour it, and the gotchas.
   used to end everything. Not on `revision()`: it changes whenever records are only added (the procedural stars round the
   camera, and at start-up), and a record's index never moves, so an override still names the same body. The first system
   of a run is not a change either: a script's first commands may set overrides.
-- Collisions (P2b, the spec's "try-point A"). `ThrowWorlds` (`worlds.rs`) holds up to four `Collision`s, each one
+- Collisions (P2b, the spec's "try-point A"). `ThrowWorlds` (`worlds.rs`; one job a file under `worlds/`: `target.rs`
+  the catalog body as a target, `collision.rs` one collision and its frame, `make.rs` making a thrown body, `suns.rs`)
+  holds up to four `Collision`s, each one
   `se_core::usim::UsWorld` with its target and everything thrown at it. Each frame the bridge (`bridge.rs` `step_worlds`,
   between `SystemSteps::Select` and `Bodies`) steps every world, then writes the target's `BodyOverride` (its turn,
   radius and mass; `gone` once it is swallowed, and the swallower carries on as the collision's main body) and rebuilds
@@ -50,9 +52,10 @@ first part). This file: what is here, who must honour it, and the gotchas.
   backwards and forward again leaves the world ahead of the date by the backward stretch (it cannot run backwards).
 - The arrival guard (`clock.rs` `arrival_limit_s`, ours, B3 "Corrections"): Universe Sandbox looks for contact once a
   frame, so at a high time speed a fast body could step right over the planet (the reviewer's table: a Moon-sized rock at
-  30 km/s missed from 100,000x up). Each frame the collision (`worlds.rs` `arrival_limit`) looks at every thrown body and
-  every solid fragment of at least `tune::BIG_FRAGMENT_RADIUS_M` (5 km; never gas puffs, which swell to tens of
-  thousands of km and held the clock back for good) that is closing on the main body on a path that comes within 1.5
+  30 km/s missed from 100,000x up). Each frame the collision (`collision.rs` `arrival_limit`) looks at every body the
+  player threw (never a fragment, a gas puff or what is left of a former target: fragments falling into a black hole held
+  a world to 3 s/s at 5,000x; and not at all while the main body is a black hole, whose own US contact rule swallows what
+  crosses it; decided 2026-12-07) that is closing on the main body on a path that comes within 1.5
   of their combined radii of its centre (`tune::ARRIVAL_REACH`, the two bodies alone: a fly-by or debris in orbit is not
   watched), or is touching it whichever way it moves (so a graze takes the same steps until it is out again: without
   that a Moon-sized rock grazing Earth at 30 km/s merged at 1,000x but went through and survived at 10,000x), and the
@@ -65,8 +68,8 @@ first part). This file: what is here, who must honour it, and the gotchas.
   663594.7 s behind the game"). Measured (the reviewer's table, 10 and 3,475 km rocks at 10 to 1,000 km/s, head on and
   grazing, 1,000x to 10,000,000x, fixed-frame and real time): every previewed hit hits, and grazes graze as at 1,000x
   but for two borderline cases (a 3,475 km rock grazing at 100 km/s merged at 1,000x in one run
-  and grazed in another, and grazes above; at 1,000 km/s it destroyed Earth at 1,000,000x where it grazed at the others). After a Moon-sized merge, dozens of big fragments fall back for a long while,
-  so above about 100,000x the world runs at a third of the game's speed meanwhile (the panel's "lags"). Note US's own quirk (port guide
+  and grazed in another, and grazes above; at 1,000 km/s it destroyed Earth at 1,000,000x where it grazed at the others)
+  (measured while the guard still watched solid fragments of 5 km and more too). Note US's own quirk (port guide
   §6.1): a body whose predicted closest approach over the NEXT frame lies inside the target is swallowed at once, so at
   a high speed a hit lands up to one (guarded) frame early, and its "contact" log line can come with the rock still
   tens of thousands of km out (the line gives the distance).
@@ -76,18 +79,24 @@ first part). This file: what is here, who must honour it, and the gotchas.
   that throws with `throw place` repeats bit for bit (a `throw rock` starts from the camera, whose place can differ by a
   little between runs).
 - What ends by itself: a thrown body or a fragment that is unbound from the main body, moving away from it and more than
-  1,000 of its radii away is removed (`worlds::escapes`; a rock still on its way in from further is kept). A collision
+  1,000 of its radii away is removed (`collision::escapes`; a rock still on its way in from further is kept). A collision
   with nothing thrown left, no fragments and a target nothing ever touched then ends and frees its slot (one log line).
+  The gas puffs of US's stellar-wind loss (budget `VolatileFragmentation`, `collision::is_puff`: a planet US's table of
+  known bodies does not hold has no magnetic field and sheds them for ever, 2 a frame for Kepler-16 b) are drawn but
+  count for none of this: their contacts are no touch, they keep no collision alive, and the phase ignores them.
   A collision any of whose bodies turns non-finite is ended at once, its target restored, with one error line naming it
   and its last throw (the safety net: nothing non-finite ever reaches an override or `ThrownBodies`; `throw poison`
   tests it).
 - Suns that only shine (P7a-game, `worlds/suns.rs`; B8): before a collision's first frame the bridge (`ThrowWorlds::light`)
-  adds one `usim::light_only_sun` for each star (not barycentre) of its target's system, from the catalog's mass,
-  radius, luminosity (`lum_bol` x SE's solar luminosity) and temperature, or a star's `BodyOverride.star` light while one
-  is set (read when the sun is made: the core has no edit for a sun's light); a gone star, a brown dwarf (at or below
+  adds one `usim::light_only_sun` for each star of its target's system the game's own lighting takes (not barycentres,
+  black holes or rogue planets' centres: `climate.rs` `star_light_from`, `display.rs` `view_stars`), from the catalog's
+  mass, radius, luminosity (`lum_bol` x SE's solar luminosity) and temperature, or a star's `BodyOverride.star` light
+  while one is set; a gone star, a brown dwarf (at or below
   US's star line: the core refuses it) and a star that is the collision's own target are left out. One log line says
   which suns light it. After every frame `Collision::place_suns` puts each where its star is at the game's date, through
-  the collision's `Shown` (so a sun is as far from the main body as drawn), with `BodyEdit::LightOnlySunPosition`.
+  the collision's `Shown` (so a sun is as far from the main body as drawn), with `BodyEdit::LightOnlySunPosition`, and
+  gives it its star's light now (the override's, else the catalog's; `BodyEdit::LightOnlySunLight`, only on a change);
+  a sun whose star is gone is taken out of that world for good (a reset of the star's collision does not bring it back).
   `Collision::suns` says which world body stands for which star (the trace labels a sun by its star's name). A sun is no
   body of the collision (`Body::is_light_only_sun`): never in `others()` (so not drawn, nor in `ThrownBodies`, the panel or
   `throw state`'s counts), the arrival guard, `others_round`, the removal of far bodies, the takeover's heir, the phase or
@@ -105,9 +114,30 @@ first part). This file: what is here, who must honour it, and the gotchas.
   from its name), starting at SE's own average temperature (the info panel's) or, without one, the equilibrium under its
   star (`tune.rs`). A rock is `usim::create::rock(.., keep_radius: true, ..)` at that equilibrium. Every number of ours
   is in `tune.rs` with its reason.
+- Stars (P7b-game). A star thrown at (`worlds/target.rs`): `database_to_star` from the catalog's mass, radius, `Age`
+  (Gyr, if given), light and temperature; by SE's class a white dwarf (`D…`, Sirius B) by `create_white_dwarf`, a neutron
+  star (`Q`) by `create_neutron_star` (the thrown ones' ages; its day the catalog's rotation, else drawn from the creation
+  stream's `MathS`, never the thread stream), a black hole (`X`) by `database_to_black_hole`, each from the catalog's
+  mass at its table's radius; any other class is a star. Its override carries `star: StarLight` from the body each frame
+  (a black hole none)
+  (`collision::star_light`), so SE's own sphere, sprite and light follow; when the body stops being a star (the core's
+  stellar death turns the same body into a remnant) or is swallowed, the override goes `gone` and the remnant carries on
+  as the main body (kind `Thrown`, listed in `ThrownStars`). Thrown star-like bodies (`worlds/make.rs`): `create_star`
+  (age from the collision's thread stream, `Streams`: US's `ThreadSafeRandom` `NRandom` from the target's name, beside
+  the core's `CreationRandom`; a refused draw drawn again, 8 at most), `create_white_dwarf` (1e6 yr),
+  `create_neutron_star` (1e3 yr, day 1-499 h from the stream), `database_to_black_hole`; ages and ranges in `tune.rs`,
+  masses in US's solar mass. Target creation never draws from the thread stream, so the panel knows the star a throw
+  will make before its collision starts (`launch::made_size`). `ThrownStars` (bridge) lists every star-like body of
+  `ThrownBodies` with its kind and luminosity. Drawn (`stars.rs`): SE's star sphere (`StarSurfaceMaterial`, a surface
+  from SE's generator, seeded by the body's id) and its sun sprite (`SunSpriteMaterial`, `anchor.w = 2`: drawn at
+  infinity along its `Transform`'s translation in pc, tinted by `system::disc_tint`), from a pool of 8 made on the first
+  star and kept; components written per frame, a material only on a visible change. No light on anything yet; a black
+  hole is a black ball of its true radius through the rock pass (`draw.rs`); both marked `P8d:`.
+  `system.rs` lends `star_sprite_mesh`, `star_noise_image` and `disc_tint` (made `pub(crate)` for this).
 - Thrown bodies (P8c, `draw.rs` main world, `draw/gpu.rs` render world, shader `assets/shaders/usim/rock.wesl`): drawn as
   Universe Sandbox draws a fresh rock (port guide §9.2 row 8; the decompile's `rendering-surface.md` §5.2-§5.7, §5.18 and
-  `rendering-surface/fresh-rock.md`). Every thrown body but a black hole (stars: P7), a main body after a takeover too.
+  `rendering-surface/fresh-rock.md`). Every thrown body but a star, white dwarf or neutron star (`stars.rs`), a main
+  body after a takeover too; a black hole is a black ball here.
   - US's: the quad-sphere `QuadSphere_N2`..`N128` picked by its size on screen (`LoDHelper`), at least 4 px (US's
     `TransformToRenderSpaceSystem` rule: `px = H / (tan(fov/2) d) R`, under 4 a 4 px sphere); pushed in by the normal
     maps' alpha by `Roughness` (1 below 1e17 kg, 0 from 1e19 kg, by the current mass: a 10 km rock is a potato, 100 km and
@@ -178,19 +208,22 @@ first part). This file: what is here, who must honour it, and the gotchas.
   - `throw fragtemp K|off` (in `mod.rs`, not `dev.rs`) forces every fragment's drawn temperature (its glow computed as
     US would for it: `σT⁴/1000`), to compare the look with US's pictures while the physics heats fragments far more than
     US does (until P5).
-- Collision dev commands: `throw rock|iron|ice DIAM_KM SPEED_KMS [TARGET [LAT LON]]` (from 3 of its radii ahead of the
-  camera, at the target's centre or a surface spot; `launch.rs`, shared with the panel's click), `throw place KIND DIAM_KM X Y Z VX VY VZ [TARGET]` (relative to the
-  main body, m and m/s), `throw reset [TARGET]`, `throw state`, `throw trace FILE|off` (the recordings' `frames.csv`
+- Collision dev commands: `throw rock|iron|ice DIAM_KM SPEED_KMS [TARGET [LAT LON]]` and `throw
+  star|whitedwarf|neutron|blackhole MASS_SUNS SPEED_KMS [TARGET [LAT LON]]` (from 3 of its radii ahead of the
+  camera, at the target's centre or a surface spot; `launch.rs`, shared with the panel's click), `throw place KIND SIZE X Y Z VX VY VZ [TARGET]` (relative to the
+  main body, m and m/s), `throw reset [TARGET]`, `throw state` (also each star-like body's kind, light, temperature and
+  radius, and a star target's light as SE draws it), `throw trace FILE|off` (the recordings' `frames.csv`
   columns), `throw quirks us|game`, `throw suns on|off`, `throw poison [TARGET]` (the safety net's test: the main body gets a velocity no world
-  can hold). Refused, with the reason in the log and nothing changed: a fifth target; a star ("Stars can't be thrown at
-  yet."); a throw from the camera whose start would touch the target, lie inside it or beyond the aimed point, or touch,
+  can hold). Refused, with the reason in the log and nothing changed: a fifth target; a body that cannot be made (a
+  mass outside its kind's panel range, the physics refusing 8 ages); a throw from the camera whose start would touch the target, lie inside it or beyond the aimed point, or touch,
   lie inside or behind (between the camera and the start) another body of its collision (a thrown body, one still waiting
   to join included, or a solid fragment of 5 km or more), with how far to back away (to where the start is one rock radius
   clear; `launch::plan`, `launch::clear_of`); any throw at all, `throw place` too, whose start touches any of those
   (`worlds::ready`: nothing is ever started overlapping something; ten rocks at one spot made a body non-finite); a
   target that is not in the active system; any number that is not finite or out of its range
-  (`worlds::check_throw`: a diameter above 0 and at most 1e9 km, a speed at most light's, a start within 1e13 m of the
-  target; the `override` arms' numbers must be finite too).
+  (`worlds::check_throw`: a diameter above 0 and at most 1e10 km, a speed at most light's, a start within 1e14 m of the
+  target, raised from 1e9 km and 1e13 m so the panel's 1e9 solar mass black hole can be thrown; the `override` arms'
+  numbers must be finite too).
 - The dev command (it stays in the game): `throw override NAME scale S`, `ramp S0 S1 SECS` (the scale going from S0 to S1
   over that many real seconds, then holding: a size that changes every frame), `offset X Y Z` (km from the orbit's place),
   `gone`, `star LUM_SUNS TEMP_K`, `throw override off`. Arms for one body add up (a scale replaces a ramp). A command
@@ -202,9 +235,12 @@ first part). This file: what is here, who must honour it, and the gotchas.
   `HudState::show_throw`) opens a panel docked top right, left of the filters toolbar (`panel.rs`, 260 px; at 3440x1440 it
   stays that size in the top right). It shows only when the button is on, in free flight (`sandbox::Mode::Fly`), with the
   interface shown (not `hud.hidden`, not `ModControl::panels_hidden()`) and not in photo mode (B: `PhotoMode` Manual or
-  Auto) (`click.rs` `Gate`); collisions run in every mode. Its choices (`ThrowUi::launch`: rock, iron or ice, the size,
-  the speed relative to the target) last for the play session, never saved. The Stars row waits for P7 (a comment marks
-  its place).
+  Auto) (`click.rs` `Gate`); collisions run in every mode. Its choices (`ThrowUi::launch`: a `launch::Pick`, rock, iron,
+  ice or a star kind; the size, a diameter or a mass in solar masses by kind; the speed relative to the target) last for
+  the play session, never saved. The Stars row's presets (`tune::STAR_PRESETS`) set the kind and mass; the Size slider
+  takes the kind's range; picking another kind keeps a size inside its range, else takes its preset. The hover's body
+  is made as the throw would make it (`ThrowUi::made_size`, cached by choice and stream): its real radius for the
+  refusals and its mass for the preview; one that cannot be made is a refusal with why.
 - Aiming (`click.rs` `track_aim`, every frame while the panel shows and the cursor is not over the interface; the
   geometry is `aim.rs`, pure and tested): a ray from the camera through the cursor (`overlay.rs` `View::ray`), and in
   this order (since the fix round: a click beside Earth with the markers hidden went to an asteroid 1.35 AU away):
@@ -218,7 +254,7 @@ first part). This file: what is here, who must honour it, and the gotchas.
      thrown body likewise (its stand-in is always drawn).
   A click that aims at nothing picks as it always did. The markers are looked up by body once a frame (a small map,
   reused), not searched for each body: the reviewer measured the old search at 0.55 ms a frame. Stars are hit like
-  anything (they hide what is behind) and refused: red crosshair and "Stars can't be thrown at yet.".
+  anything and are targets like anything (P7b-game).
 - The path preview (`preview.rs`, pure and tested; drawn by `click.rs` on the overlay's layer, no GPU objects): from the
   start (3 rock radii ahead of the camera on the line to the aimed point, `launch::plan`), the rock and the target alone
   as two bodies, worked out exactly (universal-variable Kepler steps, which also cover a fall straight at the centre),
@@ -339,7 +375,10 @@ first part). This file: what is here, who must honour it, and the gotchas.
   whose ground SE has not loaded (Mars thrown at from Earth's orbit) cannot be sampled (the game has no CPU height
   generator: `GroundSampler` copies loaded grids only): its tile keeps US's own `InitializeElevation` from its height maps
   (below); the seed's log line says which seed was used and from which maps.
-  The seed frame costs ~8 ms on the main thread, 6.5 of it in the core's `seed_surface`.
+  In real time the seed costs ~2.4 ms on the main thread (0.8 of it in the core's `seed_surface`, measured 2026-12-07);
+  in a test run's fixed frames the hook waits for the bands on the spot, so its log line's "ms on the main thread" (~80)
+  is that wait. The throw's own slow frame (48 ms) is before any seed: ~28 ms from the `throw` command to the
+  collision's start (launch and the target's making) and ~5 ms making the set (`grid_for`).
 - A body's height maps (P7c): the core makes them (`Body::height_maps`, `usim::surface::HeightMaps`; `usim::create`
   as US's creation path does) and nothing in the game picks its own. A collision keeps the creation stream its target
   was made with (`worlds.rs` `Collision::random`) and gives each thrown rock `initialize_appearance`'s draws from it, so
@@ -378,9 +417,11 @@ first part). This file: what is here, who must honour it, and the gotchas.
 
 - The surface maps swap roles every job, so the ground never binds them. Each pool set gets three Bevy images made with
   it (counted in its MB in `throw state`, never freed): `state` RGBA16F (x the dent from the start in m, yzw US's glow;
-  one extra row with each pole's mean), `look` RGBA8 array of 3 (liquid transmittance + wet mask, liquid light + the
-  weight, ice and snow as one cover), `start` RGBA32F (the start's sea-level temperature, crater depth in m, the weight
-  so far). 72 MB for the 4096×2048 set. The tile is resampled to the largest tile's size, so a grid-size change never
+  one extra row with each pole's mean), `look` RGBA8 array of 4 (liquid transmittance + wet mask, liquid light + the
+  weight, ice and snow as one cover, what still stands: P6b below), `start` RGBA32F (the start's sea-level temperature,
+  crater depth in m, the weight so far, the temperature now). 80 MB for the 4096×2048 set. The dent is in the START's
+  metres (the elevation range when the start was taken, `DrawState::start_range_m`): the ground is built in catalog
+  metres and drawn `scale()` times, so a merge keeps a crater in place and to scale (in the range now it grew twice). The tile is resampled to the largest tile's size, so a grid-size change never
   moves them.
 - Our pass (`draw_maps.wesl`, not US's) runs after a collision's jobs: the start copy once (`tune::DRAW_START_AFTER`
   frames after the seed's jobs, or after the tile is made when not seeded), then a fill every `tune::DRAW_FILL_EVERY`
@@ -398,9 +439,35 @@ first part). This file: what is here, who must honour it, and the gotchas.
   0), the overlay in `lit_ground` (liquid, cover, glow by the weight) and SE's sea fading by it.
 - `throw surface glow off|on` (a test aid): the draw maps carry no glow, so the ground under a hot crater can be seen
   (fills after the command; the glow otherwise outshines it for weeks of game time).
-- Not built here (reported): `scatter.wesl` `drawn_vertex` cannot read the maps without bindings in `scatter.rs`, so
-  trees and buildings do not follow a dent yet; `terrain::node_vertices` (the scatter's CPU copy) likewise. P6b hooks:
-  `planet.wesl` "P6b:" (vegetation and city lights' fades), `DrawOrder` (the CPU copy for walking).
+- The dent's WGSL is ONE module, `usim/surface/dent.wesl` (`dent_coord`, `dent_state`, `dent_displacement`,
+  `dent_alive`), imported by planet.wesl and scatter.wesl as `super::usim::surface::dent` (a nested import works); the CPU
+  copy (`walk.rs`) is the same arithmetic in Rust, proved by the ignored GPU test
+  `the_cpu_copy_samples_as_the_ground_shader_does` (within 2 mm).
+
+## Standing on the changed ground (`surface/walk.rs`, P6b)
+
+- The CPU copy: after each fill (and when the point under the camera nears the window's edge) a 64×64-texel window of
+  `state`, `start` and `look` layer 3 round the camera, `state`'s pole row and the set's extent are copied to a pooled
+  staging buffer (~112 KB) and mapped; one in flight, stale ones dropped by generation and number, lost ones forgotten
+  after 30 frames. Not the whole tile: 16 MB of `state` alone, milliseconds every change. `walk::apply_copies` gives the
+  newest copy to the target's `Terrain` (`set_dent`, through the trait `terrain::GroundDent`): every height the terrain
+  answers adds the dent (Catmull-Rom, as the vertices), so `ship::ground_on` (the sandbox, the hero, the Sidewinder,
+  ships), `keep_camera_above_ground` (the camera's floor, `agl`, the HUD's height), Land and the scatter's LOD all stand on
+  the drawn ground. SE's sea counts only where the copy says it is drawn. Outside the window: no dent (SE's ground).
+  `GroundSampler` (the seed) and `nearest_shore` stay on SE's own ground. `throw state` logs the copy under the camera.
+- The sandbox remakes its ground field at once when the dent under it moved by over `DENT_NOW_M` (0.1 m), keeping
+  everyone's height over the ground (`replace_ground`); smaller changes by the 3 cm check every 40 ticks.
+- Culling: Bevy culls nodes by their undented mesh box, so `terrain.rs` `pad_dented_bounds` pads a target's node and
+  skirt boxes by the tile's largest dent (`extent`: an `atomicMax` in the draw pass where the ground moved, read back
+  with the copy; the elevation range until the first copy). Every other body untouched.
+- What stands (`look` layer 3, the draw pass): x vegetation by US's §5.8 (temperature, pressure, not under liquid), y a
+  settlement by §5.12 (the city lights' ranges), each faded in from 1 by the weight, both taken where the ground moved
+  over `draw::DUG_M` (10-30 m, ours); z SE's sea: `mix(1, wet, weight)` (the simulation's liquid decides where the ground
+  changed; the 3D sea fades by it, no cut). The scatter drops trees by x against a number of their own and every town
+  object (`town_land`) where y < 0.5; the ground fades its canopy, towns, lamps and city lights alike.
+- Found (not changed, reported): the crater floor's texel-to-texel lumps (60 m against 1,260 m) are in the crater channel
+  itself, not the start: ImpactArea's blend (`keep = exp2(-144 e^2)`) lets a later small impact (falling ejecta)
+  replace most of a deep crater's displacement where it lands.
 - Measured (2026-12-07): a 100 km rock at 20 km/s into Earth leaves a 1,100 km-wide, 1.26 km deep floor at once
   (jagged texel to texel, as the physics digs it), relaxing to ~200 m over 12 days; ground above US's glow threshold
   (~800 K) covers ~2,000 km for days and outshines sunlit ground several times over (US's emission, as the fragments').

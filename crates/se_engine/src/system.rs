@@ -1316,8 +1316,9 @@ fn spawn_sprite(
     let _ = RenderAssetUsages::RENDER_WORLD;
 }
 
-/// A star's own sprite: one point of colour `rgb` and absolute magnitude `abs_mag`.
-fn star_sprite_mesh(rgb: [f32; 3], abs_mag: f32) -> Mesh {
+/// A star's own sprite: one point of colour `rgb` and absolute magnitude `abs_mag` (`throw/stars.rs` draws a thrown
+/// star's with it too).
+pub(crate) fn star_sprite_mesh(rgb: [f32; 3], abs_mag: f32) -> Mesh {
     let (mut p, mut d, mut c, mut i) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     push_star(&mut p, &mut d, &mut c, &mut i, [0.0; 3], rgb, abs_mag);
     build_sprite_mesh(p, d, c, i)
@@ -1848,13 +1849,19 @@ pub(crate) fn sun_sprite_tint(star: &SystemBody, cam: UPos, occluders: &Query<(&
 /// sphere of its equatorial radius. Above a flattened giant's pole the point can be under that radius by
 /// thousands of km with the star in full view.
 pub(crate) fn star_tint(star: &SystemBody, cam: UPos, occluders: &Query<(&SystemBody, Option<&crate::terrain::Terrain>)>, flattened: bool) -> Vec3 {
-    let rel = star.pos.delta_m(cam);
+    disc_tint(star.pos, star.radius_m, cam, occluders, flattened)
+}
+
+/// [`star_tint`] of a star's disc at `pos` of `radius_m` that is no body of the system (a star thrown by
+/// `throw/stars.rs`).
+pub(crate) fn disc_tint(pos: UPos, radius_m: f64, cam: UPos, occluders: &Query<(&SystemBody, Option<&crate::terrain::Terrain>)>, flattened: bool) -> Vec3 {
+    let rel = pos.delta_m(cam);
     let dist = rel.length();
-    if dist <= star.radius_m {
+    if dist <= radius_m {
         return Vec3::ONE;
     }
     let star_dir = rel / dist;
-    let ang_r = (star.radius_m / dist).asin().max(1e-9);
+    let ang_r = (radius_m / dist).asin().max(1e-9);
     let mut visible = 1.0;
     let mut tr = DVec3::ONE;
     for (b, t) in occluders {
@@ -2151,8 +2158,9 @@ mod star_surface_tests {
     }
 }
 
-/// SE's 64^3 noise texture (`Noise3DSampler`), read with `textureLoad` by the star surfaces.
-fn star_noise_image() -> Image {
+/// SE's 64^3 noise texture (`Noise3DSampler`), read with `textureLoad` by the star surfaces (`throw/stars.rs` makes one
+/// for its pool).
+pub(crate) fn star_noise_image() -> Image {
     use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
     let n = se_core::tg::NOISE3D_SIZE as u32;
     Image::new(

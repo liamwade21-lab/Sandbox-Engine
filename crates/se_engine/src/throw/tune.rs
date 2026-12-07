@@ -1,6 +1,8 @@
 //! Every number of the throw feature's game side that is ours and not Universe Sandbox's, each with its reason. US's own
 //! numbers live in `se_core::usim`.
 
+use se_core::usim::StarKind;
+
 /// How many collisions may run at once (the spec's Summary and "The click": a fifth target is refused).
 pub const MAX_COLLISIONS: usize = 4;
 
@@ -22,11 +24,13 @@ pub const SPAWN_CLEAR_RADII: f64 = 1.0;
 pub const FAR_RADII: f64 = 1000.0;
 
 /// The ranges every `throw` number is checked against (refused outside them, so no number the physics cannot hold ever
-/// reaches a world): a thrown body's diameter (km; a billion km is past any star), its speed (m/s; light's), and its
-/// start's distance from the target (m; 1e13 is about 67 AU, past the planets).
-pub const MAX_DIAMETER_KM: f64 = 1.0e9;
+/// reaches a world): a thrown body's diameter (km; ten billion km holds the panel's heaviest black hole, 1e9 solar
+/// masses, 5.9e9 km across), its speed (m/s; light's), and its start's distance from the target (m; 1e14 is about 670
+/// AU: that black hole starts 3 of its radii, 8.9e12 m, ahead of a camera at least 4 radii out). Both were 1e9 km and
+/// 1e13 m until the stars (P7b-game), which made the panel's top black hole impossible to throw.
+pub const MAX_DIAMETER_KM: f64 = 1.0e10;
 pub const MAX_SPEED_MS: f64 = 299_792_458.0;
-pub const MAX_PLACE_M: f64 = 1.0e13;
+pub const MAX_PLACE_M: f64 = 1.0e14;
 
 /// The tick count a world's seeds read, in a test run's fixed-frame timing: the collision's frame count times this
 /// (about a 60 fps frame's milliseconds), so runs repeat; the wall clock's milliseconds otherwise.
@@ -97,6 +101,52 @@ pub const PANEL_GAP: f32 = 8.0;
 pub const ROCK_PRESETS: [(&str, f64); 6] =
     [("10 km", 10.0), ("100 km", 100.0), ("Dwarf planet", 2376.6), ("Moon", 3474.8), ("Mars", 6779.0), ("Earth", 12742.0)];
 
+/// The panel's star presets (the spec's "Making bodies"): name, kind and mass (solar masses).
+pub const STAR_PRESETS: [(&str, StarKind, f64); 6] = [
+    ("Red dwarf", StarKind::Star, 0.2),
+    ("Sun", StarKind::Star, 1.0),
+    ("Giant", StarKind::Star, 5.0),
+    ("White dwarf", StarKind::WhiteDwarf, 0.6),
+    ("Neutron", StarKind::NeutronStar, 1.4),
+    ("Black hole", StarKind::BlackHole, 5.0),
+];
+
+/// The Size slider's range for a star kind (solar masses; the spec's "The button and the panel", from what BC §5.7 found
+/// US can make): a star 0.08 to just under 11 (from 11 US's own creation path turns it into one of about 11.4 that dies on
+/// its first frame), a white dwarf 0.2 to 1.35 (US's go Type Ia above 1.39), a neutron star 1.1 to 1.95 (US has none
+/// from 1.977), a black hole 3 to 1e9. A throw outside its kind's range is refused (the dev command's too).
+pub fn star_mass_range_suns(kind: StarKind) -> (f64, f64) {
+    match kind {
+        StarKind::Star => (0.08, 10.99),
+        StarKind::WhiteDwarf => (0.2, 1.35),
+        StarKind::NeutronStar => (1.1, 1.95),
+        StarKind::BlackHole => (3.0, 1.0e9),
+    }
+}
+
+/// A solar mass as Universe Sandbox counts it (kg; `Utilities.StellarAgeFromMass`, `1.9891E+30`): the panel's masses
+/// are in it, because the core's ranges are (`create_star` refuses below `0.08 ×` this; SE's own solar mass is 0.03 %
+/// lighter, which would put the slider's lower end under the core's).
+pub const US_SOLAR_MASS_KG: f64 = 1.9891E+30;
+
+/// What US gives a body it adds (BC §5.7). A star's age is drawn (`CreateStar`'s `StellarAgeFromMass`, from the
+/// collision's stream); when the core refuses a draw it is drawn again, at most this many times, then the throw is
+/// refused (ours: a mass where some draws fail, as between 11.05 and 11.99, never reaches the core from the panel).
+pub const MAX_AGE_DRAWS: usize = 8;
+/// A thrown white dwarf's age (s): US has no factory for one, and its pattern (BC §5.7) is the developer's test,
+/// `TestSimulations2.cs:270`, `body.Age = 31557600000000.0` (a million years).
+pub const WHITE_DWARF_AGE_S: f64 = 31_557_600_000_000.0;
+/// A thrown neutron star's age (s): `CreateNeutronStar`'s only caller, `TestSimulations.cs:607-611`, passes
+/// `AgeLogYearstoSeconds(3.0)` (a thousand years).
+pub const NEUTRON_STAR_AGE_S: f64 = 31_557_600_000.0;
+/// A neutron star's day (hours): `CreateNeutronStar` sets `DayLength = Random.Range(1, 500)` (`BodyTools.cs:450`, the
+/// int overload: 1 to 499), here drawn from the collision's stream.
+pub const NEUTRON_STAR_DAY_HOURS: (i32, i32) = (1, 500);
+
+/// The thrown stars SE's star sphere and sprite can draw at once (`stars.rs`): a pool made once, on the first frame with
+/// one to draw, never grown (four collisions with a star or two each). A ninth is not drawn (one log line).
+pub const STAR_POOL: usize = 8;
+
 /// The Size and Speed sliders' ranges (the spec: diameter 1 to 40,000 km; speed 0.1 to 1,000 km/s on the slider, a typed
 /// value up to light's 299,792 km/s).
 pub const SIZE_KM: (f64, f64) = (1.0, 40_000.0);
@@ -122,7 +172,7 @@ pub const BESIDE_RADII: f64 = 2.0;
 pub const LAG_REAL_S: f64 = 0.5;
 
 /// A solid fragment at least this big (radius, m) counts as a body of its collision like a thrown one: no throw may start
-/// touching it, inside it or behind it, and the arrival guard watches it close on the main body (`clock.rs`). Smaller
+/// touching it, inside it or behind it (the arrival guard watches thrown bodies only). Smaller
 /// ones are dust next to anything the panel throws: this is the radius of its smallest preset, the "10 km" rock. Gas
 /// fragments never count (their puffs swell to tens of thousands of km).
 pub const BIG_FRAGMENT_RADIUS_M: f64 = 5000.0;

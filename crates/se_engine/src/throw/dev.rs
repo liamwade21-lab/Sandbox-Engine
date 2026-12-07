@@ -15,10 +15,13 @@
 //! P2b's arms run collisions (`worlds.rs`; the spec's "Dev commands"):
 //!   throw rock|iron|ice DIAM_KM SPEED_KMS [TARGET [LAT LON]]   thrown from the camera at the target (default: the
 //!                                        selection), at its centre or at a spot of its surface
-//!   throw place KIND DIAM_KM X Y Z VX VY VZ [TARGET]   at an exact place and velocity relative to the target's main
-//!                                        body, the target or what swallowed it (m, m/s)
+//!   throw star|whitedwarf|neutron|blackhole MASS_SUNS SPEED_KMS [TARGET [LAT LON]]   the same for a star-like body of
+//!                                        that mass (P7b-game; refused outside the panel's range for its kind)
+//!   throw place KIND SIZE X Y Z VX VY VZ [TARGET]   at an exact place and velocity relative to the target's main
+//!                                        body, the target or what swallowed it (m, m/s); SIZE a rock's diameter (km)
+//!                                        or a star-like body's mass (solar masses)
 //!   throw reset [TARGET]                 ends one collision or all
-//!   throw state                          logs every collision
+//!   throw state                          logs every collision, and each star-like body's kind, light and temperature
 //!   throw maps                           logs each thrown body's own height maps (its tile's seed and its look)
 //!   throw trace FILE | off               appends one row per world body per frame (the recordings' `frames.csv`)
 //!   throw quirks us|game                 the fixes collisions started afterwards use
@@ -28,15 +31,15 @@
 //!                                        can hold, and the bridge must end the collision with one line
 //! P3's arms test the panel without a mouse (`panel.rs`, `click.rs`):
 //!   throw panel on|off                   opens or closes the panel (as its toolbar button does)
-//!   throw ui KIND DIAM_KM SPEED_KMS      sets the panel's choices
+//!   throw ui KIND SIZE SPEED_KMS         sets the panel's choices (any KIND above, SIZE in the panel's range for it)
 //!   throw aim X Y | off                  the cursor taken to be at that window point (logical px): the hover, the
 //!                                        crosshair and the preview follow it
 //!   throw click [MOVED_PX]               a press and release at the aimed point MOVED_PX apart (default 0: a short
 //!                                        click; 4 or more is a drag), through the overlay's click rule
 //! `throw state` also logs the panel: open, the choices, the hover, its buttons' centres (for `uiclick X Y`).
-//! A refused throw (a fifth target; a star; a start touching or inside the target or beyond the aimed point, or touching,
-//! inside or behind another body of its collision, with how far to back away; a number not finite or out of its range;
-//! not a body of the active system) changes nothing and says why in the log.
+//! A refused throw (a fifth target; a body that cannot be made; a start touching or inside the target or beyond the
+//! aimed point, or touching, inside or behind another body of its collision, with how far to back away; a number not
+//! finite or out of its range; not a body of the active system) changes nothing and says why in the log.
 
 use std::collections::HashMap;
 
@@ -44,12 +47,11 @@ use bevy::math::DVec3;
 use bevy::prelude::*;
 use se_core::catalog::{Catalog, ObjectRef};
 use se_core::ephemeris::Ephemeris;
-use se_core::usim::RockMix;
 
-use super::bridge::{ThrowTrace, ThrownBodies, state_line};
-use super::launch::{self, Launch, Spot};
+use super::bridge::{ThrowTrace, ThrownBodies, ThrownStars, state_line};
+use super::launch::{self, Launch, Pick, Spot};
 use super::panel::{self, ThrowUi};
-use super::worlds::{Kind, QuirkSet, Throw, ThrowWorlds, check_throw};
+use super::worlds::{Kind, QuirkSet, Throw, ThrowWorlds, star_name};
 use super::{BodyOverride, BodyOverrides, RecordId, StarLight, tune};
 use crate::camera::FlyCamera;
 use crate::data::SeData;
@@ -131,8 +133,8 @@ pub fn dev_command(world: &mut World, arg: &str) {
         }
         ["override", rest @ ..] => override_body(world, rest),
         ["camera"] => log_camera(world),
-        [kind @ ("rock" | "iron" | "ice"), diam, speed, rest @ ..] => throw_from_camera(world, kind, diam, speed, rest),
-        ["place", kind, diam, x, y, z, vx, vy, vz, rest @ ..] => throw_place(world, kind, diam, [x, y, z, vx, vy, vz], rest),
+        [kind, size, speed, rest @ ..] if Pick::parse(kind).is_some() => throw_from_camera(world, kind, size, speed, rest),
+        ["place", kind, size, x, y, z, vx, vy, vz, rest @ ..] => throw_place(world, kind, size, [x, y, z, vx, vy, vz], rest),
         ["reset", rest @ ..] => reset(world, &rest.join(" ")),
         ["state"] => log_state(world),
         ["maps"] => log_maps(world),
@@ -182,20 +184,18 @@ pub fn dev_command(world: &mut World, arg: &str) {
             info!("throw: collisions started from now on use the quirks '{}'", set.name());
         }
         _ => warn!(
-            "throw: unknown command '{arg}' (rock|iron|ice DIAM_KM SPEED_KMS [TARGET [LAT LON]] | place KIND DIAM_KM X Y Z VX VY VZ [TARGET] | \
-             reset [TARGET] | state | panel on|off | ui KIND DIAM_KM SPEED_KMS | aim X Y|off | click [MOVED_PX] | trace FILE|off | quirks us|game | suns on|off | poison [TARGET] | override NAME scale S | ramp S0 S1 SECS | offset X Y Z | gone | \
+            "throw: unknown command '{arg}' (rock|iron|ice DIAM_KM SPEED_KMS [TARGET [LAT LON]] | star|whitedwarf|neutron|blackhole MASS_SUNS SPEED_KMS [TARGET [LAT LON]] | \
+             place KIND SIZE X Y Z VX VY VZ [TARGET] | reset [TARGET] | state | panel on|off | ui KIND SIZE SPEED_KMS | aim X Y|off | click [MOVED_PX] | trace FILE|off | quirks us|game | suns on|off | poison [TARGET] | override NAME scale S | ramp S0 S1 SECS | offset X Y Z | gone | \
              star LUM TEMP | override off | camera)"
         ),
     }
 }
 
-fn mix_of(kind: &str) -> Option<RockMix> {
-    match kind {
-        "rock" => Some(RockMix::Rock),
-        "iron" => Some(RockMix::Iron),
-        "ice" => Some(RockMix::Ice),
-        _ => None,
-    }
+/// A throw's kind and size from the dev command's words: KIND (`Pick::parse`) and SIZE (a rock's diameter in km, a
+/// star-like body's mass in solar masses), above 0 and finite (the range of a star kind is the making's to check).
+fn launch_of(kind: &str, size: &str, speed_kms: f64) -> Option<Launch> {
+    let (pick, size) = (Pick::parse(kind)?, size.parse::<f64>().ok()?);
+    (size > 0.0 && size.is_finite()).then_some(Launch { pick, size, speed_kms })
 }
 
 /// The target a throw names (`name`, possibly empty for the selection) as SE draws it now, with its lighting.
@@ -212,15 +212,12 @@ fn target_of(world: &mut World, name: &str) -> Option<(SystemBody, Option<BodyLi
     launch::target_body(world, obj).map_err(|e| warn!("throw: refused: {e}")).ok()
 }
 
-/// `throw KIND DIAM_KM SPEED_KMS [TARGET [LAT LON]]`: from 3 of its radii ahead of the camera, straight at the centre
-/// of the target's main body (the target, or what swallowed it) or at the spot at LAT LON on its surface, at SPEED_KMS
-/// relative to it (`launch::throw_from_camera`, which the panel's click uses too).
-fn throw_from_camera(world: &mut World, kind: &str, diam: &str, speed: &str, rest: &[&str]) {
-    let bad = || warn!("throw {kind}: bad arguments '{diam} {speed} {}' (DIAM_KM > 0, SPEED_KMS >= 0 [TARGET [LAT LON]])", rest.join(" "));
-    let (Some(mix), Ok(diam_km), Ok(speed_kms)) = (mix_of(kind), diam.parse::<f64>(), speed.parse::<f64>()) else { return bad() };
-    if !(diam_km > 0.0 && diam_km.is_finite() && speed_kms >= 0.0 && speed_kms.is_finite()) {
-        return bad();
-    }
+/// `throw KIND SIZE SPEED_KMS [TARGET [LAT LON]]`: from 3 of its radii ahead of the camera, straight at the centre of the
+/// target's main body (the target, or what swallowed it) or at the spot at LAT LON on its surface, at SPEED_KMS relative
+/// to it (`launch::throw_from_camera`, which the panel's click uses too).
+fn throw_from_camera(world: &mut World, kind: &str, size: &str, speed: &str, rest: &[&str]) {
+    let bad = || warn!("throw {kind}: bad arguments '{size} {speed} {}' (SIZE > 0, SPEED_KMS >= 0 [TARGET [LAT LON]])", rest.join(" "));
+    let Some(l) = speed.parse::<f64>().ok().filter(|s| *s >= 0.0 && s.is_finite()).and_then(|s| launch_of(kind, size, s)) else { return bad() };
     // A trailing pair of numbers after a name is a spot; both must be finite.
     let spot = match rest {
         [.., lat, lon] if rest.len() >= 3 => lat.parse::<f64>().ok().zip(lon.parse::<f64>().ok()),
@@ -232,29 +229,22 @@ fn throw_from_camera(world: &mut World, kind: &str, diam: &str, speed: &str, res
     let name = rest[..rest.len() - if spot.is_some() { 2 } else { 0 }].join(" ");
     let Some((body, lighting)) = target_of(world, &name) else { return };
     let spot = spot.map_or(Spot::Centre, |(lat, lon)| Spot::LatLon(lat, lon));
-    let _ = launch::throw_from_camera(world, &Launch { mix, diam_km, speed_kms }, &body, lighting.as_ref(), spot);
+    let _ = launch::throw_from_camera(world, &l, &body, lighting.as_ref(), spot);
 }
 
-/// `throw place KIND DIAM_KM X Y Z VX VY VZ [TARGET]`: at an exact place and velocity relative to the target's main body
+/// `throw place KIND SIZE X Y Z VX VY VZ [TARGET]`: at an exact place and velocity relative to the target's main body
 /// (m, m/s).
-fn throw_place(world: &mut World, kind: &str, diam: &str, nums: [&&str; 6], rest: &[&str]) {
+fn throw_place(world: &mut World, kind: &str, size: &str, nums: [&&str; 6], rest: &[&str]) {
     let parsed: Vec<f64> = nums.iter().filter_map(|s| s.parse().ok()).filter(|v: &f64| v.is_finite()).collect();
-    let bad = || warn!("throw place: bad arguments '{kind} {diam} {}' (rock|iron|ice DIAM_KM > 0, X Y Z VX VY VZ finite [TARGET])", nums.map(|s| *s).join(" "));
-    let (Some(mix), Ok(diam_km), [x, y, z, vx, vy, vz]) = (mix_of(kind), diam.parse::<f64>(), parsed.as_slice()) else { return bad() };
-    if !(diam_km > 0.0 && diam_km.is_finite()) {
-        return bad();
-    }
-    let (place, velocity, radius) = (DVec3::new(*x, *y, *z), DVec3::new(*vx, *vy, *vz), diam_km * 500.0);
-    if let Err(e) = check_throw(radius, place, velocity) {
-        warn!("throw: refused: {e}");
-        return;
-    }
+    let bad = || warn!("throw place: bad arguments '{kind} {size} {}' (KIND SIZE > 0, X Y Z VX VY VZ finite [TARGET])", nums.map(|s| *s).join(" "));
+    let (Some(l), [x, y, z, vx, vy, vz]) = (launch_of(kind, size, 0.0), parsed.as_slice()) else { return bad() };
+    // (The ranges, `worlds::check_throw`, are checked by the world, once the body is made and its radius known.)
+    let (place, velocity) = (DVec3::new(*x, *y, *z), DVec3::new(*vx, *vy, *vz));
     let Some((body, lighting)) = target_of(world, &rest.join(" ")) else { return };
     // From the main body: the world gets `place` relative to it exactly (`launch::world_frame`).
     let (anchor, centre) = launch::world_frame(world, &body);
     let t = Throw {
-        mix,
-        radius_m: radius,
+        make: l.make(),
         place: centre.offset_m(place),
         velocity_ms: velocity,
         surface_temperature_k: tune::equilibrium_temperature(lighting.map_or(0.0, |l| l.heat as f64)),
@@ -294,20 +284,25 @@ fn reset(world: &mut World, name: &str) {
     info!("throw: reset: {} collisions ended{}{}", names.len(), if names.is_empty() { "" } else { ": " }, names.join(", "));
 }
 
-/// `throw ui KIND DIAM_KM SPEED_KMS`: the panel's choices, in the panel's ranges.
-fn set_choices(world: &mut World, kind: &str, diam: &str, speed: &str) {
-    let (lo, hi) = tune::SIZE_KM;
-    match (mix_of(kind), diam.parse::<f64>(), speed.parse::<f64>()) {
-        (Some(mix), Ok(diam_km), Ok(speed_kms)) if (lo..=hi).contains(&diam_km) && (0.0..=tune::SPEED_TYPED_MAX_KMS).contains(&speed_kms) => {
-            world.resource_mut::<ThrowUi>().launch = Launch { mix, diam_km, speed_kms };
-            info!("throw: ui: {kind} {diam_km} km at {speed_kms} km/s");
+/// `throw ui KIND SIZE SPEED_KMS`: the panel's choices, in the panel's ranges (SIZE a rock's diameter in km, a star-like
+/// body's mass in solar masses).
+fn set_choices(world: &mut World, kind: &str, size: &str, speed: &str) {
+    let speed_kms = speed.parse::<f64>().ok().filter(|s| (0.0..=tune::SPEED_TYPED_MAX_KMS).contains(s));
+    match speed_kms.and_then(|s| launch_of(kind, size, s)) {
+        Some(l) if { let (lo, hi) = l.pick.size_range(); (lo..=hi).contains(&l.size) } => {
+            world.resource_mut::<ThrowUi>().launch = l;
+            info!("throw: ui: {} of {} at {} km/s", l.pick.name(), l.size_words(), l.speed_kms);
         }
-        _ => warn!("throw ui: bad arguments '{kind} {diam} {speed}' (rock|iron|ice, DIAM_KM {lo} to {hi}, SPEED_KMS 0 to {})", tune::SPEED_TYPED_MAX_KMS),
+        _ => {
+            let range = Pick::parse(kind).map_or("KIND unknown".to_string(), |p| format!("SIZE {} to {}", p.size_range().0, p.size_range().1));
+            warn!(
+                "throw ui: bad arguments '{kind} {size} {speed}' (rock|iron|ice|star|whitedwarf|neutron|blackhole; {range}; SPEED_KMS 0 to {})",
+                tune::SPEED_TYPED_MAX_KMS
+            );
+        }
     }
 }
 
-/// `throw state`: the panel, then every collision, with how far its target's turn is from the catalog's for the date,
-/// and a line of the suns lighting it.
 /// `throw maps`: each thrown body's own height maps as the core made them (what its tile is seeded from and the drawing
 /// uses), one line each.
 fn log_maps(world: &mut World) {
@@ -338,6 +333,9 @@ fn log_maps(world: &mut World) {
     }
 }
 
+/// `throw state`: the panel, then every collision, with how far its target's turn is from the catalog's for the date,
+/// and a line of the suns lighting it; then each star-like body (thrown, or what a star left) with its kind, light,
+/// temperature and radius, and each star thrown at with the light its override gives SE.
 fn log_state(world: &mut World) {
     let jd = world.resource::<SimTime>().jd;
     let open = world.resource::<crate::hud::HudState>().show_throw;
@@ -348,12 +346,68 @@ fn log_state(world: &mut World) {
             return;
         }
         let eph = Ephemeris::new(&world.resource::<SeData>().catalog);
+        let overrides = world.resource::<BodyOverrides>();
         for c in worlds.iter_mut() {
             let turn = eph.orientation(c.target, jd);
             info!("throw: state: {}", state_line(c, turn));
             info!("throw: state: {}", c.sun_line());
+            if let Some(o) = overrides.get(c.target).filter(|o| o.star.is_some() || o.gone) {
+                let light = o.star.map_or("no light".to_string(), |l| format!("{:.6e} W ({:.4} suns), {:.1} K", l.luminosity_w, l.luminosity_suns(), l.temperature_k));
+                info!("throw: state: {} as SE draws it: {}radius {:.3} km, {:.6e} kg, {light}", c.name, if o.gone { "gone; " } else { "" }, o.radius_m / 1000.0, o.mass_kg);
+            }
         }
     });
+    log_selected_star(world);
+    let (bodies, stars) = (world.resource::<ThrownBodies>(), world.resource::<ThrownStars>());
+    let cat = &world.resource::<SeData>().catalog;
+    for s in &stars.0 {
+        let b = &bodies.0[s.index];
+        info!(
+            "throw: state: a {} ({:?}) at {}: {:.6e} W ({:.4} suns), {:.1} K, radius {:.3} km, {:.6e} kg",
+            star_name(s.kind),
+            b.id,
+            cat.display_name(b.collision),
+            s.luminosity_w,
+            s.luminosity_w / se_core::units::SOLAR_LUMINOSITY_W,
+            b.temperature_k,
+            b.radius_m / 1000.0,
+            b.mass_kg
+        );
+    }
+}
+
+/// `throw state`'s line of the selection when it is a star of the system: as SE draws it now (its drawn radius, the
+/// light its lighting takes: an override's or the catalog's, the light its sprite shows, its sphere's temperature)
+/// against the catalog's, to see a reset restore it exactly.
+fn log_selected_star(world: &mut World) {
+    let Some(obj @ ObjectRef::Star(i)) = world.resource::<FlyCamera>().selected else { return };
+    let mut q = world.query::<(Entity, &SystemBody, Option<&MeshMaterial3d<crate::system::StarSurfaceMaterial>>)>();
+    let Some((e, b, mat)) = q.iter(world).find(|(_, b, _)| b.obj == obj).map(|(e, b, m)| (e, b.clone(), m.map(|m| m.0.clone()))) else { return };
+    let s = &world.resource::<SeData>().catalog.stars[i as usize];
+    let (name, catalog_lum, catalog_teff) = (s.names.first().cloned().unwrap_or_default(), s.lum_bol() * se_core::units::SOLAR_LUMINOSITY_W, s.teff);
+    let light = world.resource::<BodyOverrides>().get(obj).and_then(|o| o.star).map_or((catalog_lum, catalog_teff), |l| (l.luminosity_w, l.temperature_k));
+    let mut sprites = world.query::<&crate::system::BodySprite>();
+    let sprite = sprites.iter(world).find(|p| p.owner == e).map(|p| p.shown);
+    let sprite = match sprite {
+        Some(None) => "its catalog light".to_string(),
+        Some(Some(l)) => format!("{:.6e} W, {:.1} K", l.luminosity_w, l.temperature_k),
+        None => "none".to_string(),
+    };
+    let sphere = mat.and_then(|m| world.resource::<Assets<crate::system::StarSurfaceMaterial>>().get(&m).map(|m| m.u.temp.x));
+    info!(
+        "throw: state: the selection {} as drawn: radius {:.6} km (catalog {:.6}), light {:.6e} W {:.3} K (catalog {:.6e} W {:.3} K), \
+         sprite shows {sprite}, sphere at {} K (catalog {:.3} K), {}",
+        name,
+        b.radius_m / 1000.0,
+        b.catalog_radius_m / 1000.0,
+        light.0,
+        light.1,
+        catalog_lum,
+        catalog_teff,
+        sphere.map_or("none".to_string(), |t| format!("{t:.3}")),
+        catalog_teff.max(500.0),
+        if world.resource::<BodyOverrides>().get(obj).is_some() { "overridden" } else { "no override" }
+    );
 }
 
 /// `NAME VERB ARGS`, the name possibly of several words: the verb is the last word that is one. The arguments are checked

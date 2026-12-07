@@ -8,11 +8,12 @@ use bevy::prelude::*;
 use bevy_egui::{EguiContexts, egui};
 use se_core::catalog::ObjectRef;
 use se_core::upos::UPos;
+use se_core::usim::rng::NRandom;
 use se_core::usim::{RockMix, launch::DEFAULT_LAUNCH_VELOCITY};
 
-use super::launch::{Launch, Planned, Refusal, Spot};
+use super::launch::{self, Launch, Pick, Planned, Refusal, Spot};
 use super::preview::{End, Outlook};
-use super::worlds::{ThrowWorlds, mix_name};
+use super::worlds::{Make, ThrowWorlds, mix_name};
 use super::{BodyOverrides, tune};
 use crate::universe::SimTime;
 
@@ -34,8 +35,10 @@ pub struct Hover {
     /// That centre from its collision's main body as drawn (m): 0 for a catalog body. A throw at a thrown body goes
     /// from the main body (`Planned::from_centre`).
     pub main_offset: DVec3,
-    /// The throw as it would go (from that centre, relative to it), or why it is refused (a star, too close, crowded):
-    /// a click throws exactly this, or nothing.
+    /// The radius of the body thrown, as its throw would make it (m; 0 when it cannot be made).
+    pub radius_m: f64,
+    /// The throw as it would go (from that centre, relative to it), or why it is refused (it cannot be made, too close,
+    /// crowded): a click throws exactly this, or nothing.
     pub plan: Result<Planned, Refusal>,
     /// What the panel can say of it (`preview::outlook`): its path under the target's gravity alone, or at a moving body
     /// no landing claim; `None` when refused.
@@ -68,14 +71,15 @@ pub struct ThrowUi {
     pub message: Option<(String, f64)>,
     /// The panel's buttons as last drawn (label, centre): `throw state` logs them for `uiclick`.
     pub buttons: Vec<(String, egui::Pos2)>,
-    /// The chosen rock's mass (kg), kept with the mix and diameter it is for.
-    rock_mass: Option<(RockMix, f64, f64)>,
+    /// The chosen body's radius and mass as it would be made (`launch::made_size`), kept with what it is for: the body
+    /// and the stream its throw would draw from.
+    made: Option<(Make, NRandom, Result<(f64, f64), String>)>,
 }
 
 impl Default for ThrowUi {
     fn default() -> Self {
         Self {
-            launch: Launch { mix: RockMix::Rock, diam_km: tune::ROCK_PRESETS[3].1, speed_kms: DEFAULT_LAUNCH_VELOCITY / 1000.0 },
+            launch: Launch { pick: Pick::Rock(RockMix::Rock), size: tune::ROCK_PRESETS[3].1, speed_kms: DEFAULT_LAUNCH_VELOCITY / 1000.0 },
             active: false,
             aim_at: None,
             hover: None,
@@ -83,7 +87,7 @@ impl Default for ThrowUi {
             test_click: None,
             message: None,
             buttons: Vec::new(),
-            rock_mass: None,
+            made: None,
         }
     }
 }
@@ -107,17 +111,32 @@ impl ThrowUi {
         (!over_interface(ctx, pos)).then_some((pos, moved))
     }
 
-    /// The chosen rock's mass (kg), as the core makes it (`usim::rock`); worked out again only when the choice changes.
-    pub fn rock_mass_kg(&mut self) -> f64 {
-        let Launch { mix, diam_km, .. } = self.launch;
-        match self.rock_mass {
-            Some((m, d, kg)) if m == mix && d == diam_km => kg,
+    /// The chosen body's radius (m) and mass (kg) thrown at a target whose thread stream is `thread`, as the throw would
+    /// make it (`launch::made_size`); worked out again only when the choice or the stream changes (a rock's never
+    /// depends on the stream). `Err`: it cannot be made, and why.
+    pub fn made_size(&mut self, thread: NRandom) -> Result<(f64, f64), String> {
+        let make = self.launch.make();
+        let thread = if matches!(make, Make::Rock(..)) { NRandom::new(0) } else { thread };
+        match &self.made {
+            Some((m, t, made)) if *m == make && *t == thread => made.clone(),
             _ => {
-                let kg = se_core::usim::rock(diam_km * 500.0, mix, true, None).map_or(0.0, |b| b.mass.value);
-                self.rock_mass = Some((mix, diam_km, kg));
-                kg
+                let made = launch::made_size(make, thread);
+                self.made = Some((make, thread, made.clone()));
+                made
             }
         }
+    }
+
+    /// Picks a kind of body; a size outside its range becomes its first preset (a rock's Moon, a star kind's own).
+    fn pick(&mut self, pick: Pick) {
+        let (lo, hi) = pick.size_range();
+        if !(lo..=hi).contains(&self.launch.size) {
+            self.launch.size = match pick {
+                Pick::Rock(_) => tune::ROCK_PRESETS[3].1,
+                Pick::Star(kind) => tune::STAR_PRESETS.iter().find(|p| p.1 == kind).map_or(lo, |p| p.2),
+            };
+        }
+        self.launch.pick = pick;
     }
 
     /// Turns the aiming off (nothing is shown, a click does what it always did).
@@ -174,30 +193,45 @@ pub(super) fn draw_panel(
                 r.clicked()
             };
             ui.label(egui::RichText::new("THROW").strong());
+            let same = |a: f64, b: f64| (a - b).abs() < 1e-9;
             row(ui, "Rock", |ui| {
+                let mix = match state.launch.pick {
+                    Pick::Rock(m) => Some(m),
+                    Pick::Star(_) => None,
+                };
                 ui.horizontal_wrapped(|ui| {
                     for (name, diam) in tune::ROCK_PRESETS {
-                        let on = (state.launch.diam_km - diam).abs() < 1e-9;
-                        if button(ui, egui::Button::selectable(on, name), name) {
-                            state.launch.diam_km = diam;
+                        if button(ui, egui::Button::selectable(mix.is_some() && same(state.launch.size, diam), name), name) {
+                            state.pick(Pick::Rock(mix.unwrap_or(RockMix::Rock)));
+                            state.launch.size = diam;
                         }
                     }
                 });
                 ui.horizontal(|ui| {
-                    for mix in [RockMix::Rock, RockMix::Iron, RockMix::Ice] {
-                        let name = capitalised(mix_name(mix));
-                        if button(ui, egui::Button::selectable(state.launch.mix == mix, name.as_str()), &name) {
-                            state.launch.mix = mix;
+                    for m in [RockMix::Rock, RockMix::Iron, RockMix::Ice] {
+                        let name = capitalised(mix_name(m));
+                        if button(ui, egui::Button::selectable(mix == Some(m), name.as_str()), &name) {
+                            state.pick(Pick::Rock(m));
                         }
                     }
                 });
             });
-            // The Stars row (red dwarf, Sun, giant, white dwarf, neutron star, black hole) comes here with the stars (P7).
+            row(ui, "Stars", |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    for (name, kind, mass) in tune::STAR_PRESETS {
+                        let on = state.launch.pick == Pick::Star(kind) && same(state.launch.size, mass);
+                        if button(ui, egui::Button::selectable(on, name), name) {
+                            state.pick(Pick::Star(kind));
+                            state.launch.size = mass;
+                        }
+                    }
+                });
+            });
             row(ui, "Size", |ui| {
                 ui.horizontal(|ui| {
-                    let (lo, hi) = tune::SIZE_KM;
-                    ui.add(egui::Slider::new(&mut state.launch.diam_km, lo..=hi).logarithmic(true).show_value(false));
-                    ui.label(format!("{} km", thousands(state.launch.diam_km)));
+                    let (lo, hi) = state.launch.pick.size_range();
+                    ui.add(egui::Slider::new(&mut state.launch.size, lo..=hi).logarithmic(true).show_value(false));
+                    ui.label(state.launch.size_words());
                 });
             });
             row(ui, "Speed", |ui| {
@@ -300,7 +334,7 @@ fn target_lines(ui: &mut egui::Ui, hover: Option<&Hover>, launch: Launch, sim: &
     let warn = egui::Color32::from_rgb(255, 120, 90);
     match (&h.plan, &h.outlook) {
         (Err(r), _) => {
-            ui.label(egui::RichText::new(r.words(mix_name(launch.mix), &h.name)).color(warn));
+            ui.label(egui::RichText::new(r.words(launch.pick.name(), &h.name)).color(warn));
         }
         (Ok(_), Some(Outlook::Path { path, arrival })) => match path.end {
             End::Lands { time_s, .. } => {
@@ -355,6 +389,17 @@ pub(super) fn distance(m: f64) -> String {
     if m >= 0.1 * se_core::units::METERS_PER_AU { se_core::units::format_distance(m) } else { format!("{} km", thousands(m / 1000.0)) }
 }
 
+/// A mass in solar masses as the panel writes it: two decimals at most (one at least) under 100, so the star slider's
+/// top, 10.99, does not read 11; whole numbers with thousands separators above.
+pub(super) fn significant(x: f64) -> String {
+    if !(x.abs() < 100.0) {
+        return thousands(x);
+    }
+    let s = format!("{x:.2}");
+    let s = s.trim_end_matches('0');
+    if s.ends_with('.') { format!("{s}0") } else { s.to_string() }
+}
+
 /// A number rounded with thousands separators (one decimal under 10).
 pub(super) fn thousands(x: f64) -> String {
     if !x.is_finite() {
@@ -399,13 +444,20 @@ pub(super) fn capitalised(s: &str) -> String {
 pub(super) fn state_line(state: &ThrowUi, open: bool, sim: &SimTime) -> String {
     let l = state.launch;
     let mut s = format!(
-        "panel {}{}; choices: {} {} km at {} km/s",
+        "panel {}{}; choices: {} of {} ({}) at {} km/s",
         if open { "open" } else { "closed" },
         if state.active { ", aiming" } else { "" },
-        mix_name(l.mix),
-        l.diam_km,
+        l.pick.name(),
+        l.size_words(),
+        l.size,
         l.speed_kms
     );
+    if let Some((_, _, made)) = &state.made {
+        s += &match made {
+            Ok((r, m)) => format!(" (made: radius {:.3} km, {m:.6e} kg)", r / 1000.0),
+            Err(e) => format!(" (cannot be made: {e})"),
+        };
+    }
     if let Some(p) = state.aim_at {
         s += &format!("; aim at ({}, {})", p.x, p.y);
     }
@@ -421,7 +473,7 @@ pub(super) fn state_line(state: &ThrowUi, open: bool, sim: &SimTime) -> String {
                 s += &format!(", the throw starts {:.3} km from it", p.start.length() / 1000.0);
             }
             match (&h.plan, &h.outlook) {
-                (Err(r), _) => s += &format!(", refused: {}", r.words(mix_name(l.mix), &h.name)),
+                (Err(r), _) => s += &format!(", refused: {}", r.words(l.pick.name(), &h.name)),
                 (Ok(_), Some(Outlook::Path { path, arrival })) => match path.end {
                     End::Lands { contact, surface, time_s } => {
                         let (now_lat, now_lon) = h.lat_lon_of(surface);
@@ -473,6 +525,40 @@ mod tests {
         assert_eq!(lat_lon_words(-0.05, -28.7), "0.1 S 28.7 W");
         assert_eq!(closing_words(-1.0e5), "moving away at 100.00 km/s");
         assert_eq!(closing_words(2500.0), "closing at 2.50 km/s");
+        assert_eq!(significant(0.08), "0.08");
+        assert_eq!(significant(1.0), "1.0");
+        assert_eq!(significant(1.35), "1.35");
+        assert_eq!(significant(10.99), "10.99");
+        assert_eq!(significant(1.0e9), "1,000,000,000");
+    }
+
+    /// The Stars row's presets and the Size slider's ends: each makes what it says (its kind and mass, inside the core's
+    /// own ranges), and picking another kind keeps a size in its range or takes its preset.
+    #[test]
+    fn the_star_presets_and_the_sliders_ends_make_what_they_say() {
+        use se_core::usim::{StarKind, rng::NRandom};
+        let thread = NRandom::new(se_core::usim::create::seed_from_name("Earth"));
+        let mut ui = ThrowUi::default();
+        for (name, kind, mass) in tune::STAR_PRESETS {
+            ui.pick(Pick::Star(kind));
+            ui.launch.size = mass;
+            let (r, m) = ui.made_size(thread).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert!((m / (mass * tune::US_SOLAR_MASS_KG) - 1.0).abs() < 0.02, "{name}: {m} kg");
+            assert!(r > 0.0, "{name}");
+            let (lo, hi) = Pick::Star(kind).size_range();
+            for end in [lo, hi] {
+                ui.launch.size = end;
+                ui.made_size(thread).unwrap_or_else(|e| panic!("{name} at {end}: {e}"));
+            }
+        }
+        // Back to a rock: the black hole's 1e9 solar masses is no diameter, so it takes the Moon's.
+        ui.pick(Pick::Rock(RockMix::Iron));
+        assert_eq!(ui.launch.size, tune::ROCK_PRESETS[3].1);
+        // A white dwarf from a 1 solar mass star keeps its 1.0.
+        ui.pick(Pick::Star(StarKind::Star));
+        ui.launch.size = 1.0;
+        ui.pick(Pick::Star(StarKind::WhiteDwarf));
+        assert_eq!(ui.launch.size, 1.0);
     }
 
     /// A world a frame behind is not lagging; one half a real second's worth behind or more is, at any speed.

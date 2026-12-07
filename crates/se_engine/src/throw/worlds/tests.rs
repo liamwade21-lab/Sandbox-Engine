@@ -1,12 +1,16 @@
 //! The tests of `worlds.rs`.
 
+use se_core::ephemeris::Ephemeris;
+use se_core::usim::{self, CreationRandom, KillReason, RockMix, SubstepBudget};
+
+use super::collision::escapes;
 use super::suns::system_suns;
 use super::*;
-use crate::throw::StarLight;
+use crate::throw::{BodyOverride, RecordId, StarLight};
 
-const JD0: f64 = 2_461_000.5;
+pub(super) const JD0: f64 = 2_461_000.5;
 
-fn spec(i: u32, name: &str, mass: f64, radius: f64) -> TargetSpec {
+pub(super) fn spec(i: u32, name: &str, mass: f64, radius: f64) -> TargetSpec {
     TargetSpec {
         obj: ObjectRef::Body(i),
         name: name.to_string(),
@@ -18,44 +22,50 @@ fn spec(i: u32, name: &str, mass: f64, radius: f64) -> TargetSpec {
         surface_temperature_k: 288.0,
         record: RecordId { name: name.to_string(), radius_km: radius / 1000.0, mass_kg: mass },
         jd: JD0,
+        star: None,
     }
 }
 
 /// A rock of 50 km radius at `place` from the main body's centre while that is drawn at the origin.
-fn rock_at(place: DVec3, velocity: DVec3) -> Throw {
-    Throw { mix: RockMix::Rock, radius_m: 50_000.0, place: UPos::from_meters(place), velocity_ms: velocity, surface_temperature_k: 280.0 }
+pub(super) fn rock_at(place: DVec3, velocity: DVec3) -> Throw {
+    sized_rock(50_000.0, place, velocity)
+}
+
+/// A rock of `radius` m at `place` from the main body's centre.
+pub(super) fn sized_rock(radius: f64, place: DVec3, velocity: DVec3) -> Throw {
+    Throw { make: Make::Rock(RockMix::Rock, radius), place: UPos::from_meters(place), velocity_ms: velocity, surface_temperature_k: 280.0 }
 }
 
 /// The game's clock in the tests: 600 s/s (or `rate`) at 60 frames a second, in fixed-frame timing.
-struct Game {
-    jd: f64,
-    rate: f64,
+pub(super) struct Game {
+    pub jd: f64,
+    pub rate: f64,
 }
 
 impl Game {
-    fn new() -> Game {
+    pub fn new() -> Game {
         Game::at(600.0)
     }
 
-    fn at(rate: f64) -> Game {
+    pub fn at(rate: f64) -> Game {
         Game { jd: JD0, rate }
     }
 
     /// Every collision runs one frame; returns the ends.
-    fn frame(&mut self, w: &mut ThrowWorlds) -> Vec<(ObjectRef, End)> {
+    pub fn frame(&mut self, w: &mut ThrowWorlds) -> Vec<(ObjectRef, End)> {
         self.jd += self.rate / 60.0 / 86_400.0;
         let g = GameFrame { jd: self.jd, rate: self.rate, frozen: false, dt: 1.0 / 60.0, real_dt: 1.0 / 60.0, fps: 60.0, wall_ms: None };
         w.iter_mut().filter_map(|c| c.run_frame(&g, SubstepBudget::Unbudgeted).1.map(|e| (c.target, e))).collect()
     }
 
     /// One frame as the bridge runs it with the catalog `cat`: a collision just started is lit first, and after the
-    /// frame the suns are put where their stars are now.
-    fn lit_frame(&mut self, w: &mut ThrowWorlds, cat: &Catalog, overrides: &BodyOverrides) -> Vec<(ObjectRef, End)> {
+    /// frame the suns are put where their stars are now, with the light `overrides` give them.
+    pub fn lit_frame(&mut self, w: &mut ThrowWorlds, cat: &Catalog, overrides: &BodyOverrides) -> Vec<(ObjectRef, End)> {
         let eph = Ephemeris::new(cat);
         w.light(cat, &eph, overrides, self.jd);
         let ends = self.frame(w);
         for c in w.iter_mut() {
-            c.place_suns(&eph, self.jd);
+            c.place_suns(&eph, self.jd, overrides);
         }
         ends
     }
@@ -112,7 +122,7 @@ fn refusals_change_nothing() {
     assert!(e.contains("touching") && e.contains("back away 31 km"), "{e}");
     // Out of range: the reviewer's place of 1e308 m with a rock at the speed of light, and the rest.
     let c = tune::MAX_SPEED_MS;
-    let mut bad = rock_at(DVec3::new(1.0e14, 0.0, 0.0), DVec3::ZERO);
+    let mut bad = rock_at(DVec3::new(1.0e15, 0.0, 0.0), DVec3::ZERO);
     assert!(w.throw(s.obj, Some(&s), &bad, 600.0, UPos::ZERO).unwrap_err().contains("within"));
     bad = rock_at(away, DVec3::new(c * 1.0001, 0.0, 0.0));
     assert!(w.throw(s.obj, Some(&s), &bad, 600.0, UPos::ZERO).unwrap_err().contains("light"));
@@ -121,9 +131,11 @@ fn refusals_change_nothing() {
     assert!(check_throw(f64::NAN, away, DVec3::ZERO).unwrap_err().contains("finite"));
     assert!(check_throw(5.0e4, away, DVec3::new(0.0, f64::INFINITY, 0.0)).unwrap_err().contains("finite"));
     assert!(check_throw(0.0, away, DVec3::ZERO).unwrap_err().contains("diameter"));
-    assert!(check_throw(5.0e11 * 1.001, away, DVec3::ZERO).unwrap_err().contains("diameter"));
+    assert!(check_throw(5.0e12 * 1.001, away, DVec3::ZERO).unwrap_err().contains("diameter"));
     assert!(check_throw(5.0e4, away, DVec3::splat(1.0e300)).is_err(), "a speed whose square overflows");
-    assert_eq!(check_throw(5.0e11, DVec3::new(0.0, 1.0e13, 0.0), DVec3::new(0.0, 0.0, c)), Ok(()));
+    assert_eq!(check_throw(5.0e12, DVec3::new(0.0, 1.0e14, 0.0), DVec3::new(0.0, 0.0, c)), Ok(()));
+    // The panel's heaviest black hole (1e9 solar masses, 2.95e12 m) fits, from a camera 4 of its radii out.
+    assert_eq!(check_throw(2.95e12, DVec3::new(0.0, 4.0 * 2.95e12, 0.0), DVec3::ZERO), Ok(()));
 }
 
 /// Thrown rocks get their height maps from the collision's creation stream, the one its target was made with,
@@ -157,7 +169,8 @@ fn thrown_rocks_get_the_streams_height_maps() {
     let mut random = CreationRandom::new(usim::create::seed_from_name(&earth.name));
     usim::from_mass_and_radius(&earth.name, earth.mass_kg, earth.radius_m, Some(frames::us_spin(earth.orient, earth.spin)), Some(288.0), &mut random).unwrap();
     for (t, want) in throws.iter().zip(&first) {
-        let mut rock = usim::rock(t.radius_m, t.mix, true, Some(t.surface_temperature_k)).unwrap();
+        let Make::Rock(mix, radius) = t.make else { unreachable!() };
+        let mut rock = usim::rock(radius, mix, true, Some(t.surface_temperature_k)).unwrap();
         usim::create::initialize_appearance(&mut rock, &mut random);
         assert_eq!(rock.height_maps.as_ref(), Some(want));
     }
@@ -252,8 +265,7 @@ fn the_main_body_stays_on_its_orbit_through_a_takeover() {
     let mut w = ThrowWorlds::default();
     let mut game = Game::new();
     let big = Throw {
-        mix: RockMix::Iron,
-        radius_m: 4.0e6,
+        make: Make::Rock(RockMix::Iron, 4.0e6),
         place: UPos::from_meters(DVec3::new(6.0e6, 0.0, 0.0)),
         velocity_ms: DVec3::new(-2000.0, 0.0, 0.0),
         surface_temperature_k: 280.0,
@@ -360,7 +372,7 @@ fn a_fast_rock_hits_at_every_time_speed() {
     let earth = spec(3, "Earth", 5.972e24, 6.371e6);
     for rate in [1.0e3, 1.0e5, 1.0e7] {
         let mut w = ThrowWorlds::default();
-        let rock = Throw { radius_m: 1.7375e6, ..rock_at(DVec3::new(0.0, 0.0, 6.0e7), DVec3::new(0.0, 0.0, -3.0e4)) };
+        let rock = sized_rock(1.7375e6, DVec3::new(0.0, 0.0, 6.0e7), DVec3::new(0.0, 0.0, -3.0e4));
         w.throw(earth.obj, Some(&earth), &rock, rate, UPos::ZERO).unwrap();
         let mut jd = JD0;
         let (mut touched, mut held, mut frames_after) = (false, false, 0);
@@ -388,7 +400,7 @@ fn a_fast_rock_hits_at_every_time_speed() {
 
 /// The test system: the Sun with four planets, a binary star with a planet round the pair, and a brown dwarf with a
 /// planet of its own.
-fn system() -> Catalog {
+pub(super) fn system() -> Catalog {
     let mut c = Catalog::new();
     c.load_sc(
         "Star \"Sun\" { RA 1 Dec 2 Dist 10 Class \"G2V\" MassSol 1 }
@@ -409,8 +421,8 @@ Planet \"Cold\" { ParentBody \"Dim\" Radius 3000 Mass 0.1 Orbit { SemiMajorAxis 
     c
 }
 
-/// `name`'s spec in [`system`] (a planet's mass and radius for any target: the core makes no star yet).
-fn spec_in(cat: &Catalog, name: &str, mass: f64, radius: f64) -> TargetSpec {
+/// `name`'s spec in [`system`], made as a planet of that mass and radius (`tests_stars.rs` makes real stars).
+pub(super) fn spec_in(cat: &Catalog, name: &str, mass: f64, radius: f64) -> TargetSpec {
     TargetSpec { obj: cat.find(name).unwrap(), ..spec(0, name, mass, radius) }
 }
 
@@ -462,7 +474,7 @@ fn the_suns_follow_their_stars_at_every_speed() {
                 assert!(game.frame(&mut w).is_empty());
                 let c = &mut w.collisions[0];
                 assert_eq!(c.world().body(id).unwrap().position.value, put, "{rate}: the world moved the sun");
-                c.place_suns(&eph, game.jd);
+                c.place_suns(&eph, game.jd, &none);
             }
             // A thrown body, its target and its sun: the sun is in none of the collision's lists.
             let c = &mut w.collisions[0];
@@ -510,8 +522,8 @@ fn two_suns_in_a_binary_and_none_from_a_brown_dwarf() {
 }
 
 /// A star that is a collision's own target is the full body it is there, never also a sun in its own world; in every
-/// other world it shines with the light its override gives it. (The core makes no star yet, P7b: the target here is a
-/// planet-sized stand-in under the star's name.) A gone star lights nothing.
+/// other world it shines with the light its override gives it. (The targets here are planet-sized stand-ins under the
+/// stars' names, so only the suns are tested; `tests_stars.rs` throws at real stars.) A gone star lights nothing.
 #[test]
 fn a_star_thrown_at_is_no_sun_of_its_own_world() {
     let cat = system();
@@ -540,10 +552,11 @@ fn a_star_thrown_at_is_no_sun_of_its_own_world() {
     let id = c.suns.as_ref().unwrap()[0].id;
     assert_eq!(c.world().body(id).unwrap().luminosity.map(|l| l.value), Some(light.luminosity_w));
     let made = system_suns(&cat, earth.obj, &overrides);
-    assert_eq!((made[0].luminosity_w, made[0].temperature_k), (light.luminosity_w, light.temperature_k));
+    assert_eq!(made[0].light, (light.luminosity_w, light.temperature_k));
     // Without an override, the catalog's light; a gone star, none.
     let plain = system_suns(&cat, earth.obj, &none);
-    assert!((plain[0].luminosity_w / se_core::units::SOLAR_LUMINOSITY_W - 1.0).abs() < 0.2, "{}", plain[0].luminosity_w);
+    assert!((plain[0].light.0 / se_core::units::SOLAR_LUMINOSITY_W - 1.0).abs() < 0.2, "{:?}", plain[0].light);
+    assert_eq!(plain[0].light, plain[0].catalog);
     overrides.set(sun.obj, BodyOverride { gone: true, star: None, ..o });
     assert!(system_suns(&cat, earth.obj, &overrides).is_empty());
 }

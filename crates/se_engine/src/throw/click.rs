@@ -24,7 +24,7 @@ use super::bridge::{ThrownBody, ThrownBodies};
 use super::launch::{self, Launch, Planned, Refusal, Spot};
 use super::panel::{Hover, ThrowUi, capitalised, duration, over_interface};
 use super::preview::{self, End, Outlook};
-use super::worlds::{Kind, ThrowWorlds, mix_name};
+use super::worlds::{Kind, ThrowWorlds};
 use super::{BodyOverrides, frames, tune};
 use crate::camera::{FlyCamera, MainCamera};
 use crate::data::SeData;
@@ -145,20 +145,21 @@ pub(super) fn track_aim(
     }
     let view = View::of(&cam, vp, view_fov_deg(&cam, Some(camera)));
     let at = egui::pos2(cursor.x, cursor.y);
-    let rock_kg = state.rock_mass_kg();
-    state.hover = hover(&view, view.ray(at), at, &cam, &mut scene, state.launch, rock_kg);
+    state.hover = hover(&view, view.ray(at), at, &cam, &mut scene, &mut state);
     ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
     let painter = ctx.layer_painter(overlay_layer());
     let refused = state.hover.as_ref().is_some_and(|h| h.plan.is_err());
     draw_crosshair(&painter, at, if refused { RED } else { WHITE });
     if let Some(h) = &state.hover {
-        draw_outlook(&painter, &view, h, h.centre.delta_m(cam.pos), state.launch.diam_km * 500.0);
+        draw_outlook(&painter, &view, h, h.centre.delta_m(cam.pos), h.radius_m);
     }
     Ok(())
 }
 
-/// What the cursor's ray `dir` (through the window point `at`) is on, and a throw of `l` (of `rock_kg`) at it.
-fn hover(view: &View, dir: DVec3, at: egui::Pos2, cam: &FlyCamera, scene: &mut Scene, l: Launch, rock_kg: f64) -> Option<Hover> {
+/// What the cursor's ray `dir` (through the window point `at`) is on, and a throw of the panel's choice at it: the body
+/// as its throw would make it (`ThrowUi::made_size`, from the stream of the collision it would join).
+fn hover(view: &View, dir: DVec3, at: egui::Pos2, cam: &FlyCamera, scene: &mut Scene, state: &mut ThrowUi) -> Option<Hover> {
+    let l = state.launch;
     let mut solids: Vec<(Solid, What)> = Vec::new();
     let mut points: Vec<(Point, What)> = Vec::new();
     let px_of = |centre: DVec3, radius: f64| view.focal * radius / centre.length().max(1.0);
@@ -217,7 +218,6 @@ fn hover(view: &View, dir: DVec3, at: egui::Pos2, cam: &FlyCamera, scene: &mut S
         Spot::Centre => DVec3::ZERO,
         Spot::Place(p) => p.delta_m(centre),
     };
-    let radius = l.diam_km * 500.0;
     // A thrown body's place from its collision's main body, its velocity relative to it; a catalog body's spin (the
     // collision keeps a target on its catalog turn).
     let (main_offset, motion, spin) = match what {
@@ -227,10 +227,14 @@ fn hover(view: &View, dir: DVec3, at: egui::Pos2, cam: &FlyCamera, scene: &mut S
         }
         What::Thrown(t) => (t.pos.delta_m(t.centre), scene.worlds.relative_velocity(t.collision, t.id).unwrap_or(DVec3::ZERO), None),
     };
-    let others = scene.worlds.others_round(obj);
-    let plan = plan_hover(&what, camera, aimed, radius, l.speed_kms * 1000.0, semi.max_element(), main_offset, &others);
+    let made = state.made_size(launch::thread_for(&scene.worlds, &scene.data, obj));
+    let (radius, thrown_kg) = made.as_ref().map_or((0.0, 0.0), |m| *m);
+    let plan = match made {
+        Ok(_) => plan_hover(camera, aimed, radius, l.speed_kms * 1000.0, semi.max_element(), main_offset, &scene.worlds.others_round(obj)),
+        Err(e) => Err(Refusal::Unmade(e)),
+    };
     // Two bodies falling together move relative to each other as one body round a fixed one of both masses.
-    let target = preview::Target { orient, semi, mu: se_core::units::G * (mass + rock_kg) };
+    let target = preview::Target { orient, semi, mu: se_core::units::G * (mass + thrown_kg) };
     let outlook = plan.as_ref().ok().and_then(|p| {
         let key = OutlookKey { start: p.start, velocity: p.velocity, radius_m: radius, target, motion, spin, camera };
         match &*scene.last {
@@ -242,15 +246,13 @@ fn hover(view: &View, dir: DVec3, at: egui::Pos2, cam: &FlyCamera, scene: &mut S
             }
         }
     });
-    Some(Hover { obj, name, spot, lat_lon, centre, orient, semi, distance_m: camera.length(), main_offset, plan, outlook })
+    Some(Hover { obj, name, spot, lat_lon, centre, orient, semi, distance_m: camera.length(), main_offset, radius_m: radius, plan, outlook })
 }
 
-/// The throw the hover shows (from the centre of what is aimed at, `main_offset` from its collision's main body): a star
-/// refused, else `launch::plan` and, from the main body, `launch::clear_of` against the collision's other bodies
+/// The throw the hover shows (from the centre of what is aimed at, `main_offset` from its collision's main body) of a
+/// body of `radius_m`: `launch::plan` and, from the main body, `launch::clear_of` against the collision's other bodies
 /// (`others`, from the main body: a thrown body aimed at passes, the plan having found its start clear of it).
-#[allow(clippy::too_many_arguments)]
 fn plan_hover(
-    what: &What,
     camera: DVec3,
     aimed: DVec3,
     radius_m: f64,
@@ -259,9 +261,6 @@ fn plan_hover(
     main_offset: DVec3,
     others: &[(DVec3, f64)],
 ) -> Result<Planned, Refusal> {
-    if matches!(what, What::Body(b) if b.star) {
-        return Err(Refusal::Star);
-    }
     let p = launch::plan(camera, aimed, radius_m, speed_ms, body_radius_m)?;
     launch::clear_of(&p.from_centre(main_offset), radius_m, others)?;
     Ok(p)
@@ -350,7 +349,7 @@ fn click_throw(world: &mut World, h: &Hover, l: &Launch) {
     info!("throw: click on {} ({:?})", h.name, h.spot);
     let result = match clicked_plan(h) {
         Err(r) => {
-            let e = r.words(mix_name(l.mix), &h.name);
+            let e = r.words(l.pick.name(), &h.name);
             warn!("throw: refused: {e}");
             Err(e)
         }
@@ -383,6 +382,7 @@ mod tests {
             semi: DVec3::splat(6.371e6),
             distance_m: 6.0e7,
             main_offset,
+            radius_m: 1.5e4,
             plan,
             outlook: None,
         }
@@ -398,7 +398,8 @@ mod tests {
         assert_eq!(clicked_plan(&hover(Ok(p), offset)), Ok(p.from_centre(offset)));
         let crowded = Refusal::Crowded { back_km: 15.0 };
         assert_eq!(clicked_plan(&hover(Err(crowded.clone()), DVec3::ZERO)), Err(&crowded));
-        assert_eq!(clicked_plan(&hover(Err(Refusal::Star), DVec3::ZERO)), Err(&Refusal::Star));
+        let unmade = Refusal::Unmade("a white dwarf is 0.2 to 1.35 solar masses, not 2".to_string());
+        assert_eq!(clicked_plan(&hover(Err(unmade.clone()), DVec3::ZERO)), Err(&unmade));
     }
 
     /// The reviewer's click beside Earth with the markers hidden that went to an asteroid 1.35 AU away: a hidden marker
