@@ -44,7 +44,11 @@ fn world() -> Result<UsWorld, String> {
 }
 
 pub(super) fn world_at(res: u32, settings: Settings, speed: f64) -> Result<UsWorld, String> {
-    let mut w = UsWorld::new(settings, Quirks::universe_sandbox(), speed);
+    world_with(res, settings, Quirks::universe_sandbox(), speed)
+}
+
+fn world_with(res: u32, settings: Settings, quirks: Quirks, speed: f64) -> Result<UsWorld, String> {
+    let mut w = UsWorld::new(settings, quirks, speed);
     w.set_surface_resolution(res as i32).map_err(|e| e.to_string())?;
     w.set_surface_grid(true).map_err(|e| e.to_string())?;
     Ok(w)
@@ -151,50 +155,73 @@ pub(super) fn material_transfer_test(t: &mut Tester) -> Result<Vec<Check>, Strin
     Ok(vec![c])
 }
 
-/// The recorded scene R6b (`runtime/captures/R6/R6b_asteroid10km_30kms`, R3e again with readback logging: Earth hit
-/// at 30 km/s by a body of 9.7396e14 kg and 11,100 m at frame 59-60, 600 s/s) replayed with the grid on, at US's atlas
-/// for an 8 GB card: Earth's surface temperature, sea level and surface materials by frame, beside the recording's.
-/// Earth is made from the recording's frame 0 (mass, radius, composition, temperatures); its elevation is US's own
-/// seeding with no heightmap (Unity's grey: flat), where US's Earth has its relief.
+/// One frame of a recorded scene replayed with the grid on ([`replay`]): Earth's surface temperature, ours and the
+/// recording's, the fragments born so far in ours, and a line with the rest (sea level, surface materials, mass).
 #[cfg(test)]
-pub(super) fn r6b_replay(t: &mut Tester, frames_csv: &str) -> Result<Vec<String>, String> {
+pub(super) struct ReplayFrame {
+    pub frame: usize,
+    pub ours: f32,
+    pub recorded: Option<f32>,
+    pub births: usize,
+    pub line: String,
+}
+
+/// A recorded scene: its `frames.csv` (of the decompile's `runtime/captures*`), the frame whose bodies it starts from
+/// (every body alive then), the speed it runs at from there (s/s at 60 frames a second) and how many frames.
+#[cfg(test)]
+pub(super) struct Scene<'a> {
+    pub frames_csv: &'a str,
+    pub start: usize,
+    pub speed: f64,
+    pub frames: usize,
+}
+
+/// A recorded scene replayed with the grid on, at US's atlas for an 8 GB card, under `quirks`: Earth's numbers by
+/// frame beside the recording's. Every body alive at `scene.start` is made from its row there (mass, radius,
+/// composition, place, velocity, spin, surface temperature); Earth's elevation is US's own seeding with no height map
+/// (Unity's grey: a flat tile), where US's Earth has its relief and the game's its terrain. The recording's frame
+/// `start + f` is the replay's `f + 1`th step (frame 0 is after the load's first steps, golden-traces §2).
+#[cfg(test)]
+pub(super) fn replay(t: &mut Tester, scene: &Scene, quirks: Quirks) -> Result<Vec<ReplayFrame>, String> {
     fresh(t)?;
-    let rows: Vec<Vec<String>> = frames_csv.lines().skip(1).map(|l| l.split(',').map(str::to_string).collect()).collect();
+    let rows: Vec<Vec<String>> = scene.frames_csv.lines().skip(1).map(|l| l.split(',').map(str::to_string).collect()).collect();
     let field = |r: &Vec<String>, k: usize| r[k].parse::<f64>().map_err(|e| format!("{e}: {}", r[k]));
     let comp = |r: &Vec<String>| -> Vec<(i32, f64)> {
         r[22].split(';').filter_map(|p| p.split_once(':')).filter_map(|(m, v)| Some((m.parse().ok()?, v.parse().ok()?))).collect()
     };
-    let start: Vec<&Vec<String>> = rows.iter().filter(|r| r[0] == "0").collect();
-    let mut w = world_at(2048, Settings { enable_fragments: true, enable_heating: true, enable_phases: true, ..Settings::default() }, 600.0)?;
+    let settings = Settings { enable_fragments: true, enable_heating: true, enable_phases: true, ..Settings::default() };
+    let mut w = world_with(2048, settings, quirks, scene.speed)?;
     let mut ids = Vec::new();
-    for r in &start {
+    let start = scene.start.to_string();
+    for r in rows.iter().filter(|r| r[0] == start && r[23] == "1") {
         let mut b = from_known_composition(field(r, 8)?, field(r, 9)?, &comp(r), None, Some(field(r, 21)? as f32)).map_err(|e| e.to_string())?;
         b.position.value = DVec3::new(field(r, 11)?, field(r, 12)?, field(r, 13)?);
         b.velocity.value = DVec3::new(field(r, 14)?, field(r, 15)?, field(r, 16)?);
+        b.angular_velocity.value = DVec3::new(field(r, 17)?, field(r, 18)?, field(r, 19)?);
         ids.push((r[7].clone(), w.add_body(b).map_err(|e| e.to_string())?));
     }
-    let earth = ids.iter().find(|(n, _)| n == "Earth").map(|x| x.1).ok_or("no Earth in frame 0")?;
-    let recorded = |f: usize| rows.iter().find(|r| r[0] == f.to_string() && r[7] == "Earth");
-    let watch = [0usize, 1, 2, 5, 10, 30, 58, 59, 60, 62, 65, 70, 80, 100, 150, 180, 240, 300, 400, 500, 599];
+    let earth = ids.iter().find(|(n, _)| n == "Earth").map(|x| x.1).ok_or("no Earth at the start")?;
+    let recorded: std::collections::HashMap<usize, &Vec<String>> =
+        rows.iter().filter(|r| r[7] == "Earth").filter_map(|r| Some((r[0].parse().ok()?, r))).collect();
+    let mut born: std::collections::HashSet<BodyId> = std::collections::HashSet::new();
     let mut out = Vec::new();
-    for f in 0..600usize {
-        drive_at(t, &mut w, 1, 600.0)?;
-        if !watch.contains(&f) {
-            continue;
-        }
+    for f in (scene.start..).take(scene.frames) {
+        drive_at(t, &mut w, 1, scene.speed)?;
+        born.extend(w.bodies().map(|(id, _)| id).filter(|id| !ids.iter().any(|x| x.1 == *id)));
         let Some(b) = w.body(earth) else {
-            out.push(format!("frame {f}: Earth is gone"));
+            out.push(ReplayFrame { frame: f, ours: f32::NAN, recorded: None, births: born.len(), line: format!("frame {f}: Earth is gone") });
             break;
         };
+        let ours_t = b.temperature.map_or(f32::NAN, |x| x.surface);
         let ours = |m: i32| mass_of(b, m);
         let sea = b.surface.map_or(f32::NAN, |s| s.sea_level);
-        let line = match recorded(f) {
+        let r = recorded.get(&f);
+        let line = match r {
             Some(r) => {
                 let theirs: Vec<(i32, f64)> = comp(r);
                 let theirs = |m: i32| theirs.iter().filter(|x| x.0 == m).map(|x| x.1).sum::<f64>();
                 format!(
-                    "frame {f}: Earth surface {:.2} K (recorded {}), sea level {sea:.1} m (not recorded), water {:.6e} kg ({:.6e}), N2 {:.6e} ({:.6e}), O2 {:.6e} ({:.6e}), CO2 {:.6e} ({:.6e}), mass {:.10e} ({})",
-                    b.temperature.map_or(f32::NAN, |x| x.surface),
+                    "frame {f}: Earth surface {ours_t:.2} K (recorded {}), sea level {sea:.1} m (not recorded), water {:.6e} kg ({:.6e}), N2 {:.6e} ({:.6e}), O2 {:.6e} ({:.6e}), CO2 {:.6e} ({:.6e}), mass {:.10e} ({}), {} births",
                     r[21],
                     ours(WATER),
                     theirs(WATER),
@@ -205,12 +232,117 @@ pub(super) fn r6b_replay(t: &mut Tester, frames_csv: &str) -> Result<Vec<String>
                     ours(CARBON_DIOXIDE),
                     theirs(CARBON_DIOXIDE),
                     b.mass.value,
-                    r[8]
+                    r[8],
+                    born.len()
                 )
             }
-            None => format!("frame {f}: Earth surface {:.2} K, sea level {sea:.1} m (no recorded row)", b.temperature.map_or(f32::NAN, |x| x.surface)),
+            None => format!("frame {f}: Earth surface {ours_t:.2} K, sea level {sea:.1} m (no recorded row), {} births", born.len()),
         };
-        out.push(line);
+        let recorded_t = r.and_then(|r| r[21].parse::<f32>().ok());
+        out.push(ReplayFrame { frame: f, ours: ours_t, recorded: recorded_t, births: born.len(), line });
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::gpu_tester;
+    use super::*;
+
+    fn frames_csv(path: &str) -> String {
+        let root = std::env::var("US_DECOMP").unwrap_or_else(|_| "C:/Users/liamw/Desktop/us decomp".to_string());
+        std::fs::read_to_string(format!("{root}/runtime/{path}")).unwrap_or_else(|e| panic!("{path}: {e}"))
+    }
+
+    /// The recorded scene R6b (`R6/R6b_asteroid10km_30kms`, R3e again with readback logging: Earth hit at 30 km/s by a
+    /// body of 9.7396e14 kg and 11,100 m at frame 59-60) replayed with the grid on ([`replay`]; needs a Vulkan GPU with
+    /// 2 GB free and the decompile: `US_DECOMP`, default `C:/Users/liamw/Desktop/us decomp`). Prints Earth's numbers.
+    #[test]
+    #[ignore]
+    fn r6b_replay_with_the_grid() {
+        let csv = frames_csv("captures/R6/R6b_asteroid10km_30kms/frames.csv");
+        gpu_tester(2048, |t| {
+            let watch = [0usize, 1, 2, 5, 10, 30, 58, 59, 60, 62, 65, 70, 80, 100, 150, 180, 240, 300, 400, 500, 599];
+            for f in replay(t, &Scene { frames_csv: &csv, start: 0, speed: 600.0, frames: 600 }, Quirks::universe_sandbox()).expect("the replay").iter().filter(|f| watch.contains(&f.frame)) {
+                println!("{}", f.line);
+            }
+        });
+    }
+
+    /// The recorded scene R3b (`R3b_earth_moon_10kms_headon`: the Moon into Earth head-on at 10 km/s, contact at frame
+    /// 60) replayed with the grid on ([`replay`]): the real kernels' surface temperature, through the readbacks, held
+    /// to the recording's over all 600 frames under US's quirks, and printed beside it under the game's set (whose
+    /// fixes are meant to differ from US; measured 2026-12-07: 8 % cooler on the plateau, 1,465 births). Needs what
+    /// `r6b_replay_with_the_grid` needs; about 10 s.
+    ///
+    /// The bound is US against itself: R5 is the same scene recorded at another launch position (other entity ids,
+    /// other fragments), and Earth's surface temperature in R5 and R3b differs by up to 6.6 % (rel, frame 102) while it
+    /// heats (frames 100-299) and 2.4 % (frame 595) on the plateau (300-599). A port with its own ids and fragments and
+    /// a flat tile cannot be held closer than US holds itself; the rows are held at that × 1.5 (the core's interim rule),
+    /// 10 % and 3.6 % (measured 7.9 % and 1.8 %). Frames 60-99, the contact itself, swing by 9 % in US against itself
+    /// and are not held; the births are (±3 % of US's 1,595, golden-traces §4, and none after frame 300: US's last is at
+    /// frame 186; measured 1,602, the last by frame 200). What it catches: the final review's hot run (Earth at 2,440 K
+    /// where US has 1,789 K, 36 % over) fails every plateau frame.
+    #[test]
+    #[ignore]
+    fn r3b_replay_with_the_grid_holds_the_surface_temperature() {
+        let csv = frames_csv("captures2/R3b_earth_moon_10kms_headon/frames.csv");
+        gpu_tester(2048, |t| {
+            for (name, quirks, held) in [("US's quirks", Quirks::universe_sandbox(), true), ("the game's", Quirks::game(), false)] {
+                let frames = replay(t, &Scene { frames_csv: &csv, start: 0, speed: 600.0, frames: 600 }, quirks).expect("the replay");
+                let mut worst = [(0.0f64, 0usize); 2];
+                for f in &frames {
+                    let Some(rec) = f.recorded else { continue };
+                    let rel = f64::from((f.ours - rec).abs() / f.ours.max(rec));
+                    let range = match f.frame {
+                        100..=299 => 0,
+                        300.. => 1,
+                        _ => continue,
+                    };
+                    if !(rel <= worst[range].0) {
+                        worst[range] = (rel, f.frame);
+                    }
+                    if f.frame % 50 == 0 {
+                        println!("{name}: {}", f.line);
+                    }
+                }
+                let births = |f: usize| frames.get(f).map_or(0, |x| x.births);
+                println!(
+                    "{name}: worst rel 100-299 {:.4} (frame {}), 300-599 {:.4} (frame {}); births {} by frame 186, {} by 300, {} by 599 (US 1,595, all by frame 186)",
+                    worst[0].0, worst[0].1, worst[1].0, worst[1].1, births(186), births(300), births(599)
+                );
+                if !held {
+                    continue;
+                }
+                assert!(worst[0].0 <= 0.10 && worst[1].0 <= 0.036, "{name}: Earth's surface temperature parts from R3b's");
+                assert!((births(599) as f64 - 1595.0).abs() <= 0.03 * 1595.0, "{name}: {} births where US has 1,595", births(599));
+                assert_eq!(births(300), births(599), "{name}: births go on after frame 300");
+            }
+        });
+    }
+    /// The recorded scene R4a (`R4a_roche_any_test/seg0`: the Moon put in orbit 15,000 km from Earth's centre at frame
+    /// 4, torn apart by tides; 18,000 s/s, 300 s a frame) replayed with the grid on ([`replay`]), under US's quirks and
+    /// the game's. Prints only: it does not hold the recording's 281-284 K, and cannot as built. The bodies take the
+    /// port's own ids, so the Moon's shedding stream (seeded from its id and the step count, frag §5.0) and with it
+    /// every fragment differ from the recording's (the core matches R4a frame by frame only at the recorded ids:
+    /// `acceptance/roche.rs`). Measured 2026-12-07: from frame 31 rocky fragments skim Earth for several frames;
+    /// each such contact's `ImpactEvent` stays `Intersecting`, and US's `PrepareImpactDataJob` (SI §5.5) puts
+    /// `0.1 · HeatingPower · AdvanceTime / (c · m_ej)` on every texel of a shock cap that grows by `ShockwaveSpeed ·
+    /// AdvanceTime` a frame, with `HeatingPower` the event's whole energy over `2 r_s / v` (about 40 s): 20,000 to
+    /// 34,000 K a frame over a hemisphere at 300 s a frame. Earth reads 5,000 K under US's quirks and 720 K under the
+    /// game's, where US's own fragments never skimmed (its fragment 168 passes 123 to 1,021 km inside Earth at frames
+    /// 60, 90 and 120 without a contact).
+    #[test]
+    #[ignore]
+    fn r4a_replay_with_the_grid() {
+        let csv = frames_csv("captures2/R4a_roche_any_test/seg0/frames.csv");
+        gpu_tester(2048, |t| {
+            for (name, quirks) in [("US's quirks", Quirks::universe_sandbox()), ("the game's", Quirks::game())] {
+                let frames = replay(t, &Scene { frames_csv: &csv, start: 4, speed: 18000.0, frames: 121 }, quirks).expect("the replay");
+                for f in frames.iter().filter(|f| f.frame % 10 == 0 || f.frame < 12) {
+                    println!("{name}: {}", f.line);
+                }
+            }
+        });
+    }
 }

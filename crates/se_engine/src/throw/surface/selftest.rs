@@ -709,15 +709,28 @@ fn reductions(t: &mut Tester) -> Result<Vec<Check>, String> {
     Ok(out)
 }
 
+/// A kernel's WESL from the shipped shaders (the tests' reader).
+#[cfg(test)]
+fn shader_file(file: &str) -> Result<String, String> {
+    Ok(crate::shader_text::shader(&format!("usim/surface/{file}")))
+}
+
+/// `body` run with a tester on this machine's Vulkan GPU: the kernels and one set at `res` (a US atlas size).
+#[cfg(test)]
+fn gpu_tester(res: u32, body: impl FnOnce(&mut Tester)) {
+    use bevy::render::settings::{Backends, RenderResources, WgpuSettings};
+    let RenderResources(device, queue, ..) =
+        bevy::tasks::block_on(bevy::render::renderer::initialize_renderer(Backends::VULKAN, None, &WgpuSettings::default()));
+    let kernels = kernels::build_direct(&device, &shader_file).expect("the kernels");
+    let atlas = atlas::make_set(&device, &queue, res, 4).expect("a set of the atlas");
+    body(&mut Tester { device: &device, queue: &queue, kernels, atlas, roles: Roles::identity(4), exec: Executor::default(), inbox: Inbox::default() });
+}
+
 #[cfg(test)]
 mod tests {
     use bevy::render::settings::{Backends, RenderResources, WgpuSettings};
 
     use super::*;
-
-    fn shader_file(file: &str) -> Result<String, String> {
-        Ok(crate::shader_text::shader(&format!("usim/surface/{file}")))
-    }
 
     /// Every check of `throw selftest` passes on this machine's GPU (needs a Vulkan GPU: ignored by default).
     #[test]
@@ -734,23 +747,6 @@ mod tests {
         assert!(checks.len() >= 15, "{} checks", checks.len());
     }
 
-    /// The recorded scene R6b replayed with the grid on (`us_tests::r6b_replay`; needs a Vulkan GPU with 2 GB free and
-    /// the decompile: `US_DECOMP`, default `C:/Users/liamw/Desktop/us decomp`). Prints Earth's numbers by frame.
-    #[test]
-    #[ignore]
-    fn r6b_replay_with_the_grid() {
-        let root = std::env::var("US_DECOMP").unwrap_or_else(|_| "C:/Users/liamw/Desktop/us decomp".to_string());
-        let csv = std::fs::read_to_string(format!("{root}/runtime/captures/R6/R6b_asteroid10km_30kms/frames.csv")).expect("R6b's frames.csv");
-        let RenderResources(device, queue, ..) =
-            bevy::tasks::block_on(bevy::render::renderer::initialize_renderer(Backends::VULKAN, None, &WgpuSettings::default()));
-        let kernels = kernels::build_direct(&device, &shader_file).expect("the kernels");
-        let atlas = atlas::make_set(&device, &queue, 2048, 4).expect("a 4096×2048 set");
-        let mut t = Tester { device: &device, queue: &queue, kernels, atlas, roles: Roles::identity(4), exec: Executor::default(), inbox: Inbox::default() };
-        for line in us_tests::r6b_replay(&mut t, &csv).expect("the replay") {
-            println!("{line}");
-        }
-    }
-
     /// Where the grid's GPU time goes (`throw_surface/elapsed_gpu` in the game): an Earth collision at US's largest atlas
     /// (a 3,475 km rock at 9 km/s, 600 s/s), each job of a frame before and one after contact run 20 times in one
     /// submit, the wall time per run less an empty submit's, summed by kernel; and every 10th frame whole. Needs a
@@ -758,13 +754,12 @@ mod tests {
     #[test]
     #[ignore]
     fn surface_kernel_costs() {
+        gpu_tester(2048, kernel_costs);
+    }
+
+    fn kernel_costs(t: &mut Tester) {
         use bevy::math::DVec3;
         use se_core::usim::{self, CreationRandom, RockMix, Settings};
-        let RenderResources(device, queue, ..) =
-            bevy::tasks::block_on(bevy::render::renderer::initialize_renderer(Backends::VULKAN, None, &WgpuSettings::default()));
-        let kernels = kernels::build_direct(&device, &shader_file).expect("the kernels");
-        let atlas = atlas::make_set(&device, &queue, 2048, 4).expect("a 4096×2048 set");
-        let mut t = Tester { device: &device, queue: &queue, kernels, atlas, roles: Roles::identity(4), exec: Executor::default(), inbox: Inbox::default() };
         let mut w = us_tests::world_at(2048, Settings::default(), 600.0).unwrap();
         w.add_body(usim::from_mass_and_radius("Earth", 5.972e24, 6.371e6, None, Some(288.0), &mut CreationRandom::new(7)).unwrap()).unwrap();
         let mut rock = usim::rock(1.7375e6, RockMix::Rock, true, Some(250.0)).unwrap();
@@ -777,7 +772,7 @@ mod tests {
             t.run(jobs).unwrap();
             t0.elapsed().as_secs_f64() * 1000.0
         };
-        let base = (0..5).map(|_| time(&mut t, &[])).fold(f64::INFINITY, f64::min);
+        let base = (0..5).map(|_| time(t, &[])).fold(f64::INFINITY, f64::min);
         for frame in 0..200 {
             let mut jobs = w.take_surface_frame().jobs;
             super::super::hook::skip_render_only(&mut jobs);
@@ -793,7 +788,7 @@ mod tests {
                     })
                     .collect();
                 let all: Vec<GpuJob> = one.iter().cycle().take(one.len() * repeat).cloned().collect();
-                println!("frame {frame}: {} jobs, {:.3} ms", one.len(), (time(&mut t, &all) - base) / repeat as f64);
+                println!("frame {frame}: {} jobs, {:.3} ms", one.len(), (time(t, &all) - base) / repeat as f64);
             }
             if (40..44).contains(&frame) || (150..153).contains(&frame) {
                 let mut cost: std::collections::BTreeMap<&str, (f64, usize)> = std::collections::BTreeMap::new();
@@ -801,7 +796,7 @@ mod tests {
                     let mut one = job.clone();
                     one.readback = None;
                     one.uploads.clear();
-                    let ms = (time(&mut t, &vec![one; repeat]) - base) / repeat as f64;
+                    let ms = (time(t, &vec![one; repeat]) - base) / repeat as f64;
                     let e = cost.entry(job.kernel.kernel_name()).or_default();
                     e.0 += ms;
                     e.1 += 1;

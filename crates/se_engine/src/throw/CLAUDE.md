@@ -85,7 +85,7 @@ first part). This file: what is here, who must honour it, and the gotchas.
   in a test run's `timing frame`; the frame rate (smoothed; in `timing frame` the clock's own 60); the tick count US's
   seeds read: wall-clock milliseconds, or in `timing frame` the collision's frame count times 16. With those a test run
   that throws with `throw place` repeats bit for bit (a `throw rock` starts from the camera, whose place can differ by a
-  little between runs).
+  little between runs). Worlds step side by side on the compute pool (`ThrowWorlds::run_frames`; bit for bit, tested).
 - What ends by itself: a thrown body or a fragment that is unbound from the main body, moving away from it and more than
   1,000 of its radii away is removed (`collision::escapes`; a rock still on its way in from further is kept). A collision
   with nothing thrown left, no fragments and a target nothing ever touched then ends and frees its slot (one log line).
@@ -96,7 +96,7 @@ first part). This file: what is here, who must honour it, and the gotchas.
   and its last throw (the safety net: nothing non-finite ever reaches an override or `ThrownBodies`; `throw poison`
   tests it). The line names the body's first non-finite field (`Body::first_non_finite`), the frame's inputs (delta time,
   smooth delta time, speed, substeps, the time they covered) and where the core's finite watch first saw it: every
-  collision's world runs with `UsWorld::watch_finite` on (0.2 ms a frame at 1,000 bodies), which records the frame, the
+  collision's world runs with `UsWorld::watch_finite` on (0.1 ms a frame at 1,000 bodies), which records the frame, the
   group of systems just run (`frame/mod.rs`'s names, or "between frames" for something the game gave it), the body and
   the field (those fields, and the acceleration, jerk, force, torque and density that feed them within a frame); a
   warning line before it dumps that body as it was. It found the T3.3 recoil's division by an emptied body's mass
@@ -505,8 +505,22 @@ first part). This file: what is here, who must honour it, and the gotchas.
   bindings against the WESL, the core's jobs bind and split, the bind-group working set); `... throw::surface --
   --ignored --nocapture` runs `throw selftest`'s 46 checks on this GPU (SI §8, STF §8, FR T2.7/T2.9's worked values,
   US's LiquidDiffusionTest, GasDiffusionTest, MaterialTransferTest through the whole loop, InitializeElevation from two
-  shipped maps against the arithmetic by hand) and `r6b_replay_with_the_grid`
-  (needs the decompile). `throw surface dump ["BODY"] [MAP] FILE` writes a target's datamap tile, or MAP's (`acc` the
+  shipped maps against the arithmetic by hand) and the recorded scenes replayed headless with the real kernels and
+  readbacks (`selftest/us_tests.rs` `replay`; need the decompile, ~5 s each): `r6b_replay_with_the_grid` (prints),
+  `r3b_replay_with_the_grid_holds_the_surface_temperature` (HOLDS Earth's surface temperature to R3b's over 600 frames
+  under US's quirks, at US's own R5-against-R3b spread × 1.5: 10 % while it heats, 3.6 % on the plateau; and the
+  births, 1,602 against 1,595, none after frame 300; prints the game's set: 8 % cooler, 1,465 births) and
+  `r4a_replay_with_the_grid` (prints; see "Hot surfaces" below).
+- Hot surfaces (2026-12-07, the surface-heat task): the grid reproduces R3b (Moon into Earth at 10 km/s) in the game too:
+  `throw place rock 3244 -13264856 0 0 7829.8 0 0 Earth` at `rate 600` gives 1,724 K at 3,010 s and 1,836 K at 6,000 s
+  (US 1,730 and 1,846), births ending by 2,000 s. `throw rock 3244 10 Earth` is NOT R3b: launched at 10 km/s from 21,510
+  km it hits at 12.8 km/s (1.63 times the energy), Earth sits at ~2,450 K and sheds gas for ever, as US's own R3c
+  does (Earth at 2,000-3,670 K, 1,792 volatile births, 5 a frame to the end). The shedding line is ~2,400 K
+  (volatilization needs ~1,400 kg/s of atmospheric loss: 0.02 kg/s at 2,216 K, 7,700 at 2,464 K), and a hot Earth
+  cools at ~5 K an hour (surface heat capacity 2.9e8 J/(m² K), a steam greenhouse's emissivity factor 0.81). At long
+  frames (300 s and more) one fragment skimming the planet for a few frames heats it by thousands of K (US's impact
+  heat is the event's power times the frame's length over a shock cap that grows a frame's travel: `r4a_replay`'s
+  doc); half-length frames (5 s against 10) run R3b ~7 % hotter. `throw state`'s surface lines give the heat inputs. `throw surface dump ["BODY"] [MAP] FILE` writes a target's datamap tile, or MAP's (`acc` the
   accumulated phase, `mat0`-`mat3` a material slot: x liquid / ER, y gas Pa, z solid / ER, w snow) (the rest of the line
   is the path, spaces and all; a body name goes first, in double quotes; `"rock"`, `"iron"` or `"ice"` names the first thrown
   body of that kind); `throw state` lists each target's sea level, surface
@@ -631,7 +645,7 @@ first part). This file: what is here, who must honour it, and the gotchas.
   dropped (a reset, leaving the system), the pool of 256 is never overshot. Its generator is its own, seeded by the
   target's name (never a world's). Read from `UsWorld::pairs()`: a pair US has stripped while its impact decays is not
   there, so a graze that has parted is silent. A known difference from US (which goes on sounding until the impact
-  decays), accepted 2026-12-07: no core accessor for stripped pairs.
+  decays), accepted 2026-12-07: no core accessor for stripped pairs. Clips: decoded on a thread from the first frame.
 - Measured (fixed frames, 1x): a 100 km rock into Earth at 20 km/s gives 58 small hits at `Scale` 0.000 to 0.016 (all but
   inaudible: a narrow crater, as in US); a Moon-sized rock at 100x gives 9 small then 7 medium (`Scale` up to 0.51; US's
   own R3b tops out at 0.57, never large); a Mars-sized one at 10 km/s, 100x, 10 small, 18 medium, 17 large. The crater

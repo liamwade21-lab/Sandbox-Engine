@@ -418,6 +418,21 @@ pub(super) fn log_state(world: &mut World) {
             s.readback_received,
             materials.join("; ")
         );
+        // What `ComputeTemperature` balances a texel with (STF §5.2.2, from `PerObjectData`), and the mass loss that
+        // volatilization turns into gas fragments (frag §5.9).
+        if let Some(t) = b.temperature {
+            let mean = f64::from(s.temperature_surface.z);
+            let radiated = (1.0 - f64::from(t.emissivity_factor)) * 5.6704e-8 * mean.powi(4);
+            let loss: f64 = b.material_buckets.iter().map(|k| k.mass_loss_rate.max(0.0)).sum();
+            info!(
+                "throw: surface: {name}: heat: surface heat capacity {:.4e} J/(m² K), emissivity factor {:.4}, non-directional power {:.4e} W, stellar flux {:.1} W/m²; at the mean {mean:.1} K a texel radiates {radiated:.4e} W/m² ({:.4} K/s); mass loss {loss:.4e} kg/s",
+                t.surface_heat_capacity,
+                t.emissivity_factor,
+                t.non_directional_power(),
+                t.stellar_flux,
+                radiated / f64::from(t.surface_heat_capacity.max(1.0))
+            );
+        }
     }
 }
 
