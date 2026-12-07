@@ -6,8 +6,11 @@
 //! both built before, in the same order, so every light is what it was, bit for bit.
 //!
 //! A `full` sun is a sun like any other: it can be a body's main light and the reference of the `(F/max)^0.35` scale. A
-//! sun that is not `full` (a hot body) is never the main light, never the reference, and never shows brighter than the
-//! main sun ([`intensities`]), so a glowing rock cannot dim the daylight. A sun with `on` set does not light that body.
+//! sun that is not `full` (a hot body) is never the main light while a full sun lights the place, never the reference,
+//! and never shows brighter than the main sun ([`shown`]), so a glowing rock cannot dim the daylight; with no full sun at
+//! all it still lights (its neighbours are lit), shown no brighter than a main sun would be. A sun with `on` set does
+//! not light that body. A loose light whose luminosity, temperature or radius is not a finite number of 0 or more (above
+//! 0 for the first two) is dropped.
 
 use bevy::prelude::*;
 use se_core::catalog::{Catalog, ObjectRef};
@@ -16,6 +19,7 @@ use se_core::upos::UPos;
 
 use super::{LightingFade, SystemBody, illum_color, star_light};
 use crate::stars::{StarSettings, star_render_color};
+use crate::throw::body_override::LooseLight;
 use crate::throw::{BodyOverrides, LooseLights};
 
 /// One sun lighting the system.
@@ -47,8 +51,8 @@ impl Sun {
     }
 }
 
-/// The suns: the stars among `bodies` that are not gone, in their order, then every loose light with a luminosity and
-/// a temperature above 0 (a loose light's colour is the blackbody's at its temperature, as a star's of no special kind).
+/// The suns: the stars among `bodies` that are not gone, in their order, then every loose light with a finite luminosity
+/// and temperature above 0 and a finite radius (a loose light's colour is the blackbody's at its temperature, as a star's of no special kind).
 pub(crate) fn sun_list<'a>(
     cat: &Catalog,
     bodies: impl IntoIterator<Item = &'a SystemBody>,
@@ -64,7 +68,11 @@ pub(crate) fn sun_list<'a>(
         }
         _ => None,
     });
-    let loose = loose.iter().filter(|l| l.light.luminosity_w > 0.0 && l.light.temperature_k > 0.0 && l.radius_m >= 0.0).map(|l| {
+    let usable = |l: &&LooseLight| {
+        let (w, t, r) = (l.light.luminosity_w, l.light.temperature_k, l.radius_m);
+        w.is_finite() && w > 0.0 && t.is_finite() && t > 0.0 && r.is_finite() && r >= 0.0
+    };
+    let loose = loose.iter().filter(usable).map(|l| {
         let teff = l.light.temperature_k;
         let rgb = Vec3::from_array(se_core::star::blackbody_rgb(teff));
         Sun { pos: l.pos, lum: l.light.luminosity_suns(), color: illum_color(rgb, teff as f32, settings), radius_m: l.radius_m, teff, full: l.full, on: l.on }
@@ -84,15 +92,55 @@ pub(crate) fn lights_at(suns: &[Sun], pos: UPos, obj: Option<ObjectRef>) -> Vec<
     lit
 }
 
-/// SE's intensities of a point's lights, its main light first (`LightingFade::planet_intensities`), each given as
-/// (flux, whether it can set the scale, whether it is capped): a capped light (a hot body) never shows brighter than the
-/// main light. Uncapped lights get exactly SE's values.
-pub(crate) fn intensities(fade: &LightingFade, lights: impl IntoIterator<Item = (f64, bool, bool)>) -> Vec<f32> {
-    let (pairs, capped): (Vec<(f64, bool)>, Vec<bool>) = lights.into_iter().map(|(flux, star, cap)| ((flux, star), cap)).unzip();
-    let mut k = fade.planet_intensities(&pairs);
-    if let Some(&main) = k.first() {
-        for (k, _) in k.iter_mut().zip(&capped).skip(1).filter(|(_, c)| **c) {
-            *k = k.min(main);
+/// A body's main light at `pos`: the brightest FULL sun that lights it, else (no full sun lights it at all) the brightest
+/// sun that does: a hot body with no sun still lights its neighbours, shown no brighter than a main sun ([`shown`]).
+/// (flux, index in `suns`.)
+pub(crate) fn main_light(suns: &[Sun], pos: UPos, obj: Option<ObjectRef>) -> Option<(f64, usize)> {
+    let brightest = |full: bool| {
+        let lighting = suns.iter().enumerate().filter(|(_, s)| s.lights(obj) && (s.full || !full));
+        lighting.map(|(k, s)| (s.flux_at(pos), k)).max_by(|x, y| x.0.total_cmp(&y.0))
+    };
+    brightest(true).or_else(|| brightest(false))
+}
+
+/// One light on a body or a point: its flux (the Sun's at 1 AU = 1), the way to it, its colour, whether it can set the
+/// scale (a full sun) and whether it is capped (a hot body; planet shine is neither).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Lit {
+    pub flux: f64,
+    pub dir: Vec3,
+    pub color: Vec3,
+    pub star: bool,
+    pub capped: bool,
+}
+
+impl Lit {
+    /// Sun `k` of `suns` as a light at `pos` of flux `flux` (a [`lights_at`] entry).
+    pub fn of_sun(suns: &[Sun], pos: UPos, (flux, k): (f64, usize)) -> Lit {
+        let s = &suns[k];
+        Lit { flux, dir: s.pos.delta_m(pos).normalize_or(bevy::math::DVec3::Y).as_vec3(), color: s.color, star: s.full, capped: !s.full }
+    }
+}
+
+/// The lights a body or a point shows, from its suns' lights (main light first, [`lights_at`]) and any planet shine
+/// after them: the main light stays first, the rest go by flux, at most `MAX_LIGHTS`; and their intensities (SE's
+/// `LightingFade::planet_intensities`, its list ending at the first light too faint to count). A capped light (a hot
+/// body) never shows brighter than the main light, or, with no full sun at all (a hot body leads), than 1, a main sun's
+/// brightness, measured against the scale's floor. Every other light gets exactly SE's value. Both readers of the suns
+/// (`update_lighting`, `free_light`) and the ships take their lights through this.
+pub(crate) fn shown(fade: &LightingFade, lights: &mut Vec<Lit>) -> Vec<f32> {
+    if let Some((_, rest)) = lights.split_first_mut() {
+        rest.sort_by(|a, b| b.flux.total_cmp(&a.flux));
+    }
+    lights.truncate(super::MAX_LIGHTS);
+    let mut k = fade.planet_intensities(&lights.iter().map(|l| (l.flux, l.star)).collect::<Vec<_>>());
+    let cap = match (k.first(), lights.first()) {
+        (Some(&main), Some(l)) if l.star => main,
+        _ => 1.0,
+    };
+    for (k, l) in k.iter_mut().zip(lights.iter()) {
+        if l.capped {
+            *k = k.min(cap);
         }
     }
     k
@@ -103,7 +151,7 @@ mod tests {
     use bevy::math::{DQuat, DVec3};
 
     use super::*;
-    use crate::throw::body_override::{LooseLight, LooseSource};
+    use crate::throw::body_override::LooseSource;
     use crate::throw::{BodyOverride, StarLight};
 
     fn catalog() -> Catalog {
@@ -206,10 +254,74 @@ Planet \"Round\" { ParentBody \"Duo\" Radius 6000 Mass 1 Orbit { SemiMajorAxis 2
         assert_eq!(lights_at(&suns, at, Some(planet)).iter().map(|l| l.1).collect::<Vec<_>>(), [1, 0]);
         // Capped at the main light's intensity; uncapped lights get SE's own.
         let fade = LightingFade::default();
-        let flux = |k: usize| suns[k].flux_at(at);
-        let k = intensities(&fade, [(flux(0), true, false), (flux(2), false, true)]);
+        let lit = |ks: &[usize]| ks.iter().map(|&k| Lit::of_sun(&suns, at, (suns[k].flux_at(at), k))).collect::<Vec<_>>();
+        assert_eq!(shown(&fade, &mut lit(&[0, 2])), vec![1.0, 1.0]);
+        let plain = fade.planet_intensities(&[(suns[1].flux_at(at), true), (suns[0].flux_at(at), true)]);
+        assert_eq!(shown(&fade, &mut lit(&[1, 0])), plain);
+    }
+
+    /// A loose light whose luminosity, temperature or radius is not finite, or is negative, is dropped.
+    #[test]
+    fn a_loose_light_of_bad_numbers_is_dropped() {
+        let cat = catalog();
+        let settings = StarSettings::default();
+        let good = loose(1.0e11, 1.0, 5772.0, true, None);
+        let bad = [
+            LooseLight { light: StarLight { luminosity_w: f64::INFINITY, ..good.light }, ..good },
+            LooseLight { light: StarLight { luminosity_w: f64::NAN, ..good.light }, ..good },
+            LooseLight { light: StarLight { luminosity_w: -1.0, ..good.light }, ..good },
+            LooseLight { light: StarLight { temperature_k: f64::INFINITY, ..good.light }, ..good },
+            LooseLight { light: StarLight { temperature_k: -5.0, ..good.light }, ..good },
+            LooseLight { radius_m: f64::INFINITY, ..good },
+            LooseLight { radius_m: f64::NAN, ..good },
+            LooseLight { radius_m: -1.0, ..good },
+        ];
+        let mut l = LooseLights::default();
+        l.set(LooseSource::Novas, bad.iter().copied().chain([good]));
+        let suns = sun_list(&cat, std::iter::empty::<&SystemBody>(), &BodyOverrides::default(), &l, &settings);
+        assert_eq!(suns.len(), 1);
+        assert_eq!(suns[0].lum, 1.0);
+    }
+
+    /// The lights a body gets (`update_lighting`: its main light, its suns cut to `MAX_LIGHTS`, then `shown`) and the
+    /// lights a point gets (`free_light`: every sun, then `shown`) are the same lights with the same intensities: with no
+    /// sun and one hot body (it lights, at most a main sun's brightness, measured from the scale's floor), with no sun
+    /// and two, and with a full sun and a hot body (the hot body capped at the sun's intensity, as before).
+    #[test]
+    fn both_readers_take_the_same_lights_with_or_without_a_sun() {
+        let cat = catalog();
+        let a = cat.find("Duo A").unwrap();
+        let settings = StarSettings::default();
+        let fade = LightingFade::default();
+        let at = UPos::from_meters(DVec3::new(1.0e11, 0.0, 0.0));
+        let hot = |x: f64, lum: f64| loose(x, lum, 3000.0, false, None);
+        let readers = |bodies: &[SystemBody], hot_lights: Vec<LooseLight>| {
+            let mut l = LooseLights::default();
+            l.set(LooseSource::HotBodies, hot_lights);
+            let suns = sun_list(&cat, bodies, &BodyOverrides::default(), &l, &settings);
+            let main = main_light(&suns, at, None);
+            let mut body: Vec<Lit> = lights_at(&suns, at, None).into_iter().take(super::super::MAX_LIGHTS).map(|x| Lit::of_sun(&suns, at, x)).collect();
+            let body_k = shown(&fade, &mut body);
+            let mut point: Vec<Lit> = lights_at(&suns, at, None).into_iter().map(|x| Lit::of_sun(&suns, at, x)).collect();
+            let point_k = shown(&fade, &mut point);
+            assert_eq!((&body, &body_k), (&point, &point_k));
+            // The body's main light is the first light shown.
+            let main = main.unwrap();
+            assert_eq!((main.0, Lit::of_sun(&suns, at, main)), (body[0].flux, body[0]));
+            (suns, body, body_k)
+        };
+        // No sun, one hot body of 1e-3 of the Sun's light 1e8 m away (a flux of about 2,200): it lights, at 1.
+        let (_, lights, k) = readers(&[], vec![hot(1.0e11 - 1.0e8, 1.0e-3)]);
+        assert_eq!((lights.len(), k.clone()), (1, vec![1.0]));
+        // A faint one 1 AU off (a flux of 6e-9, between SE's fade's end and its floor): dimmer than a main sun.
+        let (_, _, k) = readers(&[], vec![hot(1.0e11 - METERS_PER_AU, 6.0e-9)]);
+        assert!(k[0] > 0.0 && k[0] < 1.0, "{k:?}");
+        // No sun, two hot bodies: the brighter leads, neither above 1.
+        let (_, lights, k) = readers(&[], vec![hot(1.0e11 - 3.0e9, 1.0e-3), hot(1.0e11 - 1.0e8, 1.0e-3)]);
+        assert!(lights[0].flux > lights[1].flux && k.iter().all(|&k| k > 0.0 && k <= 1.0), "{k:?}");
+        // A full sun and a hot body: the sun leads at 1, the hot body capped at it (as before this repair).
+        let (suns, lights, k) = readers(&[body(a, 0.0)], vec![hot(1.0e11 - 1.0e8, 1.0e-3)]);
+        assert!(lights[0].star && !lights[1].star && suns[1].flux_at(at) > suns[0].flux_at(at));
         assert_eq!(k, vec![1.0, 1.0]);
-        let plain = fade.planet_intensities(&[(flux(1), true), (flux(0), true)]);
-        assert_eq!(intensities(&fade, [(flux(1), true, false), (flux(0), true, false)]), plain);
     }
 }

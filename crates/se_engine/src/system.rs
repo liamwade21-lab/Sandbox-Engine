@@ -25,7 +25,7 @@ use crate::stars::{StarMaterial, StarSettings, SunSpriteMaterial, build_sprite_m
 use crate::universe::{MeterScale, SimTime, UOrientation, UPosition, UniverseSet};
 
 mod suns;
-pub(crate) use suns::{intensities, lights_at, sun_list};
+pub(crate) use suns::{Lit, lights_at, main_light, shown, sun_list};
 
 /// Marks every entity owned by the active system (despawned on system change).
 #[derive(Component)]
@@ -1435,17 +1435,6 @@ fn auto_illum_saturation(t: f32) -> f32 {
     }
 }
 
-/// A light on a body: flux (L_sun / AU^2), direction towards it, colour, whether it is a full sun (else a hot body or
-/// planet shine: it never sets the scale) and whether it is capped at the main light's intensity (a hot body:
-/// `suns.rs`).
-struct Light {
-    flux: f64,
-    dir: Vec3,
-    color: Vec3,
-    star: bool,
-    capped: bool,
-}
-
 /// SE's planet shine from body `p` onto `target` (FUN_1404da600): each star lighting `p`, of flux
 /// `F` there, adds `F (R/d)^2 albedo Lambert(a) clamp(pi - asin(R/d) - a, 0, 1)` times the opposition
 /// surge, `a` the phase angle at `p`; the total is scaled by the luminance of `p`'s colour (its
@@ -1540,10 +1529,8 @@ fn update_lighting(
     // shows a red dwarf's planet tan, not deep red (the star itself is still drawn in its full colour); each sun's colour
     // is worked out once a frame, as every body takes its colour from the same few suns.
     let suns = sun_list(cat, q.iter().map(|(_, b, _)| b), &overrides, &loose, &settings);
-    // A body's main light: the brightest full sun that lights it (a hot body never leads).
-    let brightest_at = |pos: UPos, obj: ObjectRef| {
-        suns.iter().enumerate().filter(|(_, s)| s.full && s.lights(Some(obj))).map(|(k, s)| (s.flux_at(pos), k)).max_by(|x, y| x.0.total_cmp(&y.0))
-    };
+    // A body's main light: the brightest full sun that lights it (a hot body leads only where no full sun lights it).
+    let brightest_at = |pos: UPos, obj: ObjectRef| main_light(&suns, pos, Some(obj));
     // A body's suns of the most flux, its main light first (flux, index in `suns`).
     let star_lights = |pos: UPos, obj: ObjectRef| {
         let mut lit = lights_at(&suns, pos, Some(obj));
@@ -1552,18 +1539,12 @@ fn update_lighting(
     };
     let star_color = |k: usize| suns[k].color;
     let fade_fluxes = fade.fluxes();
-    let star_light = |pos: UPos, (flux, k): (f64, usize)| Light {
-        flux,
-        dir: suns[k].pos.delta_m(pos).normalize_or(DVec3::Y).as_vec3(),
-        color: star_color(k),
-        star: suns[k].full,
-        capped: !suns[k].full,
-    };
+    let star_light = |pos: UPos, l: (f64, usize)| Lit::of_sun(&suns, pos, l);
 
     // SE lights a body with its up to MAX_LIGHTS lights of the most flux (FUN_1404bf5c0): its stars
     // and, with planet shine, the planets and moons around it. Only bodies drawn as discs (or their
     // rings) show more than their brightest star.
-    let mut full: std::collections::HashMap<Entity, Vec<Light>> = std::collections::HashMap::new();
+    let mut full: std::collections::HashMap<Entity, Vec<Lit>> = std::collections::HashMap::new();
     if fade.planet_shine && q.iter().any(|(_, b, _)| !b.star && b.px_radius >= 0.5) {
         let key = q.iter().fold((0usize, 0u64), |(n, h), (e, _, _)| (n + 1, h ^ e.to_bits().wrapping_mul(0x9e37_79b9_7f4a_7c15)));
         if tree.key != key {
@@ -1603,7 +1584,7 @@ fn update_lighting(
         let mut sources = Vec::new();
         for (e, b, _) in q.iter().filter(|(_, b, _)| !b.star && !b.gone && b.px_radius >= 0.5) {
             let Some(&i) = tree.index.get(&e) else { continue };
-            let mut lights: Vec<Light> = star_lights(b.pos, b.obj).into_iter().map(|l| star_light(b.pos, l)).collect();
+            let mut lights: Vec<Lit> = star_lights(b.pos, b.obj).into_iter().map(|l| star_light(b.pos, l)).collect();
             tree.sources(i, b.obj, &mut sources);
             let mut seen: Vec<usize> = Vec::new();
             for &k in &sources {
@@ -1621,7 +1602,7 @@ fn update_lighting(
                 let hapke = terrains.get(src).ok().map(|t| (t.surf_modulate.w, t.surf_hapke.x, t.surf_hapke.y));
                 if let Some((flux, color)) = planet_shine(p.pos, p.radius_m, albedo, color, hapke, &lit, b.pos) {
                     let dir = p.pos.delta_m(b.pos).normalize_or(DVec3::Y).as_vec3();
-                    lights.push(Light { flux: flux * fade.planet_shine_bright, dir, color, star: false, capped: false });
+                    lights.push(Lit { flux: flux * fade.planet_shine_bright, dir, color, star: false, capped: false });
                 }
             }
             full.insert(e, lights);
@@ -1633,7 +1614,7 @@ fn update_lighting(
             continue;
         }
         let Some((main_flux, main_star)) = brightest_at(b.pos, b.obj).filter(|_| !b.gone) else {
-            // No star (or the body is gone): SE lights nothing.
+            // No sun (or the body is gone): SE lights nothing.
             (light.sun_intensity, light.rings_intensity, light.heat, light.n_extra) = (0.0, 0.0, 0.0, 0);
             continue;
         };
@@ -1647,17 +1628,16 @@ fn update_lighting(
         light.n_extra = 0;
         let more = || (suns.len() > 1 && b.px_radius >= 0.15).then(|| star_lights(b.pos, b.obj).into_iter().map(|l| star_light(b.pos, l)).collect());
         let Some(mut lights) = full.remove(&e).or_else(more) else {
-            // Too small to show more than its brightest star (and the only one in most systems).
+            // Too small to show more than its brightest star (and the only one in most systems). (SE's intensity of a
+            // lone light is at most 1: a hot body leading is no brighter than a main sun, as `suns::shown` has it.)
             light.sun_intensity = fade_fluxes.planet_intensity(main_flux);
-            light.rings_intensity = if fade_fluxes.rings_lit(main_flux) { light.sun_intensity } else { 0.0 };
+            light.rings_intensity = if s.full && fade_fluxes.rings_lit(main_flux) { light.sun_intensity } else { 0.0 };
             continue;
         };
-        // The brightest full sun stays the main light; the rest by flux.
-        lights[1..].sort_by(|a, b| b.flux.total_cmp(&a.flux));
-        lights.truncate(MAX_LIGHTS);
-        let shown = intensities(&fade, lights.iter().map(|l| (l.flux, l.star, l.capped)));
+        // The main light stays first; the rest by flux (`suns::shown`). Rings take the full suns only.
+        let shown = shown(&fade, &mut lights);
         light.sun_intensity = shown.first().copied().unwrap_or(0.0);
-        light.rings_intensity = if fade_fluxes.rings_lit(main_flux) { light.sun_intensity } else { 0.0 };
+        light.rings_intensity = if s.full && fade_fluxes.rings_lit(main_flux) { light.sun_intensity } else { 0.0 };
         for (l, &k) in lights.iter().zip(&shown).skip(1) {
             let color = l.color * k;
             let n = light.n_extra;

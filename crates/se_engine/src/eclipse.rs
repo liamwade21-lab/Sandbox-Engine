@@ -174,7 +174,8 @@ pub fn update_eclipse_casters(
         // The main light is the star at `star_pos` (a sun that is no body, a thrown star or a supernova, is taken from its
         // place and radius: `system::sun_list`); the others are found by their direction.
         let main = bodies.iter().find(|s| s.pos == light.star_pos && s.entity != entity).copied();
-        let loose = || (light.star_radius_m > 0.0).then_some(Body { entity: Entity::PLACEHOLDER, pos: light.star_pos, radius_m: light.star_radius_m, star: true });
+        // (Only while it lights: an unlit body's `star_pos` is the last frame's, of a star that may be gone.)
+        let loose = || (light.sun_intensity > 0.0 && light.star_radius_m > 0.0).then_some(Body { entity: Entity::PLACEHOLDER, pos: light.star_pos, radius_m: light.star_radius_m, star: true });
         let main = main.or_else(loose);
         if let Some(src) = main.or_else(|| light_source(&bodies, &me, light.sun_dir)) {
             set.lights[0] = gather(&shadowing, &me, extent, &src);

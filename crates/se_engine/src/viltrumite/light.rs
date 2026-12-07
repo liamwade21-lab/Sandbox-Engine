@@ -31,7 +31,7 @@ use crate::atmosphere::AtmosphereParamsUniform;
 use crate::color_correction::ColorCorrection;
 use crate::data::SeData;
 use crate::stars::StarSettings;
-use crate::system::{AmbientLighting, BatchedSprite, LightingFade, SystemBody, disc_tint_except, intensities, lights_at, planet_shine, sun_list};
+use crate::system::{AmbientLighting, BatchedSprite, LightingFade, Lit, SystemBody, disc_tint_except, lights_at, planet_shine, shown, sun_list};
 use crate::terrain::{ATM_SUN_SCALE, PatchLight, Terrain, TileCaches};
 use crate::volumetric_clouds::CloudShadowAssets;
 
@@ -210,29 +210,23 @@ fn body_light(f: &mut HeroFrameGpu, b: &SystemBody, t: &Terrain, cam: UPos) -> b
     true
 }
 
-struct FreeLight {
-    flux: f64,
-    dir: Vec3,
-    color: Vec3,
-    star: bool,
-    capped: bool,
-}
-
 /// The same record filled by the CPU: the suns of the most flux at `pos` (`system::sun_list`, the one list
 /// `update_lighting` takes its suns from too: the system's stars, then the loose lights), each dimmed by what lies on
 /// its way, and the shine of the bodies around him (as system.rs `update_lighting` lights a body). No tables, true
-/// metres. The brightest full sun is the record's main light, so its highlight and the rest of `point_light_at` hold;
-/// the further lights go to `free_*`, taken with his own normals. A hot body's light passes its own body (it sits at
-/// its centre): that body is no occluder of it.
+/// metres. The brightest full sun (with none, the brightest hot body) is the record's main light, so its highlight and
+/// the rest of `point_light_at` hold; the further lights go to `free_*`, taken with his own normals. The lights and their
+/// intensities are `system::shown`'s, as for every body. A hot body's light passes its own body (it sits at its centre):
+/// that body is no occluder of it.
 fn free_light(f: &mut HeroFrameGpu, p: &LightParams, pos: UPos, rel: Vec3, fill: f32) {
-    let mut lights: Vec<FreeLight> = Vec::with_capacity(8);
+    let mut lights: Vec<Lit> = Vec::with_capacity(8);
     if let Some(cat) = p.data.as_deref().map(|d| &d.catalog) {
         // (A gone star lights nothing; one given another light lights with it: `throw::BodyOverrides`.)
         let suns = sun_list(cat, p.occluders.iter().map(|(b, _)| b), &p.overrides, &p.loose, &p.settings);
-        for (flux, k) in lights_at(&suns, pos, None) {
-            let s = &suns[k];
+        for l in lights_at(&suns, pos, None) {
+            let s = &suns[l.1];
             let tint = disc_tint_except(s.pos, s.radius_m, pos, &p.occluders, true, s.on);
-            lights.push(FreeLight { flux, dir: s.pos.delta_m(pos).normalize_or(DVec3::Y).as_vec3(), color: s.color * tint, star: s.full, capped: !s.full });
+            let lit = Lit::of_sun(&suns, pos, l);
+            lights.push(Lit { color: lit.color * tint, ..lit });
         }
         if p.fade.planet_shine && !suns.is_empty() {
             let end_flux = p.fade.end_flux() / p.fade.planet_shine_bright.max(1e-30);
@@ -259,16 +253,12 @@ fn free_light(f: &mut HeroFrameGpu, p: &LightParams, pos: UPos, rel: Vec3, fill:
                 let hapke = t.map(|t| (t.surf_modulate.w, t.surf_hapke.x, t.surf_hapke.y));
                 if let Some((flux, color)) = planet_shine(b.pos, b.radius_m, albedo, color, hapke, &lit, pos) {
                     let dir = b.pos.delta_m(pos).normalize_or(DVec3::Y).as_vec3();
-                    lights.push(FreeLight { flux: flux * p.fade.planet_shine_bright, dir, color, star: false, capped: false });
+                    lights.push(Lit { flux: flux * p.fade.planet_shine_bright, dir, color, star: false, capped: false });
                 }
             }
         }
     }
-    if let Some((_, rest)) = lights.split_first_mut() {
-        rest.sort_by(|a, b| b.flux.total_cmp(&a.flux));
-    }
-    lights.truncate(crate::system::MAX_LIGHTS);
-    let k = intensities(&p.fade, lights.iter().map(|l| (l.flux, l.star, l.capped)));
+    let k = shown(&p.fade, &mut lights);
     // (The list of intensities ends at the first light too faint to count: it can be empty, far from any star.)
     let (dir0, color0, k0) = lights.first().map_or((Vec3::Y, Vec3::ZERO, 0.0), |l| (l.dir, l.color, k.first().copied().unwrap_or(0.0)));
     f.light = PatchLight {

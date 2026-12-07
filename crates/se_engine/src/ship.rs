@@ -51,7 +51,7 @@ use se_core::catalog::ObjectRef;
 use se_core::ephemeris::Ephemeris;
 use se_core::ship::aero::{AeroInput, aero_step};
 use se_core::ship::{EffectGroup, ShipDesign, list_designs};
-use se_core::units::{G, METERS_PER_AU, SPEED_OF_LIGHT, format_distance, format_speed};
+use se_core::units::{G, SPEED_OF_LIGHT, format_distance, format_speed};
 use se_core::upos::UPos;
 
 use self::air::AirCache;
@@ -2215,9 +2215,10 @@ fn update_ship_visuals(
     engine_fx: Res<EngineEffectSettings>,
     cam: Res<FlyCamera>,
     mut vis_q: Query<&mut Visibility>,
-    overrides: Res<crate::throw::BodyOverrides>,
+    (overrides, loose): (Res<crate::throw::BodyOverrides>, Res<crate::throw::LooseLights>),
 ) {
-    let cat = &data.catalog;
+    // The suns, once a frame for every ship.
+    let suns = crate::system::sun_list(&data.catalog, bodies.iter().map(|(b, _)| b), &overrides, &loose, &star_settings);
     for (entity, ship, pos, rot, vis) in &ships {
         // Only the flown ship takes the pilot's thruster and turn commands.
         let input = if flight.ship == Some(entity) { flight.input } else { ShipInput::default() };
@@ -2225,26 +2226,18 @@ fn update_ship_visuals(
         let cam_ship = (rot.0.inverse() * cam.pos.delta_m(pos.0)).as_vec3();
         // SE lights a ship like a body (FUN_1404bf5c0, called for ships with kind 7 from
         // FUN_1401f2b10): its up to MAX_LIGHTS stars of the most flux, faded and normalised to the
-        // brightest, each dimmed by the bodies eclipsing it (ship.glsl ECL).
-        let mut stars: Vec<(f64, &SystemBody, Vec3)> = Vec::new();
-        // (A gone star lights nothing; one given another light lights with it: `throw::BodyOverrides`.)
-        for (b, _) in bodies.iter().filter(|b| b.0.star && !b.0.gone) {
-            let ObjectRef::Star(i) = b.obj else { continue };
-            let s = &cat.stars[i as usize];
-            let (lum, teff) = crate::system::star_light(cat, i, &overrides);
-            let d = b.pos.delta_m(pos.0).length().max(1.0);
-            let flux = lum / (d / METERS_PER_AU).powi(2);
-            let c = Vec3::from_array(crate::stars::star_render_color(s.class.kind, teff));
-            stars.push((flux, b, crate::system::illum_color(c, teff as f32, &star_settings)));
-        }
-        stars.sort_by(|a, b| b.0.total_cmp(&a.0));
-        stars.truncate(4);
-        let k = fade.planet_intensities(&stars.iter().map(|s| (s.0, true)).collect::<Vec<_>>());
+        // brightest, each dimmed by the bodies eclipsing it (ship.glsl ECL). Its suns are the shared list
+        // (`system::sun_list`: the system's stars that are not gone, with a `throw::BodyOverrides` light where one is
+        // set, then the thrown stars, supernovae and hot bodies), its lights and their intensities `system::shown`'s.
+        let lit = crate::system::lights_at(&suns, pos.0, None);
+        let mut lights: Vec<crate::system::Lit> = lit.iter().map(|&l| crate::system::Lit::of_sun(&suns, pos.0, l)).collect();
+        let k = crate::system::shown(&fade, &mut lights);
         let (mut dirs, mut colors) = ([Vec4::ZERO; 4], [Vec4::ZERO; 4]);
-        for (i, ((_, b, c), k)) in stars.iter().zip(&k).enumerate() {
-            let shadow = crate::system::sun_sprite_tint(b, pos.0, &bodies);
-            dirs[i] = b.pos.delta_m(pos.0).normalize_or(DVec3::Y).as_vec3().extend(1.0);
-            colors[i] = (*c * *k * shadow).extend(1.0);
+        for (i, ((l, &(_, s)), k)) in lights.iter().zip(&lit).zip(&k).enumerate() {
+            let s = &suns[s];
+            let shadow = crate::system::disc_tint_except(s.pos, s.radius_m, pos.0, &bodies, false, s.on);
+            dirs[i] = l.dir.extend(1.0);
+            colors[i] = (l.color * *k * shadow).extend(1.0);
         }
         for h in &vis.hull {
             // Only a change re-prepares the material's bind group.
