@@ -632,6 +632,24 @@ is added to `se_core` without the orchestrator's yes (it has glam, libm, serde, 
       spec's Verification 5 is corrected.
     - *Self-tests:* SunMagnitude runs and passes (the test Sun had the wrong age); SupernovaTypeIa cannot (US's
       "dispenser particle" bodies, `BodyTools.cs:476-545`, are not ported).
+  - **The last check, on the release exe of 896fd41 (2026-12-07): passes with notes; the feature is done.** All
+    eight points pass in the game: R3b from its own start (1,506 births; 1,728 / 1,776 / 1,812 K against US's
+    1,730 / 1,789 / 1,825 K); the Roche pair breaks up; a black hole breaks Earth into 1,536 pieces and grows
+    (the whole-body repair inside T2.1, 146b92e: `fragment/total.rs` `break_up` called from `shedding.rs` when a
+    frame's shed mass reaches the body's mass); four collisions stepping in parallel each keep their own
+    crater, readbacks and sets (the surface hook is keyed by target, set and generation); the date jump, the
+    info panel, the panel's lines and width, the log (39 Throw lines in a 20 s Roche run), the Sun's paced
+    redraws; speed at the user's settings: 4.4 ms with no collision, 6.4 around contact, 7.0 to 8.9 an hour
+    after R3b's own start, 10.5 with four collisions (12.5 before the parallel stepping). Tests: core 388, game
+    909. Its notes, both about words and corrected (6984dbe): the close-orbit scene's times and odds in the
+    spec and the manual were the real Moon's, not the panel's rock's (heavier and denser: the break-up starts
+    after about 56,000 s at 1,000x, and Earth ended molten in 5 of 5 runs at 10,000x and 18,000x); and a
+    `throw place` run in `timing frame` repeats bit for bit only with the surface grid OFF: with it on, the
+    hook takes each GPU readback in whichever frame it arrives (`hook.rs` `before_step`, `inbox.take_for`), so
+    two runs can part (US reads back asynchronously too; fixed frames could wait for each readback if exact
+    repeats with the grid are ever needed: not built). The "far" distance with a small body as main body is
+    1,000 times the first target's starting radius (896fd41). LEFT OPEN, for the user: whether the close-orbit
+    scene's molten Earth wants a switch on the impact heat's cap.
   - **The final review, part 2: the game as played (2026-12-07): FAIL on Verification 8.** Passing: the panel,
     Reset, four collisions, leaving the system, nothing visible changing at a collision's start, the package
     (only its own assets read), the manual (accurate but for its time-speed advice), Verification 6, 7, 10, 11.

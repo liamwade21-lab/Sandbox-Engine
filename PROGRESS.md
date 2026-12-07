@@ -1,297 +1,55 @@
 # Progress
 
-## Now (2026-12-06, RUNNING again): Throw is about half built (Universe Sandbox's physics; a `/project-coordinator` run)
+## Now (2026-12-07): Throw is built, reviewed and in the release exe
 
-Your goal: a "throw a body at a planet" tab in free flight, run by Universe Sandbox's physics. You said "do not stop
-until the feature is fully complete", then asked for a pause once the running agents had finished (you were running out
-of Claude usage) and a shutdown. On 2026-12-06 you said "Resume": the run is going again, and it does not stop
-until the feature is complete unless you say so.
+Your goal: a "throw a body at a planet" tab in free flight, run by Universe Sandbox's physics ("do not stop until
+the feature is fully complete"). It is complete. `target\release\spaceengine-rs.exe` (built 2026-12-07 10:01 from
+commit 896fd41) holds all of it. Everything is committed; nothing is pushed. The run's detailed notes (every step,
+review and decision) moved to `docs/progress-archive.md`, "Throw: the build's notes".
 
-- **Since the resume (2026-12-06). Everything listed as committed is in git; nothing is pushed.**
-  - Step 1, done and reviewed: the ten core chores and explosions (c8bcfe8). The review's five faults (one a step
-    that never returned) were repaired in 13caf05. The Roche scene R4a matches the real game's recording birth
-    for birth (1,179 fragments). Open: the scene R4c breaks up 14 frames early (the Moon runs 2.5 % large while
-    it sheds; cause not found yet).
-  - Steps 2 and 3, done and reviewed: the surface map (fbdfd63, ab329c1, ee3521e). All 35 of Universe Sandbox's
-    surface kernels run on the graphics card; the map is ON by default (`SE_THROW_SURFACE=0`, or
-    `ThrowSurfaceGrid` in settings.cfg, switch it off); a card that cannot do it, or runs out of video memory,
-    gets collisions without the map instead of a crash; 45 of 45 worked values pass; the gas puffs no longer fill
-    the screen. Open, for step 8: it costs 2 to 4 ms of graphics time (9 ms for the moments of an impact), and
-    the first throw has one slow frame (about 20 ms). A thrown rock's own surface, and a target seen from afar,
-    start flat until the core hands out Universe Sandbox's height maps (asked of the core's builder).
-  - Step 4, first half, built (13caf05), a reviewer is on it: radiation, atmospheres and their loss, gas boiling
-    off as fragments, the suns as light-only bodies. The recorded Earth-into-Earth scene's mass loss now matches
-    the real game frame by frame. Reviewed: pass with notes (sent to the core's builder). The game's side is
-    built too (8a70737, reviewed: pass with notes): every star of the system lights every collision, so a
-    simulated Earth holds its 288 K instead of slowly cooling; the lit side is the right one. Left for the
-    stars' game side: black holes and rogue planets' centres must not count as suns (`worlds/suns.rs:41-62`),
-    `worlds.rs` is 894 lines. Found: a planet Universe Sandbox does not know (Kepler-16 b, any hot Jupiter)
-    sheds tiny gas puffs for ever, because it gets no magnetic field and the star's wind strips it: Universe
-    Sandbox's own behaviour, kept; but those puffs must not keep an untouched collision alive or use up the
-    fragment budget (the architecture file's B8 has the list).
-  - A CRASH found by that review, in the surface map (2 of 12 runs, as a collision's textures are made:
-    "Mismatched pop_error_scope call", `surface/atlas.rs:147`): sent to the builder who owns those files now,
-    to repair before anything else.
-  - Step 4, second half, built in the core (6bf82e7), a reviewer is on it: stars, black holes, supernovae and
-    making them (the Sun comes out at its real radius and light; a 20 solar mass star dies as a supernova and
-    leaves a neutron star); a rule for a collision that runs without the surface map (the hit planet is kept
-    out of the mass loss, which would blow it away at the 100,000 K it reads there); switches P2 and P3 for
-    two small slips of Universe Sandbox's seeding (a started Earth reads 2 K cool, its sea 25 m low); the
-    scene R4c's early break-up traced to how the test rebuilt the scene (13 frames early now, not yet exact).
-    Its game side (the panel's star row, thrown stars drawn and lighting) is not built yet.
-  - A builder is on the core's last pieces: a body's height maps (so a thrown rock's own surface and a far
-    target's are not flat), and the recorded black-hole scene R8 as a test.
-  - From step 6, done and reviewed (0d4f9e0): thrown rocks drawn as Universe Sandbox draws them (small ones
-    lumpy, big ones round), gas at half resolution (9 ms down to 2 to 3 ms inside the cloud), the glow's fixes.
-    Left for step 6's rest: fragments at 3,000 K are still flat cream shapes; the number behind "a 1,000 K rock
-    does not glow" in `tune.rs:56` is wrong (0.51, not 0.11); one wrong line at `throw/CLAUDE.md:145`.
-  - The panel's fixes were re-tested: all seven pass. To weigh in step 8: at 100,000x a fast rock is swallowed
-    while still 30,000 km out, which is Universe Sandbox's own behaviour.
-  - Step 5, first of three parts, built (c00ca97), reviewed: FAIL, being repaired by the builder of the second
-    part (holes in the ground near the edges of the view over a crater; the sea cut away over a wet crater;
-    a 50 ms frame at the first throw; a lumpy crater floor). What it does: a hit planet shows a crater as a real dent
-    in the ground, glowing where it is hot, on the night side too; untouched ground looks as before; no hitch
-    at the first throw. Pictures: `.optimize\scratch\run\throw_p6a`. Known: the glow is a flat pink disc
-    from orbit and outshines sunlit ground for weeks; trees and buildings do not follow the dent yet and the
-    camera does not know it is there (next part); gas giants only partly.
-  - The surface map's crash is repaired: its out-of-memory net is removed (it could not be made safe beside
-    Bevy's own); 60 runs without a panic.
-  - A body's height maps are in on both sides (de3e702, reviewed: pass with notes): a thrown rock's own surface
-    is no longer flat and its look uses the same maps; Solar System bodies thrown at from afar stay flat (their
-    13 named maps are not shipped). The recorded black-hole scene R8 is a test.
-  - A release exe was built at 21:35 on 2026-12-06 from de3e702 and smoke-tested (yesterday's is kept as
-    `.optimize\scratch\restore_141\spaceengine-rs-throw-1205.exe`). While builders edit shaders the exe may
-    show broken ground: it reads the shaders from this folder as it runs.
-  - The game side of stars is built (c5efeae), reviewed: pass with notes (to repair in the look task for stars: a
-    catalog white dwarf or neutron star changes the moment a collision starts at it, because it is made with a
-    thrown one's age (Sirius B: 0.0115 to 0.6 Sun lights); after the Sun dies and is reset, Earth's own
-    collision stays unlit until it is reset too; a few small ones). What it does: the panel's star row throws a red dwarf, a Sun,
-    a giant, a white dwarf, a neutron star or a black hole; a star can be the target and its sphere and light
-    follow the simulation; reset puts the Sun back exactly. Thrown stars cast no light yet and a black hole is
-    a black ball. With Universe Sandbox's slips all still on: a Sun thrown into the Sun makes it go supernova
-    and vanish; the Sun reads up to 160,000 K for two seconds after swallowing an Earth.
-  - Step 5's second part is built (227b00c), reviewed: pass with notes (to repair in the look task for the
-    ground: after a jump straight into a crater the camera is left 1.26 km over its floor; within 20 km of a
-    pole the dent is drawn but not stood on). What it does: the player, props and the camera stand on the
-    dented ground (to a few centimetres, on a crater's floor 1,263 m down too); a rock thrown at your feet
-    carries you down with the ground; trees and buildings stand on it and are gone where it burned (Manhattan
-    in the hot zone has no buildings or lights, Boston outside is unchanged); the review's holes and the sea
-    are repaired. Open: crater floors are lumpy; trees never come back where a collision touched; the first
-    throw has one slow frame (48 ms); the hero's walk there was not tried.
-  - The game's set of fixes is ON (cbcd542, 8f0a9c7; tested: all 35 switches agree with the spec's table, the
-    speed-up changed no result): every fix of the spec's bug table but the boiling point (a black hole now
-    keeps what it swallows).
-  - THE RELEASE EXE was rebuilt on 2026-12-07 03:45 from 4fdde4c and smoke-tested (it loads, a thrown
-    Moon-sized rock starts a collision, no errors). Builders are changing shaders again since, and an exe
-    can fail on shaders newer than itself: it is rebuilt once more at the end. What the fix set changes: a neutron star thrown at
-    Earth survives (with Universe Sandbox's slip both vanish); an ice ball bigger than Earth no longer swallows
-    Earth; a black hole inside a planet breaks it into 1,536 pieces, not 10; Earth and the Moon head-on leave
-    1,465 fragments, not 1,592. What it does NOT change, because it is Universe Sandbox's own rule: a Sun
-    thrown into the Sun ends with both gone as a supernova; the Sun reads up to 110,000 K for two seconds
-    after swallowing an Earth.
-  - A physics step costs 1.9 ms in the Earth and Moon merge (2.4 at worst), 0.8 ms with a black hole and 1,429
-    fragments, 0.014 ms for a quiet Earth. Two thirds of the merge's cost is Earth's 100-layer radius model
-    rebuilt each frame; that model is now a third faster with every result unchanged (the merge: about 1.2 ms
-    a step). Going under 1 ms would need its results to change slightly (fewer iterations): not done.
-  - Step 7 is built, committed (4fdde4c) and TESTED (passes; one small fault: started without the sandbox,
-    the sound's direction does not turn with the view: on the small list): the collision sound as Universe Sandbox plays it (every
-    live impact re-heard each frame, a train of hits; small impacts nearly silent, as there) and the camera
-    shake.
-  - Step 5's third part (a stretched body drawn stretched; the hero, Skate 3, the Sidewinder and waypoints
-    following a changed planet) is built, committed (4fdde4c) and REVIEWED (passes; three small repairs
-    queued: a stretched planet drawn slightly too big when the bulge points between its axes, a Sidewinder
-    ship handed to a new body losing the speed between the two, two tuning numbers in the wrong file). A
-    Moon-sized rock grazing Earth
-    stretches toward it; Earth under a black hole stretches 14 to 25% with no gaps and is exactly itself again
-    after Reset; the hero, the skater, the Sidewinder and waypoints all cope with a planet that shrinks, moves
-    or is destroyed.
-  - THE FAULT that ended collisions by themselves (4 of 7 heavy runs) is FOUND, REPAIRED AND REVIEWED (dc78975,
-    65c623b; the review passes): one of the bug fixes divided by the mass of a body that had just been
-    swallowed, which is 0. Every heavy run since is clean (the builder's and the reviewer's). The physics now
-    also says exactly which number of which body went wrong if it ever happens again. Found and repaired on
-    the way: when the game made up lost time it handed the physics one giant step right at the impact; the
-    lost time is now made up over several frames. What stays, because Universe Sandbox does the same: at
-    100,000x and more a collision is coarse (Earth can be torn apart where at 1,000x it survives), and from
-    about 10,000,000x fragments fly off faster than light. Right beside a black hole about one fragment in
-    eight is flung away faster than light even at slow time speeds: Universe Sandbox does exactly the same
-    (measured with its own behaviour switched on), and the only repair inside its own rules costs 48 ms a
-    frame, so it stays and the manual will say so.
-  - The drawn things for stars are built and committed (706c3b3), NOT reviewed yet (the review waits for the
-    fault hunt, so both are checked on one build): two Suns meeting give two supernovae of 60 glowing blobs;
-    a rock into the Sun leaves a ring; a black hole is a lens that bends the picture behind it, no longer a
-    black ball; small glow marks where fragments land; hot fragments are no longer a flat cream. REVIEWED
-    (passes with notes). RUNNING: its builder on the review's repairs (a small black hole was not quite
-    black) and on what was decided: three oddities of Universe Sandbox's lens are fixed (the hole vanishing when the
-    camera is within 4 radii, a planet in front of it bent too, the pull toward the middle of the screen).
-  - Thrown stars, supernovae and hot bodies now LIGHT the scene (built and committed, f850c7a; REVIEWED: passes
-    with notes; its repairs are in, 4ef6300: the game's own ships are lit by a thrown star too, and a glowing
-    body with no sun at all lights its neighbours by one capped rule): a Sun thrown past Earth's
-    night side lights the ground, the sky, the clouds and the hero; a red dwarf lights it orange and dimmer;
-    a glowing 3,000 K rock reddens the ground under it without dimming the daylight; Earth glowing after a
-    big hit lights the Moon's facing side; a supernova lights the planets for about four weeks. With no
-    collision the pictures are unchanged. Known limit, written in the spec: a catalog white dwarf takes
-    Universe Sandbox's own size and temperature, so Sirius B's disc grows by half when a collision starts at
-    it (its light stays the same).
-  - The shape review's three repairs are in (e115b0b), and three small leftovers (c849c61): a script that waits
-    at a waypoint finds it where it is drawn; binding the camera to a body a collision has moved no longer
-    jumps; started without the sandbox, the collision sound's direction follows the view. Still open, small:
-    the hero mod's own camera bindings and a script's Go To still aim at a body's catalog place.
-  - The lens repairs are in (00db53a): Universe Sandbox's three lens oddities are fixed behind switches and a
-    small hole is fully black. The seam the review found very near a hole is repaired (72ac0d9).
-  - The last physics task is DONE (dd16f09): a catalog white dwarf or neutron star with no age is now made so
-    its light matches the catalog's; the other five leftovers were answered with tests and needed no change
-    (the one recording the port parts from, 13 frames early, cannot be matched from what was recorded).
-    The physics is finished: 377 tests.
-  - The final pass is DONE (f7f211a). The release package had been leaving out Universe Sandbox's files (a
-    player's copy would have had no Throw): fixed, and an unzipped package ran a throw by itself (the zip grows
-    from 827 to 918 MB). The manual has a Throw section and the README one line. Speed on the release exe at
-    the user's settings (3440x1440, Ultra clouds): 5.8 ms a frame with no collision (Throw costs nothing
-    then), 6.7 ms around a Moon-sized impact, 12.2 ms an hour after it, 12.5 ms with four collisions: every
-    scene holds 60 fps. The very first throw takes one 29 ms frame. The goal of adding at most 3 ms a frame is
-    NOT met after an impact (about 6.4 ms, the physics on the main thread).
-  - THE RELEASE EXE (`target\release`) is from 2026-12-07 07:07 and holds everything above.
-  - THE FIRST FINAL REVIEW (the physics and the bridge) is in: it passes with notes and ONE SERIOUS FAULT: with
-    the surface map on (the normal game), an Earth hit by a Moon-sized rock ends about 700 K hotter than in
-    Universe Sandbox's own recording of that collision, so it never stops shedding gas (the fragments match the
-    recording up to about an hour, then keep coming). It is not one of the bug fixes. It also explains most of
-    the frame cost an hour after a hit. RUNNING: a builder finding the cause
-    (`.optimize/scratch/throw_briefs/brief_surface_heat.txt`).
-  - Also from that review, decided and waiting for a builder: jumping the date during a collision leaves it
-    days behind and the planet drawn turned wrong (a date jump will simply not be simulated); the info panel
-    shows the catalog's temperature and light for a body in a collision, not the simulated ones; two test
-    gaps in the physics; stale notes.
-  - THE SECOND FINAL REVIEW (the game as played) is in: the panel, Reset, four collisions, leaving the system,
-    the package and the manual all pass, but it FAILS on one check: a Moon-sized rock in a close orbit, which
-    should break up without touching (Universe Sandbox's own recording shows Earth staying at 283 K), heats
-    Earth to tens of thousands of degrees here and fills the screen with a gold haze. The same family as the
-    fault above (the surface map running hot), and it changes with the time speed: passed to the builder on
-    it. The review also showed the speed table was too kind: left running at normal time after a Moon-sized
-    hit, the gas never stops and a frame reaches 20.8 ms.
-  - Decided from it, waiting for a builder (`.optimize/scratch/throw_briefs/brief_repairs_game.txt` and
-    `brief_repairs_core.txt`): two lines of the panel are too faint to read; the log is flooded during a
-    collision; the panel changes width when a star is picked; clumsy wording; whether a rock in a close orbit
-    should break up at slow time speeds too; a black hole thrown straight at Earth swallowing it whole; a
-    leftover body after two stars meet.
-  - WHAT THE "SERIOUS FAULT" TURNED OUT TO BE (329b46a): mostly not a fault. The reviewer's rock hit Earth
-    at 12.8 km/s, not the recorded 10 (thrown from far, it speeds up on the way), which is 1.6 times the
-    energy; a molten Earth that sheds gas for a very long time is what Universe Sandbox itself does (its own
-    recording of a harder hit shows it). Started exactly as Universe Sandbox's recording starts, the game
-    matches it to about 1% in temperature, and there is now a test that holds the real surface maths against
-    that recording. The gas piling up at normal time speed (thousands of puffs, the frame rate dropping) is
-    Universe Sandbox's own rule as well: the manual will say to raise the time speed or Reset.
-    What IS a real difference: the rock in a close orbit at very high time speed. There a fragment skimming
-    the planet heats the whole surface. The fix first decided (an impact never gives more heat than the
-    energy it brings) was NOT built: the builder showed it would never act, because the heat IS within the
-    energy the fragments bring. The real difference is that here some fragments stay touching the planet
-    for several frames where in Universe Sandbox's recording each is swallowed in one. That turned out to
-    be CHANCE, not a fault: replayed with the recording's own fragments the port does exactly what the
-    recording does, and with other fragments about one run in three has such a skimming fragment, with
-    Universe Sandbox's rules as they are too. So that scene can end with a molten Earth here and there
-    alike; kept, and written in the spec.
-  - The last speed task is DONE (601073e), every result unchanged: several collisions are now computed at the
-    same time (four collisions' physics 5.3 ms down to about 2), and three smaller costs are gone. Nothing
-    more can be cut from the physics without changing results.
-  - The physics' open questions are ANSWERED (130ea5b; 388 physics tests), with no fault of the port found:
-    a rock in a close orbit does break up at slow time speeds, only much later (Universe Sandbox's own rule:
-    21,400 s at 1,000x against 1,200 s at 18,000x); the leftover body after two stars meet is one Universe
-    Sandbox leaves too; mass is conserved exactly, momentum is not (Universe Sandbox's design: fragments are
-    pulled but never pull back). ONE REAL PROBLEM came out of it and is REPAIRED (146b92e): a black hole thrown
-    at Earth removed it as a single piece, because of one of the bug fixes; it now breaks Earth into 1,536
-    pieces, as Universe Sandbox does, and the hole grows.
-  - RUNNING, the last small piece: with the hole as the collision's main body the game cleared the debris away
-    almost at once (its "too far away" distance was measured in hole sizes); and the manual's last
-    touch-ups.
-  - The game-side repairs are IN (50c308f): jumping the date during a collision no longer leaves it behind;
-    the info panel shows the simulated temperature and light of a body in a collision; the faint panel lines
-    are readable; the panel keeps its width; plainer wording; the log is no longer flooded; the manual says
-    what a molten planet does at slow time speeds and that a rock thrown from far hits harder than the speed
-    set. Its builder is finishing four small leftovers in other files.
-  - The final pass's brief: `.optimize/scratch/throw_briefs/brief_p10_final.txt`. After it: a release build,
-    the scratch exes to the Recycle Bin, and both reviewers over the whole feature.
-  - The ground's look (built, committed 4fdde4c, REVIEWED: passes; small repairs queued for the same builder,
-    listed in `.optimize/scratch/throw_briefs/review_p8db_ground_look.txt`): the camera is no longer left high
-    above a crater floor after a jump; the dent is right at the poles; crater floors are much smoother (the
-    lumps are Universe Sandbox's own; they are smoothed for drawing only); lava no longer counts as sea; trees
-    and towns do come back on cooled ground. The glow is now red with detail from day 14 on, but it turned the
-    whole view white for the first days after a hit. A soft limit now stops that (hotter is still brighter and
-    whiter, but never a white screen), and a hit on a gas giant leaves a hot patch on its clouds that cools
-    over days. Far from the Sun (Jupiter) a fresh patch no longer turns the view white either, and the
-    review's repairs are in (be5c28b).
-  - How the look for stars was split: lights (a thrown star lighting
-    planets, hot bodies lighting neighbours, the supernova's light, the stars review's repairs) and drawn
-    things (the supernova's blobs, the ring on a hit star, the black-hole lens, the small glow marks where
-    fragments land). Then step 8.
-  - If a session ends mid-wave: `git status` shows a builder's unfinished files. Do not throw them away; start a
-    fresh builder on the same step and tell it to carry on from what is there. The reviews' reports are kept as
-    files in `.optimize\scratch\throw_briefs` (builders are pointed at them).
-
-- **To resume:** open this project, type `/project-coordinator`, keep the session on Fable. Everything is committed
-  (nothing pushed) and no agent is running. Carry on at "Next" below. The builders are Opus "executor" agents, the
-  reviewers "checker" agents; the coordinator writes no code.
-- **Where things are.** What it does: `docs/spec-throw.md`. How the code is organised, the designs B1 to B5, the
-  as-built interfaces and the working rules: `docs/architecture-throw.md`. The game side's notes:
-  `crates/se_engine/src/throw/CLAUDE.md`. The decompile: `C:\Users\liamw\Desktop\us decomp`.
-- **You can try it** (the exe in `target\release`; a release build was started at the pause: if the exe's time is
-  after 17:00 on 2026-12-05 it has everything below, else it is the 15:38 build without the panel's fixes): free flight
-  (V), the **Throw** button in the toolbar, pick a size and a speed, point at a planet (a line shows the path, a ring
-  where it lands), click. Speed time up (L). Reset is in the panel. Fragments are Universe Sandbox's glowing rocks
-  and gas puffs; thrown rocks are still grey balls; the planet shows no craters or glow yet; no sound.
-  - Known in that exe: a hit planet reads about 100,000 K, so gas puffs grow four times too big and can fill the
-    view (the cure is built but switched off: `SE_THROW_SURFACE=1` turns it on); the glow is too bright up close.
-  - The 1.4.1 exe is kept at `.optimize\scratch\restore_141\spaceengine-rs-1.4.1.exe`.
-- **Done and committed** (each reviewed by a second agent unless marked):
-  - The physics core, `crates/se_core/src/usim` (803 tests): gravity and motion, materials, collisions, heat,
-    fragments, making bodies, tides and break-up near a planet, the surface map's CPU side. Replaying the real
-    game's recordings: positions before a hit agree to a ten-trillionth of a metre, first contact on the same
-    frame, 1,592 fragments against 1,595. What does not match yet, each with its cause: the table at the top of
-    `usim/acceptance/mod.rs`.
-  - The game side, `crates/se_engine/src/throw` (806 tests): bodies that can be moved, resized or removed
-    (`BodyOverrides`), the player on foot carried through an impact, the bridge (up to four collisions, each on
-    its target's orbit, in step with the game clock), the Throw panel with aiming and the path line, its fixes
-    (not re-reviewed), Universe Sandbox's files copied into `assets/usim` (122 MB), its fragment look, and the
-    surface map on the graphics card (off by default; not reviewed; checked on the GPU against 19 worked values;
-    with it on, a hit Earth's temperature follows the real game's recording).
-- **Next, in this order** (each a task for a builder; the fix lists come from the reviews):
-  1. Core chores, then P4b explosions (port guide step 17). The chores: the eigen-solver can panic on a NaN
-     (`maths/factorization.rs:163`); the Roche comparison is too lenient (give bodies their recorded ids, which
-     makes it exact); `surface_resolution` unchecked and settable only when a world is made (the bridge rebuilds
-     the world for it); `seed_surface` accepts a late or oversized seed; a thrown airless body can read 0 K for
-     3 to 5 frames (add a switch); `materials/mod.rs:478` still has a P5 mark; the job list grows if nobody takes it.
-  2. P5b's unfinished checks: the hitch at the first throw, four collisions and reuse of the texture sets, pause /
-     reset / leaving the system mid-readback, speed and video memory (1.3 GB for the first set); no fallback yet
-     when video memory runs out or the card cannot read and write float textures in place. Then an Opus review.
-  3. P5c: the kernels still skipped (material transfer and volumes, flows, diffusion, phases, sea level, ram
-     pressure, gas redistribution, the two render-only ones); then answer the material-sum readbacks; then the
-     surface map ON by default.
-  4. P7a: radiation, the suns as light-only bodies, atmospheres (until then a planet with the map on slowly
-     cools). P7b: stars, black holes, mass loss and boiling away (the recorded Earth-into-Earth scene needs it),
-     supernovae; the star row in the panel.
-  5. P6: craters and glow drawn on the planet (`planet.wesl`), walking in them, trees and cities gone in craters;
-     the stretched shape from tides drawn; the hero, Skate 3 and the Sidewinder following a changed planet.
-  6. P8's rest: the fragment review's fixes (glow scale 1 for gas and a threshold for rocks; gas costs up to 9 ms
-     with the camera inside the cloud: cap a puff's size on screen or draw gas at half resolution; one frame of lag
-     at the first fragment; two GPU objects made per frame in the gas pass); thrown rocks' look; the shockwave ring,
-     glow marks and supernova blobs; the black-hole lens.
-  7. P9: the collision sound and the shake.
-  8. P10: the default fix set, speed (the physics alone takes 2.7 ms a frame; the budget is 3 ms in all), add
-     `usim` to `.audit/tools/package_release.sh`, the manual and README, a release build, and the scratch exes
-     under `.optimize\scratch\throw_*` (about 1 GB) to the Recycle Bin.
-- **Lessons (verified):**
-  - Build the release exe only in this folder, at a moment when no builder is mid-edit; never from a worktree or
-    a copy (the exe remembers the folder it was built in and looks for the game's files there).
-  - A builder that hits something its brief does not cover stops and asks; that has worked every time. Every
-    first review of a game-side task found real faults: always review before calling one done.
-  - A scene rebuilt from a recording needs each body's recorded materials, temperatures, ids and the radius tag,
-    and the integrator "primed" (`docs/architecture-throw.md`).
-  - Universe Sandbox makes bodies with .NET's random generator, fragments with Unity's. `serde_json` is one
-    digit off on 17-digit numbers: tools copy numbers as text.
-  - In Universe Sandbox a planet's surface temperature comes only from its surface map; without the map it reads
-    100,000 K after a hit.
-  - A reviewer that runs the game needs its own copy of the exe AND of the committed `assets\shaders` beside
-    it (the exe looks beside itself first): shaders are read at run time, so a builder's half-edited shader
-    reaches a reviewer's runs otherwise (it happened in the craters' review).
-  - Agents share one scratch folder and delete each other's files: the coordinator's tools are in its
-    `orchestrator` subfolder.
+- **How to use it:** `docs/manual.md`, the "Throw" section. In free flight open Throw, pick what to throw (rock,
+  iron, ice by size; a star, white dwarf, neutron star or black hole by mass), aim at a body, click. Up to four
+  collisions at once; Reset puts everything back, and so does leaving the star system.
+- **What was built:** Universe Sandbox's physics ported one to one (`crates/se_core/src/usim`), with its known bugs
+  fixed behind switches; the planet's ground really changing (craters you can walk into, heat glow, lava, trees and
+  towns gone and coming back, hot patches on gas giants); fragments, gas, glow marks; thrown stars that light the
+  scene, supernovae, the black-hole lens; the collision sound and camera shake; the hero, Skate 3, the Sidewinder
+  and waypoints coping with a planet that moves, shrinks or is destroyed; the release package carrying its files.
+- **How it was checked:** every piece had its own review; two final reviews of the whole feature; a last check on
+  the release exe (all eight points pass). 388 physics tests and 909 game tests pass. Started exactly as Universe
+  Sandbox's own recording of a Moon-sized hit starts, the game gives 1,506 fragments (its 1,595) and Earth's
+  surface at 1,728 / 1,776 / 1,812 K (its 1,730 / 1,789 / 1,825 K).
+- **Speed at your settings** (3440x1440, Ultra clouds, release exe): 4.4 ms a frame with no collision (Throw costs
+  nothing then); 6.4 ms around a Moon-sized impact; 7.0 to 8.9 ms an hour after; 10.5 ms with four collisions; the
+  very first throw takes one frame of about 25 ms. The goal of adding at most 3 ms a frame is not met after an
+  impact (the physics runs on the main thread); every scene holds 60 fps.
+- **Things to know** (each is in the manual and in `docs/spec-throw.md`; all are Universe Sandbox's own behaviour
+  unless said):
+  - Results change with the time speed. At 100,000x and more a collision is coarse; slower is finer.
+  - A rock thrown from far speeds up as it falls: a Moon-sized rock thrown at 10 km/s from 21,000 km hits at
+    12.8 km/s. A hard hit leaves a molten planet that sheds gas for a long time; at slow time speeds the puffs pile
+    up by the thousand and the frame rate drops (raise the time speed, or Reset).
+  - A Moon-sized rock placed in a close orbit breaks up, and in the game's test runs Earth then ended molten every
+    time (pieces skimming it). The heat rule is Universe Sandbox's, but no recording of it shows that exact body,
+    so how it would end there is not known. If you want that tamed, it needs a new switch: your call.
+  - A black hole tears a planet into some 1,500 pieces before it arrives; the pieces are flung away at thousands
+    of km/s, so at 100x they are out of sight within seconds.
+  - A star of 11 solar masses or more cannot be thrown. A white dwarf that is hit takes Universe Sandbox's own
+    size (Sirius B's disc grows by half when a collision starts at it).
+  - Ours, small: a stretched planet is drawn with its nearest plain shape; Solar System bodies thrown at from afar
+    keep a flat simulated surface; glow marks show through clouds; the hero mod's own camera bindings and a
+    script's Go To still aim at a body's catalog place; one recorded scene (R4c) parts from Universe Sandbox's
+    recording 13 frames early.
+- **The package:** `.audit/tools/package_release.sh` now includes Universe Sandbox's files (the zip grows from 827
+  to 918 MB); an unzipped package ran a throw by itself. No release was made.
+- **Where things are:** what it does, `docs/spec-throw.md`; how the code is organised and every decision,
+  `docs/architecture-throw.md`; the game side's notes, `crates/se_engine/src/throw/CLAUDE.md`; every builder's
+  report and every review, `.optimize\scratch\throw_briefs`; the last check's pictures and logs,
+  `.optimize\scratch\run\throw_last`; the decompile, `C:\Users\liamw\Desktop\us decomp`.
+- **Cleaned up:** the run's old test exes, test pictures, a spare source copy and a trace build went to the Recycle
+  Bin (about 25 GB). Empty the bin to get the space back.
+- **Next, if you want it:** try it and say what looks wrong; a release (version number, zip, GitHub) is not made;
+  the switch for the close-orbit heat above.
 
 ## Before (2026-12-04): flying up with the arm out points him the way he goes; the arm only past 31 km/s
 
