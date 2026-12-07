@@ -92,10 +92,19 @@ until the feature is complete unless you say so.
     fragments, 0.014 ms for a quiet Earth. Two thirds of the merge's cost is Earth's 100-layer radius model
     rebuilt each frame; that model is now a third faster with every result unchanged (the merge: about 1.2 ms
     a step). Going under 1 ms would need its results to change slightly (fewer iterations): not done.
-  - Running: a builder on step 7 (the collision sound and the shake); a builder on step 5's third part (a body
-    stretched by tides drawn stretched; the hero, Skate 3, the Sidewinder and waypoints following a changed
-    planet); two reviewers on one build (walking in craters; thrown stars); the tester. After them: the rest
-    of the look (a thrown star's light, the black-hole lens, the supernova, the crater's glow and floor),
+  - Step 7 is built, NOT committed and NOT reviewed: the collision sound as Universe Sandbox plays it (every live
+    impact re-heard each frame, a train of hits; small impacts nearly silent, as there) and the camera shake.
+    Its files sit in the working folder together with the next item's unfinished ones, so both are committed
+    together.
+  - Step 5's third part (a stretched body drawn stretched; the hero, Skate 3, the Sidewinder and waypoints
+    following a changed planet) was STOPPED BY ACCIDENT part-way (2026-12-07): its unfinished edits are in the
+    working folder (`body_override.rs`, `system.rs`, `bridge.rs`, `frames.rs`, `draw.rs`, `rock.wesl`, the six
+    one-line `shape_frame` edits); the crate builds. A stopped agent cannot be woken by the coordinator: the
+    user wakes it from the Background tasks pane, or a fresh builder carries on from those files (decisions
+    taken: the architecture file's "P6c's interface change").
+  - Running: a builder on the ground's look and the walking review's repairs (the camera after a jump, the
+    pole, the crater's glow, lumpy floors, trees returning, lava against water, gas giants). After it: the
+    look for stars (a thrown star's light, the black-hole lens, the supernova, the stars review's repairs),
     step 8.
   - If a session ends mid-wave: `git status` shows a builder's unfinished files. Do not throw them away; start a
     fresh builder on the same step and tell it to carry on from what is there. The reviews' reports are kept as
