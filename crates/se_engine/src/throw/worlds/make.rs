@@ -26,19 +26,19 @@ pub enum Make {
 }
 
 impl Make {
-    /// Its kind in words ("rock", "white dwarf").
+    /// Its kind in words ("rock", "iron ball", "white dwarf").
     pub fn name(&self) -> &'static str {
         match *self {
-            Make::Rock(mix, _) => mix_name(mix),
+            Make::Rock(mix, _) => rock_noun(mix),
             Make::Star(kind, _) => star_name(kind),
         }
     }
 
-    /// In words with its size: "a rock of 100 km", "a white dwarf of 0.6 solar masses".
+    /// In words with its size: "a rock of 100 km", "an iron ball of 100 km", "a white dwarf of 0.6 solar masses".
     pub fn words(&self) -> String {
         match *self {
-            Make::Rock(mix, r) => format!("a {} of {} km", mix_name(mix), r / 500.0),
-            Make::Star(kind, m) => format!("a {} of {} solar masses", star_name(kind), m / tune::US_SOLAR_MASS_KG),
+            Make::Rock(_, r) => format!("{} of {} km", with_article(self.name()), r / 500.0),
+            Make::Star(_, m) => format!("{} of {} solar masses", with_article(self.name()), m / tune::US_SOLAR_MASS_KG),
         }
     }
 }
@@ -49,6 +49,22 @@ pub fn mix_name(mix: RockMix) -> &'static str {
         RockMix::Iron => "iron",
         RockMix::Ice => "ice",
     }
+}
+
+/// A rock of a mix as the player's sentences name it: "rock", "iron ball", "ice ball" (the panel's buttons keep the mix's
+/// own name, `mix_name`).
+pub fn rock_noun(mix: RockMix) -> &'static str {
+    match mix {
+        RockMix::Rock => "rock",
+        RockMix::Iron => "iron ball",
+        RockMix::Ice => "ice ball",
+    }
+}
+
+/// A noun with its article: "a rock", "an iron ball", "an ice ball", "a white dwarf".
+pub fn with_article(noun: &str) -> String {
+    let an = noun.starts_with(['a', 'e', 'i', 'o', 'u']);
+    format!("{} {noun}", if an { "an" } else { "a" })
 }
 
 pub fn star_name(kind: StarKind) -> &'static str {
@@ -83,7 +99,7 @@ pub fn thread_stream(target_name: &str) -> NRandom {
 pub fn make(m: &Make, streams: &mut Streams, surface_temperature_k: f32) -> Result<Body, String> {
     match *m {
         Make::Rock(mix, radius_m) => {
-            let mut body = usim::rock(radius_m, mix, true, Some(surface_temperature_k)).map_err(|e| format!("the {} cannot be made: {e}", mix_name(mix)))?;
+            let mut body = usim::rock(radius_m, mix, true, Some(surface_temperature_k)).map_err(|e| format!("the {} cannot be made: {e}", rock_noun(mix)))?;
             // `PlanetAppearance.Initialize`'s draws, which run inside its `Body.Initialize` (`create/appearance.rs`).
             usim::create::initialize_appearance(&mut body, &mut streams.creation);
             Ok(body)
@@ -128,4 +144,19 @@ pub(super) fn with_age_draws<T, E>(thread: &mut NRandom, mut make: impl FnMut(f6
         made = make(thread.next_double());
     }
     made
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A body in the player's words (the safety net's line, the throw's log line): "an iron ball", never "a iron".
+    #[test]
+    fn a_body_in_words() {
+        assert_eq!(Make::Rock(RockMix::Iron, 50_000.0).words(), "an iron ball of 100 km");
+        assert_eq!(Make::Rock(RockMix::Ice, 5_000.0).words(), "an ice ball of 10 km");
+        assert_eq!(Make::Rock(RockMix::Rock, 5_000.0).words(), "a rock of 10 km");
+        assert_eq!(Make::Star(StarKind::WhiteDwarf, 0.6 * tune::US_SOLAR_MASS_KG).words(), "a white dwarf of 0.6 solar masses");
+        assert_eq!(mix_name(RockMix::Iron), "iron");
+    }
 }

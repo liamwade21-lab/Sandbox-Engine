@@ -68,7 +68,7 @@ pub struct Collision {
     log: Vec<String>,
     /// The log's contacts: the pairs of real bodies (the target, the main body, what was thrown; never a fragment) whose
     /// contact was named, each pair once; the other contacts since the last count line, and the real seconds since it
-    /// (`tune::CONTACT_COUNT_S`).
+    /// (`tune::LOG_COUNT_S`).
     contacts_named: Vec<(BodyId, BodyId)>,
     contacts_counted: u64,
     contacts_since_s: f64,
@@ -480,11 +480,11 @@ impl Collision {
         self.remove_far();
     }
 
-    /// The log's count of the contacts it did not name (`tune::CONTACT_COUNT_S`): one line at most that often, `real_dt`
+    /// The log's count of the contacts it did not name (`tune::LOG_COUNT_S`): one line at most that often, `real_dt`
     /// real seconds having passed this frame.
     fn count_contacts(&mut self, real_dt: f32) {
         self.contacts_since_s += f64::from(real_dt.max(0.0));
-        if self.contacts_since_s < tune::CONTACT_COUNT_S {
+        if self.contacts_since_s < tune::LOG_COUNT_S {
             return;
         }
         if self.contacts_counted > 0 {

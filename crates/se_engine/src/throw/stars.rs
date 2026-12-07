@@ -54,9 +54,11 @@ struct Slot {
 }
 
 /// How a star's sprite and sphere follow a light that keeps changing (the final review, part 2: the Sun's sprite was
-/// redrawn 146 times in two seconds): redrawn when the light differs visibly from what it shows (`throw::star_redraw`),
-/// but while the light is still changing frame after frame at most every [`tune::STAR_REDRAW_S`] of real time, and at
-/// once when the change ends (the light the same two frames running, or the override gone).
+/// redrawn 146 times in two seconds): while the light is still changing frame after frame, redrawn when it differs
+/// visibly from what it shows (`throw::star_redraw`) and at most every [`tune::STAR_REDRAW_S`] of real time; once the
+/// change ends (the light the same two frames running), at once to exactly the light it settled on (the catalog's when
+/// the override is gone), so the last redraw shows the final values. `system.rs` (a catalog star's sprite and sphere) and
+/// `stars.rs` (a thrown star's) both go through it.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct RedrawPace {
     /// The light wanted last frame: a change is going on while it moves.
@@ -68,19 +70,23 @@ pub struct RedrawPace {
 
 impl RedrawPace {
     /// This frame's redraw of a star showing `shown` that should show `want` (`None`: the catalog's own light), the real
-    /// clock at `now_s`: the light to show (`None`: the catalog's), and whether it is the first redraw of a change (the
-    /// one to log: a change is logged once, not once a redraw); `None` when nothing is redrawn this frame.
+    /// clock at `now_s`: the light to show (`None`: the catalog's), and whether it is the first redraw of a visible change
+    /// (the one to log: a change is logged once, not once a redraw); `None` when nothing is redrawn this frame.
     pub fn next(&mut self, shown: Option<StarLight>, want: Option<StarLight>, now_s: f64) -> Option<(Option<StarLight>, bool)> {
         let moving = want != self.last_want;
         self.last_want = want;
-        let Some(show) = star_redraw(shown, want) else {
+        // While it changes, only a visible difference; once it has settled, the light it settled on exactly.
+        let visible = star_redraw(shown, want);
+        let due = if moving { visible } else { (shown != want).then_some(want) };
+        let Some(show) = due else {
             self.changing &= moving;
             return None;
         };
         if moving && self.changing && now_s - self.redrawn_s < tune::STAR_REDRAW_S {
             return None;
         }
-        let first = !self.changing;
+        // (Only a visible one: settling on a light too close to tell is no change to log.)
+        let first = !self.changing && visible.is_some();
         (self.changing, self.redrawn_s) = (moving, now_s);
         Some((show, first))
     }
@@ -372,6 +378,11 @@ mod tests {
         assert!(show == last && !first);
         shown = show;
         assert!(pace.next(shown, last, 2.0 + 2.0 * dt).is_none());
+        // A change too small to see while it goes on still ends showing its final values exactly (and is not named).
+        let near = l(1.0e26 * 1.05f64.powi(120) * 1.005);
+        assert_eq!(pace.next(shown, near, 2.05), None);
+        assert_eq!(pace.next(shown, near, 2.06), Some((near, false)));
+        shown = near;
         // A new jump is a new change: redrawn and named at once; the override's end likewise.
         assert_eq!(pace.next(shown, l(5.0e26), 2.1), Some((l(5.0e26), true)));
         assert_eq!(pace.next(l(5.0e26), l(5.0e26), 2.11), None);

@@ -97,8 +97,10 @@ first part). This file: what is here, who must honour it, and the gotchas.
   a frame's log lines are collected on its collision and written by the bridge once every world has stepped
   (`Collision::take_log`; a new line in a frame goes there, never straight to `info!`). The log names a contact between
   two real bodies (the target, the main body, what was thrown; never a fragment) once a pair; every other contact is
-  counted and the count logged at most every `tune::CONTACT_COUNT_S` (5 s) (the final review, part 2: every contact of
-  every fragment once made 5,934 lines in 20 s).
+  counted and the count logged at most every `tune::LOG_COUNT_S` (5 s) (the final review, part 2: every contact of
+  every fragment once made 5,934 lines in 20 s). The glow marks likewise (`marks.rs` `MarkCount`): the first one of a
+  collision is announced, then a count at most every 5 s while marks are made (their coming and going had made 171
+  lines). The 20 s Roche run (18,000x) logs 46 Throw lines in all.
 - What ends by itself: a thrown body or a fragment that is unbound from the main body, moving away from it and more than
   1,000 of its radii away is removed (`collision::escapes`; a rock still on its way in from further is kept). A collision
   with nothing thrown left, no fragments and a target nothing ever touched then ends and frees its slot (one log line).
@@ -318,8 +320,9 @@ first part). This file: what is here, who must honour it, and the gotchas.
   to leave it at least `tune::PANEL_SLIDER_MIN_PX`, the slider filling the rest; a new row must not be wider than the
   panel either. Every line is in the panel's normal text colour (`.weak()` read at 1.1:1). The panel's words are a
   player's: separators and a sensible unit (`panel::distance`: "back away 3,048,286 km", AU past a tenth of one), "an iron
-  ball", "past the point you aimed at", a lag as the game shows a time speed ("lags: runs at x12,345"). Not yet plain:
-  the surface-off line's reason comes from `surface/setting.rs` ("cannot read and write float textures in place").
+  ball", "past the point you aimed at", a lag as the game shows a time speed ("lags: runs at x12,345"). The surface-off
+  line is a player's too (`surface/setting.rs` `Off`: "Surface map off: this graphics card cannot run it, so the ground
+  will not change"); the technical reason ("float textures", `SE_THROW_SURFACE=0`) goes to the log only.
 - The info panel (`hud.rs`) shows a body in a collision as the simulation has it: a star's luminosity and temperature
   from its override's `star` light, a planet's average temperature from its world body (`ThrowWorlds::
   target_temperature_k`, "15.0 °C (288 K, simulated)"); with no override, SE's own lines.
@@ -753,9 +756,11 @@ first part). This file: what is here, who must honour it, and the gotchas.
   they SHOW by over 2 % of luminosity or 1 % of temperature (`StarLight::differs_visibly`, `star_redraw`; the log says
   `throw: the sprite of ... redrawn`), so a light that changes every frame rewrites them rarely. Not rarely enough: the
   Sun in a collision was redrawn (and logged) 146 times in 2 s. `stars.rs` `RedrawPace` (tested) paces it: at most every
-  `tune::STAR_REDRAW_S` (0.25 s) while the light keeps changing, at once when the change ends, and tells the first redraw
-  of a change, the one to log. The thrown stars use it; `system.rs`'s catalog star sprite and sphere (`update_sprites`,
-  the sphere's `with_teff`) do NOT yet (not task V-game's file: the orchestrator's decision).
+  `tune::STAR_REDRAW_S` (0.25 s) while the light keeps changing, and at once when the change ends, to exactly the
+  light it settled on (so the last redraw shows the final values); it tells the first redraw of a
+  visible change, the one to log. The thrown stars, a catalog star's sprite (`system.rs` `update_sprites`, its log line
+  "the sprite of Sun follows a new light") and its sphere (`update_star_spheres`) all go through it: a planet into the
+  Sun logs 2 lines where it logged 148.
 - Rings do not scale (`rings3d.rs` keeps the catalog radius as its unit) but the planet's shadow on them and its own
   light on them are the planet's as drawn: `rings.wesl` takes `params.w` (the drawn radius over the catalog's, 1 without
   an override) for the shadow and the planet's size seen from the ring, `rings.rs` gives the host light the outer edge in
@@ -818,7 +823,7 @@ first part). This file: what is here, who must honour it, and the gotchas.
   expression multiplies or divides by it (exact), never re-associates. Gone is a plain bool on `SystemBody`; lookups in
   the resource only happen while it is not empty (`BodyOverrides::get` does not hash an empty map).
 - Never write a material or mesh every frame for an override: the sprite and sphere remember what they show
-  (`BodySprite::shown`, `StarSphere::shown_teff`) and are written only on a visible change. Careful with `if let (Some(a),
+  (`BodySprite::shown`, `StarSphere::shown`, each with its `RedrawPace`) and are written only on a paced visible change. Careful with `if let (Some(a),
   Some(m)) = (want, assets.get_mut(..))`: the tuple calls `get_mut` every frame and marks the asset changed.
 - A size change moves the ground fast: 0.9 of Earth is 637 km lower, and a 20-second ramp from 0.9 to 1.1 moves it 64 km
   a second. Anything kept in body-frame metres across frames (the walker's frame, a waiting set-down, the probe's list,

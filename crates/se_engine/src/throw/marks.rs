@@ -129,6 +129,16 @@ pub(super) struct ImpactMarks {
     marks: Vec<Mark>,
     /// Made since the start (for `throw effects`).
     made: [u64; 2],
+    /// The log's count of each collision's glow marks (no line a mark: they come and go by the hundred).
+    counts: Vec<MarkCount>,
+}
+
+/// A collision's glow marks for the log: made since its last count line, and the real seconds since it
+/// ([`tune::LOG_COUNT_S`]). Its first mark is announced once; then a count at most that often while marks are made.
+struct MarkCount {
+    collision: ObjectRef,
+    made: u64,
+    since_s: f64,
 }
 
 /// The reach `num` of an impact (RI §5.2): `2 · min(Rs / (π R), 1)`, floored at 0.05.
@@ -247,13 +257,32 @@ impl ImpactMarks {
                 if self.marks.len() >= tune::MARK_POOL {
                     self.marks.remove(0);
                 }
-                if !self.marks.iter().any(|m| m.collision == collision) {
-                    info!("throw: the first glow mark in {name}'s collision (it lasts {energy:.0} simulated s)");
+                match self.counts.iter_mut().find(|c| c.collision == collision) {
+                    Some(c) => c.made += 1,
+                    None => {
+                        info!("throw: the first glow mark in {name}'s collision (it lasts {energy:.0} simulated s; a count every {} s follows)", tune::LOG_COUNT_S);
+                        self.counts.push(MarkCount { collision, made: 0, since_s: 0.0 });
+                    }
                 }
                 self.marks.push(Mark { collision, host, body: ids.0, dir, size: 2.0 * radius, energy, inverse_start_energy: 1.0 / energy, color });
                 self.made[1] += 1;
             }
         }
+    }
+
+    /// The log's count of `collision`'s glow marks, `real_dt` real seconds on: one line at most every
+    /// [`tune::LOG_COUNT_S`] while marks are made (how many, and how many are alive).
+    fn count_marks(&mut self, collision: ObjectRef, name: &str, real_dt: f64) {
+        let Some(c) = self.counts.iter_mut().find(|c| c.collision == collision) else { return };
+        c.since_s += real_dt.max(0.0);
+        if c.since_s < tune::LOG_COUNT_S {
+            return;
+        }
+        if c.made > 0 {
+            let alive = self.marks.iter().filter(|k| k.collision == collision).count();
+            info!("throw: {name}'s collision: {} more glow marks in the last {:.0} s ({alive} alive)", c.made, c.since_s);
+        }
+        (c.made, c.since_s) = (0, 0.0);
     }
 
     /// `throw effects`' line.
@@ -264,8 +293,8 @@ impl ImpactMarks {
 
 /// Each frame after the bridge: in every stepped collision the rings and marks age by the frame's simulated time and go
 /// when done or when their body or collision is gone; then each impact that started makes its ring or mark.
-pub(super) fn take_impacts(mut marks: ResMut<ImpactMarks>, mut worlds: ResMut<ThrowWorlds>, thrown: Res<ThrownBodies>) {
-    let m = &mut *marks;
+pub(super) fn take_impacts(mut marks: ResMut<ImpactMarks>, mut worlds: ResMut<ThrowWorlds>, thrown: Res<ThrownBodies>, real: Res<Time<Real>>) {
+    let (m, real_dt) = (&mut *marks, f64::from(real.delta_secs()));
     if worlds.is_empty() && m.watch.is_empty() && m.rings.is_empty() && m.marks.is_empty() {
         return;
     }
@@ -298,7 +327,6 @@ pub(super) fn take_impacts(mut marks: ResMut<ImpactMarks>, mut worlds: ResMut<Th
             info!("throw: {} shockwave ring(s) in {name}'s collision finished", before - m.rings.len());
         }
         // `UpdateParticles` (RI §5.4): the energy runs down with simulated time.
-        let had = m.marks.iter().any(|k| k.collision == collision);
         m.marks.retain_mut(|k| {
             if k.collision != collision {
                 return true;
@@ -306,9 +334,7 @@ pub(super) fn take_impacts(mut marks: ResMut<ImpactMarks>, mut worlds: ResMut<Th
             k.energy -= dt;
             k.energy > 0.0 && w.body(k.body).is_some()
         });
-        if had && !m.marks.iter().any(|k| k.collision == collision) {
-            info!("throw: the glow marks in {name}'s collision are all gone");
-        }
+        m.count_marks(collision, &name, real_dt);
         for e in &w.report().events {
             let ReportEvent::ImpactStarted { primary, secondary, .. } = *e else { continue };
             let imp = w.pairs().find_map(|(_, pe)| pe.impact_event.filter(|i| i.primary == Some(primary) && i.secondary == Some(secondary)));
@@ -320,6 +346,7 @@ pub(super) fn take_impacts(mut marks: ResMut<ImpactMarks>, mut worlds: ResMut<Th
     m.watch.finish();
     m.rings.retain(|r| alive.contains(&r.collision));
     m.marks.retain(|k| alive.contains(&k.collision));
+    m.counts.retain(|c| alive.contains(&c.collision));
 }
 
 /// Where a host is drawn this frame: its centre, turn, drawn radius and shape, and its `Terrain` (the target's).

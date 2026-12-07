@@ -43,9 +43,10 @@ use bevy::prelude::*;
 use bevy_egui::EguiPrimaryContextPass;
 use se_core::catalog::{Catalog, ObjectRef};
 
-pub use body_override::{BodyOverride, BodyOverrides, LooseLights, RecordId, StarLight, TEMPERATURE_STEP, star_redraw};
+pub use body_override::{BodyOverride, BodyOverrides, LooseLights, RecordId, StarLight, star_redraw};
 pub use bridge::ThrownBodies;
 pub use panel::ThrowUi;
+pub use stars::RedrawPace;
 pub use surface::{GroundMaps, SurfaceDraw, SurfaceGridSetting};
 pub use worlds::ThrowWorlds;
 

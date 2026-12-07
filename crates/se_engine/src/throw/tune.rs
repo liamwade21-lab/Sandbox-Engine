@@ -261,8 +261,9 @@ pub const STAR_REDRAW_S: f64 = 0.25;
 
 /// The log names each contact between two real bodies of a collision (never a fragment) once; every other contact is
 /// counted, and the count logged at most this often (real seconds; `worlds/collision.rs`): every contact of every
-/// fragment once made 5,934 lines in 20 s (the final review, part 2).
-pub const CONTACT_COUNT_S: f64 = 5.0;
+/// fragment once made 5,934 lines in 20 s (the final review, part 2). The glow marks are counted the same way
+/// (`marks.rs`: their coming and going made 171 lines in a 20 s run).
+pub const LOG_COUNT_S: f64 = 5.0;
 
 /// A thrown body moving faster than this relative to its collision's main body is a moving target: the panel makes no
 /// landing claim at it (its path preview takes the target as standing still), it gives its distance and closing speed.

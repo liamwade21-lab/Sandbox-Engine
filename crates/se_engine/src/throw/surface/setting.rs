@@ -43,12 +43,23 @@ impl SurfaceGridSetting {
     }
 }
 
+/// Why the grid is off: in a player's words (what the panel's "Surface map ..." line and the log say) and the
+/// technical reason (the log's alone).
+#[derive(Debug, PartialEq)]
+struct Off {
+    player: &'static str,
+    technical: &'static str,
+}
+
+/// The ground stays as it is: the player's words end with what that means for them.
+const NO_CHANGE: &str = "so the ground will not change";
+
 /// Whether the grid runs, and why not: `Ok(first set's height)` or `Err(why)` (B5's order: the switch, then the
 /// adapter). `SE_THROW_SURFACE=0` is off; `SE_THROW_SURFACE_RES` (one of US's heights) wins over the setting; `auto` is
 /// `tune::surface_resolution` (US's rule on the video memory, MB); never wider than the device's largest texture.
-fn choose(off: Option<&str>, res: Option<&str>, setting: SurfaceGridSetting, memory: Option<u64>, discrete: bool, read_write: bool, max_texture: u32) -> Result<u32, String> {
+fn choose(off: Option<&str>, res: Option<&str>, setting: SurfaceGridSetting, memory: Option<u64>, discrete: bool, read_write: bool, max_texture: u32) -> Result<u32, Off> {
     if off.is_some_and(|v| v.trim() == "0") {
-        return Err("off (SE_THROW_SURFACE=0)".to_string());
+        return Err(Off { player: "off: it was switched off when the game started", technical: "SE_THROW_SURFACE=0" });
     }
     let forced = res.and_then(|v| SurfaceGridSetting::parse(v)).and_then(|s| match s {
         SurfaceGridSetting::Size(r) => Some(r),
@@ -56,12 +67,12 @@ fn choose(off: Option<&str>, res: Option<&str>, setting: SurfaceGridSetting, mem
     });
     let mut size = match (forced, setting) {
         (Some(r), _) => r,
-        (None, SurfaceGridSetting::Off) => return Err("off (settings.cfg: ThrowSurfaceGrid \"off\")".to_string()),
+        (None, SurfaceGridSetting::Off) => return Err(Off { player: "off: it is switched off in the settings", technical: "settings.cfg: ThrowSurfaceGrid \"off\"" }),
         (None, SurfaceGridSetting::Size(r)) => r,
         (None, SurfaceGridSetting::Auto) => tune::surface_resolution(memory, discrete),
     };
     if !read_write {
-        return Err("off: this graphics card cannot read and write float textures in place".to_string());
+        return Err(Off { player: "off: this graphics card cannot run it", technical: "the adapter cannot read and write float textures in place" });
     }
     while size > atlas::SMALLEST && size * 2 > max_texture {
         size /= 2;
@@ -90,7 +101,10 @@ pub(super) fn decide_grid(
     let memory = (*setting == SurfaceGridSetting::Auto && env("SE_THROW_SURFACE").as_deref() != Some("0")).then(crate::graphics::video_memory_mb).flatten();
     gpu.grid = match choose(env("SE_THROW_SURFACE").as_deref(), env("SE_THROW_SURFACE_RES").as_deref(), *setting, memory, discrete, rw, max_texture) {
         Ok(res) => Grid::On(res),
-        Err(why) => Grid::Off(why),
+        Err(off) => {
+            info!("throw: surface: the surface grid is off ({}): no kernel or surface texture is made", off.technical);
+            Grid::Off(format!("{}, {NO_CHANGE}", off.player))
+        }
     };
     match &gpu.grid {
         Grid::On(res) => {
@@ -105,8 +119,7 @@ pub(super) fn decide_grid(
             load_shaders(&mut shaders, &mut out, &gpu.status);
             load_draw(&mut shaders, &mut images, &mut draw);
         }
-        Grid::Off(why) => info!("throw: surface: the surface grid is {why}: no kernel or surface texture is made"),
-        Grid::Undecided => {}
+        Grid::Off(_) | Grid::Undecided => {}
     }
 }
 
@@ -165,12 +178,17 @@ mod tests {
         assert_eq!(choose(None, None, Auto, None, false, true, 16384), Ok(256));
         assert_eq!(choose(None, None, Size(512), Some(16303), true, true, 16384), Ok(512));
         // The environment wins: off, or a size US can have.
-        assert!(choose(Some("0"), Some("512"), Auto, None, true, true, 16384).unwrap_err().contains("SE_THROW_SURFACE=0"));
+        assert!(choose(Some("0"), Some("512"), Auto, None, true, true, 16384).unwrap_err().technical.contains("SE_THROW_SURFACE=0"));
         assert_eq!(choose(Some("1"), Some("512"), Off, None, true, true, 16384), Ok(512));
         assert_eq!(choose(None, Some("700"), Auto, None, true, true, 16384), Ok(2048));
-        assert!(choose(None, None, Off, None, true, false, 16384).unwrap_err().contains("ThrowSurfaceGrid"));
+        assert!(choose(None, None, Off, None, true, false, 16384).unwrap_err().technical.contains("ThrowSurfaceGrid"));
         // An adapter that cannot read and write float storage in place: off, with why.
-        assert!(choose(None, None, Auto, None, true, false, 16384).unwrap_err().contains("cannot read and write"));
+        let card = choose(None, None, Auto, None, true, false, 16384).unwrap_err();
+        assert!(card.technical.contains("cannot read and write float textures"));
+        // The player's words (the panel's line) carry none of the technical ones.
+        for off in [card, choose(Some("0"), None, Auto, None, true, true, 16384).unwrap_err(), choose(None, None, Off, None, true, true, 16384).unwrap_err()] {
+            assert!(off.player.starts_with("off: ") && !["float", "SE_", "settings.cfg", "ThrowSurfaceGrid"].iter().any(|w| off.player.contains(w)), "{off:?}");
+        }
         // Never wider than the GPU's largest texture.
         assert_eq!(choose(None, None, Auto, None, true, true, 2048), Ok(1024));
     }

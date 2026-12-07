@@ -21,7 +21,7 @@ use se_core::catalog::{Catalog, ObjectRef};
 use se_core::upos::UPos;
 use se_core::usim::rng::NRandom;
 use se_core::usim::world::BodyEdit;
-use se_core::usim::{BodyId, FrameOutput, Quirks, RockMix, SubstepBudget};
+use se_core::usim::{BodyId, FrameOutput, Quirks, SubstepBudget};
 
 use super::frames::{self, Shown};
 use super::panel::distance;
@@ -34,7 +34,7 @@ mod suns;
 mod target;
 
 pub use collision::Collision;
-pub use make::{Make, make_star, mix_name, star_name, thread_stream};
+pub use make::{Make, make_star, mix_name, rock_noun, star_name, thread_stream, with_article};
 pub use target::TargetSpec;
 
 /// Which fixes collisions started from now on use (`throw quirks us|game`).
@@ -313,10 +313,7 @@ impl ThrowWorlds {
     /// number is out of range ([`check_throw`]) or the body would start touching or inside the main body. Nothing changes
     /// when refused. `speed` is the time speed a new world starts with.
     pub fn throw(&mut self, target: ObjectRef, spec: Option<&TargetSpec>, t: &Throw, speed: f64, anchor: UPos) -> Result<String, String> {
-        let what = match t.make {
-            Make::Rock(mix, _) => rock_noun(mix),
-            Make::Star(..) => t.make.name(),
-        };
+        let what = t.make.name();
         let words = format!("{} at {} km/s", t.make.words(), t.velocity_ms.length() / 1000.0);
         if let Some(c) = self.collisions.iter_mut().find(|c| c.target == target) {
             let name = c.name.clone();
@@ -417,22 +414,6 @@ fn ready(what: &str, radius: f64, rel: DVec3, velocity: DVec3, main_radius: f64,
         return Err(format!("the {what} would start touching or inside another body of {name}'s collision: back away {}", distance(1000.0 - worst)));
     }
     Ok(())
-}
-
-/// A rock of a mix as the player's sentences name it: "rock", "iron ball", "ice ball" (the panel's buttons keep the mix's
-/// own name, `mix_name`).
-pub fn rock_noun(mix: RockMix) -> &'static str {
-    match mix {
-        RockMix::Rock => "rock",
-        RockMix::Iron => "iron ball",
-        RockMix::Ice => "ice ball",
-    }
-}
-
-/// A noun with its article: "a rock", "an iron ball", "an ice ball", "a white dwarf".
-pub fn with_article(noun: &str) -> String {
-    let an = noun.starts_with(['a', 'e', 'i', 'o', 'u']);
-    format!("{} {noun}", if an { "an" } else { "a" })
 }
 
 #[cfg(test)]

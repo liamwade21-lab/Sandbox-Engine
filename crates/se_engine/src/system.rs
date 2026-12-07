@@ -204,8 +204,10 @@ impl Default for BodyLighting {
 pub struct BodySprite {
     pub owner: Entity,
     pub material: Handle<SunSpriteMaterial>,
-    /// The light its mesh shows in place of the catalog's (a `throw::BodyOverrides` light).
+    /// The light its mesh shows in place of the catalog's (a `throw::BodyOverrides` light), and how often a changing one
+    /// is redrawn.
     pub shown: Option<crate::throw::StarLight>,
+    pub pace: crate::throw::RedrawPace,
 }
 
 /// A planet, moon or minor body drawn as a point in the shared sprite batch.
@@ -226,8 +228,10 @@ struct BodySpriteBatch {
 /// Emissive sphere of a star.
 #[derive(Component, Default)]
 pub struct StarSphere {
-    /// The temperature its material shows in place of the catalog's (a `throw::BodyOverrides` light).
-    shown_teff: Option<f32>,
+    /// The light whose temperature its material shows in place of the catalog's (a `throw::BodyOverrides` light), and how
+    /// often a changing one is redrawn.
+    shown: Option<crate::throw::StarLight>,
+    pace: crate::throw::RedrawPace,
 }
 
 /// Atmosphere sky shell belonging to a body.
@@ -1342,7 +1346,7 @@ fn spawn_sprite(
         Transform::IDENTITY,
         Visibility::Visible,
         NoFrustumCulling,
-        BodySprite { owner, material, shown: None },
+        BodySprite { owner, material, shown: None, pace: Default::default() },
     ));
     let _ = RenderAssetUsages::RENDER_WORLD;
 }
@@ -1735,7 +1739,7 @@ fn update_sprites(
     settings: Res<StarSettings>,
     bodies: Query<(&SystemBody, &BodyLighting)>,
     occluders: Query<(&SystemBody, Option<&crate::terrain::Terrain>)>,
-    overrides: Res<crate::throw::BodyOverrides>,
+    (overrides, real): (Res<crate::throw::BodyOverrides>, Res<Time<Real>>),
     mut sprites: Query<(&mut BodySprite, &Mesh3d, &mut Visibility)>,
     batched: Query<&BatchedSprite>,
     batch: Option<Res<BodySpriteBatch>>,
@@ -1751,18 +1755,22 @@ fn update_sprites(
             *vis = Visibility::Hidden;
             continue;
         }
-        // A star given another light: its point rebuilt for it when the light differs visibly from what it shows (a light
-        // that changes every frame rebuilds it rarely), and once more when the light ends.
+        // A star given another light: its point rebuilt for it at the pace of `throw::RedrawPace` (a light that changes
+        // every frame rebuilds it at most every `STAR_REDRAW_S`, at once to the final light when the change ends), and
+        // once more when the light ends; logged once a change.
         if let ObjectRef::Star(i) = body.obj {
             let want = if overrides.is_empty() { None } else { overrides.get(body.obj).and_then(|o| o.star) };
-            if let Some(show) = crate::throw::star_redraw(sprite.shown, want) {
+            let shown = sprite.shown;
+            if let Some((show, first)) = sprite.pace.next(shown, want, real.elapsed_secs_f64()) {
                 let s = &data.catalog.stars[i as usize];
                 let (t, mag) = show.map_or((s.teff, s.abs_mag as f32), |l| (l.temperature_k, se_core::star::abs_mag_from_lum(l.luminosity_suns()) as f32));
                 if let Some(mut m) = meshes.get_mut(&mesh.0) {
                     *m = star_sprite_mesh(star_render_color(s.class.kind, t), mag);
                 }
                 sprite.shown = show;
-                info!("throw: the sprite of {} redrawn for {}", data.catalog.display_name(body.obj), show.map_or("its catalog light".to_string(), |l| format!("{:.4} suns at {:.0} K", l.luminosity_suns(), l.temperature_k)));
+                if first {
+                    info!("throw: the sprite of {} follows {}", data.catalog.display_name(body.obj), show.map_or("its catalog light".to_string(), |l| format!("a new light ({:.4} suns at {:.0} K)", l.luminosity_suns(), l.temperature_k)));
+                }
             }
         }
         let rel_pc = (cam.pos.delta_m(body.pos) / METERS_PER_PC).as_vec3();
@@ -1914,26 +1922,25 @@ pub(crate) fn disc_tint_except(
 fn update_star_spheres(
     data: Res<SeData>,
     overrides: Res<crate::throw::BodyOverrides>,
+    real: Res<Time<Real>>,
     mut mats: ResMut<Assets<StarSurfaceMaterial>>,
     mut q: Query<(&SystemBody, &mut StarSphere, &MeshMaterial3d<StarSurfaceMaterial>, &mut Visibility)>,
 ) {
     for (b, mut sphere, mat, mut vis) in &mut q {
         *vis = if b.px_radius > 0.4 { Visibility::Visible } else { Visibility::Hidden };
-        // A star given another light: its surface's temperature written for it when it differs visibly from what it shows
-        // (a light that changes every frame writes it rarely), and once more when it ends.
-        if overrides.is_empty() && sphere.shown_teff.is_none() {
+        // A star given another light: its surface's temperature written for it at the pace of `throw::RedrawPace` (as
+        // its sprite's), at once to the final light when a change ends, and once more when the light ends.
+        if overrides.is_empty() && sphere.shown.is_none() {
             continue;
         }
-        let want = overrides.get(b.obj).and_then(|o| o.star).map(|l| l.temperature_k.max(500.0) as f32);
-        let redraw = match (sphere.shown_teff, want) {
-            (Some(s), Some(w)) => (w - s).abs() as f64 > crate::throw::TEMPERATURE_STEP * s as f64,
-            (s, w) => s != w,
-        };
-        if redraw {
+        let want = overrides.get(b.obj).and_then(|o| o.star);
+        let shown = sphere.shown;
+        if let Some((show, _)) = sphere.pace.next(shown, want, real.elapsed_secs_f64()) {
             if let (ObjectRef::Star(i), Some(mut m)) = (b.obj, mats.get_mut(&mat.0)) {
-                m.u = m.u.with_teff(want.unwrap_or(data.catalog.stars[i as usize].teff.max(500.0) as f32));
+                let teff = show.map_or(data.catalog.stars[i as usize].teff, |l| l.temperature_k);
+                m.u = m.u.with_teff(teff.max(500.0) as f32);
             }
-            sphere.shown_teff = want;
+            sphere.shown = show;
         }
     }
 }
