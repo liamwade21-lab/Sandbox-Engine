@@ -7,22 +7,28 @@
 //! first (`BlackHoleRenderSystem.cs:42, :98`), each at least 2 px in radius (`Tweakables.BlackHoleMinPixelSize`, which
 //! also stands in for US's 2-px dot, `SRP/BlackHole`, §5.2: below it the lens's black core is that dot), in one
 //! [`LensFrame`] the render world copies; with none it writes nothing. The render world draws one full-screen triangle
-//! over the finished HDR scene after the solids' upscale and SE's own lens, before `se_bloom` (US's
-//! `BeforeRenderingPostProcessing`), reading the scene through the view's post-process copy. Its uniform and record
-//! buffer are made at start (`tune::LENS_POOL`), its pipeline queued then, its two bind groups (one per side of the
-//! post-process copy) made once and kept; nothing per hole or per frame. With no thrown black hole nothing is written
-//! and the pass does not run.
+//! over the HDR scene AFTER `se_bloom`, before the exposure's tone mapping (ours: US runs it before its
+//! post-processing, `BeforeRenderingPostProcessing`, but this engine's bloom has no threshold and spread the bright
+//! scene into a small hole's disc: at 31 radii its centre was (39, 50, 65) where the spec says black), reading the scene
+//! through the view's post-process copy and the scene's depth. US's three slips are fixed behind `tune::LENS_FROM_WITHIN`,
+//! `LENS_DEPTH` and `LENS_PULL_AT_HOLE` (compact-objects §5.1, lines 266-277; `lens.wesl`). Its uniform and record
+//! buffer are made at start (`tune::LENS_POOL`), its pipelines (both depth kinds) queued then, its two bind groups (one
+//! per side of the post-process copy) and the depth's made once and kept; nothing per hole or per frame. With no thrown
+//! black hole nothing is written and the pass does not run.
 
 use std::sync::Arc;
 
+use bevy::camera::MainPassResolutionOverride;
+use bevy::core_pipeline::tonemapping::tonemapping;
 use bevy::core_pipeline::{Core3d, Core3dSystems, FullscreenShader};
 use bevy::prelude::*;
 use bevy::render::diagnostic::RecordDiagnostics;
 use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
-use bevy::render::render_resource::binding_types::{storage_buffer_read_only_sized, texture_2d, uniform_buffer};
+use bevy::render::camera::ExtractedCamera;
+use bevy::render::render_resource::binding_types::{storage_buffer_read_only_sized, texture_2d, texture_depth_2d, texture_depth_2d_multisampled, uniform_buffer};
 use bevy::render::render_resource::*;
 use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery};
-use bevy::render::view::{ExtractedView, ViewTarget};
+use bevy::render::view::{ExtractedView, ViewDepthStencilTexture, ViewTarget};
 use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
 use bytemuck::{Pod, Zeroable};
 
@@ -105,9 +111,20 @@ pub(super) fn build_frame(
 #[derive(Clone, Copy, Default, ShaderType)]
 struct LensFrameGpu {
     world_from_clip: Mat4,
+    clip_from_world: Mat4,
     view_from_world: Mat4,
     /// xyz the camera in render space; w the number of holes.
     camera: Vec4,
+    /// The fixes of US's slips, 1 on: `tune::LENS_FROM_WITHIN`, `LENS_DEPTH`, `LENS_PULL_AT_HOLE`; w 0.
+    fix: Vec4,
+    /// xy the scene depth's drawn size (the solids' corner, px).
+    depth: Vec4,
+}
+
+/// The switches as the shader takes them.
+fn fixes() -> Vec4 {
+    let on = |b: bool| if b { 1.0 } else { 0.0 };
+    Vec4::new(on(tune::LENS_FROM_WITHIN), on(tune::LENS_DEPTH), on(tune::LENS_PULL_AT_HOLE), 0.0)
 }
 
 pub(super) fn build(app: &mut App) {
@@ -115,12 +132,7 @@ pub(super) fn build(app: &mut App) {
     let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
     render_app.add_systems(RenderStartup, init_gpu).add_systems(Render, prepare.in_set(RenderSystems::PrepareResources)).add_systems(
         Core3d,
-        lens_pass
-            .in_set(Core3dSystems::EarlyPostProcess)
-            .after(crate::render_scale::SolidUpscaleSet)
-            .after(crate::blackholes::LensPassSet)
-            .before(crate::bloom::SeBloomSet)
-            .run_if(lens_wanted),
+        lens_pass.in_set(Core3dSystems::PostProcess).after(crate::bloom::SeBloomSet).before(tonemapping).run_if(lens_wanted),
     );
 }
 
@@ -129,9 +141,13 @@ struct LensGpu {
     frame: Buffer,
     holes: Buffer,
     layout: BindGroupLayoutDescriptor,
-    pipeline: CachedRenderPipelineId,
+    /// The scene depth's, [no MSAA, MSAA].
+    depth_layouts: [BindGroupLayoutDescriptor; 2],
+    pipelines: [CachedRenderPipelineId; 2],
     /// The bind groups for the two sides of the view's post-process copy, by the source's view.
     groups: [Option<(TextureViewId, BindGroup)>; 2],
+    /// The scene depth's bind group: the texture and MSAA it was made for.
+    depth: Option<(TextureId, usize, BindGroup)>,
     /// This frame's holes.
     count: u32,
 }
@@ -148,36 +164,64 @@ fn init_gpu(mut commands: Commands, device: Res<RenderDevice>, assets: Res<Asset
             ),
         ),
     );
+    let depth_layouts = [false, true].map(|msaa| {
+        BindGroupLayoutDescriptor::new(
+            "throw_lens_depth",
+            &BindGroupLayoutEntries::single(ShaderStages::FRAGMENT, if msaa { texture_depth_2d_multisampled() } else { texture_depth_2d() }),
+        )
+    });
+    let shader: Handle<Shader> = assets.load("shaders/usim/lens.wesl");
     // US's state: Blend One Zero (the pixel replaced), no depth, no culling.
-    let pipeline = cache.queue_render_pipeline(RenderPipelineDescriptor {
-        label: Some("throw_lens".into()),
-        layout: vec![layout.clone()],
-        vertex: fullscreen.to_vertex_state(),
-        fragment: Some(FragmentState {
-            shader: assets.load("shaders/usim/lens.wesl"),
-            entry_point: Some("fragment".into()),
-            targets: vec![Some(ColorTargetState { format: HDR_FORMAT, blend: None, write_mask: ColorWrites::ALL })],
+    let pipelines = [0, 1].map(|m| {
+        cache.queue_render_pipeline(RenderPipelineDescriptor {
+            label: Some("throw_lens".into()),
+            layout: vec![layout.clone(), depth_layouts[m].clone()],
+            vertex: fullscreen.to_vertex_state(),
+            fragment: Some(FragmentState {
+                shader: shader.clone(),
+                shader_defs: vec![["NO_MSAA", "MSAA"][m].into()],
+                entry_point: Some("fragment".into()),
+                targets: vec![Some(ColorTargetState { format: HDR_FORMAT, blend: None, write_mask: ColorWrites::ALL })],
+                ..default()
+            }),
             ..default()
-        }),
-        ..default()
+        })
     });
     commands.insert_resource(LensGpu {
         frame: buffer(&device, "throw_lens_frame", LensFrameGpu::min_size().get(), BufferUsages::UNIFORM | BufferUsages::COPY_DST),
         holes: buffer(&device, "throw_lens_holes", (tune::LENS_POOL * size_of::<Hole>()) as u64, BufferUsages::STORAGE | BufferUsages::COPY_DST),
         layout,
-        pipeline,
+        depth_layouts,
+        pipelines,
         groups: [None, None],
+        depth: None,
         count: 0,
     });
 }
 
-fn prepare(mut gpu: ResMut<LensGpu>, frame: Option<Res<LensFrame>>, queue: Res<RenderQueue>, views: Query<&ExtractedView, MainView>) {
+#[allow(clippy::type_complexity)]
+fn prepare(
+    mut gpu: ResMut<LensGpu>,
+    frame: Option<Res<LensFrame>>,
+    queue: Res<RenderQueue>,
+    views: Query<(&ExtractedView, &ExtractedCamera, Option<&MainPassResolutionOverride>), MainView>,
+) {
     gpu.count = 0;
-    let (Some(frame), Some(view)) = (frame.filter(|f| !f.holes.is_empty()), views.iter().next()) else { return };
+    let (Some(frame), Some((view, camera, low))) = (frame.filter(|f| !f.holes.is_empty()), views.iter().next()) else { return };
+    let Some(full) = camera.physical_viewport_size.filter(|s| s.x > 0 && s.y > 0) else { return };
+    // The depth is drawn at the solids' size in its corner (`render_scale.rs`).
+    let solid = low.map_or(full, |l| l.0.min(full)).max(UVec2::ONE);
     let n = frame.holes.len().min(tune::LENS_POOL);
     queue.write_buffer(&gpu.holes, 0, bytemuck::cast_slice(&frame.holes[..n]));
-    let (clip_from_world, camera) = view_frame(view);
-    let f = LensFrameGpu { world_from_clip: clip_from_world.inverse(), view_from_world: view.world_from_view.to_matrix().inverse(), camera: camera.truncate().extend(n as f32) };
+    let (clip_from_world, cam) = view_frame(view);
+    let f = LensFrameGpu {
+        world_from_clip: clip_from_world.inverse(),
+        clip_from_world,
+        view_from_world: view.world_from_view.to_matrix().inverse(),
+        camera: cam.truncate().extend(n as f32),
+        fix: fixes(),
+        depth: solid.as_vec2().extend(0.0).extend(0.0),
+    };
     let mut bytes = encase::UniformBuffer::new(Vec::<u8>::new());
     if bytes.write(&f).is_err() {
         return;
@@ -190,16 +234,24 @@ fn lens_wanted(gpu: Res<LensGpu>) -> bool {
     gpu.count > 0
 }
 
-/// The lens over the whole finished scene: read through the post-process copy, written to its other side.
-fn lens_pass(view: ViewQuery<&ViewTarget, MainView>, mut gpu: ResMut<LensGpu>, cache: Res<PipelineCache>, mut ctx: RenderContext) {
-    let target = view.into_inner();
-    let Some(pipeline) = cache.get_render_pipeline(gpu.pipeline) else { return };
+/// The lens over the whole bloomed scene: read through the post-process copy and the scene's depth, written to the copy's
+/// other side.
+fn lens_pass(view: ViewQuery<(&ViewTarget, &ViewDepthStencilTexture, &Msaa), MainView>, mut gpu: ResMut<LensGpu>, cache: Res<PipelineCache>, mut ctx: RenderContext) {
+    let (target, depth, msaa) = view.into_inner();
+    let m = (msaa.samples() > 1) as usize;
+    let Some(pipeline) = cache.get_render_pipeline(gpu.pipelines[m]) else { return };
     if target.main_texture_format() != HDR_FORMAT {
         return;
     }
+    let gpu = &mut *gpu;
+    let texture = depth.texture();
+    if gpu.depth.as_ref().is_none_or(|d| d.0 != texture.id() || d.1 != m) {
+        let view = texture.create_view(&TextureViewDescriptor { aspect: TextureAspect::DepthOnly, ..default() });
+        let group = ctx.render_device().create_bind_group("throw_lens_depth", &cache.get_bind_group_layout(&gpu.depth_layouts[m]), &BindGroupEntries::single(&view));
+        gpu.depth = Some((texture.id(), m, group));
+    }
     let post = target.post_process_write();
     let id = post.source.id();
-    let gpu = &mut *gpu;
     let slot = match gpu.groups.iter().position(|g| g.as_ref().is_some_and(|g| g.0 == id)) {
         Some(i) => i,
         None => {
@@ -217,7 +269,7 @@ fn lens_pass(view: ViewQuery<&ViewTarget, MainView>, mut gpu: ResMut<LensGpu>, c
             i
         }
     };
-    let Some((_, group)) = gpu.groups[slot].as_ref() else { return };
+    let (Some((_, group)), Some((_, _, depth_group))) = (gpu.groups[slot].as_ref(), gpu.depth.as_ref()) else { return };
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
     let span = diagnostics.time_span(ctx.command_encoder(), "throw_lens");
@@ -237,6 +289,7 @@ fn lens_pass(view: ViewQuery<&ViewTarget, MainView>, mut gpu: ResMut<LensGpu>, c
     });
     pass.set_pipeline(pipeline);
     pass.set_bind_group(0, group, &[]);
+    pass.set_bind_group(1, depth_group, &[]);
     pass.draw(0..3, 0..1);
     drop(pass);
     span.end(ctx.command_encoder());

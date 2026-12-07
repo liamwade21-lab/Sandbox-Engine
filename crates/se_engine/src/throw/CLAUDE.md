@@ -382,12 +382,23 @@ first part). This file: what is here, who must honour it, and the gotchas.
     before the upscale and bloom, depth tested in the shader against the scene's depth (no attachment); one pooled
     buffer a kind (`tune::RING_POOL`, `MARK_POOL`, `NOVA_POOL` x 60), pipelines queued at start, the meshes
     (`QuadSphere_N8`, `Cube`) and bind group on the first effect; the files are read on the rocks' loading thread.
-    Cost at 3440x1440: 0.77 ms inside a nova's cloud, 0.07 ms from 5 AU, marks under 0.05 ms.
-  - Black holes (`lens.rs`, `usim/lens.wesl`, compact-objects §5.1): US's screen-space lens over the finished scene
-    after the upscale and SE's own lens, before bloom, through the post-process copy (its two bind groups kept), the
-    holes farthest first, at least 2 px (US's minimum, which stands in for its 2-px dot). US's quirks kept: the pull
-    points are the screen centre, depth is ignored, and a camera within 4 radii sees nothing of the hole (from 3 radii
-    the hole vanishes, as in US). Cost 0.05 ms at 3440x1440.
+    Cost at 3440x1440: 0.77 ms inside a nova's cloud, 0.07 ms from 5 AU, marks under 0.05 ms. Limits: the clouds write no
+    depth, so a mark under a cloud deck is added over the clouds (the gas puffs' limit too); a nova's blobs share one
+    far-space factor (its light's place; US moves each blob into render space on its own) and are drawn after the rings
+    and marks whatever their depth. At start the effects make 4 buffers and the lens 2 (about 41 KB, made once) and the
+    effects' 4 textures are loaded: the idle counts are that much over a game without them.
+  - Black holes (`lens.rs`, `usim/lens.wesl`, compact-objects §5.1): US's screen-space lens, run AFTER SE's bloom and
+    before the exposure's tone mapping (US: before its post-processing; this engine's bloom has no threshold and spread
+    the sunlit Earth into a small hole's disc, (39, 50, 65) at 31 radii; now (0, 0, 0) at 100 and 30 radii), through the
+    post-process copy (its two bind groups kept) and the scene's depth (read at the solids' corner size), the holes
+    farthest first, at least 2 px (US's minimum, which stands in for its 2-px dot). US's three slips (§5.1 lines 266-277;
+    architecture-throw.md B8, "The lens's three slips") are fixed behind `tune::LENS_FROM_WITHIN` (a camera within 4
+    radii: the far root of a ray heading toward the hole, so the hole stays black and the pull stays; US shows nothing),
+    `LENS_DEPTH` (the scene nearer than the hole's centre is left alone) and `LENS_PULL_AT_HOLE` (the pull round the
+    hole's place on the screen, US's `1 - tgt` becoming the mirror about it); off, US's own exactly (pictures of both:
+    `.optimize/scratch/run/throw_p8da2/lens2/on_sheet.png`, `us_sheet.png`, `edge_pair.png`). Cost 0.05 ms at
+    3440x1440. Glow marks are not gated on the struck body's `Heat.EmitsLight` (RI §5.2, §5.4): the core hands no such
+    value out, and US's default is true.
   - `throw effects` logs the rings, marks, novas, lensed holes and every loose light.
 
 ## Universe Sandbox's files (`assets/usim`, P8a)

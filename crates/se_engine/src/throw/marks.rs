@@ -232,6 +232,8 @@ impl ImpactMarks {
             Some(ty) => {
                 let color = [draws.range((0.9, 1.0)), draws.range((0.4, 0.5)), draws.range((0.1, 0.2))].map(|c| c as f32);
                 let color = saturate_by(color, draws.range((0.0, 2.0)) as f32);
+                // US also gates a mark on the struck body's `Heat.EmitsLight` (RI §5.2, §5.4; it defaults to true, RI
+                // §3.2): the core hands no such value out, so every struck body takes marks, as with US's default.
                 let decal = match ty {
                     ParticleType::None => true,
                     ParticleType::Ice => generation(impactor) == 0,

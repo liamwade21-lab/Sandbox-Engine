@@ -68,13 +68,13 @@ pub const NOVA_LIGHT_ENDS: bool = true;
 /// black hole), each fixed in the game; `false` is US's own (the decompile's `rendering-stars/compact-objects.md` §5.1,
 /// lines 266-277, `lens.wesl`). A camera within 4 of a hole's radii still sees it black inside and the pull round it
 /// (US: the lens sphere's near root lies behind the camera, so nothing of the hole is drawn, lines 276-277).
-pub const LENS_FROM_WITHIN: bool = false;
+pub const LENS_FROM_WITHIN: bool = true;
 /// The scene nearer than the hole (a planet or a fragment in front of it) is left alone, neither bent nor blacked (US
 /// reads no depth, lines 274-275).
-pub const LENS_DEPTH: bool = false;
+pub const LENS_DEPTH: bool = true;
 /// The picture is pulled toward the hole's place on the screen (US pulls toward the screen's centre wherever the hole
 /// is, lines 266-268).
-pub const LENS_PULL_AT_HOLE: bool = false;
+pub const LENS_PULL_AT_HOLE: bool = true;
 
 /// The supernovae drawn at once (`nova.rs`): their blobs are one pooled buffer, made once at start, [`NOVA_POOL`] novas
 /// of US's 60 blobs each (its High setting). A fifth nova replaces the oldest (four collisions, one star each).
@@ -366,3 +366,17 @@ mod tests {
         assert_eq!(surface_resolution(None, false), 256);
     }
 }
+
+/// How quickly a collision target's drawn stretch follows its deformation (s of the game's frame clock: real time, or a
+/// test run's fixed frames; ours; `bridge.rs` `TargetRest`). The target is drawn with the nearest shape along its own axes,
+/// and a tidal bulge sweeps those axes as the planet spins under it: at 100,000x Earth turns 7 degrees a frame and the
+/// drawn shape breathed by ±1.2 % (±80 km) at about 5 Hz under a 5 solar mass black hole at 3 million km (measured
+/// 2026-12-07, its largest step a frame 1.2 %); 0.3 s brings that to ±0.2 % (largest step 0.12 %), while a change slower
+/// than a second (the bulge's sweep at up to about 10,000x) is followed 0.3 s late.
+pub const STRETCH_SMOOTHING_S: f64 = 0.3;
+
+/// A collision target's stretch within this of its rest on every axis (a factor; ours; `bridge.rs`) is drawn as its
+/// catalog shape exactly: what the core's own settling leaves of a deformation nothing pulls (2e-6, measured 2026-12-07
+/// at 100,000x with only a 10 km rock in its world), and what a relaxed stretch comes back to; 64 m on Earth, under a
+/// pixel from orbit.
+pub const STRETCH_AT_REST: f64 = 1.0e-5;
