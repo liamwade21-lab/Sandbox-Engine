@@ -605,6 +605,33 @@ is added to `se_core` without the orchestrator's yes (it has glam, libm, serde, 
       on their own thread from the first frame. Nothing else in the step can be cut bit for bit: the radius
       model (0.6 ms) is rebuilt each frame because Earth's mass changes each frame. The cost test prints every
       system's share (`acceptance/cost.rs`).
+  - **The physics' open questions answered (V-core, 130ea5b; decided 2026-12-07). No slip of the port found.**
+    - *The skimming fragments are chance, and US's own.* R4a replayed at the RECORDED ids under US's set meets
+      Earth as the recording does (Earth's gain within 0.78% a frame; each rock fragment swallowed whole in one
+      frame, at the recording's frames). The first mismatch was the test harness's (the Moon ran at 797 K on
+      frames R4a does not record it; `SurfaceSource::RecordedHeld` holds its last recorded temperature). Over
+      80 shedding streams a rock stayed in contact 3 frames or more in 29 runs under US's set and 26 under the
+      game's (`acceptance/skim.rs`). DECIDED: kept as US's own; no rule for the cap; the spec's Verification 8
+      and the manual say the scene can end with a molten Earth.
+    - *The Roche break-up's start depends on the time rate by US's own rule,* the same under both sets: the
+      shedding starts once the tidal bulge has built, and US caps how fast the bulge reacts at `0.5/h`
+      (`DeformationSystem.cs:927`), which binds only at long frames: 1,200 s at 18,000x, 1,167 s at 10,000x,
+      21,400 s at 1,000x (`acceptance/roche_rate.rs`). T2.1 does what FR promises, once the shedding has begun.
+    - *A black hole thrown at Earth:* the hole's tides break Earth up long before it arrives, by whichever of
+      US's rules fires first. The shape clamp gives 1,536 pieces; the shedding gives ONE "fragment" sized at
+      about 30 Earths that takes every bucket, and Earth is removed for mass loss. At the game's frame lengths
+      T2.1 alone makes the shedding win (`blackhole/throw.rs`). DECIDED, a repair inside T2.1 (no new switch, as
+      the T3.3 recoil's floor): when one frame's shedding would take all the body has, the body goes through
+      US's own total break-up instead of leaving as one fragment. Being built.
+    - *A star into a star leaves a body of 7.5e27 kg:* a gas fragment of the contact before both go Type Ia;
+      US leaves those too (220 under its set, 189 under the game's). Kept.
+    - *All six golden collisions under the game's set* (`acceptance/game.rs`): five inside the 2% / 10% bands;
+      R3c's births drop 23% by T2.1 alone, which the spec allows.
+    - *Conservation* (`acceptance/conservation.rs`): mass to 1e-14; momentum changes by 25 to 43% of the starting
+      momentum, by US's design (fragments are pulled but never pull back; most births give no recoil). The
+      spec's Verification 5 is corrected.
+    - *Self-tests:* SunMagnitude runs and passes (the test Sun had the wrong age); SupernovaTypeIa cannot (US's
+      "dispenser particle" bodies, `BodyTools.cs:476-545`, are not ported).
   - **The final review, part 2: the game as played (2026-12-07): FAIL on Verification 8.** Passing: the panel,
     Reset, four collisions, leaving the system, nothing visible changing at a collision's start, the package
     (only its own assets read), the manual (accurate but for its time-speed advice), Verification 6, 7, 10, 11.

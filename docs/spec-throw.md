@@ -509,18 +509,30 @@ The port (fixes off), in `cargo test -p se_core`:
    `AdvanceTime`, inside the bold tolerances of `golden-traces.md` §4 (a port with its own IDs). Trimmed copies
    (the starting bodies' rows, the summary, fragment births per frame; a few MB) are made by a tool into
    `crates/se_core/tests/usim_traces/`.
-3. The 28 self-tests the real game passes (`runtime/captures/R7/selftests.csv`), with their thresholds.
+3. The 28 self-tests the real game passes (`runtime/captures/R7/selftests.csv`), with their thresholds. As built:
+   13 run in the core and 3 in the game (`throw selftest`); the others need parts of US that are not ported, each
+   named in `acceptance/selftests.rs` (SupernovaTypeIa needs US's "dispenser particle" bodies).
 
 The fixes (on):
 4. One test per fix, and the golden collisions' end states inside the bands of "Bugs".
-5. Mass and momentum are conserved through a collision with fragments (to 1e-6 relative).
+5. Mass is conserved through a collision with fragments (measured: to 1e-14 relative). Momentum is NOT, by US's
+   own design, and the fixes do not change that: fragments are pulled by the bodies but never pull back, and most
+   are born with no recoil on their parent, so 25 to 43 % of the starting momentum goes that way in the golden
+   collisions (all but about 1 % of the change is accounted for by those two). A test pins both
+   (`acceptance/conservation.rs`). (This item first asked for 1e-6 on momentum too; that cannot hold.)
 
 In the game (`runport.sh`, short runs, each picture taken twice):
 6. A Moon-sized rock at Earth at 10 km/s: contact, merging, about 1,600 fragments, Earth ends near 6.02e24 kg (R3b).
 7. The crater and the glow from orbit, and on foot: the player stands lower in the crater than before the hit, trees
    and a city inside it are gone.
 8. A Moon-sized rock placed in orbit 15,000 km from Earth's centre breaks up without touching; at 20,000 km it does
-   not (US's own Roche rule, traces R4a and R4b; set up with `throw place`).
+   not (US's own Roche rule, traces R4a and R4b; set up with `throw place`). As measured: when the break-up starts
+   depends on the time speed, by US's own cap on how fast the tidal bulge builds (`DeformationSystem.cs:927`):
+   about 1,200 s at 10,000x and 18,000x, about 21,400 s at 1,000x, the same with the fixes on or off. Afterwards a
+   fragment that stays touching Earth for several long frames heats a whole side of it, by US's own impact heat:
+   that happens by chance in about one run in three (in US's own recording none did, and Earth stayed at 283 K),
+   so this scene can end with a molten Earth and a haze of gas. Replayed with the recording's own fragments, the
+   port meets Earth as the recording does.
 9. A Sun-like star thrown at a planet; a planet thrown into a star; a star into a star (the supernova that leaves
    nothing, under 8 solar masses); a black hole through a planet (total break-up; the black hole grows).
 10. Four collisions at once; Reset of one; leaving the system and coming back restores everything.

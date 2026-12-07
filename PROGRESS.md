@@ -183,13 +183,21 @@ until the feature is complete unless you say so.
     the planet heats the whole surface. The fix first decided (an impact never gives more heat than the
     energy it brings) was NOT built: the builder showed it would never act, because the heat IS within the
     energy the fragments bring. The real difference is that here some fragments stay touching the planet
-    for several frames where in Universe Sandbox's recording each is swallowed in one. Whether that is
-    chance or a fault of the port is being found out by replaying that recording fragment by fragment.
+    for several frames where in Universe Sandbox's recording each is swallowed in one. That turned out to
+    be CHANCE, not a fault: replayed with the recording's own fragments the port does exactly what the
+    recording does, and with other fragments about one run in three has such a skimming fragment, with
+    Universe Sandbox's rules as they are too. So that scene can end with a molten Earth here and there
+    alike; kept, and written in the spec.
   - The last speed task is DONE (601073e), every result unchanged: several collisions are now computed at the
     same time (four collisions' physics 5.3 ms down to about 2), and three smaller costs are gone. Nothing
     more can be cut from the physics without changing results.
-  - RUNNING: a builder on the physics' open questions and test gaps, the fragment replay included
-    (`.optimize/scratch/throw_briefs/brief_repairs_core.txt`).
+  - The physics' open questions are ANSWERED (130ea5b; 388 physics tests), with no fault of the port found:
+    a rock in a close orbit does break up at slow time speeds, only much later (Universe Sandbox's own rule:
+    21,400 s at 1,000x against 1,200 s at 18,000x); the leftover body after two stars meet is one Universe
+    Sandbox leaves too; mass is conserved exactly, momentum is not (Universe Sandbox's design: fragments are
+    pulled but never pull back). ONE REAL PROBLEM came out of it, RUNNING: a black hole thrown at Earth
+    removed it as a single piece, because of one of the bug fixes, where Universe Sandbox breaks it into
+    1,536 pieces; the fix is being repaired so the break-up happens.
   - The game-side repairs are IN (50c308f): jumping the date during a collision no longer leaves it behind;
     the info panel shows the simulated temperature and light of a body in a collision; the faint panel lines
     are readable; the panel keeps its width; plainer wording; the log is no longer flooded; the manual says
