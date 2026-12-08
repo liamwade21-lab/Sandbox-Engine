@@ -1,6 +1,6 @@
 # Progress
 
-## Now (2026-12-07): you can land on the rocks you throw (they have the game's own ground)
+## Now (2026-12-07): you can land on the rocks you throw (they have the game's own ground); out as version 1.5.1
 
 Your words: "i can't land on the planets i throw, there is no collision at all. fix this so there is collision and just
 reuse space engine terrain for the planets that are thrown."
@@ -12,7 +12,7 @@ reuse space engine terrain for the planets that are thrown."
   throw at already is. So the game's own ground, the camera's floor, Go To and Land, walking and Omni-Man all work on
   it with no second copy of any of them. When it merges or breaks up it leaves the system again. Thrown stars and
   black holes, and the fragments, stay as they were.
-- **State:** done. Committed (not pushed), and `target\release\spaceengine-rs.exe` is rebuilt with it. It passed
+- **State:** done, and released as version 1.5.1 (the last point here). Committed and pushed, and `target\release\spaceengine-rs.exe` is rebuilt with it. It passed
   two rounds of review (the first failed it on four faults, all fixed: the camera thrown 29 million km away when
   Omni-Man was turned off near a rock, a hot thrown planet lighting its own night side, small rocks vanishing in
   flight, graphics memory kept for good). Tested in the game: landing on rock, iron and ice balls from 1 km to
@@ -30,8 +30,16 @@ reuse space engine terrain for the planets that are thrown."
   - A throw's frame costs about 4 ms more than before; thirty rocks cost about 0.8 ms a frame more.
   - Not tried in play (code and unit tests only): starting the game from a session saved while following a rock
     (rocks are never saved, so it starts unbound), and the Sidewinder's destination set on a rock.
-- **Next:** nothing is owed. It is not pushed and no release was made: say so if you want a version 1.5.1 on GitHub
-  and the Wadeball site.
+- **Released as 1.5.1** (your "Yes" to pushing it and releasing it on the Wadeball site): the players' zip is
+  `release/Sandbox-Engine-1.5.1-windows.zip` (916.3 MiB), a GitHub Release (v1.5.1, the latest; its download link
+  answers with the right size), and the Wadeball Mod Collection's entry points at it (version, download, and one new
+  changelog line in the 1.5.0 line's style: "you can now land on the planets you throw (they have real ground)"; no
+  line for the lock-on fix, as you said before; the live site was checked). The lock-on fix below is in this zip too,
+  and GitHub's release notes name it. Tested as a player gets it (unzipped outside the project, empty settings
+  folders): it found SpaceEngine through Steam, its files beside the exe and all three mods; a Moon-sized rock was
+  thrown, gone to and stood on (the floor held the camera 1.5 m over its ground after a dive), no error in the log.
+  All commits are pushed, in both projects.
+- **Next:** nothing is owed.
 
 ## Before (2026-12-07): the Omni-Man lock-on takes him straight to the most he can go
 
