@@ -39,6 +39,12 @@ reuse space engine terrain for the planets that are thrown."
   folders): it found SpaceEngine through Steam, its files beside the exe and all three mods; a Moon-sized rock was
   thrown, gone to and stood on (the floor held the camera 1.5 m over its ground after a dive), no error in the log.
   All commits are pushed, in both projects.
+- **Cleaned up (2026-12-18, your "it is over 100 gbs which is to much"):** the folder went from 75 GB to 25 GB. The
+  build caches (all of `target` but `target/release/spaceengine-rs.exe`, 49 GB) and the test pictures and test exes
+  (`.optimize/scratch/run`) went to the Recycle Bin: empty the bin to get the space back. The game still starts. The
+  next code change needs a full rebuild (about 15 minutes) once. What is left: `re` (17 GB, the reverse-engineering
+  work, kept by the project's rule), `release` (5.7 GB, the seven players' zips, all of them also on GitHub), the
+  git history (1.4 GB) and the game's own files (1.2 GB).
 - **Next:** nothing is owed.
 
 ## Before (2026-12-07): the Omni-Man lock-on takes him straight to the most he can go
