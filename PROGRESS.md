@@ -43,7 +43,7 @@ reuse space engine terrain for the planets that are thrown."
   build caches (all of `target` but `target/release/spaceengine-rs.exe`, 49 GB) and the test pictures and test exes
   (`.optimize/scratch/run`) went to the Recycle Bin: empty the bin to get the space back. The game still starts. The
   next code change needs a full rebuild (about 15 minutes) once. What is left: `re` (17 GB, the reverse-engineering
-  work, kept by the project's rule), `release` (5.7 GB, the seven players' zips, all of them also on GitHub), the
+  work, kept by the project's rule), `release` (0.9 GB: the 1.5.1 zip; the six older ones, also on GitHub, went to the bin too, as you said), the
   git history (1.4 GB) and the game's own files (1.2 GB).
 - **Next:** nothing is owed.
 
