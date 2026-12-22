@@ -1,6 +1,20 @@
 # Progress
 
-## Now (2026-12-22) Sandbox Engine 1.7.1
+## Now (2026-12-22) Local weather sound
+
+* Wind follows the air around the camera. High and Ultra add rain on land and water, snow, dust
+  and thunder from the visible lightning. Settings > Sound has separate weather and thunder levels.
+* Sound travels through each planet's air. The listener samples terrain and uses nearby buildings
+  on foot. Free flight estimates walls from city density. Leaving the air clears any pending thunder.
+* The Kenya test put the nearest part of a bolt 811 m away. Its thunder arrived about 2.43 s later.
+  Release tests had 2,119 passes and 199 skips. All 11 visual, 12 live sound and 5 startup
+  checks passed. At 3440 × 1440 on High, the median FPS change across six paired storm flights
+  was a drop of 0.7%. Background builds affected four pairs. The final two averaged 110 FPS
+  in 1.7.1 and 113 FPS with sound. In 12 pairs in one session, the median change in frame time
+  with sound enabled was under 0.01 ms. Treat small differences here as noise.
+* The playable build is local. The public release is still 1.7.1. Publish only when asked.
+
+## Earlier (2026-12-22) Sandbox Engine 1.7.1
 
 * Moonlight no longer switches off Earth's cities. All civilizations and colonies fade through
   dawn and dusk. Towns leave clear ground between lava and the nearest roads and buildings.

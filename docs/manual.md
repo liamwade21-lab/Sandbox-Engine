@@ -721,6 +721,15 @@ Key rendering decisions:
   Settings > Graphics > Clouds and weather sets the quality (`VolumetricClouds`) and the weather effects' switches (`ShowRain`,
   `ShowLightning`, `ShowFog`, `ShowDust`). Medium and below, other bodies, HD screenshots and the
   projection modes keep the flat cloud shells for now.
+- **Weather sounds.** In Settings > Sound, use **Wind and precipitation** and **Thunder** to adjust
+  them separately. **Sound effects** sets the overall volume. Wind follows the local weather even
+  with flat clouds. On High and Ultra, rain taps on land and splashes on water. Snow and blowing
+  dust sound softer. Turning off a weather effect also turns off its sound.
+  Thunder comes from the bolt you see. On Earth, expect about three seconds of delay for each
+  kilometre. The wind and the planet's air affect the delay. A nearby crack softens into a low
+  roll at a distance. Mountains muffle it, and valleys and cities send echoes back. In free flight
+  the game estimates nearby buildings from local city density. Pausing freezes the sound.
+  Leaving the atmosphere clears any thunder still on its way.
 - **Vegetation and cities (being built, `docs/spec-vegetation-civilizations.md`).** The Megaton Rainfall files they use
   (trees, grass, window tiles) are copied into the project (`crates/se_engine/assets/mr`): the game need not be installed.
   The copy is for private use, not for sharing. The GPU scatter places objects on the ground and culls them on the GPU, standing

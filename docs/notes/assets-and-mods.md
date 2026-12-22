@@ -7,8 +7,8 @@ out of it on 2026-11-29, word for word. Read it before working in this area; kee
 
 - What players get (since 2026-11-12, the user's: "the exe smaller and the big files in the folder where the exe is", for
   every file that isn't SpaceEngine's): a `Sandbox Engine` folder with the exe (code only, nothing built in) and an `assets`
-  folder beside it holding `shaders`, `textures`, `models`, `mr`, `mods`, `gmod` and `usim` (Throw's Universe Sandbox
-  files, since 2026-12-07; copied from `crates/se_engine/assets`). From 1.0.1 to 2026-11-12 these were built into the exe (`build.rs`, `embedded_assets.rs`,
+  folder beside it holding `shaders`, `textures`, `models`, `mr`, `mods`, `gmod`, `usim` (Throw's Universe Sandbox
+  files) and `weather` (eleven Ogg recordings and their credits). These come from `crates/se_engine/assets`. From 1.0.1 to 2026-11-12 these were built into the exe (`build.rs`, `embedded_assets.rs`,
   unpacked to `%LOCALAPPDATA%\SpaceEngine-rs-v2\assets`): gone, and a player's old unpacked copy there is no longer read.
   Order (`config::asset_dir`, found once): an `assets` folder beside the exe with `shaders` in it, then the source tree but
   ONLY for an exe inside the project folder (`config::source_assets`: `target\release`, tests, bench copies in

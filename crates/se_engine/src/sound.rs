@@ -21,7 +21,7 @@ pub struct SoundPlugin;
 
 impl Plugin for SoundPlugin {
     fn build(&self, app: &mut App) {
-        app.insert_resource(SoundSettings { volume: DEFAULT_SOUND_VOLUME })
+        app.init_resource::<SoundSettings>()
             .init_resource::<UiSounds>()
             .add_systems(Startup, load_sounds)
             .add_systems(Update, play_clicks);
@@ -32,6 +32,15 @@ impl Plugin for SoundPlugin {
 pub struct SoundSettings {
     /// Linear volume of the sound effects, 0.0..=1.0.
     pub volume: f32,
+    /// Independent trims under Sound effects. Wind, rain, snow and dust share the first.
+    pub weather: f32,
+    pub thunder: f32,
+}
+
+impl Default for SoundSettings {
+    fn default() -> Self {
+        Self { volume: DEFAULT_SOUND_VOLUME, weather: 0.8, thunder: 0.8 }
+    }
 }
 
 #[derive(Resource, Default)]

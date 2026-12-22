@@ -393,10 +393,17 @@ fn settings_window(
                         m.volume = v / 100.0;
                     }
                 }
-                let mut v = (sound.volume * 100.0).round();
-                if ui.add(egui::Slider::new(&mut v, 0.0..=100.0).text(i18n.tr("Sound effects"))).changed() {
-                    sound.volume = v / 100.0;
-                }
+                let volume = |ui: &mut egui::Ui, name: &str, value: &mut f32| {
+                    let mut v = (*value * 100.0).round();
+                    if ui.add(egui::Slider::new(&mut v, 0.0..=100.0).text(i18n.tr(name))).changed() {
+                        *value = v / 100.0;
+                    }
+                };
+                volume(ui, "Sound effects", &mut sound.volume);
+                ui.indent("weather_mix", |ui| {
+                    volume(ui, "Wind and precipitation", &mut sound.weather);
+                    volume(ui, "Thunder", &mut sound.thunder);
+                });
             }
         });
         ui.separator();

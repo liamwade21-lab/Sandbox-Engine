@@ -56,6 +56,12 @@ from it, never its code, shaders or textures.
   `cargo test -p se_core print_cover_stats -- --ignored --nocapture` prints the weather's effect. Dev commands for weather tests:
   `timing frame` (a fixed 1/60 s a frame, so runs reach the same date whatever their speed), `resume`
   (undo `pause`), `switch KEY on|off` (a render switch such as `ShowRain`, for on/off comparisons).
+- Weather sound (`volumetric_clouds/audio.rs`) reads the same `local_precip` and eight flash slots as the image
+  through `weather_listener`. Keep the two GPU records and Rust copies in sync. One small readback can be in flight.
+  Never wait on a GPU buffer or a lights tile. Each bolt uses the first return stroke and the wrapping effects clock.
+  Keep the event in the body's frame. A date jump or change of world discards it. The mixer runs at 48 kHz stereo.
+  Keep decoding on a worker and file access out of the callback. With `SE_WEATHER_AUDIO_TRACE=1`, compare the flash
+  and arrival times in a live run. See AGENTS.md for the live and offline tests.
 - The clouds' plan since 2026-11-03 is `docs/spec-clouds-v3.md` (one cloud system, the Flight
   Simulator look, speed first). On High and Ultra the ray-march draws the active body's clouds at
   every height; SE's flat shells only cross-fade with it between 40 and 60 radii (`CloudView::lod`,

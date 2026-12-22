@@ -178,8 +178,10 @@ struct Snapshot {
     info_full: bool,
     music: bool,
     music_volume: f32,
-    /// SE's `SoundVolume` (interface sounds).
+    /// SE's SoundVolume and the two weather controls.
     sound_volume: f32,
+    weather_volume: f32,
+    thunder_volume: f32,
     /// The Sidewinder's mouse sensitivity (`SidewinderMouseSensitivity`, U3).
     ship_mouse: f32,
     language: String,
@@ -250,6 +252,8 @@ impl Snapshot {
             music: l.music.as_ref().map(|m| m.enabled).unwrap_or(true),
             music_volume: l.music.as_ref().map(|m| m.volume).unwrap_or(crate::music::DEFAULT_VOLUME),
             sound_volume: l.sound.volume,
+            weather_volume: l.sound.weather,
+            thunder_volume: l.sound.thunder,
             ship_mouse: l.ship_mouse.as_ref().map_or(DEFAULT_MOUSE_SENSITIVITY, |m| m.sensitivity),
             photo_mode: photo.0,
             exposure_comp: -exposure.stops,
@@ -270,7 +274,7 @@ impl Snapshot {
     fn to_cfg(&self) -> String {
         let b = |v: bool| if v { "true" } else { "false" };
         format!(
-            "// SpaceEngine-rs user settings (overrides of the install's config/main-def.cfg)\nVersion \"{}\"\nSettings\n{{\n\tStarMagnLimit   {}\n\tPointOverbright {}\n\tPointScale      {}\n\tStarColorSaturation {}\n\tPointDesaturation {}\n\tStarColorShift  {}\n\tSunIllumSaturation {}\n\tIllumSaturationAuto {}\n\tStarPointMethod {}\n\tMotionBlurLength {}\n\tPointFlareBright {}\n\tPointFlareDecay {}\n\tLinkScaleToScreenRes {}\n\tFOV             {}\n\tAutoHorizon     {}\n\tShowOrbits      {}\n\tLabelsMode      {}\n\tShowMarkers     {}\n\tStarNameMagn    {}\n\tFPS             {}\n\tTextMode        {}\n\tMusic           {}\n\tMusicVolume     {}\n\tSoundVolume     {}\n{}\tLanguage        \"{}\"\n\tSkin            \"{}\"\n\tEnableSelfEmission {}\n\tSelfEmissionBright {}\n\tShowWater       {}\n\tThrowSurfaceGrid \"{}\"\n{}}}\n",
+            "// SpaceEngine-rs user settings (overrides of the install's config/main-def.cfg)\nVersion \"{}\"\nSettings\n{{\n\tStarMagnLimit   {}\n\tPointOverbright {}\n\tPointScale      {}\n\tStarColorSaturation {}\n\tPointDesaturation {}\n\tStarColorShift  {}\n\tSunIllumSaturation {}\n\tIllumSaturationAuto {}\n\tStarPointMethod {}\n\tMotionBlurLength {}\n\tPointFlareBright {}\n\tPointFlareDecay {}\n\tLinkScaleToScreenRes {}\n\tFOV             {}\n\tAutoHorizon     {}\n\tShowOrbits      {}\n\tLabelsMode      {}\n\tShowMarkers     {}\n\tStarNameMagn    {}\n\tFPS             {}\n\tTextMode        {}\n\tMusic           {}\n\tMusicVolume     {}\n\tSoundVolume     {}\n{}{}\tLanguage        \"{}\"\n\tSkin            \"{}\"\n\tEnableSelfEmission {}\n\tSelfEmissionBright {}\n\tShowWater       {}\n\tThrowSurfaceGrid \"{}\"\n{}}}\n",
             env!("CARGO_PKG_VERSION"),
             self.mag_limit,
             self.star_overbright,
@@ -296,6 +300,7 @@ impl Snapshot {
             b(self.music),
             (self.music_volume * 100.0).round(),
             (self.sound_volume * 100.0).round(),
+            weather_cfg(self.weather_volume, self.thunder_volume),
             ship_mouse_cfg(self.ship_mouse),
             self.language,
             self.skin,
@@ -418,6 +423,18 @@ fn apply_pending_color(mut commands: Commands, pending: Option<Res<PendingColor>
     }
 }
 
+fn weather_cfg(weather: f32, thunder: f32) -> String {
+    format!("\tWeatherVolume   {:.0}\n\tThunderVolume   {:.0}\n", weather * 100.0, thunder * 100.0)
+}
+
+fn load_weather_volumes(b: &se_core::sc::Block, sound: &mut crate::sound::SoundSettings) {
+    for (key, value) in [("WeatherVolume", &mut sound.weather), ("ThunderVolume", &mut sound.thunder)] {
+        if let Some(v) = b.f64(key).filter(|v| v.is_finite()) {
+            *value = (v / 100.0).clamp(0.0, 1.0) as f32;
+        }
+    }
+}
+
 fn load_settings(mut commands: Commands, cfg: Res<EngineConfig>, data: Res<SeData>, mut live: Live) {
     if scripted(&cfg) {
         return;
@@ -536,9 +553,10 @@ fn load_settings(mut commands: Commands, cfg: Res<EngineConfig>, data: Res<SeDat
                 live.skin.name = s.to_string();
             }
             saved_lang = b.str("Language").map(str::to_string);
-            if let Some(v) = b.f64("SoundVolume") {
+            if let Some(v) = b.f64("SoundVolume").filter(|v| v.is_finite()) {
                 live.sound.volume = (v / 100.0).clamp(0.0, 1.0) as f32;
             }
+            load_weather_volumes(b, &mut live.sound);
             if let (Some(m), Some(s)) = (live.ship_mouse.as_mut(), load_ship_mouse(b)) {
                 m.sensitivity = s;
             }
@@ -803,6 +821,19 @@ fn load_graphics(g: &se_core::sc::Block, gfx: &mut GraphicsSettings, lens: &mut 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn weather_controls_round_trip_and_old_settings_keep_defaults() {
+        let read = |lines: &str| {
+            let mut sound = crate::sound::SoundSettings::default();
+            let doc = se_core::sc::parse(&format!("Settings\n{{\n{lines}}}\n"));
+            load_weather_volumes(doc.sub("Settings").unwrap(), &mut sound);
+            (sound.weather, sound.thunder)
+        };
+        assert_eq!(read("\tSoundVolume 30\n"), (0.8, 0.8));
+        assert_eq!(read(&weather_cfg(0.0, 0.62)), (0.0, 0.62));
+        assert_eq!(read("\tWeatherVolume 130\n\tThunderVolume -1\n"), (1.0, 0.0));
+    }
 
     #[test]
     fn graphics_block_round_trips_the_whole_preset() {

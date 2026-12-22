@@ -930,7 +930,7 @@ mod tests {
     fn app() -> App {
         let mut app = App::new();
         app.insert_resource(Assets::<PitchedSound>::default())
-            .insert_resource(SoundSettings { volume: 0.3 })
+            .insert_resource(SoundSettings::default())
             .init_resource::<ModControl>()
             .init_resource::<Hero>()
             .init_resource::<Voices>()

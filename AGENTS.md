@@ -31,6 +31,11 @@ environment with `python -m venv .optimize/scratch/python`, then run
 Run `bash .optimize/bench/weather.sh` for weather and `bash .optimize/bench/flight_visuals.sh` for
 gas giants, cloud transitions and Io. Run `bash .optimize/bench/lava.sh` for dry high ground,
 catalog lava, and generated planets and moons. These use game captures. Allow the shader cache to warm up.
+Run `bash .optimize/bench/weather_audio.sh` for the live lightning, precipitation, dust and sound check.
+For sliders use `uiclick X Y down; wait 5; uiclick X Y up` in a scripted run with `SE_UI_OPEN=settings`.
+Use `cargo test --release --locked -p se_engine --bin spaceengine-rs volumetric_clouds::audio`
+for the mixer and echo tests without a sound device. Set `SE_WEATHER_MIX_F32` to a new file in
+scratch for the 40 second stereo test mix (48 kHz, interleaved floats).
 Run `bash .optimize/bench/city_lights.sh` for Earth with moonlight, sunset over New York,
 an alien world with and without air, a ringed colony and settlements near two lava shores.
 Run `bash .optimize/bench/city_arrival.sh 3440x1440` to time the first approach to a level 4 city,
@@ -55,3 +60,5 @@ It checks fresh startup, recovery, settings backup, restart, the manual switch a
 
 Preserve line endings, the player's data, `re/`, `.audit/work/` and the playable executable.
 Keep generated assets and upstream copies intact. Only publish releases or push when asked.
+After every task, permanently delete only the temporary test files you created and verified.
+Check the exact paths first. Keep shared tools, player files, releases and the playable build.

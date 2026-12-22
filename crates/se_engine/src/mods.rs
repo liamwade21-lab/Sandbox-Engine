@@ -1053,7 +1053,8 @@ pub fn dev_command(world: &mut World, arg: &str) {
 }
 
 /// The dev command `uiclick X Y`: a left click for egui at that window point (its logical pixels), so a
-/// test run, which has no mouse, can press real buttons.
+/// test run, which has no mouse, can press real buttons. For a slider hold the button
+/// across frames with `uiclick X Y down` and `uiclick X Y up`.
 pub fn dev_ui_click(world: &mut World, arg: &str) {
     let v: Vec<f32> = arg.split_whitespace().filter_map(|s| s.parse().ok()).collect();
     let [x, y] = v[..] else {
@@ -1064,7 +1065,12 @@ pub fn dev_ui_click(world: &mut World, arg: &str) {
     let Ok(mut input) = contexts.single_mut(world) else { return };
     let pos = egui::pos2(x, y);
     let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
-    input.events.extend([egui::Event::PointerMoved(pos), button(true), button(false)]);
+    input.events.push(egui::Event::PointerMoved(pos));
+    match arg.split_whitespace().nth(2) {
+        Some("down") => input.events.push(button(true)),
+        Some("up") => input.events.push(button(false)),
+        _ => input.events.extend([button(true), button(false)]),
+    }
 }
 
 #[cfg(test)]

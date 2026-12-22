@@ -63,6 +63,7 @@ use crate::system::{AmbientLighting, BodyLighting, SystemBody, MAX_LIGHTS};
 use crate::terrain::{ATM_SUN_SCALE, CloudLayer, Terrain};
 use crate::universe::SimTime;
 
+mod audio;
 mod detail;
 mod weather_sim;
 pub(crate) use weather_sim::wind_at;
@@ -603,6 +604,7 @@ pub struct VolumetricCloudsPlugin;
 
 impl Plugin for VolumetricCloudsPlugin {
     fn build(&self, app: &mut App) {
+        audio::install(app);
         let ready = CloudsReady::default();
         app.insert_resource(ready.clone())
             .init_resource::<VolumetricClouds>()
@@ -643,6 +645,7 @@ impl Plugin for VolumetricCloudsPlugin {
             .init_resource::<LightVolume>()
             .init_resource::<CoverMap>()
             .init_resource::<weather_sim::SimGpu>()
+            .init_resource::<audio::probe::Readback>()
             .init_resource::<detail::DetailGpu>()
             .add_systems(RenderStartup, (init_pipelines, weather_sim::init_sim_pipelines))
             .add_systems(Render, prepare_textures.in_set(RenderSystems::PrepareResources))
@@ -1584,6 +1587,7 @@ fn trace_size(solid: UVec2, div: u32) -> UVec2 {
 
 #[derive(Resource)]
 struct CloudPipelines {
+    listener: audio::probe::Pipeline,
     /// [no MSAA, MSAA].
     depth_layout: [BindGroupLayoutDescriptor; 2],
     trace_layout: BindGroupLayoutDescriptor,
@@ -1792,6 +1796,7 @@ fn init_pipelines(
         alpha: BlendComponent { src_factor: BlendFactor::Zero, dst_factor: BlendFactor::One, operation: BlendOperation::Add },
     };
     let pipelines = CloudPipelines {
+        listener: audio::probe::Pipeline::new(&cache, shader.clone()),
         depth_down: [0, 1].map(|m| queue(&depth_layout[m], "depth_down", Some(m == 1), vec![target(TextureFormat::R32Float, None)])),
         trace: [false, true].map(|heaps| queue_with(&trace_layout, "trace", None, heaps, vec![target(HDR_FORMAT, None), target(TextureFormat::R32Float, None)])),
         shadow_gen: queue(&trace_layout, "shadow_gen", None, vec![target(TextureFormat::R16Float, None)]),
@@ -2091,6 +2096,7 @@ fn clouds_pass(
     (mut history, mut near_history, mut cover, mut light): (ResMut<CloudHistory>, ResMut<NearHistory>, ResMut<CoverMap>, ResMut<LightVolume>),
     (sim_pipes, sim_frame, mut sim_gpu): (Res<weather_sim::SimPipelines>, Res<weather_sim::SimFrame>, ResMut<weather_sim::SimGpu>),
     (detail_cover, mut detail_gpu): (Res<detail::DetailCover>, ResMut<detail::DetailGpu>),
+    (listener, mut readback): (Res<audio::probe::Probe>, ResMut<audio::probe::Readback>),
     mut ctx: RenderContext,
 ) {
     let (target, depth, camera, cv, index, tex, msaa, low) = view.into_inner();
@@ -2128,7 +2134,7 @@ fn clouds_pass(
     let simulated = complete && weather_sim::run_sim(encoder, &device, &sim_pipes, &cache, &sim_frame, &mut sim_gpu, derived, weather);
     span.end(encoder);
     let drawn = match sim_gpu.fx() {
-        Some(fx) if simulated && detailed => draw_clouds(encoder, diagnostics, &device, &pipelines, &cache, &uniforms, noise.as_deref(), &images, &fallback, (&cover_image.texture_view, map, &weather.texture_view, fx, detail_view, &pattern.texture_view), &body, (target, depth, camera, cv, index, tex, msaa, low), frame.0, (&mut history, &mut near_history.0, &mut light)),
+        Some(fx) if simulated && detailed => draw_clouds(encoder, diagnostics, &device, &pipelines, &cache, &uniforms, noise.as_deref(), &images, &fallback, (&cover_image.texture_view, map, &weather.texture_view, fx, detail_view, &pattern.texture_view), &body, (target, depth, camera, cv, index, tex, msaa, low), frame.0, (&mut history, &mut near_history.0, &mut light), (&listener, &mut readback)),
         _ => false,
     };
     encoder.pop_debug_group();
@@ -2161,6 +2167,7 @@ fn draw_clouds(
     ),
     frame: u32,
     (history, near_history, light): (&mut CloudHistory, &mut CloudHistory, &mut LightVolume),
+    (listener, readback): (&audio::probe::Probe, &mut audio::probe::Readback),
 ) -> bool {
     let m = (msaa.samples() > 1) as usize;
     let (Some(depth_down), Some(trace), Some(resolve), Some(composite), Some(fx), Some(binding)) = (
@@ -2438,6 +2445,8 @@ fn draw_clouds(
         .filter(|_| near_history.frame == frame && cv.lod.z > 0.0)
         .map(|n| (&n.history[near_history.parity].default_view, &n.trace_dist.default_view))
         .unwrap_or((&tex.history[write].default_view, &tex.trace_dist.default_view));
+    readback.sample(listener, encoder, device, pipelines, cache, binding.clone(), offsets[0],
+            &shape.texture_view, cube, weather, fx_cube, flashes, detail_cover, pattern);
     let fx_group = device.create_bind_group(
         "vol_clouds_fx",
         &layout(&pipelines.fx_layout[m]),

@@ -38,7 +38,7 @@ const SEED_SLICE_S: f64 = 3.0 * 3600.0;
 const DAY_S: f64 = 86_400.0;
 const STATE_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
 /// The effects' clock wraps at this (s), so it stays exact in f32.
-const FX_WRAP_S: f64 = 10_000.0;
+pub(super) const FX_WRAP_S: f64 = 10_000.0;
 /// Lightning flash slots.
 const FLASHES: u64 = 8;
 /// Near flashes are looked for within this distance of the camera (m), or its height if more (up to
@@ -316,7 +316,7 @@ fn cells_on() -> bool {
 
 /// `SE_WEATHER_NEUTRAL=1` turns the derived weather off (every body's cover as its own map or
 /// generator makes it; comparisons with SE's flat clouds).
-fn neutral_on() -> bool {
+pub(super) fn neutral_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("SE_WEATHER_NEUTRAL").is_ok_and(|v| v.trim() == "1"))
 }
@@ -333,7 +333,7 @@ fn debug_map() -> bool {
 pub(super) struct SimFrame {
     /// The body's setup (`CloudBody::id`) and its seedings at once.
     body_id: u64,
-    seed_id: u64,
+    pub(super) seed_id: u64,
     mode: SimMode,
     /// Steps since the seed, and the seed's step on the date grid (mod 2^20).
     target: u32,

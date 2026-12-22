@@ -2413,6 +2413,23 @@ fn local_precip() -> vec2<f32> {
     return vec2<f32>(min(amount, 1.0) * cv.lod.y, pr.y);
 }
 
+// Read the conditions at the ear, including evaporation, snow and wind drift.
+// This tiny compute pass only runs when the game's weather mixer requests it.
+struct WeatherSample {
+    local: vec4<f32>,
+    bolts: array<StormFlash, 8>,
+};
+@group(0) @binding(37) var<storage, read_write> listener_sample: WeatherSample;
+
+@compute @workgroup_size(1)
+fn weather_listener() {
+    let air = textureSampleLevel(fx_tex, clamp_smp, cv.cam.xyz, 0.0);
+    listener_sample.local = vec4<f32>(local_precip(), air.rg * cv.fx.zw * cv.lod.y);
+    for (var i = 0u; i < 8u; i++) {
+        listener_sample.bolts[i] = flashes[i];
+    }
+}
+
 fn weather_light(sun: vec3<f32>) -> vec3<f32> {
     let al = air_light(cv.cam.xyz, sun, 1.0);
     return al.sun * 0.22 + al.sky + (cv.sun_light.rgb * cv.sun_dir.w * max(al.mu, 0.0) * 0.026
