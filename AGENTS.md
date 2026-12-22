@@ -34,6 +34,9 @@ catalog lava, and generated planets and moons. These use game captures. Allow th
 Run `bash .optimize/bench/flight_perf.sh` for distant Earth and four speeds toward Sagittarius A*.
 It defaults to 3440x1440. Pass another size as the first argument. Compare the same size and preset
 with no build running. This benchmark measures real frame times and checks all seven segments.
+Run `bash .optimize/bench/surface_space_perf.sh all 3440x1440` for 14 surface, nebula and black hole
+segments. Replace `all` with `surface`, `planet`, `nebula` or `hole` for one route. Keep the game in
+front and leave the clock on real time. Use `volres 1` in a separate scripted run to check full volume detail.
 For a wider check use `RUST_LOG=warn,spaceengine_rs=info bash .optimize/bench/all.sh .optimize/scratch/scenes`
 in Git Bash with a fresh output folder. Check the ten captures. The first 300 frames measure
 startup even though the screenshot waits for shader compilation.

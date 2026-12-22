@@ -43,6 +43,11 @@ before trying again. Include the graphics card model and how much video memory i
 High and Ultra render the scene at the window's native resolution. The graphics settings show the
 actual scene size. You can set a lower scale for speed. The cloud detail setting is separate.
 
+Under Settings > Graphics, **Volumetric quality** controls detail in large nebulae and the glowing
+gas around black holes. At 0.5, the game samples the gas at half the scene width and height.
+This can soften fine wisps. Set it to 1 for full detail. Stars, planet surfaces and the outline of a
+black hole keep the scene resolution. The game can render the gas directly if memory is tight.
+
 ### The ownership check
 
 The port reads SpaceEngine's own files, so it is only for people who own SpaceEngine on Steam. The first

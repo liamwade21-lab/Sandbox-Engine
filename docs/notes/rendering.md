@@ -3,6 +3,32 @@
 Part of the project's notes: the top `CLAUDE.md` holds what every session needs, and this file was split
 out of it on 2026-11-29, word for word. Read it before working in this area; keep it current when the area changes.
 
+## Terrain and volume rendering
+
+* The city and vegetation pass writes color and depth before opaque terrain. It must use the same
+  attachments, samples and viewport as the main pass, including reduced solids. Nearby ground
+  patches draw first. The walls under their edges still draw after all the ground.
+  For a main view with 128 or more mask bins, `terrain/skirt_pass.rs` records the masks in
+  a second pass so Bevy can finish both encoders in parallel. Restore the phase before leaving
+  the view. Captures, skyboxes and small batches keep Bevy's normal pass.
+* `scatter::CellSearch` shares the same cell cone across vegetation and city searches. Each change
+  in camera direction, altitude or radius invalidates the distances. Retain the order of the walk
+  because it also sets which cells are populated first.
+* `terrain/bindings.rs` packs 16 immutable patch uniforms per page at binding 0. Binding 15 picks the
+  slot. Ground and edge walls share a slot. Water has its own. Binding 37 holds biome tables shared
+  across the body. When collision maps change, replace the shared patch and start with an empty
+  uniform cache so queued frames keep their old maps and values together.
+* Large nebulae use `nebula_raymarch/grid.rs` to march up to two visible volumes before transparent
+  meshes. Keep the direct shader for small volumes, full quality, captures and other cameras.
+  The grid can skip a pixel only if depth hides its whole filter footprint, including all MSAA samples.
+* A large accretion disk can use a separate gas pass. The lens still traces the center ray per scene
+  pixel. The sign of the stored optical depth keeps gas on the correct side of the shadow. Keep the
+  extra sky rays at the photon ring and on stellar surfaces. A missing gas pass binds the small noise
+  image and the lens does the whole trace itself.
+* Both use `VolumResolution` with a minimum scale of 0.5. A scale of 1 keeps one sample per scene
+  pixel. Each temporary target is limited to 1/128 of the available graphics budget and 64 MiB.
+  Above either limit the game renders directly. This setting never changes the solid scene resolution.
+
 ## Lava
 
 * `terrain/lava.rs` chooses a source for each solid body. A permanent lava map (including
@@ -87,8 +113,7 @@ out of it on 2026-11-29, word for word. Read it before working in this area; kee
   peak never comes down, only a restart clears it), so one moment with too many GPU objects slows every
   later frame: this was the user's 80 to 40 fps. Keep the peak down: a limit on every cache of GPU
   objects (at most `PORT_LAND_NODES`, 4000, terrain nodes, the tile textures `TEXTURE_CACHE_MB`), a pool
-  instead of a buffer per object, and no extra buffer per material (`PlanetMaterial` has one uniform; the
-  biome's values live inside `Planet`; a second uniform doubled the ground's buffers). se.log says
+  instead of a buffer per object, and shared terrain pages and biome tables as described above. se.log says
   "wgpu: a new peak" every 2,000 buffers. Flat cloud shells (a material and a buffer each) are made only
   for nodes down to `FLAT_CLOUD_MAX_LEVEL` while the 3D clouds draw the clouds; when flat clouds are
   really drawn (`TerrainQuality::fine_flat_clouds`: clouds off, capture views) the drawn nodes get theirs
