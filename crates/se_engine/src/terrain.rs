@@ -39,7 +39,9 @@ use se_core::vfs::Vfs;
 use crate::atmosphere::{AtmosphereGpu, AtmosphereParamsUniform};
 use crate::camera::FlyCamera;
 use crate::data::SeData;
+mod bindings;
 mod lava;
+mod order;
 use crate::surface_tex::{BiomeUniform, SOIL_WRAP_M, SurfaceTextures};
 use crate::system::{BodyLighting, MAX_LIGHTS, SystemBody, SystemMember};
 use crate::universe::{MeterScale, ScaleAnchor, UOrientation, UPosition, UniverseSet};
@@ -155,12 +157,6 @@ pub struct PlanetUniform {
     pub surface_turn: [Vec4; 3],
     /// The node's record in the material's light page (`PlanetMaterial::light_page`).
     pub slot: u32,
-    /// Biome tints, sample layers and soils of the body (`surface_tex.rs`). In this uniform, not a
-    /// binding of its own: each of the thousands of node materials would have one more buffer, and
-    /// wgpu's per-pass tracking grows with the most buffers ever alive at once (a session got slower
-    /// after every landing that set a new peak). Not a storage buffer shared by the body's nodes
-    /// either: the ground reads it many times a pixel, and that cost over a millisecond on NVIDIA.
-    pub biome: BiomeUniform,
 }
 
 /// The lighting of a node's patches (ground, sea surface, cloud layers): what a relight changes,
@@ -519,11 +515,13 @@ const FINEST_FEATURE_M: f64 = 20.0;
 /// (centimetres), coarse beyond a few tens of metres. Same constant in `planet.wesl`.
 const SHORE_CODE_M: f64 = 8.0;
 
-#[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
-#[bind_group_data(PlanetMaterialKey)]
-pub struct PlanetMaterial {
-    #[uniform(0)]
+/// The two render phases of a patch use exactly the same textures and uniform.
+/// Share both across material handles and their render-world clones.
+#[derive(AsBindGroup, Debug, Clone)]
+pub struct PatchBindings {
     pub u: PlanetUniform,
+    pub(crate) biomes: Arc<bindings::Biomes>,
+    pub(super) uniform: std::sync::OnceLock<bindings::PatchUniform>,
     #[texture(1)]
     #[sampler(2)]
     pub color: Handle<Image>,
@@ -599,6 +597,12 @@ pub struct PlanetMaterial {
     pub surface_state: Handle<Image>,
     #[texture(36, dimension = "2d_array")]
     pub surface_look: Handle<Image>,
+}
+
+#[derive(Asset, TypePath, Debug, Clone, Deref)]
+pub struct PlanetMaterial {
+    #[deref]
+    pub patch: Arc<PatchBindings>,
     /// A node's skirts (the walls hung under its edges that close the cracks to coarser
     /// neighbours), drawn after every node's ground ([`Material::alpha_mode`]). Not a binding.
     pub skirt: bool,
@@ -721,12 +725,20 @@ fn apply_surface_draw(
         budget -= 1;
         let (state, look) = maps.map_or_else(|| (defaults.black.clone(), defaults.black_array.clone()), |g| (g.state.clone(), g.look.clone()));
         let (flags, turn) = maps.map_or((Vec4::ZERO, [Vec4::ZERO; 3]), |g| g.uniform(giant));
-        for h in [Some(n.ground.clone()), Some(n.skirt.clone()), n.water.clone()].into_iter().flatten() {
-            if let Some(mut m) = materials.get_mut(&h) {
-                m.surface_state = state.clone();
-                m.surface_look = look.clone();
-                m.u.surface = flags;
-                m.u.surface_turn = turn;
+        // New maps change two fields of the uniform too. Replace the shared
+        // snapshot so old render frames retain their own matching buffer.
+        let mut land = None;
+        for h in [Some(&n.ground), Some(&n.skirt), n.water.as_ref()].into_iter().flatten() {
+            if let Some(mut m) = materials.get_mut(h) {
+                let updated = || Arc::new(PatchBindings {
+                    u: PlanetUniform { surface: flags, surface_turn: turn, ..m.u },
+                    uniform: default(),
+                    surface_state: state.clone(),
+                    surface_look: look.clone(),
+                    ..(*m.patch).clone()
+                });
+                let patch = if m.u.water.w > 0.5 { updated() } else { land.get_or_insert_with(updated).clone() };
+                m.patch = patch;
             }
         }
         n.surface = maps.map_or(0, |g| g.id);
@@ -1080,6 +1092,7 @@ pub struct Terrain {
     /// Biome texturing; `None` until chosen (and for bodies without a preset).
     pub(crate) biome: Option<BiomeUniform>,
     biome_chosen: bool,
+    biome_binding: std::sync::Weak<bindings::Biomes>,
     layers: Option<Arc<TerrainLayers>>,
     /// Height grids of loaded nodes, for ground-height queries.
     node_heights: NodeMap<TileKey, Arc<Vec<f32>>>,
@@ -1395,6 +1408,7 @@ impl Terrain {
             shell_jobs: Vec::new(),
             shells_waiting: 0,
             biome_chosen: false,
+            biome_binding: default(),
             has_ocean,
             layers: None,
             node_heights: NodeMap::new(),
@@ -1848,6 +1862,7 @@ pub struct TerrainPlugin;
 
 impl Plugin for TerrainPlugin {
     fn build(&self, app: &mut App) {
+        order::build(app);
         app.add_plugins(MaterialPlugin::<PlanetMaterial>::default())
             .add_plugins(MaterialPlugin::<CloudMaterial>::default())
             .add_plugins(crate::brown_dwarf::BrownDwarfPlugin)
@@ -3069,7 +3084,6 @@ fn update_terrain(
             let surface_maps = surface_draw.ground(body.obj);
             let surface_u = surface_maps.map_or((Vec4::ZERO, [Vec4::ZERO; 3]), |g| g.uniform(terrain.giant()));
             let u = PlanetUniform {
-                biome: biome_u,
                 planet: (-build.center).as_vec3().extend(terrain.radius as f32),
                 rect_color: rc,
                 rect_lights: rl,
@@ -3198,36 +3212,47 @@ fn update_terrain(
             let want_noise = vertex_noise(&biome_u, u.rect_color.w > 0.5, u.soil_tile.z, u.proc_params2.x);
             let used_noise = pipes.usable(want_noise);
             let ground = PlanetMaterial {
-                u,
-                color: tex(&pc, &defaults.white),
-                lights: tex(&pl, &defaults.black),
-                water: tex(&pw, &defaults.black),
-                clouds: tex(&pcl, &defaults.black),
-                inscatter: terrain.atmosphere.as_ref().map(|a| a.inscatter.clone()).unwrap_or_else(|| defaults.black3d.clone()),
-                transmittance: terrain.atmosphere.as_ref().map(|a| a.transmittance.clone()).unwrap_or_else(|| defaults.black.clone()),
-                irradiance: terrain.atmosphere.as_ref().map(|a| a.irradiance.clone()).unwrap_or_else(|| defaults.black.clone()),
-                ring: ring.as_ref().map_or_else(|| defaults.white.clone(), |r| r.0.clone()),
-                samples: surface_tex.samples.clone(),
-                soils: surface_tex.soils.clone(),
-                normals: images.add(build.normals),
-                soil_norm: surface_tex.soil_norm.clone(),
-                soil_rhao: surface_tex.soil_rhao.clone(),
-                sample_relief: surface_tex.sample_relief.clone(),
-                noise: defaults.noise3d.clone(),
-                light_page: light_page.clone(),
-                cloud_cover: cloud_assets.cover.clone(),
-                cloud_shadow: cloud_assets.shadow.clone(),
-                cloud_map: cloud_assets.map.clone(),
-                cloud_weather: cloud_assets.weather.clone(),
-                cloud_pattern: cloud_assets.pattern.clone(),
-                ship_shade: crate::volumetric_clouds::SHIP_SHADE_IMAGE,
-                surface_state: surface_maps.map_or_else(|| defaults.black.clone(), |g| g.state.clone()),
-                surface_look: surface_maps.map_or_else(|| defaults.black_array.clone(), |g| g.look.clone()),
+                patch: Arc::new(PatchBindings {
+                    uniform: default(),
+                    u,
+                    biomes: terrain.biome_binding.upgrade().unwrap_or_else(|| {
+                        let binding = Arc::new(bindings::Biomes::new(biome_u));
+                        terrain.biome_binding = Arc::downgrade(&binding);
+                        binding
+                    }),
+                    color: tex(&pc, &defaults.white),
+                    lights: tex(&pl, &defaults.black),
+                    water: tex(&pw, &defaults.black),
+                    clouds: tex(&pcl, &defaults.black),
+                    inscatter: terrain.atmosphere.as_ref().map(|a| a.inscatter.clone()).unwrap_or_else(|| defaults.black3d.clone()),
+                    transmittance: terrain.atmosphere.as_ref().map(|a| a.transmittance.clone()).unwrap_or_else(|| defaults.black.clone()),
+                    irradiance: terrain.atmosphere.as_ref().map(|a| a.irradiance.clone()).unwrap_or_else(|| defaults.black.clone()),
+                    ring: ring.as_ref().map_or_else(|| defaults.white.clone(), |r| r.0.clone()),
+                    samples: surface_tex.samples.clone(),
+                    soils: surface_tex.soils.clone(),
+                    normals: images.add(build.normals),
+                    soil_norm: surface_tex.soil_norm.clone(),
+                    soil_rhao: surface_tex.soil_rhao.clone(),
+                    sample_relief: surface_tex.sample_relief.clone(),
+                    noise: defaults.noise3d.clone(),
+                    light_page: light_page.clone(),
+                    cloud_cover: cloud_assets.cover.clone(),
+                    cloud_shadow: cloud_assets.shadow.clone(),
+                    cloud_map: cloud_assets.map.clone(),
+                    cloud_weather: cloud_assets.weather.clone(),
+                    cloud_pattern: cloud_assets.pattern.clone(),
+                    ship_shade: crate::volumetric_clouds::SHIP_SHADE_IMAGE,
+                    surface_state: surface_maps.map_or_else(|| defaults.black.clone(), |g| g.state.clone()),
+                    surface_look: surface_maps.map_or_else(|| defaults.black_array.clone(), |g| g.look.clone()),
+                }),
                 skirt: false,
                 variant: used_noise,
             };
             let skirt_mat = materials.add(PlanetMaterial { skirt: true, ..ground.clone() });
-            let water_mat = build.water.as_ref().map(|_| materials.add(PlanetMaterial { u: water_u, ..ground.clone() }));
+            let water_mat = build.water.as_ref().map(|_| {
+                let patch = Arc::new(PatchBindings { u: water_u, uniform: default(), ..(*ground.patch).clone() });
+                materials.add(PlanetMaterial { patch, ..ground.clone() })
+            });
             let shared = CloudPatchShared {
                 body_entity,
                 body,
@@ -4162,9 +4187,17 @@ pub(crate) fn update_node_transforms(
                 .zip(terrain)
                 .and_then(|(c, t)| t.clouds.get(c.layer))
                 .map_or(DQuat::IDENTITY, |l| DQuat::from_rotation_y(l.spin_at(time.jd)));
-            pos.0 = b.pos.offset_m(b.orient * b.to_drawn(spin * node.center));
-            rot.0 = b.orient * spin;
-            anchor.0 = b.pos;
+            let center = b.pos.offset_m(b.orient * b.to_drawn(spin * node.center));
+            let orientation = b.orient * spin;
+            if pos.0 != center {
+                pos.0 = center;
+            }
+            if rot.0 != orientation {
+                rot.0 = orientation;
+            }
+            if anchor.0 != b.pos {
+                anchor.0 = b.pos;
+            }
             // The body's size (`throw::BodyOverrides`): the node scales with it about the body's centre.
             let drawn = node.model_m.map_or_else(|| b.drawn_shape(), |m| DVec3::splat(m * b.scale()));
             if scale.0 != drawn {
@@ -4839,19 +4872,20 @@ mod tests {
     }
 
     /// The ground's and the cloud layers' uniforms are their shaders' structs field for field: `PlanetUniform` is
-    /// planet.wesl's `Planet` (which calls the biome tables `biomes`), `CloudUniform` is clouds.wesl's `Clouds`, and
+    /// planet.wesl's `Planet`, `CloudUniform` is clouds.wesl's `Clouds`, and
     /// clouds.wesl declares the light record a second time.
     #[test]
     fn the_grounds_records_match_the_shaders() {
-        use crate::shader_text::{assert_same_record, rust_as_wgsl, shader, source, wgsl_fields};
+        use crate::shader_text::{assert_same_record, shader, source};
+        use crate::surface_tex::{BIOME_SLOTS, SOIL_SLOTS, CLIMATE_VECS};
         let rust = source("terrain.rs");
         let structs = [("AtmosphereParamsUniform", "AtmParams"), ("BiomeUniform", "Biomes"), ("crate::eclipse::EclipseLight", "EclipseLight")];
-        let mut planet = rust_as_wgsl(&rust, "PlanetUniform", &[], &structs);
-        // (The one field the two sides name differently.)
-        for field in planet.iter_mut().filter(|f| f.0 == "biome") {
-            field.0 = "biomes".to_string();
-        }
-        assert_eq!(planet, wgsl_fields(&shader("planet.wesl"), "Planet"), "PlanetUniform against the shader's Planet");
+        let ground = shader("planet.wesl");
+        assert_same_record(&rust, "PlanetUniform", &ground, "Planet", &[], &structs);
+        assert_same_record(
+            &source("surface_tex.rs"), "BiomeUniform", &ground, "Biomes",
+            &[("BIOME_SLOTS", BIOME_SLOTS), ("SOIL_SLOTS", SOIL_SLOTS), ("CLIMATE_VECS", CLIMATE_VECS)], &[],
+        );
         let clouds = shader("clouds.wesl");
         assert_same_record(&rust, "CloudUniform", &clouds, "Clouds", &[], &structs);
         assert_same_record(&rust, "PatchLight", &clouds, "PatchLight", &[("MAX_LIGHTS", MAX_LIGHTS)], &structs);

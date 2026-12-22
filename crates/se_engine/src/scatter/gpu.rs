@@ -1,33 +1,22 @@
-//! The scatter's render-world half: the pooled GPU buffers (made once), the compute passes
-//! (`scatter.wesl` `place`, `cull`, `finish`) run before the main pass, and the draws: one non-mesh
-//! item in Bevy's alpha-mask phase whose render command issues one indirect draw per
-//! (model, LOD, sub-mesh). Drawn in the main pass, the objects land in render_scale's solids corner,
-//! with the view's MSAA and depth, before the volumetric clouds read the depth buffer.
+//! Pooled buffers and the scatter compute and draw passes. Buildings, foliage
+//! and rocks write their actual colour and depth before the terrain. Hidden
+//! ground then fails the early depth test before its material shader runs.
 
-use bevy::core_pipeline::core_3d::{AlphaMask3d, CORE_3D_DEPTH_FORMAT, main_opaque_pass_3d};
-use bevy::core_pipeline::prepass::{OpaqueNoLightmap3dBatchSetKey, OpaqueNoLightmap3dBinKey};
+use bevy::camera::{MainPassResolutionOverride, Viewport};
+use bevy::core_pipeline::core_3d::{CORE_3D_DEPTH_FORMAT, main_opaque_pass_3d};
 use bevy::core_pipeline::{Core3d, Core3dSystems};
-use bevy::ecs::query::ROQueryItem;
-use bevy::ecs::system::SystemParamItem;
-use bevy::ecs::system::lifetimeless::SRes;
 use bevy::mesh::VertexBufferLayout;
 use bevy::prelude::*;
-use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
-use bevy::render::mesh::allocator::MeshSlabs;
+use bevy::render::camera::ExtractedCamera;
 use bevy::render::render_asset::RenderAssets;
-use bevy::render::render_phase::{
-    AddRenderCommand, BinnedRenderPhaseType, DrawFunctions, InputUniformIndex, PhaseItem, RenderCommand, RenderCommandResult,
-    TrackedRenderPass, ViewBinnedRenderPhases,
-};
 use bevy::render::render_resource::binding_types::{
     sampler, storage_buffer_read_only_sized, storage_buffer_sized, texture_2d, texture_2d_array, texture_3d, texture_cube,
     uniform_buffer,
 };
 use bevy::render::render_resource::*;
 use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery};
-use bevy::render::sync_world::MainEntity;
 use bevy::render::texture::GpuImage;
-use bevy::render::view::ExtractedView;
+use bevy::render::view::{ExtractedView, ViewDepthStencilTexture, ViewTarget};
 use bevy::render::diagnostic::RecordDiagnostics;
 use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
 
@@ -39,25 +28,18 @@ use crate::color_correction::ColorCorrection;
 /// The view the scatter draws in: the main camera (as auto exposure picks it).
 type MainView = (With<ColorCorrection>, Without<crate::capture::CaptureView>);
 
-/// A main-world entity whose id names the scatter's phase item (bins are keyed by main entity).
-#[derive(Resource, Clone, ExtractResource)]
-#[extract_app(RenderApp)]
-struct ScatterItem(Entity);
-
 pub fn build(app: &mut App) {
-    let item = app.world_mut().spawn_empty().id();
-    app.insert_resource(ScatterItem(item)).add_plugins(ExtractResourcePlugin::<ScatterItem>::default());
     let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
     render_app
         .init_resource::<SpecializedRenderPipelines<DrawPipeline>>()
-        .add_render_command::<AlphaMask3d, DrawScatter>()
         .add_systems(RenderStartup, init_gpu)
         .add_systems(Render, prepare.in_set(RenderSystems::PrepareResources))
         .add_systems(Render, prepare_bind_groups.in_set(RenderSystems::PrepareBindGroups))
         .add_systems(Render, queue.in_set(RenderSystems::Queue))
         .add_systems(Render, debug_readback.in_set(RenderSystems::Cleanup))
         .add_systems(Render, probe_readback.in_set(RenderSystems::Cleanup))
-        .add_systems(Core3d, scatter_compute.in_set(Core3dSystems::Prepass).before(main_opaque_pass_3d));
+        .add_systems(Core3d, scatter_compute.in_set(Core3dSystems::Prepass))
+        .add_systems(Core3d, scatter_draw.in_set(Core3dSystems::MainPass).before(main_opaque_pass_3d));
 }
 
 /// The body and LOD values the passes read (`scatter.wesl` / `scatter_draw.wesl` `Body`).
@@ -868,36 +850,21 @@ fn prepare_bind_groups(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn queue(
-    item: Option<Res<ScatterItem>>,
     mut gpu: ResMut<ScatterGpu>,
     draw: Res<DrawPipeline>,
     cache: Res<PipelineCache>,
     mut specialized: ResMut<SpecializedRenderPipelines<DrawPipeline>>,
-    fns: Res<DrawFunctions<AlphaMask3d>>,
-    mut phases: ResMut<ViewBinnedRenderPhases<AlphaMask3d>>,
     views: Query<(&ExtractedView, &Msaa), MainView>,
 ) {
-    let Some(item) = item else { return };
-    let main = MainEntity::from(item.0);
-    let draw_fn = fns.read().id::<DrawScatter>();
+    if !gpu.active {
+        gpu.pipelines = [None; 4];
+        return;
+    }
     for (view, msaa) in &views {
-        let Some(phase) = phases.get_mut(&view.retained_view_entity) else { continue };
-        phase.remove(main);
-        if !gpu.active {
-            continue;
-        }
         let key = |kind| DrawKey { samples: msaa.samples(), format: view.target_format, kind };
         let ids = [0u8, 1, 2, 3].map(|k| specialized.specialize(&cache, &draw, key(k)));
         gpu.pipelines = ids.map(Some);
-        phase.add(
-            OpaqueNoLightmap3dBatchSetKey { pipeline: ids[0], draw_function: draw_fn, material_bind_group_index: None, slabs: MeshSlabs::default() },
-            OpaqueNoLightmap3dBinKey { asset_id: AssetId::<Mesh>::default().untyped() },
-            (Entity::PLACEHOLDER, main),
-            InputUniformIndex::default(),
-            BinnedRenderPhaseType::NonMesh,
-        );
     }
 }
 
@@ -1066,49 +1033,59 @@ fn probe_readback(gpu: Res<ScatterGpu>, device: Res<RenderDevice>, mail: Res<Pro
     }
 }
 
-/// Draws every (model, LOD, sub-mesh) with its indirect arguments.
-struct DrawScatter;
-
-impl<P: PhaseItem> RenderCommand<P> for DrawScatter {
-    type Param = (SRes<ScatterGpu>, SRes<PipelineCache>);
-    type ViewQuery = ();
-    type ItemQuery = ();
-
-    fn render<'w>(
-        _: &P,
-        _: ROQueryItem<'w, '_, Self::ViewQuery>,
-        _: Option<ROQueryItem<'w, '_, Self::ItemQuery>>,
-        (gpu, cache): SystemParamItem<'w, '_, Self::Param>,
-        pass: &mut TrackedRenderPass<'w>,
-    ) -> RenderCommandResult {
-        let (gpu, cache) = (gpu.into_inner(), cache.into_inner());
-        if !gpu.active {
-            return RenderCommandResult::Success;
-        }
-        let (Some(view), Some(light), Some(l)) = (gpu.draw_group.as_ref(), gpu.light_group.as_ref(), gpu.lib.as_ref()) else {
-            return RenderCommandResult::Success;
-        };
-        let pipes = gpu.pipelines.map(|p| p.and_then(|id| cache.get_render_pipeline(id)));
-        pass.set_bind_group(0, view, &[]);
-        pass.set_bind_group(2, light, &[]);
-        pass.set_vertex_buffer(0, l.vertices.slice(..));
-        pass.set_index_buffer(l.indices.slice(..), IndexFormat::Uint32);
-        for (i, kind) in l.draw_kinds.iter().enumerate() {
-            if i >= l.street_draw0 && !gpu.streets {
-                break;
-            }
-            let (pipe, group) = match *kind {
-                DrawKind::Mesh { material, leaves } => (pipes[leaves as usize], l.material_groups[material as usize].as_ref()),
-                DrawKind::Impostor => (pipes[2], l.impostor_group.as_ref()),
-                DrawKind::Building { material } => (pipes[3], l.material_groups[material as usize].as_ref()),
-            };
-            let (Some(pipe), Some(group)) = (pipe, group) else { continue };
-            pass.set_render_pipeline(pipe);
-            pass.set_bind_group(1, group, &[]);
-            pass.draw_indexed_indirect(&l.args, i as u64 * 20);
-        }
-        RenderCommandResult::Success
+/// Use the same targets, samples and viewport as the following solids pass.
+/// Each attachment is cleared by its first user. In space or before the first
+/// pipeline is ready, leave that to Bevy's main pass and do no extra work.
+fn scatter_draw(
+    target: ViewQuery<(&ExtractedCamera, &ViewTarget, &ViewDepthStencilTexture, Option<&MainPassResolutionOverride>), MainView>,
+    gpu: Res<ScatterGpu>,
+    cache: Res<PipelineCache>,
+    mut ctx: RenderContext,
+) {
+    if !gpu.active {
+        return;
     }
+    let (Some(view), Some(light), Some(l)) = (gpu.draw_group.as_ref(), gpu.light_group.as_ref(), gpu.lib.as_ref()) else {
+        return;
+    };
+    let pipes = gpu.pipelines.map(|p| p.and_then(|id| cache.get_render_pipeline(id)));
+    if pipes.iter().all(Option::is_none) {
+        return;
+    }
+    let (camera, target, depth, resolution) = target.into_inner();
+    let diagnostics = ctx.diagnostic_recorder();
+    let mut pass = ctx.begin_tracked_render_pass(RenderPassDescriptor {
+        label: Some("scatter_draw"),
+        color_attachments: &[Some(target.get_color_attachment())],
+        depth_stencil_attachment: Some(depth.get_attachment(StoreOp::Store)),
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
+    let diagnostics = diagnostics.as_deref();
+    let span = diagnostics.pass_span(&mut pass, "scatter_draw");
+    if let Some(viewport) = Viewport::from_viewport_and_override(camera.viewport.as_ref(), resolution) {
+        pass.set_camera_viewport(&viewport);
+    }
+    pass.set_bind_group(0, view, &[]);
+    pass.set_bind_group(2, light, &[]);
+    pass.set_vertex_buffer(0, l.vertices.slice(..));
+    pass.set_index_buffer(l.indices.slice(..), IndexFormat::Uint32);
+    for (i, kind) in l.draw_kinds.iter().enumerate() {
+        if i >= l.street_draw0 && !gpu.streets {
+            break;
+        }
+        let (pipe, group) = match *kind {
+            DrawKind::Mesh { material, leaves } => (pipes[leaves as usize], l.material_groups[material as usize].as_ref()),
+            DrawKind::Impostor => (pipes[2], l.impostor_group.as_ref()),
+            DrawKind::Building { material } => (pipes[3], l.material_groups[material as usize].as_ref()),
+        };
+        let (Some(pipe), Some(group)) = (pipe, group) else { continue };
+        pass.set_render_pipeline(pipe);
+        pass.set_bind_group(1, group, &[]);
+        pass.draw_indexed_indirect(&l.args, i as u64 * 20);
+    }
+    span.end(&mut pass);
 }
 
 #[cfg(test)]

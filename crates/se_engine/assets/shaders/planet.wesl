@@ -95,8 +95,6 @@ struct Planet {
     surface_turn: array<vec4<f32>, 3>,
     // The node's record in `lit`.
     slot: u32,
-    // The body's biome tints, sample layers and soils (`terrain.rs` `PlanetUniform::biome`).
-    biomes: Biomes,
 };
 
 // Biome texturing of the body (see surface_tex.rs). Slots: 0 bottom, 1 shelf, 2 beach,
@@ -129,7 +127,9 @@ struct Biomes {
     giant: array<vec4<f32>, 5>,
 };
 
-@group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> planet: Planet;
+@group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> patches: array<Planet, 16>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(15) var<uniform> patch_slot: u32;
+@group(constants::MATERIAL_BIND_GROUP) @binding(37) var<uniform> biomes: Biomes;
 @group(constants::MATERIAL_BIND_GROUP) @binding(1) var color_tex: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(2) var color_smp: sampler;
 @group(constants::MATERIAL_BIND_GROUP) @binding(3) var lights_tex: texture_2d<f32>;
@@ -188,6 +188,7 @@ struct Biomes {
 // the camera their shadow map (traced through the clouds themselves), farther out each layer's cover
 // where the star's ray crosses the layer's cloud mass, as the map's mean.
 fn cloud_shadow(bdir: vec3<f32>, height: f32) -> f32 {
+    let planet = &patches[patch_slot];
     return cloud_shadow_at(cloud_sh, cloud_cover, cloud_cover_smp, cloud_map, cloud_map_smp, cloud_weather, cloud_pattern, planet.planet.w, planet.proc_params2.xy, bdir, height);
 }
 
@@ -209,6 +210,7 @@ const PI: f32 = 3.14159265359;
 
 // The draw maps' texel coordinates of a body-frame direction (the tile mapping: usim/surface/dent.wesl).
 fn surf_coord(b: vec3<f32>) -> vec2<f32> {
+    let planet = &patches[patch_slot];
     let t = planet.surface_turn;
     return dent_coord(t[0].xyz, t[1].xyz, t[2].xyz, planet.surface.yz, b);
 }
@@ -216,6 +218,7 @@ fn surf_coord(b: vec3<f32>) -> vec2<f32> {
 // A vertex's dent (m along the radial up) at its node-local place `local`: 0 on every body without a collision's
 // maps, on a giant and on the sea surface.
 fn surf_vertex_dent(local: vec3<f32>) -> f32 {
+    let planet = &patches[patch_slot];
     if planet.surface.x < 0.5 || planet.surface.x > 1.5 || planet.water.w > 0.5 {
         return 0.0;
     }
@@ -240,6 +243,7 @@ struct SurfGround {
 }
 
 fn surf_ground(in: VertexOut, n: vec3<f32>) -> SurfGround {
+    let planet = &patches[patch_slot];
     var o: SurfGround;
     o.n = n;
     o.weight = 0.0;
@@ -351,6 +355,7 @@ fn camera_local(world_from_local: mat4x4<f32>) -> vec3<f32> {
 }
 
 fn camera_altitude(world_from_local: mat4x4<f32>) -> f32 {
+    let planet = &patches[patch_slot];
     let x = camera_local(world_from_local);
     let r = planet.planet.w;
     let a = dot(normalize(-planet.planet.xyz), x);
@@ -361,6 +366,7 @@ fn camera_altitude(world_from_local: mat4x4<f32>) -> f32 {
 // The height worker encodes basin depth in the normal map's alpha. On a
 // world with both water and lava the bottom of the range is the coast code.
 fn basin_heat(alpha: f32) -> f32 {
+    let planet = &patches[patch_slot];
     let depth = max(0.0, (alpha - planet.lava.z) / (1.0 - planet.lava.z));
     if planet.lava.x == 3.0 {
         return depth * smoothstep(1050.0, 1550.0, lit[planet.slot].heat.x);
@@ -369,6 +375,7 @@ fn basin_heat(alpha: f32) -> f32 {
 }
 
 fn lava_brightness() -> f32 {
+    let planet = &patches[patch_slot];
     // Bodies without a catalog glow map have no GlowBright. Use the same
     // self-emission control for liquid, bubble skins and airborne fragments.
     return select(1.5 * lit[planet.slot].levels.z, lit[planet.slot].levels.y,
@@ -376,6 +383,7 @@ fn lava_brightness() -> f32 {
 }
 
 fn lava_at_vertex(uv: vec2<f32>, dir: vec3<f32>) -> f32 {
+    let planet = &patches[patch_slot];
     var heat = 0.0;
     if planet.lava.x == 1.0 && planet.rect_lights.w > 0.5 {
         heat = textureSampleLevel(lights_tex, lights_smp, tile_uv(planet.rect_lights, uv), 0.0).r;
@@ -393,6 +401,7 @@ fn lava_at_vertex(uv: vec2<f32>, dir: vec3<f32>) -> f32 {
 // Each nearby vent mesh inherits its terrain patch's transform, depth and
 // material. The negative UV distinguishes its vertices from normal ground.
 fn lava_vertex(v: Vertex, world_from_local: mat4x4<f32>) -> VertexOut {
+    let planet = &patches[patch_slot];
     var o: VertexOut;
     o.clip = vec4<f32>(2.0, 2.0, 2.0, 1.0);
     let radial = normalize(v.position - planet.planet.xyz);
@@ -417,9 +426,24 @@ fn lava_vertex(v: Vertex, world_from_local: mat4x4<f32>) -> VertexOut {
 
 @vertex
 fn vertex(v: Vertex) -> VertexOut {
+    let planet = &patches[patch_slot];
     let world_from_local = get_world_from_local(v.instance_index);
     if v.uv.x < -1.0 {
         return lava_vertex(v, world_from_local);
+    }
+    // The same low frequencies feed vertex displacement and surface colour.
+    // These variants guarantee their full octaves fit the vertex spacing.
+    @if(SELENA_AT_VERTICES) {
+        g_selena = selena_noise(normalize(v.body_dir), 0.0);
+    }
+    @if(TERRA_AT_VERTICES) {
+        @if(!TERRA_PARTIAL) {
+            g_terra = vec4<f32>(terra_noise(normalize(v.body_dir), 0.0), 0.0);
+        }
+        @if(TERRA_CLIMATE_AT_VERTICES) {
+            // Preserve the value for interpolation into adjoining shallow pixels.
+            g_terra.w = terra_climate_noise(normalize(v.body_dir), 0.0, 0.0);
+        }
     }
     // Geomorph: on the parent's shape where the node has just split from it (twice the split
     // distance), its own from 1.4 times the split distance in.
@@ -445,7 +469,7 @@ fn vertex(v: Vertex) -> VertexOut {
     }
     // SE's detail displacement ("3D stones", planet.glsl DET + DISP): within the soils' 2 km the
     // ground rises and falls by the soils' height maps. Not on the water surface.
-    if planet.biomes.flags.y > 0.5 && planet.water.w < 0.5 && liquid < 1.0 {
+    if biomes.flags.y > 0.5 && planet.water.w < 0.5 && liquid < 1.0 {
         let scale = length(world_from_local[0].xyz);
         let w0 = (world_from_local * vec4<f32>(local, 1.0)).xyz;
         var fade = clamp(2.0 - length(w0) / max(scale, 1e-30) / 1000.0, 0.0, 1.0);
@@ -498,20 +522,17 @@ fn vertex(v: Vertex) -> VertexOut {
     o.body_dir = v.body_dir;
     // All octaves: on these nodes every pixel keeps them.
     @if(SELENA_AT_VERTICES) {
-        o.selena = selena_noise(normalize(v.body_dir), 0.0);
+        o.selena = g_selena;
     }
     @if(TERRA_AT_VERTICES) {
         @if(!TERRA_PARTIAL) {
-            o.terra = vec4<f32>(terra_noise(normalize(v.body_dir), 0.0), 0.0);
+            o.terra = g_terra;
         }
         @if(TERRA_PARTIAL) {
             let tp = terra_noise_coarse(normalize(v.body_dir));
             o.terra = vec4<f32>(tp.sums, 0.0);
             o.terra_avd = tp.avd;
             o.terra_k = tp.k;
-        }
-        @if(TERRA_CLIMATE_AT_VERTICES) {
-            o.terra.w = terra_climate_noise(normalize(v.body_dir), 0.0);
         }
     }
     o.cam_alt = camera_altitude(world_from_local);
@@ -552,6 +573,7 @@ fn fbm3_aa(p: vec3<f32>, octaves: i32, feature_m: f32, footprint_m: f32) -> f32 
 }
 
 fn proc_albedo(dir: vec3<f32>, height: f32, slope: f32, footprint_m: f32) -> vec3<f32> {
+    let planet = &patches[patch_slot];
     let kind = planet.proc_params.x;
     let relief = max(planet.proc_params.y, 1.0);
     let temp = planet.proc_params.z;
@@ -602,6 +624,7 @@ fn proc_albedo(dir: vec3<f32>, height: f32, slope: f32, footprint_m: f32) -> vec
 // times the star's surface radiance as the port's irradiance scale implies (white balanced to the
 // star, as the port's light is).
 fn thermal_emission(basin: f32, height: f32, nl: f32, e_sun: vec3<f32>) -> vec3<f32> {
+    let planet = &patches[patch_slot];
     let t0 = planet.thermal.x;
     let h = clamp(height / max(planet.proc_params.y, 1.0), 0.0, 1.0);
     // A body whose surface temperature a simulation gives (a thrown planet, terrain.rs PatchLight `heat`): its temperature
@@ -790,7 +813,7 @@ fn sample_layer(l: vec4<f32>, lp: LayerPos, w: vec3<f32>) -> SampleLook {
     let f = mix(vec3<f32>(luma(n)), n, l.w);
     o.col = mix(vec3<f32>(1.0), f, k * mix(0.5, 1.0, close));
     // Up close the relief has faded and the soils' roughness takes over (where there are soils).
-    if close > 0.0 || planet.biomes.flags.y < 0.5 {
+    if close > 0.0 || biomes.flags.y < 0.5 {
         var ra = vec4<f32>(0.0);
         var rb = vec4<f32>(0.0);
         if m < 1.0 {
@@ -809,7 +832,8 @@ fn sample_layer(l: vec4<f32>, lp: LayerPos, w: vec3<f32>) -> SampleLook {
 // with this material's values. SE's terrain noises (`ter_oct`, `ter_fbm`, `ter_fbm3d`, `ter_rmf`) are
 // there too.
 fn biome_weights(h: f32, slope: f32, lat: f32, n: f32, moist: f32) -> array<f32, 12> {
-    return biome_weights_at(h, slope, lat, n, moist, planet.proc_params, planet.ocean_sea.w > 0.5, planet.biomes.flags.z > 0.5);
+    let planet = &patches[patch_slot];
+    return biome_weights_at(h, slope, lat, n, moist, planet.proc_params, planet.ocean_sea.w > 0.5, biomes.flags.z > 0.5);
 }
 
 // ---------------------------------------------------------------------------
@@ -975,7 +999,7 @@ fn se_rayed_color_func(r: f32, fi: f32, rnd: f32, k: f32) -> f32 {
 // Fibonacci cells (and per-octave rotations) as the generator's RayedCraterNoise. Octaves whose
 // craters are below about a pixel (`fp`) are left out.
 fn se_rayed_crater_color(point_in: vec3<f32>, freq: f32, sqrt_density: f32, octaves: f32, fp: f32) -> f32 {
-    let rnd = planet.biomes.climate[6].xyz;
+    let rnd = biomes.climate[6].xyz;
     let lac = 2.218281828459;
     var point = point_in;
     let binormal = normalize(vec3<f32>(-point.z, 0.0, point.x));
@@ -1021,15 +1045,15 @@ fn se_crack_func(last: f32, lastlast: f32, r: f32, p_in: vec3<f32>, noise_ok: bo
 // the freckles off. SE's lines are 1/250 of a cell wide; thinner than a pixel they widen to it and
 // fade by the share of it they cover.
 fn se_crack_color(point_in: vec3<f32>, fp: f32, mask: ptr<function, f32>) -> f32 {
-    let rnd = planet.biomes.climate[6].xyz;
+    let rnd = biomes.climate[6].xyz;
     let lac = 2.218281828459;
-    var scale = planet.biomes.climate[9].w;
+    var scale = biomes.climate[9].w;
     var point = (point_in + rnd) * scale;
     var new_land = 0.0;
     var last = 0.0;
     var lastlast = 0.0;
     *mask = 1.0;
-    for (var i = 0; f32(i) < planet.biomes.climate[10].x; i++) {
+    for (var i = 0; f32(i) < biomes.climate[10].x; i++) {
         let w = max(1.0 / 250.0, fp * scale);
         let cover = (1.0 / 250.0) / w;
         let cell = se_cell2_noise2(point + 0.02 * ter_fbm3d(1.8 * point, ter_oct(6.0, 1.8 * scale, lac, fp)));
@@ -1060,13 +1084,13 @@ var<private> g_sun_body: vec3<f32> = vec3<f32>(1.0, 0.0, 0.0);
 // The airless worlds' colour noises that vary only over kilometres (tg_selena_color.glsl): x the
 // latitude's noise, y the albedo variation's Fbm, z the young terrain's Fbm (0 without young terrain).
 fn selena_noise(point: vec3<f32>, fp: f32) -> vec3<f32> {
-    let rnd = planet.biomes.climate[6].xyz;
+    let rnd = biomes.climate[6].xyz;
     let lac = 2.218281828459;
     let lat_noise = 0.15 * (ter_fbm(point * 0.7 + rnd, ter_oct(6.0, 0.7, lac, fp), lac) - 1.0);
-    let avd = ter_fbm3d((point + rnd) * 0.07, ter_oct(3.0, 0.07, lac, fp)) * (1.5 + planet.biomes.climate[8].y);
+    let avd = ter_fbm3d((point + rnd) * 0.07, ter_oct(3.0, 0.07, lac, fp)) * (1.5 + biomes.climate[8].y);
     let vary = ter_fbm((point + avd) * 0.378, ter_oct(8.0, 0.378, lac, fp), lac);
     var young = 0.0;
-    if planet.biomes.climate[7].w > 0.05 {
+    if biomes.climate[7].w > 0.05 {
         let yd = ter_fbm3d((point - rnd) * 0.07, ter_oct(4.0, 0.07, lac, fp)) * 1.1;
         young = ter_fbm(point + yd, ter_oct(8.0, 1.0, lac, fp), lac);
     }
@@ -1083,9 +1107,9 @@ fn selena_noise(point: vec3<f32>, fp: f32) -> vec3<f32> {
 // freckles, rays and the asteroid look only on `procedural` worlds: a colour map has its own (the
 // Moon's Tycho).
 fn se_selena_mix(point: vec3<f32>, h: f32, slope: f32, fp: f32, procedural: bool) -> TerraMix {
-    if planet.biomes.climate[7].z > 1.5 && procedural {
-        let c0 = planet.biomes.climate[0];
-        let rnd = planet.biomes.climate[6].xyz;
+    if biomes.climate[7].z > 1.5 && procedural {
+        let c0 = biomes.climate[0];
+        let rnd = biomes.climate[6].xyz;
         let sea = c0.x;
         let lac = 2.218281828459;
         var o: TerraMix;
@@ -1111,8 +1135,8 @@ fn se_selena_mix(point: vec3<f32>, h: f32, slope: f32, fp: f32, procedural: bool
 // against its features that the two differ by under a thousandth (below what 8-bit colour shows),
 // and their pixels skip its 43 noises, most of the ground's cost on such worlds.
 fn se_selena_terms(point: vec3<f32>, h: f32, slope: f32, fp: f32, procedural: bool, n: vec3<f32>) -> TerraMix {
-    let c0 = planet.biomes.climate[0];
-    let rnd = planet.biomes.climate[6].xyz;
+    let c0 = biomes.climate[0];
+    let rnd = biomes.climate[6].xyz;
     let sea = c0.x;
     let lac = 2.218281828459;
     var o: TerraMix;
@@ -1121,7 +1145,7 @@ fn se_selena_terms(point: vec3<f32>, h: f32, slope: f32, fp: f32, procedural: bo
     var w: array<f32, 12>;
     let lat_noise = n.x;
     var latitude: f32;
-    if planet.biomes.climate[6].w <= 0.0 {
+    if biomes.climate[6].w <= 0.0 {
         latitude = saturate(abs(point.y) + lat_noise);
     } else {
         latitude = 1.0 - dot(point, g_sun_body) + lat_noise;
@@ -1134,18 +1158,18 @@ fn se_selena_terms(point: vec3<f32>, h: f32, slope: f32, fp: f32, procedural: bo
     w[h1] += dh;
     let slope_mod = 1.0 - slope;
     var vary = saturate(1.0 - n.y * slope_mod * slope_mod * 2.0);
-    if planet.biomes.climate[7].w > 0.05 {
+    if biomes.climate[7].w > 0.05 {
         var young = 1.0 - n.z;
         young = smoothstep(0.0, 1.0, young * young * young);
         vary = mix(0.0, vary, young);
     }
     var mask = 1.0;
-    if planet.biomes.climate[10].x > 0.0 && procedural {
+    if biomes.climate[10].x > 0.0 && procedural {
         vary *= se_crack_color(point, fp, &mask);
     }
     // The freckles, in the generator's hills biome (its Cell3Noise2Color domains by mainFreq).
-    let c10 = planet.biomes.climate[10];
-    let hills_freq = planet.biomes.climate[7].x;
+    let c10 = biomes.climate[10];
+    let hills_freq = biomes.climate[7].x;
     if c10.z > c10.y && procedural && ter_oct(10.0, hills_freq, 2.0, fp) > 0.0 {
         let p = point * c10.w + rnd;
         var col: vec4<f32>;
@@ -1156,7 +1180,7 @@ fn se_selena_terms(point: vec3<f32>, h: f32, slope: f32, fp: f32, procedural: bo
         }
     }
     o.vary = vary;
-    let dd = planet.biomes.climate[8].x;
+    let dd = biomes.climate[8].x;
     if dd != 0.0 {
         var z = -point.z * sign(dd) + 0.2 * ter_fbm(point * 1.63, ter_oct(3.0, 1.63, lac, fp), lac);
         z = saturate(1.0 - z);
@@ -1164,8 +1188,8 @@ fn se_selena_terms(point: vec3<f32>, h: f32, slope: f32, fp: f32, procedural: bo
         o.dark = mix(1.0 - abs(dd), 1.0, z);
     }
     // The rayed craters (the generator's craterRayed density and octaves), then the frost.
-    let c9 = planet.biomes.climate[9];
-    let sd = planet.biomes.climate[7].w;
+    let c9 = biomes.climate[9];
+    let sd = biomes.climate[7].w;
     var rays = 0.0;
     if sd * sd * c9.z > 0.05 * 0.05 && procedural {
         rays = se_rayed_crater_color(point, c9.x, sd * sqrt(c9.z), floor(c9.y * c9.z), fp);
@@ -1186,7 +1210,7 @@ fn se_selena_terms(point: vec3<f32>, h: f32, slope: f32, fp: f32, procedural: bo
 // SE's ColorMapTerra in three stages, so the vertex stage can run it (`se_terra_mix_v`): the
 // fragment softens its two sharp transitions by their screen derivatives between them.
 fn se_terra_mix(point: vec3<f32>, h: f32, slope: f32, fp: f32) -> TerraMix {
-    return se_terra_mix_n(point, h, slope, fp, terra_noise(point, fp), terra_climate_noise(point, fp));
+    return se_terra_mix_n(point, h, slope, fp, terra_noise(point, fp), terra_climate_noise(point, fp, slope));
 }
 
 // `se_terra_mix` given `terra_noise` (`n`) and `terra_climate_noise` (`cv`). The nodes that carry
@@ -1194,29 +1218,51 @@ fn se_terra_mix(point: vec3<f32>, h: f32, slope: f32, fp: f32) -> TerraMix {
 // interpolated values: their cells are so fine against those noises' features that the colour
 // differs by far less than 8-bit colour shows, and their pixels skip most of the ground's cost.
 fn se_terra_mix_n(point: vec3<f32>, h: f32, slope: f32, fp: f32, n: vec3<f32>, cv: f32) -> TerraMix {
-    let s = se_terra_snow(point, h, slope, fp, n.x);
-    let c = se_terra_climate(slope, s, fwidth(s.y), cv);
+    // A neighbour above the snow line needs this lane's actual snow height
+    // too. Include both neighbours used by the fine derivatives below.
+    let upper = h + 0.53 * slope;
+    let s = se_terra_snow(point, h, slope, fp, n.x, upper + fwidthFine(upper));
+    let c = se_terra_climate(slope, s, fwidthFine(s.y), cv);
     return se_terra_weights(point, h, slope, fp, c, fwidth(c.x), n);
 }
 
 // The vertex stage's: transitions as sharp as SE's.
 fn se_terra_mix_v(point: vec3<f32>, h: f32, slope: f32, fp: f32) -> TerraMix {
-    let n = terra_noise(point, fp);
-    let s = se_terra_snow(point, h, slope, fp, n.x);
-    let c = se_terra_climate(slope, s, 0.0, terra_climate_noise(point, fp));
+    var n: vec3<f32>;
+    @if(TERRA_AT_VERTICES) {
+        @if(!TERRA_PARTIAL) {
+            n = g_terra.xyz;
+        }
+        @if(TERRA_PARTIAL) {
+            n = terra_noise(point, fp);
+        }
+    }
+    @if(!TERRA_AT_VERTICES) {
+        n = terra_noise(point, fp);
+    }
+    var cv: f32;
+    @if(TERRA_CLIMATE_AT_VERTICES) {
+        cv = g_terra.w;
+    }
+    @if(!TERRA_CLIMATE_AT_VERTICES) {
+        cv = terra_climate_noise(point, fp, slope);
+    }
+    let s = se_terra_snow(point, h, slope, fp, n.x, h + 0.53 * slope);
+    let c = se_terra_climate(slope, s, 0.0, cv);
     return se_terra_weights(point, h, slope, fp, c, 0.0, n);
 }
 
 // SE's ColorMapTerra noises that vary only over kilometres (surface_class.wesl `terra_noise_at`): x
 // the latitude's noise, y the albedo variation, z on worlds with plants the humidity's Fbm (else 0).
 fn terra_noise(point: vec3<f32>, fp: f32) -> vec3<f32> {
-    return terra_noise_at(point, fp, planet.biomes.climate[6].xyz, planet.biomes.flags.z > 0.5);
+    return terra_noise_at(point, fp, biomes.climate[6].xyz, biomes.flags.z > 0.5);
 }
 
 // The finest frequency on the unit sphere whose features a node's vertices carry for its pixels to
 // interpolate: cells (1.5 times their mean on the cube face) at most 1/16 of the feature, as
 // terrain.rs `vertex_noise` decides it.
 fn vertex_freq() -> f32 {
+    let planet = &patches[patch_slot];
     return planet.proc_params2.x / max(16.0 * planet.soil_tile.z / 32.0 * 1.5, 1e-6);
 }
 
@@ -1252,7 +1298,7 @@ struct TerraCoarse {
 // The vertex stage's share of `terra_noise` on nodes too coarse for all of it (`TERRA_PARTIAL`):
 // each sum's octaves fine enough for the vertices, and the warp whole (`vertex_noise` asks it to fit).
 fn terra_noise_coarse(point: vec3<f32>) -> TerraCoarse {
-    let rnd = planet.biomes.climate[6].xyz;
+    let rnd = biomes.climate[6].xyz;
     let lac = 2.218281828459;
     var o: TerraCoarse;
     o.k = vec3<f32>(vertex_octaves(6.0, 0.7, lac), vertex_octaves(8.0, 1.0, lac), vertex_octaves(8.0, 1.73, lac));
@@ -1260,7 +1306,7 @@ fn terra_noise_coarse(point: vec3<f32>) -> TerraCoarse {
     o.sums.x = ter_fbm(point * 0.7 + rnd, o.k.x, lac);
     o.sums.y = ter_fbm(point + o.avd, o.k.y, lac);
     o.sums.z = 0.0;
-    if planet.biomes.flags.z > 0.5 {
+    if biomes.flags.z > 0.5 {
         o.sums.z = ter_fbm((point + o.avd) * 1.73, o.k.z, lac);
     }
     return o;
@@ -1271,7 +1317,7 @@ fn terra_noise_coarse(point: vec3<f32>) -> TerraCoarse {
 // pixel's own finer octaves. A sum of which the pixel keeps fewer octaves than the vertices carry,
 // or whose warp it cuts, is worked out whole here, as `terra_noise` does.
 fn terra_noise_split(point: vec3<f32>, fp: f32, v: vec3<f32>, avd_v: vec3<f32>, k: vec3<f32>) -> vec3<f32> {
-    let rnd = planet.biomes.climate[6].xyz;
+    let rnd = biomes.climate[6].xyz;
     let lac = 2.218281828459;
     let n_lat = ter_oct(6.0, 0.7, lac, fp);
     let k_lat = k.x;
@@ -1296,7 +1342,7 @@ fn terra_noise_split(point: vec3<f32>, fp: f32, v: vec3<f32>, avd_v: vec3<f32>, 
         avf = ter_fbm(point + avd, n_av, lac);
     }
     var humidity = 0.0;
-    if planet.biomes.flags.z > 0.5 {
+    if biomes.flags.z > 0.5 {
         let n_h = ter_oct(8.0, 1.73, lac, fp);
         let k_h = k.z;
         if whole_warp && n_h >= k_h {
@@ -1309,31 +1355,41 @@ fn terra_noise_split(point: vec3<f32>, fp: f32, v: vec3<f32>, avd_v: vec3<f32>, 
 }
 
 // SE's flatland climate distortion (surface_class.wesl `terra_climate_noise_at`).
-fn terra_climate_noise(point: vec3<f32>, fp: f32) -> f32 {
-    return terra_climate_noise_at(point, fp, planet.biomes.climate[6].xyz, planet.biomes.climate[7], planet.biomes.climate[5].y);
+fn terra_climate_noise(point: vec3<f32>, fp: f32, slope: f32) -> f32 {
+    // The flatland variation is multiplied by saturate(1 - 3 * slope).
+    if 3.0 * slope >= 1.0 {
+        return 0.0;
+    }
+    return terra_climate_noise_at(point, fp, biomes.climate[6].xyz, biomes.climate[7], biomes.climate[5].y);
 }
 
 // x the climate (before the snow), y the snow line, z the latitude. `lat_noise`: `terra_noise`'s x.
-fn se_terra_snow(point: vec3<f32>, h: f32, slope: f32, fp: f32, lat_noise: f32) -> vec3<f32> {
-    let vary = snow_vary_at(point, fp, planet.biomes.climate[6].xyz);
-    return se_terra_snow_at(point, h, slope, lat_noise, vary, planet.biomes.climate[0], planet.biomes.climate[1], planet.biomes.climate[2], planet.biomes.climate[6].w > 0.0, g_sun_body);
+// gg_noise has unit gradients and a maximum interpolated magnitude of 1.
+// At gain 1/sqrt(3.5) the five octaves displace snow by at most 0.52 * slope.
+// Below that bound the snow mix is zero regardless of the noise.
+fn se_terra_snow(point: vec3<f32>, h: f32, slope: f32, fp: f32, lat_noise: f32, upper: f32) -> vec3<f32> {
+    var vary = 0.0;
+    if upper >= biomes.climate[0].y {
+        vary = snow_vary_at(point, fp, biomes.climate[6].xyz);
+    }
+    return se_terra_snow_at(point, h, slope, lat_noise, vary, biomes.climate[0], biomes.climate[1], biomes.climate[2], biomes.climate[6].w > 0.0, g_sun_body);
 }
 
 // x the climate, y the ice cap. `ws`: the snow line's change over a pixel; `vary`:
 // `terra_climate_noise`.
 fn se_terra_climate(slope: f32, s: vec3<f32>, ws: f32, vary: f32) -> vec2<f32> {
-    return se_terra_climate_at(slope, s, ws, vary, planet.biomes.climate[0], planet.biomes.climate[1]);
+    return se_terra_climate_at(slope, s, ws, vary, biomes.climate[0], biomes.climate[1]);
 }
 
 // The slots' weights. `c`: the climate and ice cap; `cw`: the climate's change over a pixel;
 // `n`: `terra_noise`.
 fn se_terra_weights(point: vec3<f32>, h: f32, slope: f32, fp: f32, c: vec2<f32>, cw: f32, n: vec3<f32>) -> TerraMix {
-    let plants = planet.biomes.flags.z > 0.5;
+    let plants = biomes.flags.z > 0.5;
     var ptf = 0.0;
     if plants {
         ptf = plants_ptf_at(point, fp);
     }
-    return se_terra_weights_at(point, h, slope, fp, c, cw, n, ptf, planet.biomes.climate[0], planet.biomes.climate[2], planet.biomes.climate[3], planet.biomes.climate[4], plants, true);
+    return se_terra_weights_at(point, h, slope, fp, c, cw, n, ptf, biomes.climate[0], biomes.climate[2], biomes.climate[3], biomes.climate[4], plants, true);
 }
 
 // The ground's biome look: colour, relief gradient (body axes, m per m), roughness and how much
@@ -1356,9 +1412,9 @@ struct BiomeLook {
 // One biome slot: its large and small sample layers (colours multiplied, reliefs added), times
 // its tint if `tinted`. `la`/`lb` are the layers' `layer_pos`.
 fn biome_look(k: i32, la: LayerPos, lb: LayerPos, tw: vec3<f32>, tinted: bool) -> BiomeLook {
-    let tint = select(vec3<f32>(1.0), planet.biomes.color[k].rgb, tinted);
-    let a = sample_layer(planet.biomes.large[k], la, tw);
-    let b = sample_layer(planet.biomes.small[k], lb, tw);
+    let tint = select(vec3<f32>(1.0), biomes.color[k].rgb, tinted);
+    let a = sample_layer(biomes.large[k], la, tw);
+    let b = sample_layer(biomes.small[k], lb, tw);
     var o: BiomeLook;
     o.col = tint * a.col * b.col;
     o.grad = a.grad + b.grad;
@@ -1369,20 +1425,44 @@ fn biome_look(k: i32, la: LayerPos, lb: LayerPos, tw: vec3<f32>, tinted: bool) -
 
 // The two strongest biomes at this point, blended: tint times detail, or (untinted) the
 // detail alone as a factor around 1.
+// These variants are selected only for the matching generator (vertex_noise).
+// Let the compiler drop the unrelated generators from both shader stages.
+fn se_generator() -> bool {
+    @if(TERRA_AT_VERTICES || SELENA_AT_VERTICES) {
+        return true;
+    }
+    @if(!TERRA_AT_VERTICES && !SELENA_AT_VERTICES) {
+        return biomes.climate[4].w > 0.5;
+    }
+}
+
+fn airless_generator() -> bool {
+    @if(SELENA_AT_VERTICES) {
+        return true;
+    }
+    @if(TERRA_AT_VERTICES) {
+        return false;
+    }
+    @if(!TERRA_AT_VERTICES && !SELENA_AT_VERTICES) {
+        return biomes.climate[7].z > 0.5;
+    }
+}
+
 fn biome_albedo(dir: vec3<f32>, h: f32, slope: f32, tinted: bool, fp: f32) -> BiomeLook {
+    let planet = &patches[patch_slot];
     let radius = planet.proc_params2.x;
     let seed = vec3<f32>(planet.proc_params2.y * 917.0, planet.proc_params2.y * 331.0, planet.proc_params2.y * 613.0);
     var w: array<f32, 12>;
     var rock_tint = vec3<f32>(1.0);
-    let se = planet.biomes.climate[4].w > 0.5;
+    let se = se_generator();
     var m: TerraMix;
     m.vary = -1.0;
     m.dark = 1.0;
     if se {
         // SE's height map value: sea level (or the dry worlds' reference) plus the height in
         // BumpHeights. SE's generator: 0 terra, 1 selena (airless), 2 asteroid (as selena here).
-        let hv = planet.biomes.climate[5].z + h / max(planet.biomes.climate[4].z, 1.0);
-        if planet.biomes.climate[7].z > 0.5 {
+        let hv = biomes.climate[5].z + h / max(biomes.climate[4].z, 1.0);
+        if airless_generator() {
             // On nodes that carry them, the kilometre-scale noises come from the vertices.
             @if(SELENA_AT_VERTICES) {
                 m = se_selena_terms(dir, hv, slope, fp, tinted, g_selena);
@@ -1397,7 +1477,7 @@ fn biome_albedo(dir: vec3<f32>, h: f32, slope: f32, tinted: bool, fp: f32) -> Bi
                     cv = g_terra.w;
                 }
                 @if(!TERRA_CLIMATE_AT_VERTICES) {
-                    cv = terra_climate_noise(dir, fp);
+                    cv = terra_climate_noise(dir, fp, slope);
                 }
                 var tn = g_terra.xyz;
                 @if(TERRA_PARTIAL) {
@@ -1435,14 +1515,14 @@ fn biome_albedo(dir: vec3<f32>, h: f32, slope: f32, tinted: bool, fp: f32) -> Bi
     var tw = pow(abs(dir), vec3<f32>(4.0));
     tw = tw / (tw.x + tw.y + tw.z);
     let t = clamp(max(w2, 0.0) / max(w1 + max(w2, 0.0), 1e-4), 0.0, 0.5);
-    var b1 = biome_look(k1, layer_pos(planet.biomes.large[k1], pos_m), layer_pos(planet.biomes.small[k1], pos_m), tw, tinted);
+    var b1 = biome_look(k1, layer_pos(biomes.large[k1], pos_m), layer_pos(biomes.small[k1], pos_m), tw, tinted);
     if k1 == 5 {
         b1.col *= rock_tint;
     }
     // The second biome is read only where it shows (t > 0; at t = 0 the mixes below give b1
     // exactly). Its derivatives are taken here, outside the per-pixel branch.
-    let l2a = layer_pos(planet.biomes.large[k2], pos_m);
-    let l2b = layer_pos(planet.biomes.small[k2], pos_m);
+    let l2a = layer_pos(biomes.large[k2], pos_m);
+    let l2b = layer_pos(biomes.small[k2], pos_m);
     var b2 = b1;
     if t > 0.0 {
         b2 = biome_look(k2, l2a, l2b, tw, tinted);
@@ -1452,9 +1532,12 @@ fn biome_albedo(dir: vec3<f32>, h: f32, slope: f32, tinted: bool, fp: f32) -> Bi
     }
     // Designed worlds: albedo patches a few hundred km across (SE's own albedoVary is applied with
     // its ColorVary by the caller; textured bodies keep their maps).
-    let patches = select(1.0, 1.0 + 0.22 * fbm3(dir * (radius / 250000.0) + seed.yzx, 4), tinted && !se);
+    var albedo_patch = 1.0;
+    if tinted && !se {
+        albedo_patch += 0.22 * fbm3(dir * (radius / 250000.0) + seed.yzx, 4);
+    }
     var o: BiomeLook;
-    o.col = mix(b1.col, b2.col, t) * patches;
+    o.col = mix(b1.col, b2.col, t) * albedo_patch;
     o.grad = mix(b1.grad, b2.grad, t);
     o.rough = mix(b1.rough, b2.rough, t);
     o.k = mix(b1.k, b2.k, t);
@@ -1588,9 +1671,9 @@ fn soil_zoned(l: i32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, n: i32, seed:
 // (HSV, gamma). No parallax: SE never reads the height channel. `xy`, `dx`, `dy`: node-local
 // metres and their screen derivatives; `q`: how far the detail layer can be trusted.
 fn soil_look(k: i32, xy: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, q: f32, surf: vec3<f32>) -> SoilLook {
-    let s = planet.biomes.soil[k];
-    let md = planet.biomes.soil_mod[k];
-    let b = planet.biomes.soil_bias[k];
+    let s = biomes.soil[k];
+    let md = biomes.soil_mod[k];
+    let b = biomes.soil_bias[k];
     // The port's own fades: a layer whose repeat spans only a few dozen pixels would still show
     // as a fine grid through the zones; it gives way to its mean.
     let fp = max(max(length(dx), length(dy)), 1e-6);
@@ -1664,7 +1747,7 @@ const SOIL_MIX_SOFTNESS: f32 = 0.05;
 // d^-1/2. `g`: the ground's colour in HSV (gamma); `slope6`: SE's slope, 1 - cos^6 of the tilt.
 // The soil's HSV and Slope come in `soil_color` (surface_tex.rs).
 fn soil_weight(k: i32, g: vec3<f32>, slope6: f32) -> f32 {
-    let sc = planet.biomes.soil_color[k];
+    let sc = biomes.soil_color[k];
     let ds = slope6 - sc.w;
     var delta = g - sc.xyz;
     delta.x = min(delta.x, 1.0 - delta.x);
@@ -1686,6 +1769,7 @@ struct SoilCoords {
 };
 
 fn soil_coords(in: VertexOut) -> SoilCoords {
+    let planet = &patches[patch_slot];
     var c: SoilCoords;
     c.xy = planet.soil_tile.xy + in.uv * planet.soil_tile.z;
     c.dx = dpdx(c.xy);
@@ -1696,6 +1780,7 @@ fn soil_coords(in: VertexOut) -> SoilCoords {
 }
 
 fn soil_detail(sc: SoilCoords, n: vec3<f32>, slope: f32, ground: vec3<f32>, surf: vec3<f32>) -> SoilOut {
+    let planet = &patches[patch_slot];
     let xy = sc.xy;
     let dx = sc.dx;
     let dy = sc.dy;
@@ -1717,7 +1802,7 @@ fn soil_detail(sc: SoilCoords, n: vec3<f32>, slope: f32, ground: vec3<f32>, surf
     var k2 = -1;
     var w1 = 0.0;
     var w2 = 0.0;
-    for (var k = 0; k < i32(planet.biomes.flags.w); k++) {
+    for (var k = 0; k < i32(biomes.flags.w); k++) {
         let w = soil_weight(k, g, slope6);
         if w > w1 {
             k2 = k1;
@@ -1786,15 +1871,15 @@ fn soil_layer_h(l: i32, uv: vec2<f32>, lod: f32, period_m: f32, rot: bool) -> f3
 // x ScaleHeight) around the textures' means. The layers are read at the mip of the vertex spacing
 // (up to 1024 texels a period), `shift` mips coarser.
 fn soil_disp(k: i32, xy: vec2<f32>, spacing: f32, shift: f32) -> f32 {
-    if k < 0 || k >= i32(planet.biomes.flags.w) {
+    if k < 0 || k >= i32(biomes.flags.w) {
         return 0.0;
     }
-    let hs = planet.biomes.soil_height[k];
+    let hs = biomes.soil_height[k];
     if hs.z <= 0.0 {
         return 0.0;
     }
-    let s = planet.biomes.soil[k];
-    let b = planet.biomes.soil_bias[k];
+    let s = biomes.soil[k];
+    let b = biomes.soil_bias[k];
     var h = vec2<f32>(0.0);
     var hm = vec2<f32>(0.0);
     if s.x >= 0.0 {
@@ -1806,7 +1891,7 @@ fn soil_disp(k: i32, xy: vec2<f32>, spacing: f32, shift: f32) -> f32 {
         let l = i32(s.z);
         let lod = max(log2(max(spacing * f32(textureDimensions(soil_rhao_tex).x) / s.w, 1e-6)) + shift, 0.0);
         hm = vec2<f32>(soil_layer_h(l, xy / s.w, lod, s.w, b.w > 0.5), textureSampleLevel(soil_rhao_tex, soil_smp, vec2<f32>(0.5), l, 20.0).g);
-        let a = select(1.0, planet.biomes.soil_mod[k].w * min(s.y / s.w, s.w / s.y), s.x >= 0.0);
+        let a = select(1.0, biomes.soil_mod[k].w * min(s.y / s.w, s.w / s.y), s.x >= 0.0);
         h = mix(h, hm, a);
     }
     return (h.x - h.y) * hs.x * hs.z;
@@ -1823,7 +1908,7 @@ fn soil_disp_v(xy: vec2<f32>, spacing: f32, shift: f32, ground: vec3<f32>, slope
     var k2 = -1;
     var w1 = 0.0;
     var w2 = 0.0;
-    for (var k = 0; k < i32(planet.biomes.flags.w); k++) {
+    for (var k = 0; k < i32(biomes.flags.w); k++) {
         let w = soil_weight(k, g, slope6);
         if w > w1 {
             k2 = k1;
@@ -1849,6 +1934,7 @@ fn soil_disp_v(xy: vec2<f32>, spacing: f32, shift: f32, ground: vec3<f32>, slope
 // The ground colour the soils are matched to (the fragment's `soil_ground`), from the colour map
 // or, on procedural worlds, the biomes at their textures' means. `spacing`: the vertex spacing (m).
 fn soil_ground_v(uv: vec2<f32>, dir: vec3<f32>, h: f32, slope: f32, spacing: f32) -> vec3<f32> {
+    let planet = &patches[patch_slot];
     if planet.rect_color.w > 0.5 {
         let c = textureSampleLevel(color_tex, color_smp, tile_uv(planet.rect_color, uv), 0.0).rgb * planet.modulate.rgb;
         let steep = smoothstep(0.18, 0.45, slope);
@@ -1858,13 +1944,13 @@ fn soil_ground_v(uv: vec2<f32>, dir: vec3<f32>, h: f32, slope: f32, spacing: f32
     if planet.proc_params2.z < 0.5 {
         return planet.base_color.rgb;
     }
-    if planet.biomes.flags.x < 0.5 || planet.proc_params.x >= 5.5 {
+    if biomes.flags.x < 0.5 || planet.proc_params.x >= 5.5 {
         return proc_albedo(dir, h, slope, spacing);
     }
     let radius = planet.proc_params2.x;
     let fp = spacing / max(radius, 1.0);
     let seed = vec3<f32>(planet.proc_params2.y * 917.0, planet.proc_params2.y * 331.0, planet.proc_params2.y * 613.0);
-    let se = planet.biomes.climate[4].w > 0.5;
+    let se = se_generator();
     var w: array<f32, 12>;
     var m: TerraMix;
     m.rock_tint = vec3<f32>(1.0);
@@ -1872,9 +1958,14 @@ fn soil_ground_v(uv: vec2<f32>, dir: vec3<f32>, h: f32, slope: f32, spacing: f32
     m.dark = 1.0;
     m.white = 0.0;
     if se {
-        let hv = planet.biomes.climate[5].z + h / max(planet.biomes.climate[4].z, 1.0);
-        if planet.biomes.climate[7].z > 0.5 {
-            m = se_selena_mix(dir, hv, slope, fp, true);
+        let hv = biomes.climate[5].z + h / max(biomes.climate[4].z, 1.0);
+        if airless_generator() {
+            @if(SELENA_AT_VERTICES) {
+                m = se_selena_terms(dir, hv, slope, fp, true, g_selena);
+            }
+            @if(!SELENA_AT_VERTICES) {
+                m = se_selena_mix(dir, hv, slope, fp, true);
+            }
         } else {
             m = se_terra_mix_v(dir, hv, slope, fp);
         }
@@ -1900,12 +1991,12 @@ fn soil_ground_v(uv: vec2<f32>, dir: vec3<f32>, h: f32, slope: f32, spacing: f32
         }
     }
     let t = clamp(max(w2, 0.0) / max(w1 + max(w2, 0.0), 1e-4), 0.0, 0.5);
-    let c1 = planet.biomes.color[k1].rgb * select(vec3<f32>(1.0), m.rock_tint, k1 == 5);
-    let c2 = planet.biomes.color[k2].rgb * select(vec3<f32>(1.0), m.rock_tint, k2 == 5);
-    let patches = select(1.0, 1.0 + 0.22 * fbm3(dir * (radius / 250000.0) + seed.yzx, 4), !se);
-    var b = mix(c1, c2, t) * patches;
-    if planet.biomes.color_vary.w > 0.5 && m.vary >= 0.0 {
-        b *= mix(planet.biomes.color_vary.xyz, vec3<f32>(1.0), m.vary);
+    let c1 = biomes.color[k1].rgb * select(vec3<f32>(1.0), m.rock_tint, k1 == 5);
+    let c2 = biomes.color[k2].rgb * select(vec3<f32>(1.0), m.rock_tint, k2 == 5);
+    let albedo_patch = select(1.0, 1.0 + 0.22 * fbm3(dir * (radius / 250000.0) + seed.yzx, 4), !se);
+    var b = mix(c1, c2, t) * albedo_patch;
+    if biomes.color_vary.w > 0.5 && m.vary >= 0.0 {
+        b *= mix(biomes.color_vary.xyz, vec3<f32>(1.0), m.vary);
     }
     if m.vary >= 0.0 {
         b = mix(b * m.dark, vec3<f32>(1.0), m.white);
@@ -1927,6 +2018,7 @@ fn tile_uv(rect: vec4<f32>, uv: vec2<f32>) -> vec2<f32> {
 // with the density `RingsParams.z x alpha` (ring.z: the ring's `PlanetShadow`), anti-aliased at the ring's
 // edges by the derivatives and fading out at equinox. `p` is in planet radii from the centre.
 fn ring_shadow(p: vec3<f32>, l: vec3<f32>) -> f32 {
+    let planet = &patches[patch_slot];
     if planet.ring.w < 0.25 {
         return 1.0;
     }
@@ -1999,6 +2091,7 @@ fn vnoise_tiled(p: vec3<f32>, period: vec2<i32>) -> vec3<f32> {
 }
 
 fn wave_slopes(xy: vec2<f32>, footprint_m: f32, t: f32, total_var: f32) -> vec3<f32> {
+    let planet = &patches[patch_slot];
     var g = vec2<f32>(0.0);
     var faded = 0.0;
     // Swell, 12 to 27 m long: 12% of the slope variance.
@@ -2040,6 +2133,7 @@ const WATER_SURFACE_BRIGHT: f32 = 1.0;
 // WaterVisibilityHeight and above; under water 1/(2R); Oceanic and Superoceanic worlds (volatiles
 // 4, 5) 0, the 3D water everywhere.
 fn water_fade_z(cam_alt_m: f32) -> f32 {
+    let planet = &patches[patch_slot];
     let volq = planet.proc_params2.w;
     if volq > 3.5 && volq < 5.5 {
         return 0.0;
@@ -2055,6 +2149,7 @@ fn water_fade_z(cam_alt_m: f32) -> f32 {
 // the horizon: 1.5; Oceanic worlds 1.5 to 3.5 by the camera's height over WaterVisibilityHeight;
 // Superoceanic 4.5.
 fn water_horizon_opacity(cam_alt_m: f32) -> f32 {
+    let planet = &patches[patch_slot];
     let volq = planet.proc_params2.w;
     if volq > 4.5 && volq < 5.5 {
         return 4.5;
@@ -2094,6 +2189,7 @@ struct SeaLight {
 // the surface normal `n` (RoughnessWater) times its light at sea level on it, in the surface's units
 // (x hdrPlanetSurfaceBright, SurfParams5.x).
 fn sea_light(s: Surf, n: vec3<f32>, v: vec3<f32>, rough: f32) -> SeaLight {
+    let planet = &patches[patch_slot];
     var o: SeaLight;
     o.diff = vec3<f32>(0.0);
     o.spec = vec3<f32>(0.0);
@@ -2120,6 +2216,7 @@ fn sea_light(s: Surf, n: vec3<f32>, v: vec3<f32>, rough: f32) -> SeaLight {
 // SE's waterFogAccum (planet.glsl:959, 1157-1159, 1245) before the water's colour: AmbientColor plus
 // each light's direct light on level ground and sky irradiance, at hdrWaterSurfaceBright.
 fn water_fog_light(s: Surf) -> vec3<f32> {
+    let planet = &patches[patch_slot];
     return (vec3<f32>(lit[planet.slot].levels.x) + s.e_direct / planet.atm_flags.y + (s.e_city - s.e_direct_free) / PI) * WATER_SURFACE_BRIGHT;
 }
 
@@ -2127,6 +2224,7 @@ fn water_fog_light(s: Surf) -> vec3<f32> {
 // ambient and sky irradiance (at hdrAtmoIllumBright 1), `amb_k` x AmbientColor (water.glsl tints
 // the AmbientColor by the water's colour twice).
 fn water_amb_light(s: Surf, amb_k: vec3<f32>) -> vec3<f32> {
+    let planet = &patches[patch_slot];
     return lit[planet.slot].levels.x * amb_k + (s.e_level - s.e_direct_free - vec3<f32>(lit[planet.slot].levels.x * planet.atm_flags.y)) / PI;
 }
 
@@ -2138,6 +2236,7 @@ fn water_amb_light(s: Surf, amb_k: vec3<f32>) -> vec3<f32> {
 // n.v)^4) and the fog's, its Cook-Torrance glint on top. No sky reflection, refraction or Snell's
 // window: SE has none.
 fn se_ground_water(in: VertexOut, s: Surf, col: vec3<f32>, up: vec3<f32>, v: vec3<f32>) -> vec3<f32> {
+    let planet = &patches[patch_slot];
     // WaterSurfColor.a: the ShowWater animation, squared (DAT_1419fb564^2 in FUN_1404ae4a0).
     let a = lit[planet.slot].levels.w * lit[planet.slot].levels.w;
     let wm = clamp(s.water, 0.0, 1.0);
@@ -2233,6 +2332,7 @@ struct Surf {
 // (at `mu` = cos of its zenith angle) sets below the point's own horizon, with a sharp edge, so
 // peaks and crater rims catch the light past the terminator.
 fn horizon_shadow(height: f32, mu: f32) -> f32 {
+    let planet = &patches[patch_slot];
     return horizon_shadow_at(planet.planet.w, height, mu);
 }
 
@@ -2246,6 +2346,7 @@ const FLOOR_DARK: f32 = 0.45;
 // scatter draws none; scatter.wesl `cull_street`), 0 past it: the ground then leaves the cars and lamp
 // heads to them.
 fn street_near(in: VertexOut) -> f32 {
+    let planet = &patches[patch_slot];
     let r = lit[planet.slot].glow_atmo.w;
     if r <= 0.0 {
         return 0.0;
@@ -2255,6 +2356,7 @@ fn street_near(in: VertexOut) -> f32 {
 }
 
 fn lit_ground(in: VertexOut, n_se: vec3<f32>, up: vec3<f32>, l: vec3<f32>, pos_km: vec3<f32>, basin: f32) -> Surf {
+    let planet = &patches[patch_slot];
     // Throw: what a collision did here (the same `n` everywhere it did nothing).
     let sg = surf_ground(in, n_se);
     let n = sg.n;
@@ -2281,7 +2383,7 @@ fn lit_ground(in: VertexOut, n_se: vec3<f32>, up: vec3<f32>, l: vec3<f32>, pos_k
     var sample_k = 0.0;
     var forest = 0.0;
     var fertile = 0.0;
-    if planet.biomes.flags.x > 0.5 {
+    if biomes.flags.x > 0.5 {
         let b = biome_albedo(bdir, in.height, slope, !textured, fp);
         biome = b.col;
         forest = b.forest;
@@ -2289,8 +2391,8 @@ fn lit_ground(in: VertexOut, n_se: vec3<f32>, up: vec3<f32>, l: vec3<f32>, pos_k
         // SE's ColorVary (tg_terra_color.glsl:82-158): the colour darkens towards it over
         // planet-wide patches, `mix(colorVary, 1, albedoVary)`, albedoVary = 1 - 0.5 Fbm of the
         // point distorted by 1.3 Fbm3D((point + Randomize) 0.07), cubed and smoothstepped.
-        if planet.biomes.color_vary.w > 0.5 && b.vary >= 0.0 {
-            biome *= mix(planet.biomes.color_vary.xyz, vec3<f32>(1.0), b.vary);
+        if biomes.color_vary.w > 0.5 && b.vary >= 0.0 {
+            biome *= mix(biomes.color_vary.xyz, vec3<f32>(1.0), b.vary);
         }
         if b.vary >= 0.0 {
             biome = mix(biome * b.dark, vec3<f32>(1.0), b.white);
@@ -2321,9 +2423,9 @@ fn lit_ground(in: VertexOut, n_se: vec3<f32>, up: vec3<f32>, l: vec3<f32>, pos_k
         // The colour map carries the hue; the biome textures add relief in brightness.
         albedo *= clamp(luma(biome), 0.0, 3.0);
     } else if planet.proc_params2.z > 0.5 {
-        if planet.biomes.giant[1].y > 0.5 {
-            albedo = gas_giant_albedo(bdir, GiantParams(planet.biomes.giant_palette, planet.biomes.giant));
-        } else if planet.biomes.flags.x > 0.5 && planet.proc_params.x < 5.5 {
+        if biomes.giant[1].y > 0.5 {
+            albedo = gas_giant_albedo(bdir, GiantParams(biomes.giant_palette, biomes.giant));
+        } else if biomes.flags.x > 0.5 && planet.proc_params.x < 5.5 {
             albedo = biome;
         } else {
             albedo = proc_albedo(bdir, in.height, slope, g_footprint_m);
@@ -2339,7 +2441,7 @@ fn lit_ground(in: VertexOut, n_se: vec3<f32>, up: vec3<f32>, l: vec3<f32>, pos_k
     var ns = nb;
     var rough = sample_rough;
     var fade = 0.0;
-    if planet.biomes.flags.y > 0.5 {
+    if biomes.flags.y > 0.5 {
         let sc = soil_coords(in);
         fade = clamp(2.0 - length(in.world_pos) * planet.planet.w / max(in.centre.w, 1e-30) / 1000.0, 0.0, 1.0);
         // Only where they show: past 2 km they would cost the most and add nothing.
@@ -2398,7 +2500,7 @@ fn lit_ground(in: VertexOut, n_se: vec3<f32>, up: vec3<f32>, l: vec3<f32>, pos_k
         if sea {
             land *= smoothstep(2.0, 20.0, h) * (1.0 + planet.civ.w * (1.0 - smoothstep(0.0, 0.03, hr)));
         }
-        let fert = select(1.0, mix(0.3, 1.0, fertile), planet.biomes.flags.x > 0.5);
+        let fert = select(1.0, mix(0.3, 1.0, fertile), biomes.flags.x > 0.5);
         land *= fert;
         let suit = land * (1.0 - smoothstep(0.04, 0.14, slope));
         if land > 0.0 {
@@ -2680,6 +2782,7 @@ const CITY_LIGHTS_CUTOFF: f32 = 0.001;
 // fifth of the cutoff to it, so it lights up in eclipses, and a bright moon dims it as in SE. A
 // Permanent one (Io's lava) always shines.
 fn city_lights_on(e_city: vec3<f32>) -> f32 {
+    let planet = &patches[patch_slot];
     let cut = max(CITY_LIGHTS_CUTOFF * lit[planet.slot].sun_dir.w * planet.atm_flags.y, 1e-12);
     let lum = dot(e_city, vec3<f32>(0.3, 0.59, 0.11));
     return 1.0 - smoothstep(cut * 0.2, cut, lum) * max(planet.glow.w, 0.0);
@@ -2689,6 +2792,7 @@ fn city_lights_on(e_city: vec3<f32>) -> f32 {
 // no cloud shadows (planet.glsl's Shadow is rings x eclipse only; the clouds are their own shell
 // drawn over the ground, which also covers the city lights).
 fn finish(in: VertexOut, col_in: vec3<f32>, up: vec3<f32>, l: vec3<f32>, e_sun: vec3<f32>, e_city: vec3<f32>, city: f32, lamp: f32, coverage: f32, melt: f32) -> vec3<f32> {
+    let planet = &patches[patch_slot];
     var col = col_in;
 
     // A generated planet's civilization's lights (settlement.wesl): `city` is their density, already
@@ -2759,6 +2863,7 @@ fn finish(in: VertexOut, col_in: vec3<f32>, up: vec3<f32>, l: vec3<f32>, e_sun: 
 
 // Wave normal at the fragment; w: slope variance of the waves too fine to show (for the glint).
 fn wave_normal(in: VertexOut, up: vec3<f32>, total_var: f32) -> vec4<f32> {
+    let planet = &patches[patch_slot];
     let xy = planet.soil_tile.xy + in.uv * planet.soil_tile.z;
     let w = wave_slopes(xy, g_footprint_m, globals.time, total_var);
     let tu = normalize(in.tangent_u - up * dot(in.tangent_u, up));
@@ -2773,6 +2878,7 @@ fn wave_normal(in: VertexOut, up: vec3<f32>, total_var: f32) -> vec4<f32> {
 // axes, each divided by the node frame's scale on it (the sky shell's `cam_local`), so the body's
 // ellipsoid becomes the tables' sphere.
 fn table_local(in: VertexOut, v: vec3<f32>) -> vec3<f32> {
+    let planet = &patches[patch_slot];
     let l = vec3<f32>(dot(v, in.axis_x) / in.axis_len.x, dot(v, in.axis_y) / in.axis_len.y, dot(v, in.axis_z) / in.axis_len.z);
     return l * (planet.atm.radii.x / max(planet.planet.w, 1e-30));
 }
@@ -2783,6 +2889,7 @@ fn body_axes(in: VertexOut, d: vec3<f32>) -> vec3<f32> {
 }
 
 fn table_pos(up: vec3<f32>, h: f32) -> vec3<f32> {
+    let planet = &patches[patch_slot];
     return up * planet.atm.radii.x * (1.0 + h / max(planet.planet.w, 1.0));
 }
 
@@ -2800,6 +2907,7 @@ fn ground_normal(in: VertexOut, encoded: vec3<f32>) -> vec3<f32> {
 // The normal map's alpha: `tanh(h / SHORE_CODE_M)` of the ground's height at the pixel (terrain.rs).
 const SHORE_CODE_M: f32 = 8.0;
 fn shore_code(in: VertexOut) -> f32 {
+    let planet = &patches[patch_slot];
     let alpha = textureSample(normal_tex, normal_smp, node_map_uv(in)).a;
     let limit = select(1.0, planet.lava.z, planet.lava.z > 0.0);
     return min(1.0, alpha / limit) * 2.0 - 1.0;
@@ -2826,6 +2934,7 @@ fn water_depth(in: VertexOut) -> f32 {
 
 @fragment
 fn fragment(in: VertexOut) -> @location(0) vec4<f32> {
+    let planet = &patches[patch_slot];
     if in.uv.x < -1.0 {
         let facing = abs(dot(normalize(in.world_normal), normalize(-in.world_pos)));
         return vec4<f32>(lava_globule(normalize(in.body_dir), facing, in.height, -2.0 - in.uv.x, in.uv.y, lava_brightness()), 1.0);
@@ -2875,6 +2984,7 @@ fn fragment(in: VertexOut) -> @location(0) vec4<f32> {
 // must stay visible even when those terms are both dark. Approximate the
 // cloud field with its existing footprint in the local shadow texture.
 fn weather_reflection(in: VertexOut, s: Surf, up: vec3<f32>, n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, d: f32) -> vec3<f32> {
+    let planet = &patches[patch_slot];
     if lit[planet.slot].flags.x < 0.5 || cloud_sh.key.z < 0.5 || cloud_sh.key.w <= 0.0
         || abs(cloud_sh.key.x - planet.proc_params2.x) > 0.5 || abs(cloud_sh.key.y - planet.proc_params2.y) > 1e-4
         || in.cam_alt < 0.0 || d > 35.0 || s.water < 0.5 * s.tile_sea {
@@ -2916,6 +3026,7 @@ fn weather_reflection(in: VertexOut, s: Surf, up: vec3<f32>, n: vec3<f32>, v: ve
 
 @fragment
 fn water_fragment(in: VertexOut) -> @location(0) vec4<f32> {
+    let planet = &patches[patch_slot];
     let up = normalize(in.up);
     let l = normalize(lit[planet.slot].sun_dir.xyz);
     // Within a centimetre or so of the surface, distant nodes can place the camera on the other

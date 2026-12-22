@@ -245,12 +245,12 @@ fn apply_floating_origin(
             }
             None => space.map(delta),
         };
-        tf.translation = translation;
-        if let Some(r) = rot {
-            tf.rotation = r.0.as_quat();
-        }
-        let s = scale.map(|s| s.0).unwrap_or(DVec3::ONE) * k;
-        tf.scale = s.as_vec3();
+        // A turn in place can leave thousands of surface patches stationary.
+        // Rewriting an identical transform makes Bevy propagate it to every
+        // skirt, sea and vent, then extract the same meshes again.
+        let rotation = rot.map_or(tf.rotation, |r| r.0.as_quat());
+        let scale = (scale.map_or(DVec3::ONE, |s| s.0) * k).as_vec3();
+        tf.set_if_neq(Transform { translation, rotation, scale });
     }
 }
 
