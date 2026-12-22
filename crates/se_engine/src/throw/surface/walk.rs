@@ -166,6 +166,8 @@ pub(super) struct DentField {
     /// What still stands (`look` layer 3: the vegetation's share, a settlement's), for `throw state`.
     trees: Vec<f32>,
     towns: Vec<f32>,
+    /// Layer 3 alpha, reduced across this window while it is already on the CPU.
+    molten: bool,
     /// Each pole's mean dent (south, north).
     poles: [f32; 2],
     /// The largest dent the whole tile has held since its start, up and down (m).
@@ -207,6 +209,7 @@ impl DentField {
             sea: Vec::with_capacity(cw * ch),
             trees: Vec::with_capacity(cw * ch),
             towns: Vec::with_capacity(cw * ch),
+            molten: false,
             poles: [half(bytes, l.poles_at as usize), half(bytes, l.poles_at as usize + STATE_TEXEL as usize)],
             extent: [float(bytes, l.extent_at as usize), float(bytes, l.extent_at as usize + 4)],
             turn: tile_turn(),
@@ -221,6 +224,7 @@ impl DentField {
                 field.trees.push(f32::from(bytes[look]) / 255.0);
                 field.towns.push(f32::from(bytes[look + 1]) / 255.0);
                 field.sea.push(f32::from(bytes[look + 2]) / 255.0);
+                field.molten |= bytes[look + 3] > 3;
             }
         }
         Some(field)
@@ -330,6 +334,10 @@ impl GroundDent for DentField {
 
     fn sea(&self, dir: DVec3) -> Option<f64> {
         self.bilinear(&self.sea, dir).map(f64::from)
+    }
+
+    fn molten_nearby(&self) -> bool {
+        self.molten
     }
 
     fn reach_m(&self) -> f64 {

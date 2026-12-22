@@ -53,7 +53,7 @@ struct DrawConstants {
 @group(0) @binding(8) var state: texture_storage_2d<rgba16float, write>;
 // 0: the liquid's transmittance (rgb), the wet mask (a); 1: the liquid's light (rgb), the weight (a); 2: ice and
 // snow, colour (rgb) and cover (a); 3: what still stands, x the vegetation's share, y a settlement's, z how much of
-// SE's sea is drawn (all of it 1: untouched, or wet by the simulation's liquid; 0 where the simulation dried it).
+// SE's sea is drawn (all of it 1: untouched, or wet by the simulation's liquid; 0 where the simulation dried it), w exposed rock melt.
 @group(0) @binding(9) var look: texture_storage_2d_array<rgba8unorm, write>;
 // Per set (2 a set, at `map.w`): the largest dent up and down the tile has held since its start (m, f32 bits), for the
 // ground's culling bounds (terrain.rs `pad_dented_bounds`, through the CPU copy). Cleared when the start is taken.
@@ -280,7 +280,12 @@ fn fill(@builtin(global_invocation_id) id: vec3<u32>) {
     if k.dug.z > 0.5 {
         sea = select(0.0, 1.0, sample_tile(water, s).x > 0.0);
     }
-    textureStore(look, at, 3, vec4<f32>(alive_of(t, acc.y, wm, dent, weight), mix(1.0, sea, weight), 0.0));
+    // Some tiles simulate only water and gases. Let their exposed bedrock
+    // melt with the ground temperature too, even if the liquid slot is empty.
+    // Untouched terrain, water and ice keep their original appearance.
+    let exposed = weight * (1.0 - cover) * select(1.0, 1.0 - sea, k.dug.z > 0.5);
+    let melt = exposed * max(wm * smoothstep(1000.0, 1450.0, t), smoothstep(1250.0, 1750.0, t));
+    textureStore(look, at, 3, vec4<f32>(alive_of(t, acc.y, wm, dent, weight), mix(1.0, sea, weight), melt));
 }
 
 var<workgroup> pole_sum: array<vec4<f32>, 256>;

@@ -15,7 +15,7 @@
 //! - `look`, RGBA8 array of 4 layers: 0 the liquid's transmittance (rgb) and US's binary wet mask (a), 1 the
 //!   liquid's own light (rgb, `albedo × e1 + m`'s m) and the weight (a), 2 ice and snow laid as one layer, colour
 //!   (rgb) and cover (a) (US's two `lerp`s composed into one), 3 what still stands (x the vegetation's share, y a
-//!   settlement's: US's tests below, 1 where the weight is 0). All of it is 0..1: 8 bits. The weight is how far the
+//!   settlement's, z the share of sea still drawn, w exposed rock melt). All are 0..1. The weight is how far the
 //!   texel is from its start (`tune::DRAW_CRATER_M`, `tune::DRAW_HEAT_K`), never falling; 0 means SE's own pixel.
 //! - `start`, RGBA32F (not bound by the ground): x the start's sea-level temperature, y its crater depth (m), z the
 //!   weight so far, w the texel's temperature now (K, for the CPU copy: `walk.rs`). Taken when the seeding has

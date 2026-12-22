@@ -112,7 +112,7 @@ struct BodyGpu {
     surface: Vec4,
     surface_turn: [Vec4; 3],
     /// The ground's cloud key (radius m, seed fraction) and x, y of `proc_params2`; z 1 when the body
-    /// has atmosphere tables bound.
+    /// has atmosphere tables bound. w is the lava level (m) or a sentinel far below the ground.
     key: Vec4,
     atm: crate::atmosphere::AtmosphereParamsUniform,
     light: crate::terrain::PatchLight,
@@ -687,7 +687,7 @@ fn prepare(
         street: Vec4::new(b.street_range, frame.traffic, frame.probe.map_or(0.0, |p| p.mode as f32), frame.probe.map_or(0.0, |p| p.trees_m)),
         surface: surface.map_or(Vec4::ZERO, |g| g.uniform(false).0),
         surface_turn: surface.map_or([Vec4::ZERO; 3], |g| g.uniform(false).1),
-        key: Vec4::new(u.proc_params2.x, u.proc_params2.y, if b.atmosphere.is_some() { 1.0 } else { 0.0 }, 0.0),
+        key: Vec4::new(u.proc_params2.x, u.proc_params2.y, if b.atmosphere.is_some() { 1.0 } else { 0.0 }, u.lava.w),
         atm: u.atm,
         light: b.light,
     });

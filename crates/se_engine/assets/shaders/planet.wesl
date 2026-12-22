@@ -6,7 +6,7 @@ import bevy_pbr::render::view_transformations::position_world_to_clip;
 import bevy_pbr::render::mesh_view_bindings::globals;
 import super::atmosphere_common::{AtmParams, ATM_AMBIENT_SCALE, atm_sky_radiance, atm_surface_light, atm_received, atm_apply_aerial};
 import super::eclipse::{EclipseLight, eclipse_light};
-import super::io_lava::{io_swell, io_lake, io_eruption, io_globule};
+import super::lava::{lava_swell, lava_lake, lava_eruption, lava_globule};
 import super::usim::blackbody::{knee_glow};
 import super::cloud_cover::{weather_cover, weather_shaped, climb_dist};
 import super::gas_giant::{GiantParams, gas_giant_albedo, gg_fbm, gg_hash, gg_hash1, gg_isf, gg_noise, gg_rotate};
@@ -72,6 +72,8 @@ struct Planet {
     thermal2: vec4<f32>,
     // SE's GlowColor: rgb the glow map's tint, w the mode (1 Night, 0 Permanent).
     glow: vec4<f32>,
+    // Source, local gravity, mixed water/lava alpha boundary and lake elevation.
+    lava: vec4<f32>,
     // SE's ice glint: x SpecBrightIce, y RoughnessIce, z 1 when the colour map's alpha is the ice mask;
     // w (slot) SE's WaterSurfColor.a, the water display (ShowWater) level.
     ice: vec4<f32>,
@@ -234,6 +236,7 @@ struct SurfGround {
     glow: vec3<f32>,
     alive: vec2<f32>,
     sea: f32,
+    melt: f32,
 }
 
 fn surf_ground(in: VertexOut, n: vec3<f32>) -> SurfGround {
@@ -287,6 +290,7 @@ fn surf_ground(in: VertexOut, n: vec3<f32>) -> SurfGround {
     let alive = dent_alive(surf_look, sz, c);
     o.alive = alive.xy;
     o.sea = alive.z;
+    o.melt = select(0.0, alive.w, planet.surface.x == 1.0);
     return o;
 }
 
@@ -354,16 +358,53 @@ fn camera_altitude(world_from_local: mat4x4<f32>) -> f32 {
     return (2.0 * r * a + a * a + b2) / (sqrt((r + a) * (r + a) + b2) + r);
 }
 
-// The vent vertices live in the same terrain patch, sharing its transform, depth
-// buffer and lifetime. Their unit sphere normals describe the animated geometry.
+// The height worker encodes basin depth in the normal map's alpha. On a
+// world with both water and lava the bottom of the range is the coast code.
+fn basin_heat(alpha: f32) -> f32 {
+    let depth = max(0.0, (alpha - planet.lava.z) / (1.0 - planet.lava.z));
+    if planet.lava.x == 3.0 {
+        return depth * smoothstep(1050.0, 1550.0, lit[planet.slot].heat.x);
+    }
+    return depth;
+}
+
+fn lava_brightness() -> f32 {
+    // Bodies without a catalog glow map have no GlowBright. Use the same
+    // self-emission control for liquid, bubble skins and airborne fragments.
+    return select(1.5 * lit[planet.slot].levels.z, lit[planet.slot].levels.y,
+        planet.lava.x == 1.0 && planet.rect_lights.w > 0.5);
+}
+
+fn lava_at_vertex(uv: vec2<f32>, dir: vec3<f32>) -> f32 {
+    var heat = 0.0;
+    if planet.lava.x == 1.0 && planet.rect_lights.w > 0.5 {
+        heat = textureSampleLevel(lights_tex, lights_smp, tile_uv(planet.rect_lights, uv), 0.0).r;
+    } else if planet.lava.x >= 2.0 {
+        let res = f32(textureDimensions(normal_tex).x);
+        let tc = (uv * (res - 1.0) + 0.5) / res;
+        heat = basin_heat(textureSampleLevel(normal_tex, normal_smp, tc, 0.0).a);
+    }
+    if planet.surface.x == 1.0 {
+        heat = max(heat, dent_alive(surf_look, planet.surface.yz, surf_coord(dir)).w);
+    }
+    return heat;
+}
+
+// Each nearby vent mesh inherits its terrain patch's transform, depth and
+// material. The negative UV distinguishes its vertices from normal ground.
 fn lava_vertex(v: Vertex, world_from_local: mat4x4<f32>) -> VertexOut {
     var o: VertexOut;
-    let distance = length(v.position - camera_local(world_from_local));
-    let blob = io_eruption(v.normal, -2.0 - v.uv.x, v.uv.y, v.height, v.morph, cloud_sh.map_e1.w, distance);
-    let radial = normalize(v.body_dir);
+    o.clip = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+    let radial = normalize(v.position - planet.planet.xyz);
+    let origin = v.position + radial * surf_vertex_dent(v.position);
+    let distance = length(origin - camera_local(world_from_local));
+    if distance >= v.height * 8.0 || lava_at_vertex(v.body_dir.xy, radial) < v.body_dir.z {
+        return o;
+    }
+    let blob = lava_eruption(v.normal, -2.0 - v.uv.x, v.uv.y, v.height, v.morph, cloud_sh.map_e1.w, distance, planet.lava.y);
     let east = normalize(cross(select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(radial.y) > 0.95), radial));
     let axes = mat3x3<f32>(east, radial, cross(east, radial));
-    let local = v.position + axes * blob.xyz + radial * surf_vertex_dent(v.position);
+    let local = origin + axes * blob.xyz;
     let world = mesh_position_local_to_world(world_from_local, vec4<f32>(local, 1.0));
     o.clip = select(vec4<f32>(2.0, 2.0, 2.0, 1.0), position_world_to_clip(world.xyz), blob.w > 0.0);
     o.world_pos = world.xyz;
@@ -377,7 +418,7 @@ fn lava_vertex(v: Vertex, world_from_local: mat4x4<f32>) -> VertexOut {
 @vertex
 fn vertex(v: Vertex) -> VertexOut {
     let world_from_local = get_world_from_local(v.instance_index);
-    if planet.glow.w < -0.5 && v.uv.x < -1.0 {
+    if v.uv.x < -1.0 {
         return lava_vertex(v, world_from_local);
     }
     // Geomorph: on the parent's shape where the node has just split from it (twice the split
@@ -391,13 +432,13 @@ fn vertex(v: Vertex) -> VertexOut {
     var local = v.position + v.morph.xyz * (1.0 - morph);
     var height = v.height + v.morph.w * (1.0 - morph);
     var liquid = 0.0;
-    if planet.glow.w < -0.5 && planet.rect_lights.w > 0.5 && planet.water.w < 0.5 {
-        let heat = textureSampleLevel(lights_tex, lights_smp, tile_uv(planet.rect_lights, v.uv), 0.0).r;
+    if (planet.lava.x > 0.5 || planet.surface.x == 1.0) && planet.water.w < 0.5 && planet.soil_tile.z < 2000.0 {
+        let heat = lava_at_vertex(v.uv, normalize(v.body_dir));
         liquid = smoothstep(0.045, 0.116, heat);
         if liquid > 0.0 {
             let xy = planet.soil_tile.xy + v.uv * planet.soil_tile.z;
             let spacing = (2.0 - morph) * planet.soil_tile.z / 32.0;
-            let lift = liquid * io_swell(xy, cloud_sh.map_e1.w, spacing);
+            let lift = liquid * lava_swell(xy, cloud_sh.map_e1.w, spacing);
             local += normalize(local - planet.planet.xyz) * lift;
             height += lift;
         }
@@ -553,14 +594,14 @@ fn proc_albedo(dir: vec3<f32>, height: f32, slope: f32, footprint_m: f32) -> vec
     return c * (0.85 + 0.3 * (n_fine * 0.5 + 0.5));
 }
 
-// SE's thermal emission (planet.glsl THERM). The temperature map (tg_*_glow): giants glow all over
-// at surfTemperature x (1 - 0.2 height); rocky worlds where lava covers them, surfTemperature x
-// (0.95 - 0.08 |fbm| + 0.08 |fbm|) x saturate(2 (lava 0.4 + 0.4 - 0.8 height)) x saturate((lava -
-// 0.01) 25). Then the sun's heating, T = (heat n.l + T^4)^(1/4), and the colour of a blackbody at T:
+// SE's thermal emission (planet.glsl THERM). Giants glow over their decks.
+// Rocky worlds use the same depth mask as the actual pools, down to their
+// cooler shores. An independent noise mask would glow over the dry banks.
+// Add stellar heating with T = (heat n.l + T^4)^(1/4).
 // SE samples its Planck texture; here the radiance ratio to the star's surface at 610/550/465 nm,
 // times the star's surface radiance as the port's irradiance scale implies (white balanced to the
 // star, as the port's light is).
-fn thermal_emission(dir: vec3<f32>, height: f32, nl: f32, e_sun: vec3<f32>) -> vec3<f32> {
+fn thermal_emission(basin: f32, height: f32, nl: f32, e_sun: vec3<f32>) -> vec3<f32> {
     let t0 = planet.thermal.x;
     let h = clamp(height / max(planet.proc_params.y, 1.0), 0.0, 1.0);
     // A body whose surface temperature a simulation gives (a thrown planet, terrain.rs PatchLight `heat`): its temperature
@@ -571,14 +612,8 @@ fn thermal_emission(dir: vec3<f32>, height: f32, nl: f32, e_sun: vec3<f32>) -> v
         t = (1.0 - 0.2 * h) * heat.x / 1000.0;
     } else if planet.thermal.w > 0.5 {
         t = (1.0 - 0.2 * h) * t0;
-    } else if planet.thermal.y > 0.01 {
-        let lava = planet.thermal.y;
-        let s = planet.proc_params2.y;
-        let p = dir * 600.0 + vec3<f32>(s * 113.0, s * 71.0, s * 29.0);
-        let dist = 10.0 * (fbm3(p * 0.2, 5) * 2.0 - 1.0);
-        let glob = 0.95 - abs(fbm3((p + dist) * 0.01, 3) * 2.0 - 1.0) * 0.08;
-        let vary = abs(fbm3(p + dist, 8) * 2.0 - 1.0);
-        t = t0 * (glob + vary * 0.08) * clamp(2.0 * (lava * 0.4 + 0.4 - 0.8 * h), 0.0, 1.0) * clamp((lava - 0.01) * 25.0, 0.0, 1.0);
+    } else if basin > 0.0 {
+        t = t0 * smoothstep(0.0, 0.13, basin) * (0.81 + 0.14 * basin);
     }
     let t4 = planet.thermal.z * max(nl, 0.0) + t * t * t * t;
     let tk = (sqrt(sqrt(t4)) + planet.thermal2.z) * 1000.0;
@@ -2177,6 +2212,7 @@ struct Surf {
     water: f32,
     // How much of SE's sea a collision leaves drawn here (1 untouched; the 3D sea fades by it: `water_fragment`).
     tile_sea: f32,
+    melt: f32,
     // The light on level ground from the stars and their sky light, shadowed (SE's
     // cityLightingAccum), which switches the night lights.
     e_city: vec3<f32>,
@@ -2218,7 +2254,7 @@ fn street_near(in: VertexOut) -> f32 {
     return 1.0 - smoothstep(0.85 * r, r, d);
 }
 
-fn lit_ground(in: VertexOut, n_se: vec3<f32>, up: vec3<f32>, l: vec3<f32>, pos_km: vec3<f32>) -> Surf {
+fn lit_ground(in: VertexOut, n_se: vec3<f32>, up: vec3<f32>, l: vec3<f32>, pos_km: vec3<f32>, basin: f32) -> Surf {
     // Throw: what a collision did here (the same `n` everywhere it did nothing).
     let sg = surf_ground(in, n_se);
     let n = sg.n;
@@ -2296,7 +2332,7 @@ fn lit_ground(in: VertexOut, n_se: vec3<f32>, up: vec3<f32>, l: vec3<f32>, pos_k
     // Thermal emission, by the unshadowed star (the heating is from its light at the surface).
     // SE's SelfEmissionBright scales it (SurfParams4.w), EnableSelfEmission off drops it.
     if (planet.thermal.x > 0.45 || planet.thermal.z > 0.04 || lit[planet.slot].heat.x > 0.0) && lit[planet.slot].levels.z > 0.0 {
-        emission = thermal_emission(bdir, in.height, dot(up, l), lit[planet.slot].sun_color.rgb * lit[planet.slot].sun_dir.w * planet.atm_flags.y) * lit[planet.slot].levels.z;
+        emission = thermal_emission(basin, in.height, dot(up, l), lit[planet.slot].sun_color.rgb * lit[planet.slot].sun_dir.w * planet.atm_flags.y) * lit[planet.slot].levels.z;
     }
     // The soils, chosen by the map's colour and recoloured to the ground's, take over within 2 km
     // (SE's `detailFade = clamp(2 - distance_km, 0, 1)`, planet.glsl).
@@ -2554,6 +2590,15 @@ fn lit_ground(in: VertexOut, n_se: vec3<f32>, up: vec3<f32>, l: vec3<f32>, pos_k
         s.e_level += day_x;
     }
     // SE's AmbientLighting (the AmbientColor its light sums start from), in the light's units.
+    if planet.lava.x == 3.0 {
+        // The simulator supplies one bulk temperature for a projectile.
+        // Keep its solid high ground darker than its pools, with the rock's
+        // texture visible. Liquid and ejecta supply their own emission.
+        let hot = smoothstep(1050.0, 1350.0, lit[planet.slot].heat.x);
+        let crust = min(emission, vec3<f32>(0.16, 0.022, 0.002) * lit[planet.slot].levels.z)
+            * clamp(vec3<f32>(0.11) + albedo, vec3<f32>(0.11), vec3<f32>(1.0));
+        emission = mix(emission, crust, hot);
+    }
     s.col += albedo / PI * lit[planet.slot].levels.x * planet.atm_flags.y + emission;
     s.col += city_emit * ((1.0 - smoothstep(-0.12, 0.03, dot(up, l))) * lit[planet.slot].levels.z);
     s.e_level += vec3<f32>(lit[planet.slot].levels.x * planet.atm_flags.y);
@@ -2611,6 +2656,7 @@ fn lit_ground(in: VertexOut, n_se: vec3<f32>, up: vec3<f32>, l: vec3<f32>, pos_k
     // liquid is, hidden where it dried the place: a dry crater shows no sea, its own liquid drawn above), faded over the
     // texels between as the 3D sea is.
     s.tile_sea = sg.sea;
+    s.melt = sg.melt;
     if sg.weight > 0.0 {
         s.water *= sg.sea;
     }
@@ -2642,27 +2688,50 @@ fn city_lights_on(e_city: vec3<f32>) -> f32 {
 // City lights at night and aerial perspective, for a camera above the sea. SE's surface pass casts
 // no cloud shadows (planet.glsl's Shadow is rings x eclipse only; the clouds are their own shell
 // drawn over the ground, which also covers the city lights).
-fn finish(in: VertexOut, col_in: vec3<f32>, up: vec3<f32>, l: vec3<f32>, e_sun: vec3<f32>, e_city: vec3<f32>, city: f32, lamp: f32, coverage: f32) -> vec3<f32> {
+fn finish(in: VertexOut, col_in: vec3<f32>, up: vec3<f32>, l: vec3<f32>, e_sun: vec3<f32>, e_city: vec3<f32>, city: f32, lamp: f32, coverage: f32, melt: f32) -> vec3<f32> {
     var col = col_in;
 
     // A generated planet's civilization's lights (settlement.wesl): `city` is their density, already
     // switched by the night (`lit_ground`). Times the self-emission setting (`levels.z`), not the
     // glow map's brightness (`levels.y`: 0 on bodies without a glow map).
-    if city > 0.0 {
+    if city > 0.0 && melt < 0.012 {
         col += planet.civ_light.rgb * (planet.civ.z * CIV_LIGHT * city * lamp * lit[planet.slot].levels.z * coverage);
     }
 
-    // The glow map (city lights, Io's lava) in the catalog's GlowColor, by SE's switch.
+    // Mapped and generated lakes share one surface. A city-light map can
+    // coexist with an impact, but never acts as a heat source.
+    var heat = melt;
+    var original = col;
     if planet.rect_lights.w > 0.5 {
         let map = textureSample(lights_tex, lights_smp, tile_uv(planet.rect_lights, in.uv)).rgb;
-        let original = col + map * planet.glow.rgb * (city_lights_on(e_city) * lit[planet.slot].levels.y * lamp * coverage);
-        if planet.glow.w < -0.5 {
-            let xy = planet.soil_tile.xy + in.uv * planet.soil_tile.z;
-            let facing = abs(dot(normalize(-in.world_pos), up));
-            col = io_lake(col, original, map.r, xy, vec2<f32>(planet.city_tile.xy), cloud_sh.map_e1.w, g_footprint_m, lit[planet.slot].levels.y, facing);
+        original += map * planet.glow.rgb * (city_lights_on(e_city) * lit[planet.slot].levels.y * lamp * coverage);
+        if planet.lava.x == 1.0 {
+            heat = max(heat, map.r);
         } else {
             col = original;
         }
+    }
+    if heat > 0.012 && planet.water.w < 0.5 {
+        let xy = planet.soil_tile.xy + in.uv * planet.soil_tile.z;
+        let facing = abs(dot(normalize(-in.world_pos), up));
+        let power = lava_brightness();
+        if melt > 0.012 && g_footprint_m > 85.0 {
+            // From orbit cool crust and liquid occupy one pixel together.
+            // Keep the same shores and blend into resolved plates on descent.
+            let dir = normalize(in.body_dir);
+            let seed = planet.proc_params2.y * 11.0;
+            let extent = planet.planet.w / 73.0;
+            let scale = min(extent * 0.24, 16000.0);
+            let broad = fbm3_aa(dir * 73.0 + seed, 3, extent, g_footprint_m);
+            let detail = fbm3_aa(dir * (planet.planet.w / scale) + seed, 4, scale, g_footprint_m);
+            let bulk = broad + 0.67 * detail;
+            let hot = smoothstep(0.06, 0.88, melt);
+            let glow = vec3<f32>(0.19, 0.021, 0.0018) * clamp(0.53 + 1.2 * bulk, 0.1, 1.35) * (0.45 + 0.55 * hot);
+            original = mix(original, col * 0.09 + glow * power, smoothstep(0.02, 0.18, melt));
+        }
+        col = lava_lake(col, original, heat, xy, vec2<f32>(planet.city_tile.xy), cloud_sh.map_e1.w, g_footprint_m, power, facing);
+    } else {
+        col = original;
     }
 
     // Aerial perspective: haze and attenuation between the camera and the ground.
@@ -2721,9 +2790,9 @@ fn table_pos(up: vec3<f32>, h: f32) -> vec3<f32> {
 // holds the normal's departure from the smooth sphere's (body frame, square-root encoded, see
 // terrain.rs `encode_normal_offset`), so a smooth disc shades from its exact direction. Normals
 // stored whole quantised the sphere's own curvature into a grid near the terminator (04-014).
-fn ground_normal(in: VertexOut) -> vec3<f32> {
+fn ground_normal(in: VertexOut, encoded: vec3<f32>) -> vec3<f32> {
     // Half the offset is stored (terrain.rs encode_offset), so slopes past 60 degrees fit.
-    let e = textureSample(normal_tex, normal_smp, node_map_uv(in)).xyz * 2.0 - 1.0;
+    let e = encoded * 2.0 - 1.0;
     let nb = normalize(normalize(in.body_dir) + 2.0 * e * abs(e));
     return normalize(in.axis_x * nb.x + in.axis_y * nb.y + in.axis_z * nb.z);
 }
@@ -2731,7 +2800,9 @@ fn ground_normal(in: VertexOut) -> vec3<f32> {
 // The normal map's alpha: `tanh(h / SHORE_CODE_M)` of the ground's height at the pixel (terrain.rs).
 const SHORE_CODE_M: f32 = 8.0;
 fn shore_code(in: VertexOut) -> f32 {
-    return textureSample(normal_tex, normal_smp, node_map_uv(in)).a * 2.0 - 1.0;
+    let alpha = textureSample(normal_tex, normal_smp, node_map_uv(in)).a;
+    let limit = select(1.0, planet.lava.z, planet.lava.z > 0.0);
+    return min(1.0, alpha / limit) * 2.0 - 1.0;
 }
 
 // Where the fragment reads the node's normal map (texel centres span the node), moved by up to
@@ -2755,9 +2826,9 @@ fn water_depth(in: VertexOut) -> f32 {
 
 @fragment
 fn fragment(in: VertexOut) -> @location(0) vec4<f32> {
-    if planet.glow.w < -0.5 && in.uv.x < -1.0 {
+    if in.uv.x < -1.0 {
         let facing = abs(dot(normalize(in.world_normal), normalize(-in.world_pos)));
-        return vec4<f32>(io_globule(normalize(in.body_dir), facing, in.height, -2.0 - in.uv.x, in.uv.y, lit[planet.slot].levels.y), 1.0);
+        return vec4<f32>(lava_globule(normalize(in.body_dir), facing, in.height, -2.0 - in.uv.x, in.uv.y, lava_brightness()), 1.0);
     }
     @if(SELENA_AT_VERTICES) {
         g_selena = in.selena;
@@ -2769,14 +2840,19 @@ fn fragment(in: VertexOut) -> @location(0) vec4<f32> {
         g_terra_avd = in.terra_avd;
         g_terra_k = in.terra_k;
     }
-    let n = ground_normal(in);
+    let normal_sample = textureSample(normal_tex, normal_smp, node_map_uv(in));
+    let n = ground_normal(in, normal_sample.xyz);
     let up = normalize(in.up);
     let l = normalize(lit[planet.slot].sun_dir.xyz);
     let v = normalize(-in.world_pos);
     g_footprint_m = length(fwidth(in.world_pos)) * planet.planet.w / max(in.centre.w, 1e-30);
     // With the water hidden (SE's ShowWater filter, faded by `ice.w`) the seabed is dry ground.
     let under = planet.ocean_sea.w > 0.5 && in.cam_alt < 0.0 && lit[planet.slot].levels.w > 0.5;
-    let s = lit_ground(in, n, up, l, table_pos(up, max(in.height, 0.0)));
+    var basin = 0.0;
+    if planet.lava.x >= 2.0 {
+        basin = basin_heat(normal_sample.a);
+    }
+    let s = lit_ground(in, n, up, l, table_pos(up, max(in.height, 0.0)), basin);
     var col = s.col;
     // SE's AWATER path: the underwater fog over the ground and, past the 3D water, the flat sea.
     if planet.ocean_sea.w > 0.5 {
@@ -2786,7 +2862,8 @@ fn fragment(in: VertexOut) -> @location(0) vec4<f32> {
     if under {
         return vec4<f32>(col, 1.0);
     }
-    return vec4<f32>(finish(in, col, up, l, s.e_sun, s.e_city, s.city, s.lamp, 1.0), 1.0);
+    let melt = max(s.melt, basin * (1.0 - s.water));
+    return vec4<f32>(finish(in, col, up, l, s.e_sun, s.e_city, s.city, s.lamp, 1.0, melt), 1.0);
 }
 
 // SE's 3D water (water.glsl): the sea surface near the camera, drawn over the ground pass with
@@ -2848,7 +2925,7 @@ fn water_fragment(in: VertexOut) -> @location(0) vec4<f32> {
     let v = v0 - up * 2.0 * min(dot(v0, up), 0.0);
     g_footprint_m = length(fwidth(in.world_pos)) * planet.planet.w / max(in.centre.w, 1e-30);
     let pos_km = table_pos(up, 0.0);
-    let s = lit_ground(in, up, up, l, pos_km);
+    let s = lit_ground(in, up, up, l, pos_km, 0.0);
     let d = length(in.world_pos) * planet.planet.w / max(in.centre.w, 1e-30) / 1000.0;
     // waterFade3D (water.glsl:348-355).
     let fade_x = d * water_fade_z(in.cam_alt) - 1.0;
@@ -2882,7 +2959,7 @@ fn water_fragment(in: VertexOut) -> @location(0) vec4<f32> {
         let alpha_a = clamp(0.02 + horizon * 0.98 * pow(1.0 - abs(dot(v, nw)), 4.0), 0.0, 1.0) * a * fade;
         let reflected = weather_reflection(in, s, up, nw, v, l, d);
         let surf = (sa.spec * planet.params.y + reflected) * (a * fade) + col * (sa.diff + water_amb_light(s, col)) * alpha_a;
-        return vec4<f32>(finish(in, surf, up, l, s.e_sun, s.e_city, 0.0, 1.0, alpha_a), alpha_a) * s.tile_sea;
+        return vec4<f32>(finish(in, surf, up, l, s.e_sun, s.e_city, 0.0, 1.0, alpha_a, 0.0), alpha_a) * s.tile_sea;
     }
 
     // From under water the whole path is in the water: the surface (lit from above, so no glint

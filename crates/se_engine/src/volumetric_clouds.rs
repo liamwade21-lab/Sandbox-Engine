@@ -181,7 +181,7 @@ struct CloudShadow {
     layer_b: [Vec4; MAX_LAYERS],
     /// The shadow map's frame ([`CloudView::shadow_c`]).
     map_c: Vec4,
-    /// xyz horizontal, w simulation seconds for Io's ground and ejected lava.
+    /// xyz horizontal, w simulation seconds for molten surfaces and ejected lava.
     map_e1: Vec4,
     map_e2: Vec4,
     /// The Viltrumite mod's hero ([`HeroSoil`]).
@@ -1439,8 +1439,8 @@ fn update_cloud_view(
     shadow.key.w = if lod_on() { weather_share } else { 1.0 };
     shadow.sun.w = 1.0 - clouds_share;
     // Surface effects use this shared frame buffer even with clouds disabled. Update
-    // one clock only when Io can be resolved, instead of relighting every terrain tile.
-    if bodies.iter().any(|(_, b, terrain, _)| b.px_radius > 4.0 && crate::terrain::io_lava::is_io(&terrain.surface)) {
+    // one clock for all visible lava, without relighting every terrain tile.
+    if bodies.iter().any(|(_, b, terrain, _)| terrain.lava_clock(b, &surface_draw)) {
         shadow.map_e1.w = ((time.jd - se_core::time::J2000) * 86400.0).rem_euclid(4096.0) as f32;
     }
     shadow.hero = hero_soil.start;

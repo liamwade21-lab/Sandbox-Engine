@@ -3,6 +3,22 @@
 Part of the project's notes: the top `CLAUDE.md` holds what every session needs, and this file was split
 out of it on 2026-11-29, word for word. Read it before working in this area; keep it current when the area changes.
 
+## Lava
+
+* `terrain/lava.rs` chooses a source for each solid body. A permanent lava map (including
+  Io's `Io/Lights-SE`) wins over `NoLava`, which turns off generated lakes. Ordinary city lights
+  stay separate. Catalog coverage overrides the estimate from heat, age and tides.
+* The first six root height grids set one elevation for the whole world. Use the same sampled
+  floor for terrain, camera clearance and vent origins. The normal texture's alpha
+  holds lake depth. On ocean worlds the codes 0 through 170 still describe the coast. Keep the
+  shoreline and lava decoders in `planet.wesl` in sync with `Field::encode`.
+* A hot thrown rock gets basins on its first melt. The projectile's current temperature
+  controls the glow. Impacts use the collision map's existing layer 3 alpha for exposed melt.
+  The camera window checks that channel before allocating vents at a collision.
+* The clock in `cloud_sh.map_e1.w` advances with simulation time even with clouds hidden.
+  Only nearby visible terrain draws vent meshes. The GPU tests each launch site against
+  the current heat. See `.optimize/bench/lava.sh` and `.optimize/bench/flight_visuals.sh`.
+
 ## Gotchas
 
 - Flattened planets (Earth, Saturn, fast-spinning giants) are drawn on an ellipsoid. Any shader

@@ -90,7 +90,7 @@ fn dent_bilinear(c: vec2<f32>) -> vec4<f32> {
 
 // What still stands at texel coordinate `c` by US's own tests (the draw maps' `look` layer 3, bilinear): x the
 // vegetation's share (rendering-surface.md §5.8), y a settlement's (§5.12), z how much of SE's sea is drawn (the
-// simulation's liquid where the ground changed); 1 where the collision changed nothing.
+// simulation's liquid where the ground changed), w exposed melt. Untouched ground returns (1, 1, 1, 0).
 fn dent_alive(look: texture_2d_array<f32>, size: vec2<f32>, c: vec2<f32>) -> vec4<f32> {
     let i = vec2<i32>(floor(c));
     let k = dent_bilinear(c);

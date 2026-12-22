@@ -1,6 +1,17 @@
 # Progress
 
-## Now (2026-12-21) Sandbox Engine 1.6.0
+## Now (2026-12-22) Sandbox Engine 1.6.1
+
+* Lava lakes now work on catalog and generated planets and moons. Io keeps its mapped pits.
+  Impact melt cools with the ground. See `docs/notes/rendering.md` for the terrain and shader details.
+* The release build passed 2,074 tests (199 ignored), 17 lava checks, 11 cloud and Io checks,
+  11 weather checks and five Windows startup checks. The lava checks used the extracted ZIP
+  with a 2 GB graphics budget. A physical low memory card still needs testing.
+* `Sandbox-Engine-1.6.1-windows.zip` has 2,278 checked entries and 961,232,548 bytes.
+  SHA256 `eff83fa7bc0e6eee7f2828cf9420031355c408013068999befb49dc8a50c6f46`.
+* No known release blocker. For the next release follow `docs/notes/assets-and-mods.md`.
+
+## Earlier (2026-12-21) Sandbox Engine 1.6.0
 
 * Published GitHub release `v1.6.0` from `3c4aea1` and updated Wadeball's Mod Collection
   in `adde450`. GitHub Pages deployed successfully. The public game page and both download

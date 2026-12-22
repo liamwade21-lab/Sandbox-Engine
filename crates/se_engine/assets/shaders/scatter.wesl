@@ -84,6 +84,7 @@ struct Body {
     // on every other body, which never reads them. The turn from the body frame to the tile's, as rows.
     surface: vec4<f32>,
     surface_turn: array<vec4<f32>, 3>,
+    key: vec4<f32>,
 }
 
 struct Camera {
@@ -1002,7 +1003,8 @@ fn lift(cell: Cell, f_in: vec2<f32>) -> Lift {
     let base = page * PAGE_VERTS + y0 * GRID + x0;
     o.du = page_pos[base + 1u].xyz - page_pos[base].xyz;
     o.dv = page_pos[base + GRID].xyz - page_pos[base].xyz;
-    o.ok = true;
+    // Neither vegetation nor settlements can stand on a molten lake.
+    o.ok = abs(o.p.w - body.key.w) > 0.1;
     return o;
 }
 

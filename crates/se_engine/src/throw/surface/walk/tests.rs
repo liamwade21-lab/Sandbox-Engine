@@ -106,6 +106,22 @@ fn a_copy_decodes_and_samples_as_the_ground_does() {
 }
 
 #[test]
+fn only_molten_pixels_in_the_camera_window_request_impact_vents() {
+    let map = [256, 128];
+    let window = Window::round([125, 64], map);
+    let layout = Layout::of(window);
+    let mut bytes = bytes_of(map, window, &|_, _| (0.0, 1.0, 300.0), [0.0; 2]);
+    let pixel = layout.look_at as usize + layout.look_pitch as usize + 5 * LOOK_TEXEL as usize;
+    bytes[pixel..pixel + 4].copy_from_slice(&[255, 255, 255, 0]);
+    let active = |b: &[u8]| DentField::decode(b, map, window).unwrap().molten_nearby();
+    assert!(!active(&bytes));
+    bytes[pixel + 3] = 180;
+    assert!(active(&bytes));
+    bytes[pixel + 3] = 0;
+    assert!(!active(&bytes));
+}
+
+#[test]
 fn at_a_pole_every_direction_reads_its_mean() {
     // Earth's largest tile. The dent grows 10 m a row, and the far half of the turn is 500 m higher: next to a pole the
     // filter's row past it is row 1 (or h - 1) half a turn round, which only a window the whole way round holds.

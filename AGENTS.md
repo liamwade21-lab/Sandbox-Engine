@@ -29,7 +29,8 @@ Test scripts source `.audit/tools/project.sh` to locate the workspace. For image
 environment with `python -m venv .optimize/scratch/python`, then run
 `.optimize/scratch/python/Scripts/python.exe -m pip install numpy Pillow`. The scripts use it when present.
 Run `bash .optimize/bench/weather.sh` for weather and `bash .optimize/bench/flight_visuals.sh` for
-gas giants, cloud transitions and Io. Both use actual game captures. Allow the shader cache to warm up.
+gas giants, cloud transitions and Io. Run `bash .optimize/bench/lava.sh` for dry high ground,
+catalog lava, and generated planets and moons. These use game captures. Allow the shader cache to warm up.
 Run `bash .optimize/bench/flight_perf.sh` for distant Earth and four speeds toward Sagittarius A*.
 It defaults to 3440x1440. Pass another size as the first argument. Compare the same size and preset
 with no build running. This benchmark measures real frame times and checks all seven segments.

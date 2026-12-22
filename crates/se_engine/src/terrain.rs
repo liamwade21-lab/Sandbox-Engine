@@ -39,7 +39,7 @@ use se_core::vfs::Vfs;
 use crate::atmosphere::{AtmosphereGpu, AtmosphereParamsUniform};
 use crate::camera::FlyCamera;
 use crate::data::SeData;
-pub(crate) mod io_lava;
+mod lava;
 use crate::surface_tex::{BiomeUniform, SOIL_WRAP_M, SurfaceTextures};
 use crate::system::{BodyLighting, MAX_LIGHTS, SystemBody, SystemMember};
 use crate::universe::{MeterScale, ScaleAnchor, UOrientation, UPosition, UniverseSet};
@@ -123,8 +123,10 @@ pub struct PlanetUniform {
     pub thermal2: Vec4,
     /// SE's GlowColor: rgb the catalog's tint of the glow map, w its mode (1 "Night": off where
     /// light reaches the ground, 0 "Permanent").
-    /// A negative mode selects the animated permanent lava on Io.
     pub glow: Vec4,
+    /// x lava source (1 mapped, 2 lowlands, 3 simulation), y surface gravity
+    /// in m/s², z the end of the shoreline code, w the lake level in metres.
+    pub lava: Vec4,
     /// SE's ice glint (planet.glsl AICE): x SpecBrightIce, y RoughnessIce, z 1 when the colour map's
     /// alpha is the ice mask (`DiffMapAlpha "Ice"`), else 0 (no glint); w SE's WaterSurfColor.a, the
     /// water display level ([`WaterDisplay`]; the slot's).
@@ -347,10 +349,7 @@ const THERMAL_EMISSION_SHIFT: f32 = 0.0;
 pub(crate) fn thermal_uniform(terrain: &Terrain, light: &crate::system::BodyLighting) -> Vec4 {
     // SE's bulk class decides the generator: Neptune, Jupiter and Chthonia use the gas giant glow.
     let giant = terrain.proc.kind.is_giant() || terrain.surf_gen.classes.bulk >= se_core::surface_gen::bulk::NEPTUNE;
-    let lava = terrain
-        .surf_gen
-        .get(se_core::surface_gen::LAVA_LEVEL)
-        .unwrap_or(if terrain.proc.kind.id() == 3.0 { 0.5 } else { 0.0 });
+    let lava = terrain.lava.fraction();
     let t = terrain.proc.temperature_k as f32 / 1000.0;
     Vec4::new(t, lava, 0.010_673_289 * light.heat, if giant { 1.0 } else { 0.0 })
 }
@@ -744,7 +743,7 @@ fn pad_dented_bounds(
     draw: Res<crate::throw::SurfaceDraw>,
     bodies: Query<(Entity, &SystemBody, &Terrain)>,
     mut nodes: Query<(&mut NodeNoise, &BodyAttached, &Children, Option<&mut bevy::camera::primitives::Aabb>), Allow<Disabled>>,
-    mut parts: Query<(Option<&mut bevy::camera::primitives::Aabb>, Has<SeaPatch>), (Without<NodeNoise>, Allow<Disabled>)>,
+    mut parts: Query<(Option<&mut bevy::camera::primitives::Aabb>, Has<SeaPatch>, Has<bevy::camera::visibility::NoFrustumCulling>), (Without<NodeNoise>, Allow<Disabled>)>,
     mut padded: Local<bool>,
 ) {
     if draw.is_empty() && !*padded {
@@ -767,14 +766,14 @@ fn pad_dented_bounds(
         *padded |= n.pad != 0.0 || pad != 0.0;
         let Some(mut aabb) = aabb.filter(|_| pad != n.pad) else { continue };
         // (Bevy gives the node and its skirt their boxes once their meshes are in: until both have one, next frame.)
-        let ready = children.iter().all(|c| parts.get(c).is_ok_and(|(a, sea)| sea || a.is_some()));
+        let ready = children.iter().all(|c| parts.get(c).is_ok_and(|(a, sea, uncullable)| sea || uncullable || a.is_some()));
         if !ready {
             continue;
         }
         let grow = bevy::math::Vec3A::splat(pad - n.pad);
         aabb.half_extents += grow;
         for c in children.iter() {
-            if let Ok((Some(mut a), false)) = parts.get_mut(c) {
+            if let Ok((Some(mut a), false, false)) = parts.get_mut(c) {
                 a.half_extents += grow;
             }
         }
@@ -1060,6 +1059,8 @@ pub struct Terrain {
     pub has_ocean: bool,
     /// Procedural surface (used where real data is missing or too coarse).
     pub proc: ProcSurface,
+    lava: lava::Source,
+    gravity: f32,
     /// SE's generated surface parameters (classes, SurfStyle, climate, landforms).
     pub surf_gen: se_core::surface_gen::SurfaceGen,
     /// Water `SpecBrightWater` and `RoughnessWater` (catalog, else SE's class defaults).
@@ -1207,6 +1208,17 @@ pub fn glow_color_atmo(t_eq: f64, t_surf: f64, emission: f32) -> Vec3 {
 }
 
 impl Terrain {
+    pub(crate) fn lava_clock(&self, b: &SystemBody, draw: &crate::throw::SurfaceDraw) -> bool {
+        if b.px_radius <= 4.0 || self.giant() { return false; }
+        self.lava.active(b) || draw.ground(b.obj).is_some()
+    }
+
+    // Only build impact vents if the existing camera window contains hot
+    // pixels. The shader still checks each vent against the live GPU mask.
+    fn impact_lava(&self, b: &SystemBody, draw: &crate::throw::SurfaceDraw) -> bool {
+        !self.giant() && draw.ground(b.obj).is_some() && self.dent().is_some_and(|d| d.molten_nearby())
+    }
+
     /// Nodes whose tiles are still being built (the HD screenshot's and skybox export's "Wait
     /// loading completeness", `capture.rs`).
     pub fn loading_nodes(&self) -> usize {
@@ -1343,9 +1355,13 @@ impl Terrain {
                 .map_or_else(|| se_core::surface_gen::water_spec_default(surf_gen.classes.surface), |v| v as f32),
             b.sub("Surface").and_then(|s| s.f64("RoughnessWater")).map_or(0.35, |v| v as f32),
         );
+        let lava = lava::Source::for_body(body, &surface, &proc, &surf_gen, completion);
+        let gravity = (se_core::units::G * body.mass_kg / radius.powi(2).max(1.0)) as f32;
         Self {
             radius,
             proc,
+            lava,
+            gravity: if gravity.is_finite() && gravity > 0.0 { gravity } else { 1.796 },
             water_spec,
             // SE's defaults (FUN_140166410) until the preset is chosen.
             water_color: Vec3::new(0.04, 0.1, 0.2).powf(2.2),
@@ -1568,6 +1584,7 @@ pub(crate) trait GroundDent: Send + Sync {
     fn dent_m(&self, dir: DVec3) -> Option<f64>;
     /// How much of SE's sea is drawn at `dir` (1 all of it; 0 none, where the collision dried the place).
     fn sea(&self, dir: DVec3) -> Option<f64>;
+    fn molten_nearby(&self) -> bool;
     /// The largest dent anywhere on the ground, up or down (m): the nodes' culling bounds are padded by it.
     fn reach_m(&self) -> f64;
 }
@@ -1609,6 +1626,11 @@ fn sample_grids(heights: &NodeMap<TileKey, Arc<Vec<f32>>>, visible: &[TileKey], 
         }
     }
     let (key, h) = drawn.or(deepest)?;
+    Some((sample_grid(key, h, u, v), key.level))
+}
+
+/// Sample the actual triangles for both camera collision and lava vent origins.
+fn sample_grid(key: TileKey, h: &[f32], u: f64, v: f64) -> f64 {
     let (u0, v0, size) = key.uv_rect();
     let fx = ((u - u0) / size * (GRID - 1) as f64).clamp(0.0, (GRID - 1) as f64);
     let fy = ((v - v0) / size * (GRID - 1) as f64).clamp(0.0, (GRID - 1) as f64);
@@ -1618,12 +1640,11 @@ fn sample_grids(heights: &NodeMap<TileKey, Arc<Vec<f32>>>, visible: &[TileKey], 
     // The mesh splits each cell along the (x+1, y)-(x, y+1) diagonal; follow its
     // triangles rather than a bilinear patch, which can bulge above them.
     let (a, b, c, d) = (at(x0, y0), at(x0 + 1, y0), at(x0, y0 + 1), at(x0 + 1, y0 + 1));
-    let h = if tx + ty <= 1.0 {
+    if tx + ty <= 1.0 {
         a + (b - a) * tx + (c - a) * ty
     } else {
         d + (c - d) * (1.0 - tx) + (b - d) * (1.0 - ty)
-    };
-    Some((h, key.level))
+    }
 }
 
 /// Fractal detail from `start_scale` (m) down to `finest_scale` (m). The octaves
@@ -1760,7 +1781,6 @@ fn catmull_rom(r: [f64; 4], t: f64) -> f64 {
 #[derive(Resource, Clone, Default)]
 pub struct TileCaches {
     heights: Arc<Mutex<HashMap<String, Arc<HeightTile>>>>,
-    io_pools: Arc<std::sync::OnceLock<io_lava::Pools>>,
     textures: Arc<Mutex<HashMap<String, CachedTexture>>>,
     /// Lights tiles decoded for levelling the roads (road_level.rs).
     lums: crate::road_level::LumCache,
@@ -1808,6 +1828,7 @@ struct DecodedTexture {
 }
 
 struct NodeBuild {
+    hot: bool,
     /// The ground's grid, and its skirts apart (drawn after all the ground, [`PlanetMaterial::skirt`]).
     mesh: Mesh,
     skirt: Mesh,
@@ -1849,7 +1870,7 @@ impl Plugin for TerrainPlugin {
                 // the near plane in to the ground, and `sync_camera_transform` sets it each frame from
                 // the reference sphere, kilometres below high ground (11 km on Eris, so the near
                 // plane sat 11 m out and cut away the ground in front of a camera 1.5 m up).
-                (update_eclipses, update_terrain, cull_sea_patches, keep_camera_above_ground, update_node_transforms)
+                (update_eclipses, update_terrain, lava::sync_vents, cull_sea_patches, keep_camera_above_ground, update_node_transforms)
                     .chain()
                     .after(UniverseSet::Camera)
                     .before(UniverseSet::FloatingOrigin)
@@ -2053,6 +2074,7 @@ struct BuildInput {
     /// The drawn cloud layers: (layer index, shell radius m).
     cloud_radii: Vec<(usize, f64)>,
     proc: ProcSurface,
+    lava: lava::Source,
     /// The body has an ocean: the mesh is clamped to sea level (SE's flat ocean surface).
     ocean: bool,
     /// SE's generator's grid for this node or its ancestor, and the height (SE's units) and
@@ -2229,6 +2251,7 @@ fn build_node(input: BuildInput) -> NodeBuild {
         textures,
         cloud_radii,
         proc,
+        lava,
         ocean,
         generated,
         roads,
@@ -2252,12 +2275,13 @@ fn build_node(input: BuildInput) -> NodeBuild {
         };
         Some((anc, tile))
     });
-    let pools = match (&layers.lights, &layers.bump) {
-        (Some(lights), Some(bump)) if io_lava::is_io(&surface) => {
-            Some(caches.io_pools.get_or_init(|| io_lava::Pools::read(&vfs, lights, bump)))
-        }
+    let pools = match (&lava, &layers.lights) {
+        (lava::Source::Map(cache), Some(lights)) => Some(cache.get_or_init(|| {
+            lava::Pools::read(&vfs, lights, layers.bump.as_ref(), &surface, &proc)
+        })),
         _ => None,
     };
+    let field = lava.field(&proc, &surface, ocean || layers.water.is_some());
     let (u0, v0, size) = key.uv_rect();
     let center = key.center_dir() * radius;
     // Real bump data resolves features down to about one tile pixel.
@@ -2269,7 +2293,7 @@ fn build_node(input: BuildInput) -> NodeBuild {
     // same heights as its parent, only more densely, so coasts and lakes stay put as nodes split.
     let finest = FINEST_FEATURE_M;
     // `u, v` may lie a sample past the face's edge (the outer ring for the normals, along `dir`).
-    let h_at = |u: f64, v: f64, dir: DVec3| -> f64 {
+    let rock_at = |u: f64, v: f64, dir: DVec3| -> f64 {
         if let Some((gk, tile, h_ref, metres)) = &generated {
             // SE's own heights: below their finest level its tiles are only interpolated. Their
             // border (`GEN_BORDER`) holds the heights past the face's edge: clamped there, the outer
@@ -2291,8 +2315,6 @@ fn build_node(input: BuildInput) -> NodeBuild {
                     let k = (base.abs() / 300.0).min(1.0);
                     let h = base + detail * k * k;
                     if base < 0.0 { h.min(base * 0.25) } else { h.max(base * 0.25) }
-                } else if let Some(lava) = pools {
-                    lava.height(&surface, key.face, u, v, base + detail)
                 } else {
                     base + detail
                 }
@@ -2304,6 +2326,15 @@ fn build_node(input: BuildInput) -> NodeBuild {
             }
         }
     };
+    let ground = |u: f64, v: f64, dir: DVec3| {
+        let raw = rock_at(u, v, dir);
+        if let Some(pools) = pools {
+            let h = if ocean && raw <= 0.0 { raw } else { pools.height(key.face, u, v, raw) };
+            return (h, 0.0);
+        }
+        field.map_or((raw, 0.0), |f| f.sample(raw))
+    };
+    let h_at = |u: f64, v: f64, dir: DVec3| ground(u, v, dir).0;
     // The towns' roads levelled into the ground (road_level.rs) on nodes fine enough to show them, in
     // the normal maps of nodes a little coarser; the parent's heights for the geomorph by the parent's
     // own rule, so a node morphs into exactly the surface its parent drew.
@@ -2314,13 +2345,12 @@ fn build_node(input: BuildInput) -> NodeBuild {
         .filter(|_| 2.0 * spacing <= crate::road_level::LEVEL_SPACING_M)
         .and_then(|r| key.parent().and_then(|p| r.node(p, &vfs)));
     let levelled = |r: &Option<crate::road_level::NodeRoads>, u: f64, v: f64, dir: DVec3| -> f64 {
-        let h = h_at(u, v, dir);
-        r.as_ref().map_or(h, |r| r.level(u, v, dir, h, &h_at))
+        let (h, heat) = ground(u, v, dir);
+        if heat > 0.0 { h } else { r.as_ref().map_or(h, |r| r.level(u, v, dir, h, &h_at)) }
     };
     let h_node = |u: f64, v: f64, dir: DVec3| -> f64 {
         if spacing <= crate::road_level::LEVEL_SPACING_M { levelled(&node_roads, u, v, dir) } else { h_at(u, v, dir) }
     };
-    let h_normals = |u: f64, v: f64, dir: DVec3| -> f64 { levelled(&node_roads, u, v, dir) };
     let h_parent = |u: f64, v: f64, dir: DVec3| -> f64 { levelled(&parent_roads, u, v, dir) };
     // Position and true height. The ground keeps the seabed; an ocean's surface is a separate
     // mesh at sea level (SE's ocean sphere), below.
@@ -2408,23 +2438,25 @@ fn build_node(input: BuildInput) -> NodeBuild {
     // so relief finer than the mesh still shades from afar and a split changes little.
     // Alpha holds the height near sea level (`SHORE_CODE_M`), so the shader finds the coast per
     // pixel, as SE's `step(height, seaLevel)` on its height tile does, not along mesh triangles.
+    let mut hot = pools.is_some_and(|p| p.hot_patch(key));
     let normals_img = {
         let n = NORMAL_RES;
         let ne = n + 2;
-        let pts: Vec<(DVec3, f64)> = (0..ne * ne)
+        let pts: Vec<(DVec3, f64, f32)> = (0..ne * ne)
             .map(|k| {
                 let (i, j) = ((k % ne) as f64 - 1.0, (k / ne) as f64 - 1.0);
                 let u = u0 + size * i / (n - 1) as f64;
                 let v = v0 + size * j / (n - 1) as f64;
                 let dir = key.face.uv_to_dir(u, v);
-                let h = h_normals(u, v, dir);
-                (dir * (radius + h), h)
+                let (raw, heat) = ground(u, v, dir);
+                let h = if heat > 0.0 { raw } else { node_roads.as_ref().map_or(raw, |r| r.level(u, v, dir, raw, &h_at)) };
+                (dir * (radius + h), h, heat)
             })
             .collect();
         let mut data = Vec::with_capacity(n * n * 4);
         for j in 0..n {
             for i in 0..n {
-                let (p, h) = pts[(j + 1) * ne + i + 1];
+                let (p, h, heat) = pts[(j + 1) * ne + i + 1];
                 let dx = pts[(j + 1) * ne + i + 2].0 - pts[(j + 1) * ne + i].0;
                 let dy = pts[(j + 2) * ne + i + 1].0 - pts[j * ne + i + 1].0;
                 let mut nn = dy.cross(dx).normalize_or(p.normalize());
@@ -2432,7 +2464,10 @@ fn build_node(input: BuildInput) -> NodeBuild {
                     nn = -nn;
                 }
                 data.extend(encode_normal_offset(nn, p.normalize()));
-                data.push(((0.5 + 0.5 * (h / SHORE_CODE_M).tanh()) * 255.0).round() as u8);
+                let shore = (0.5 + 0.5 * (h / SHORE_CODE_M).tanh()) as f32;
+                let alpha = field.map_or(shore, |f| f.encode(shore, heat));
+                hot |= heat >= 0.16;
+                data.push((alpha * 255.0).round() as u8);
             }
         }
         let (all, levels) = with_mips(data, n);
@@ -2577,13 +2612,6 @@ fn build_node(input: BuildInput) -> NodeBuild {
     dirs.truncate(GRID * GRID);
     morph.truncate(GRID * GRID);
     indices.truncate(n_tri);
-    if let Some(lava) = pools {
-        let mut vents = io_lava::Vents {
-            positions: &mut positions, normals: &mut normals, uvs: &mut uvs,
-            heights: &mut heights, dirs: &mut dirs, morph: &mut morph, indices: &mut indices,
-        };
-        vents.build(lava, key, radius, &surface, center);
-    }
     let mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
         .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
         .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
@@ -2596,6 +2624,7 @@ fn build_node(input: BuildInput) -> NodeBuild {
     let decoded = decode_tiles(&vfs, textures);
     debug!("node {key:?} built in {:.1} ms", started.elapsed().as_secs_f64() * 1e3);
     NodeBuild {
+        hot,
         mesh,
         skirt,
         grid_heights,
@@ -2924,6 +2953,11 @@ fn update_terrain(
     let mut started = 0usize;
     for (body_entity, body, light, mut terrain, casters) in &mut bodies {
         let resolved = body.px_radius > 0.5 && !terrain.suspended;
+        if resolved && terrain.lava.activate(body.temperature_k) {
+            // A previously cold projectile can already have resident ground.
+            in_flight = in_flight.saturating_sub(terrain.loading.len());
+            free_ground(&mut commands, &mut terrain);
+        }
         // A system can have thousands of subpixel moons and asteroids. After
         // the frame that hides their patches and drains their jobs there is
         // no light page, ring shadow or tile state left to update.
@@ -3109,7 +3143,8 @@ fn update_terrain(
                     let omega = (light.star_radius_m / d).powi(2).max(1e-30);
                     Vec4::new((1.0 / (std::f64::consts::PI * omega)) as f32, light.star_teff, THERMAL_EMISSION_SHIFT, emission.scale())
                 },
-                glow: Vec3::from_array(s.glow_color.map(|c| c as f32)).extend(if io_lava::is_io(s) { -1.0 } else if s.glow_permanent { 0.0 } else { 1.0 }),
+                glow: Vec3::from_array(s.glow_color.map(|c| c as f32)).extend(if s.glow_permanent { 0.0 } else { 1.0 }),
+                lava: terrain.lava.uniform(terrain, terrain.has_ocean || layers.water.is_some(), body.runtime),
                 ice: Vec4::new(
                     s.spec_bright_ice
                         .unwrap_or_else(|| se_core::planet_tiles::ice_spec_default(terrain.surf_gen.classes.surface, terrain.surf_gen.classes.atmo > 0))
@@ -3253,6 +3288,9 @@ fn update_terrain(
                     Visibility::Hidden,
                     Disabled,
                 ));
+            if u.soil_tile.z <= 1024.0 && !terrain.giant() {
+                node.insert(lava::VentPatch { key, hot: build.hot });
+            }
             // The sea surface shares the node's centre, transform, visibility and `Disabled`.
             if let (Some(wm), Some(wmat)) = (build.water, water_mat) {
                 let extent_m = terrain.radius * node_angle(key.level);
@@ -3436,6 +3474,20 @@ fn update_terrain(
                 terrain.gen_tiles.retain(|k, &mut (_, used)| nodes.contains_key(k) || frame - used < GEN_TILE_KEEP_FRAMES);
             }
         }
+        // All depths use one lake elevation. The usual horizon cull can omit
+        // the far face, so explicitly request the six small root grids first.
+        if generator.is_some() && !terrain.gen_failed && terrain.lava.needs_level() {
+            let keys = CubeFace::ALL.map(TileKey::root);
+            let missing = keys.map(|k| !terrain.gen_tiles.contains_key(&k));
+            if missing.contains(&true) {
+                requests.clear();
+                requests.extend(keys.into_iter().zip(missing).filter_map(|(k, need)| need.then_some(k)));
+            } else {
+                let roots = keys.map(|k| terrain.gen_tiles[&k].0.as_ref());
+                terrain.lava.choose_level(roots, gen_ref(&terrain.proc), terrain.proc.bump_m, terrain.has_ocean);
+                debug!("Lava on {}: {:?}", data.catalog.display_name(body.obj), terrain.lava.field(&terrain.proc, &terrain.surface, terrain.has_ocean));
+            }
+        }
         let gen_level = gen_max_level(terrain.radius);
         for key in requests {
             if in_flight >= MAX_IN_FLIGHT || (quality.time_budget_ms.is_none() && started >= requests_per_frame) {
@@ -3500,6 +3552,7 @@ fn update_terrain(
                 textures,
                 cloud_radii: if with_shells { terrain.drawn_clouds(&layers) } else { Vec::new() },
                 proc: terrain.proc.clone(),
+                lava: terrain.lava.clone(),
                 ocean: terrain.has_ocean,
                 generated,
                 roads: road_ctx(terrain, &layers, &caches),
