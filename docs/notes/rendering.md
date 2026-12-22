@@ -28,6 +28,10 @@ out of it on 2026-11-29, word for word. Read it before working in this area; kee
 * Both use `VolumResolution` with a minimum scale of 0.5. A scale of 1 keeps one sample per scene
   pixel. Each temporary target is limited to 1/128 of the available graphics budget and 64 MiB.
   Above either limit the game renders directly. This setting never changes the solid scene resolution.
+* At black hole quality 3, the sky refreshes one side per frame plus any side that has moved by
+  10% of the current distance to the hole since its own capture. Keep a separate position for each
+  side in `blackholes::EnvCapture`. Using the last full capture for all six caused regular stalls
+  in orbit. Quality 4 and large jumps still refresh the entire sky. The ship can request this too.
 
 ## Lava
 

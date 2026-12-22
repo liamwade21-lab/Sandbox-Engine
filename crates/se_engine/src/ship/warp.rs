@@ -234,11 +234,10 @@ fn update_warp_bubble(
             env.restart = true;
             env.paused = false;
             env.valid = 0;
-            env.origin = Some(cam.pos);
             *last_restart = now;
         }
     }
-    let env_ok = !env.cams.is_empty() && (env.restart || env.valid == 0b11_1111);
+    let env_ok = !env.cams.is_empty() && (env.restart || env.valid == EnvCapture::ALL);
 
     let (w, h) = windows.iter().next().map(|w| (w.width() as f64, w.height() as f64)).unwrap_or((1280.0, 720.0));
     let tan_y = (cam.fov_deg.to_radians() as f64 * 0.5).tan();

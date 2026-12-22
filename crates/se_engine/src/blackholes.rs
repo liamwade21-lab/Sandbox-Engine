@@ -35,6 +35,7 @@ use se_core::catalog::ObjectRef;
 use se_core::ephemeris::Ephemeris;
 use se_core::star::StarKind;
 use se_core::units::SOLAR_MASS_KG;
+use se_core::upos::UPos;
 
 use crate::camera::{FlyCamera, MainCamera};
 use crate::data::SeData;
@@ -186,19 +187,17 @@ const ENV_FACES: [(Vec3, Vec3); 6] = [
 ];
 
 /// SE's environment map (seEnvMapManager, `EnvmapDimensions`): the sky around the camera,
-/// rendered into six cube faces by six cameras, one face per frame while a hole is lensed (all
-/// six at once when the map is (re)started). The lens shader takes rays that leave the screen
-/// from it.
+/// rendered into six cube faces. The lens samples these when rays leave the screen.
 #[derive(Resource, Default)]
 pub(crate) struct EnvCapture {
     pub(crate) cams: Vec<Entity>,
     size: u32,
-    /// Bit i: face i holds the sky seen from `origin`.
+    /// Bit i means face i has a valid image taken from origins[i].
     pub(crate) valid: u8,
     next: usize,
-    /// Camera position the faces were rendered at, and the distance to the lensed hole then.
-    pub(crate) origin: Option<se_core::upos::UPos>,
-    hole_dist_m: f64,
+    origins: [UPos; ENV_FACES.len()],
+    /// Additional faces that exceed the movement limit this frame.
+    moved: u8,
     /// Set by `update_lens` (and the warp bubble, `ship/warp.rs`): some bent ray can reach the
     /// environment map this frame.
     pub(crate) want: bool,
@@ -206,6 +205,44 @@ pub(crate) struct EnvCapture {
     pub(crate) restart: bool,
     /// Set by the warp bubble at a low `ShipWarpQuality`: no face renders between restarts.
     pub(crate) paused: bool,
+}
+
+impl EnvCapture {
+    pub(crate) const ALL: u8 = (1 << ENV_FACES.len()) - 1;
+
+    /// During a rolling refresh each face has a different age. Comparing
+    /// the eye with the last full capture caused six extra camera views
+    /// even when all sides had already been redrawn along the flight.
+    fn moved_faces(&self, eye: UPos, hole_dist_m: f64) -> u8 {
+        let limit_sq = (0.1 * hole_dist_m).powi(2);
+        let mut mask = 0;
+        for (i, origin) in self.origins.iter().enumerate() {
+            if eye.delta_m(*origin).length_squared() >= limit_sq {
+                mask |= 1 << i;
+            }
+        }
+        mask
+    }
+
+    /// Only the cameras scheduled below may advance their capture position.
+    /// The warp bubble uses the same faces and may request a full refresh.
+    fn schedule(&mut self, eye: UPos) -> u8 {
+        let mask = if self.restart {
+            Self::ALL
+        } else if self.paused {
+            return 0;
+        } else {
+            self.moved | (1 << self.next)
+        };
+        for (i, origin) in self.origins.iter_mut().enumerate() {
+            if mask & (1 << i) != 0 {
+                *origin = eye;
+            }
+        }
+        self.valid |= mask;
+        self.next = (self.next + 1) % ENV_FACES.len();
+        mask
+    }
 }
 
 /// Catalog star indices of the black holes and neutron stars the lens draws this frame (their
@@ -666,11 +703,12 @@ fn update_lens(
     mut lensed: ResMut<LensedHoles>,
     mut surfaces: ResMut<LensedStars>,
     mut frame: Local<u32>,
-    (time, mut last_env): (Res<Time>, Local<Option<(f64, se_core::upos::UPos)>>),
+    (time, mut last_env): (Res<Time>, Local<Option<(f64, UPos)>>),
 ) {
     env.want = false;
     env.restart = false;
     env.paused = false;
+    env.moved = 0;
     lensed.0.clear();
     surfaces.0.clear();
     let Some((cam_e, has_lens)) = cams.iter().next() else { return };
@@ -793,10 +831,9 @@ fn update_lens(
     }
     *frame = frame.wrapping_add(1);
     env.want = want_env;
-    env.hole_dist_m = nearest_m;
-    // A restarted map renders its six faces before the main view this frame, so the lens already
-    // reads them. At quality 4 every frame; at 3 when the camera has moved 10% of its distance to the
-    // hole, the faces rolling one per frame between; below that at SE's intervals, frozen between.
+    // A restarted map renders all six faces before the main view. Quality 4 does so
+    // every frame. Quality 3 rolls one face plus any that moved by 10% of the distance
+    // to the hole. Lower qualities still refresh at SE's intervals and freeze between.
     if want_env && !env.cams.is_empty() {
         let quality = if sim.paused || sim.rate == 0.0 { 1 } else { settings.quality };
         let now = time.elapsed_secs_f64();
@@ -804,7 +841,10 @@ fn update_lens(
             _ if quality >= 4 || env.valid == 0 => true,
             None => true,
             Some((age, moved_km)) => match env_interval(quality, moved_km, sim.rate) {
-                None => !env_current(&env, &cam),
+                None => {
+                    env.moved = env.moved_faces(cam.pos, nearest_m);
+                    env.moved == EnvCapture::ALL
+                }
                 Some(dt) => {
                     env.paused = true;
                     age >= dt
@@ -815,12 +855,11 @@ fn update_lens(
             env.restart = true;
             env.paused = false;
             env.valid = 0;
-            env.origin = Some(cam.pos);
             *last_env = Some((now, cam.pos));
         }
     }
     let rot = bevy::math::DMat3::from_quat(cam.rot);
-    let env_ok = want_env && !env.cams.is_empty() && (env.restart || env.valid == 0b11_1111);
+    let env_ok = want_env && !env.cams.is_empty() && (env.restart || env.valid == EnvCapture::ALL);
     let mut lens = BlackHoleLens {
         view: Vec4::new(tan_x as f32, tan_y as f32, (*frame % 4096) as f32, found.len().min(MAX_HOLES) as f32),
         sky0: rot.x_axis.as_vec3().extend(if env_ok { 1.0 } else { 0.0 }),
@@ -895,16 +934,10 @@ fn reaches_env(dir: DVec3, region: f64, d_rs: f64, tan_x: f64, tan_y: f64, px_an
     region >= tan_x.atan() - ax || region >= tan_y.atan() - ay
 }
 
-/// The environment faces still show the sky from here: the camera has moved less than 10% of
-/// its distance to the hole since they were rendered.
-fn env_current(env: &EnvCapture, cam: &FlyCamera) -> bool {
-    env.origin.is_some_and(|o| cam.pos.delta_m(o).length() < 0.1 * env.hole_dist_m)
-}
-
-/// Drive the environment-map cameras: off while no hole is lensed; all six faces at once when
-/// the map is (re)started, then one face per frame.
+/// Schedule only the faces the lens and warp bubble need this frame.
 fn update_env_cams(
     mut commands: Commands,
+    cam: Res<FlyCamera>,
     mut env: ResMut<EnvCapture>,
     images: Option<Res<BlackHoleImages>>,
     main: Query<&Projection, (With<MainCamera>, Without<EnvFaceCam>)>,
@@ -913,7 +946,6 @@ fn update_env_cams(
     if !env.want {
         if env.valid != 0 || faces.iter().any(|f| f.1.is_active) {
             env.valid = 0;
-            env.origin = None;
             for (_, mut c, _, _) in &mut faces {
                 c.is_active = false;
             }
@@ -941,12 +973,13 @@ fn update_env_cams(
         }
         return;
     }
-    let restart = env.restart;
+    let mask = env.schedule(cam.pos);
     let near = main.iter().next().and_then(|p| if let Projection::Perspective(p) = p { Some(p.near) } else { None });
-    let next = env.next;
     for (face, mut c, mut tf, mut proj) in &mut faces {
-        let on = restart || (face.0 == next && !env.paused);
-        c.is_active = on;
+        let on = mask & (1 << face.0) != 0;
+        if c.is_active != on {
+            c.is_active = on;
+        }
         if on {
             let (fwd, up) = ENV_FACES[face.0];
             *tf = Transform::IDENTITY.looking_to(fwd, up);
@@ -954,10 +987,6 @@ fn update_env_cams(
                 p.near = n;
             }
         }
-    }
-    if restart || !env.paused {
-        env.valid |= if restart { 0b11_1111 } else { 1 << next };
-        env.next = (next + 1) % 6;
     }
 }
 
@@ -1259,6 +1288,68 @@ mod tests {
         lens.holes[0].params.x = 1.3;
         lens.holes[0].dir_d.z = 1.0;
         assert_eq!(disk_size(&lens, size, 8192), None); // behind the camera
+    }
+
+    #[test]
+    fn a_rolling_sky_refresh_keeps_up_with_a_long_flyby() {
+        let mut env = EnvCapture { restart: true, ..default() };
+        let start = UPos::from_meters(DVec3::new(9.2e19, 5.0e17, 1.0e14));
+        assert_eq!(env.schedule(start), EnvCapture::ALL);
+        env.restart = false;
+        // 240 m in steps of 1 m, each face renewed every 6 m. No face
+        // ever reaches the 10 m limit even far from the initial position.
+        let mut seen = 0;
+        for i in 1..=240 {
+            let eye = start.offset_m(DVec3::X * i as f64);
+            env.moved = env.moved_faces(eye, 100.0);
+            assert_eq!(env.moved, 0);
+            let draw = env.schedule(eye);
+            assert_eq!(draw.count_ones(), 1);
+            seen |= draw;
+            if i % 6 == 0 {
+                assert_eq!(seen, EnvCapture::ALL);
+                seen = 0;
+            }
+        }
+    }
+
+    #[test]
+    fn only_stale_sky_faces_join_the_rotation_and_jumps_refresh_every_face() {
+        let mut env = EnvCapture { restart: true, ..default() };
+        env.schedule(UPos::ZERO);
+        env.restart = false;
+        let mut eye = UPos::ZERO;
+        for i in 1..=16 {
+            eye = eye.offset_m(DVec3::Z * 3.0);
+            env.moved = env.moved_faces(eye, 100.0);
+            if i == 4 {
+                // Three recent sides and three still at the starting point.
+                assert_eq!(env.moved.count_ones(), 3);
+            }
+            let expected = env.moved | (1 << env.next);
+            assert_eq!(env.schedule(eye), expected);
+            assert_eq!(env.moved_faces(eye, 100.0), 0);
+        }
+        eye = eye.offset_m(-DVec3::Y * 1000.0);
+        env.moved = env.moved_faces(eye, 100.0);
+        assert_eq!(env.moved, EnvCapture::ALL);
+        assert_eq!(env.schedule(eye), EnvCapture::ALL);
+        assert_eq!(env.origins, [eye; 6]);
+    }
+
+    #[test]
+    fn frozen_sky_does_not_advance_and_a_warp_restart_wins() {
+        let mut env = EnvCapture { valid: EnvCapture::ALL, paused: true, ..default() };
+        let eye = UPos::from_meters(DVec3::X * 10.0);
+        assert_eq!(env.moved_faces(eye, 100.0), EnvCapture::ALL);
+        assert_eq!(env.schedule(eye), 0);
+        assert_eq!(env.origins, [UPos::ZERO; 6]);
+        assert_eq!(env.next, 0);
+        env.restart = true;
+        env.valid = 0;
+        assert_eq!(env.schedule(eye), EnvCapture::ALL);
+        assert_eq!(env.origins, [eye; 6]);
+        assert_eq!(env.valid, EnvCapture::ALL);
     }
 
     #[test]
