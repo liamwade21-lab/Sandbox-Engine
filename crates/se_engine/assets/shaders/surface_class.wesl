@@ -26,6 +26,16 @@
 // Designed worlds (`climate[4].w` 0): `designed_noise_at` then `biome_weights_at`.
 
 import super::gas_giant::{gg_noise};
+import super::terrain_gradients::cached_noise;
+
+fn terrain_noise(p: vec3<f32>) -> f32 {
+    @if(TERRA_AT_VERTICES) {
+        return cached_noise(p);
+    }
+    @if(!TERRA_AT_VERTICES) {
+        return gg_noise(p);
+    }
+}
 
 // ---------------------------------------------------------------------------
 // The port's own value noise (designed worlds).
@@ -82,7 +92,7 @@ fn ter_fbm(point: vec3<f32>, octaves: f32, lac: f32) -> f32 {
     var ampl = 1.0;
     let gain = pow(lac, -0.5);
     for (var i = 0; f32(i) < octaves; i++) {
-        sum += gg_noise(pt) * ampl;
+        sum += terrain_noise(pt) * ampl;
         ampl *= gain;
         pt *= lac;
     }
@@ -96,7 +106,7 @@ fn ter_fbm3d(point: vec3<f32>, octaves: f32) -> vec3<f32> {
     let lac = 2.218281828459;
     let gain = pow(lac, -0.5);
     for (var i = 0; f32(i) < octaves; i++) {
-        sum += vec3<f32>(gg_noise(pt), gg_noise(pt + vec3<f32>(3.33, 5.71, 1.96)), gg_noise(pt + vec3<f32>(7.77, 2.65, 4.37))) * ampl;
+        sum += vec3<f32>(terrain_noise(pt), terrain_noise(pt + vec3<f32>(3.33, 5.71, 1.96)), terrain_noise(pt + vec3<f32>(7.77, 2.65, 4.37))) * ampl;
         ampl *= gain;
         pt *= lac;
     }
@@ -110,7 +120,7 @@ fn ter_rmf(point: vec3<f32>, gain: f32, octaves: f32) -> f32 {
     var freq = 1.0;
     for (var i = 0; f32(i) < octaves; i++) {
         let weight = saturate(signal * gain);
-        signal = gg_noise(point * freq);
+        signal = terrain_noise(point * freq);
         signal = 0.8 - sqrt(0.0001 + signal * signal);
         signal *= signal * weight;
         sum += signal * pow(freq, -0.5);
@@ -284,7 +294,7 @@ fn se_terra_weights_at(point: vec3<f32>, h: f32, slope: f32, fp: f32, c: vec2<f3
     if ice_cap == 0.0 && slope > 0.35 {
         let t = smoothstep(0.35, 0.65, slope);
         if rock_detail {
-            let q = point * 378.3 + vec3<f32>(gg_noise(point * 967.7), gg_noise(point * 967.7 + vec3<f32>(3.33, 5.71, 1.96)), gg_noise(point * 967.7 + vec3<f32>(7.77, 2.65, 4.37))) * 10.0;
+            let q = point * 378.3 + vec3<f32>(terrain_noise(point * 967.7), terrain_noise(point * 967.7 + vec3<f32>(3.33, 5.71, 1.96)), terrain_noise(point * 967.7 + vec3<f32>(7.77, 2.65, 4.37))) * 10.0;
             let v = saturate(ter_fbm(q, ter_oct(5.0, 378.3, lac, fp), lac) * 0.7 + 0.5);
             let layers = ter_fbm(vec3<f32>(h * 168.4 + 0.17 * v, 0.43 * (q.x + q.y), 0.43 * (q.z - q.y)), ter_oct(4.0, 168.4 * 0.43 * 378.3, lac, fp), lac);
             o.rock_tint = mix(vec3<f32>(1.0), vec3<f32>(1.0) - vec3<f32>(0.0, 0.5, 1.0) * layers, t / max(w[5] * (1.0 - t) + t, 1e-4));

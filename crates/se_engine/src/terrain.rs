@@ -40,6 +40,7 @@ use crate::atmosphere::{AtmosphereGpu, AtmosphereParamsUniform};
 use crate::camera::FlyCamera;
 use crate::data::SeData;
 mod bindings;
+mod gradients;
 mod lava;
 mod order;
 use crate::surface_tex::{BiomeUniform, SOIL_WRAP_M, SurfaceTextures};
@@ -563,9 +564,9 @@ pub struct PatchBindings {
     /// The sample layers' relief (normal, roughness, height), sampled with the samples' sampler.
     #[texture(24, dimension = "2d_array")]
     pub sample_relief: Handle<Image>,
-    /// SE's 64^3 `Noise3DSampler` (read with `textureLoad`), for the cellular noises of the airless
-    /// colour (tg_selena_color), matched to the height generator's.
-    #[texture(25, dimension = "3d")]
+    /// Airless worlds use the height generator's cellular noise. Terra variants may
+    /// use the same slot for the gradient table. Both use textureLoad.
+    #[texture(25, dimension = "3d", sample_type = "float", filterable = false)]
     pub noise: Handle<Image>,
     /// The light page holding the node's [`PatchLight`] (at `u.slot`).
     #[storage(26, read_only)]
@@ -1800,6 +1801,7 @@ pub struct DefaultTextures {
     pub black3d: Handle<Image>,
     /// SE's 64^3 noise texture ([`PlanetMaterial::noise`]).
     pub noise3d: Handle<Image>,
+    gradients: Option<gradients::Gradients>,
     /// A 1x1 array of one black layer: [`PlanetMaterial::surface_look`] on bodies without a collision's maps.
     pub black_array: Handle<Image>,
 }
@@ -1830,6 +1832,7 @@ pub struct TerrainPlugin;
 impl Plugin for TerrainPlugin {
     fn build(&self, app: &mut App) {
         order::build(app);
+        gradients::build(app);
         app.add_plugins(MaterialPlugin::<PlanetMaterial>::default())
             .add_plugins(MaterialPlugin::<CloudMaterial>::default())
             .add_plugins(crate::brown_dwarf::BrownDwarfPlugin)
@@ -1906,7 +1909,9 @@ fn make_default_textures(mut commands: Commands, mut images: ResMut<Assets<Image
     let mut black_array = solid_image([0, 0, 0, 0]);
     black_array.texture_view_descriptor =
         Some(bevy::render::render_resource::TextureViewDescriptor { dimension: Some(bevy::render::render_resource::TextureViewDimension::D2Array), ..default() });
+    let gradients = gradients::Gradients::allocate(&mut commands, &mut images);
     commands.insert_resource(DefaultTextures {
+        gradients,
         white: images.add(solid_image([255, 255, 255, 255])),
         black: images.add(solid_image([0, 0, 0, 255])),
         black3d: images.add(black3d),
@@ -3168,7 +3173,7 @@ fn update_terrain(
                     soil_norm: surface_tex.soil_norm.clone(),
                     soil_rhao: surface_tex.soil_rhao.clone(),
                     sample_relief: surface_tex.sample_relief.clone(),
-                    noise: defaults.noise3d.clone(),
+                    noise: defaults.gradients.as_ref().and_then(|g| g.texture(want_noise)).unwrap_or(&defaults.noise3d).clone(),
                     light_page: light_page.clone(),
                     cloud_cover: cloud_assets.cover.clone(),
                     cloud_shadow: cloud_assets.shadow.clone(),

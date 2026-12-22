@@ -19,6 +19,10 @@ out of it on 2026-11-29, word for word. Read it before working in this area; kee
 * Scatter reuses height trees only with the same terrain revision, slots, cells and jobs. Incomplete
   trees retry. Keep active atlas pages marked as used, update the eye and surface orientation every
   frame and send placement jobs in current distance order even when reusing the trees.
+* Terra noise can reuse a 70 × 70 × 70 gradient table built once by the GPU from
+  `gg_hash`. The last plane repeats the first on every axis. The table uses about 5.2 MiB.
+  Below a 2 GiB budget, or before the table is ready, use the original calculation. Keep
+  binding 25 unfiltered. Airless worlds still need the 64 × 64 × 64 cellular noise there.
 * `terrain/bindings.rs` packs 16 immutable patch uniforms per page at binding 0. Binding 15 picks the
   slot. Ground and edge walls share a slot. Water has its own. Binding 37 holds biome tables shared
   across the body. When collision maps change, replace the shared patch and start with an empty

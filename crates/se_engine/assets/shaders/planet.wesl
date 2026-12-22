@@ -6,6 +6,7 @@ import bevy_pbr::render::view_transformations::position_world_to_clip;
 import bevy_pbr::render::mesh_view_bindings::globals;
 import super::atmosphere_common::{AtmParams, ATM_AMBIENT_SCALE, atm_sky_radiance, atm_surface_light, atm_received, atm_apply_aerial};
 import super::eclipse::{EclipseLight, eclipse_light};
+import super::terrain_gradients::noise_tex;
 import super::lava::{lava_swell, lava_lake, lava_eruption, lava_globule};
 import super::usim::blackbody::{knee_glow};
 import super::cloud_cover::{weather_cover, weather_shaped, climb_dist};
@@ -157,7 +158,7 @@ struct Biomes {
 // The sample layers' relief: normal xy (rg, x along u), roughness (b), height (a).
 @group(constants::MATERIAL_BIND_GROUP) @binding(24) var sample_relief_tex: texture_2d_array<f32>;
 // SE's 64^3 Noise3DSampler (textureLoad, repeating), as the height generator reads it.
-@group(constants::MATERIAL_BIND_GROUP) @binding(25) var noise_tex: texture_3d<f32>;
+// Binding 25 is shared by airless noise and terra gradients (terrain_gradients.wesl).
 // The light page holding this node's PatchLight (at `planet.slot`).
 @group(constants::MATERIAL_BIND_GROUP) @binding(26) var<storage, read> lit: array<PatchLight>;
 
