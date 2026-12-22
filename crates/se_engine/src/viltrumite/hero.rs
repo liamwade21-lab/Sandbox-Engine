@@ -1537,7 +1537,7 @@ fn place_camera(hero: &mut Hero, cam: &mut FlyCamera, scene: &Scene, solids: &So
     hero.world = (pos, hero.rot);
     hero.carrier = hero.frame.body().and_then(|o| bodies.iter().find(|b| b.obj == o)).map(|b| {
         let locked = hero.frame.turn_share(scene) >= 0.5;
-        Follow { target: b.obj, last_pos: b.pos, last_rot: if locked { b.orient } else { DQuat::IDENTITY }, locked, sync: locked }
+        Follow::at(b.obj, locked, b.pos, b.orient)
     });
 
     // The camera's shake and kick die out; the view widens by the kick, fast flight's speed and the stacks (the user's mod).

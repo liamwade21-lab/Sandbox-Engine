@@ -39,6 +39,7 @@ impl Plugin for SessionPlugin {
 pub(crate) struct PendingRef {
     name: String,
     bind_mode: u8,
+    auto_rotate: bool,
     /// The saved time, for carrying the camera along with the body once it is found.
     jd: f64,
     waited_s: f32,
@@ -57,6 +58,7 @@ struct Session {
     /// SE's `MoveMode` 1-4.
     move_mode: u8,
     bind_mode: u8,
+    auto_rotate: bool,
     ref_body: String,
     pos: [i128; 3],
     /// (w, x, y, z), as SE's places.
@@ -75,9 +77,10 @@ impl Session {
         let [w, x, y, z] = self.rot;
         let [px, py, pz] = self.pos.map(format_fixed);
         format!(
-            "// SpaceEngine-rs planetarium state\nLastMode    0\nPlanetarium\n{{\n\tMoveMode    {}\n\tBindMode    {}\n\tRefBody     \"{}\"\n\tAbsPosition ({px} {py} {pz})\n\tOrientation ({w:?} {x:?} {y:?} {z:?})\n\tVelocity    {:?}\n\tTimeScale   {:?}\n\tTime        {}\n\tDate        \"{}\"\n}}\n",
+            "// SpaceEngine-rs planetarium state\nLastMode    0\nPlanetarium\n{{\n\tMoveMode    {}\n\tBindMode    {}\n\tAutoRotate  {}\n\tRefBody     \"{}\"\n\tAbsPosition ({px} {py} {pz})\n\tOrientation ({w:?} {x:?} {y:?} {z:?})\n\tVelocity    {:?}\n\tTimeScale   {:?}\n\tTime        {}\n\tDate        \"{}\"\n}}\n",
             self.move_mode,
             self.bind_mode,
+            self.auto_rotate,
             self.ref_body,
             self.speed_pc,
             self.rate,
@@ -88,7 +91,7 @@ impl Session {
 
     /// Reads the `Planetarium` block; `None` when the position, orientation or time is missing.
     fn parse(text: &str) -> Option<Session> {
-        let mut s = Session { move_mode: 1, bind_mode: 0, ref_body: String::new(), pos: [0; 3], rot: [1.0, 0.0, 0.0, 0.0], speed_pc: 0.0, rate: 1.0, jd: 0.0 };
+        let mut s = Session { move_mode: 1, bind_mode: 0, auto_rotate: false, ref_body: String::new(), pos: [0; 3], rot: [1.0, 0.0, 0.0, 0.0], speed_pc: 0.0, rate: 1.0, jd: 0.0 };
         let (mut has_pos, mut has_rot, mut has_time) = (false, false, false);
         for line in text.lines() {
             let line = line.split("//").next().unwrap_or("").trim();
@@ -98,6 +101,8 @@ impl Session {
             match key {
                 "MoveMode" => s.move_mode = rest.parse::<u8>().ok().filter(|m| (1..=4).contains(m)).unwrap_or(1),
                 "BindMode" => s.bind_mode = rest.parse::<u8>().unwrap_or(0).min(2),
+                // Older saves do not distinguish an explicit Rotate from Go to. Keep their mode.
+                "AutoRotate" => s.auto_rotate = rest == "true",
                 "RefBody" => s.ref_body = rest.trim_matches('"').to_string(),
                 "AbsPosition" => {
                     let v: Vec<i128> = list().into_iter().filter_map(parse_fixed).collect();
@@ -153,10 +158,13 @@ pub(crate) fn restore_session(mut commands: Commands, cfg: Res<EngineConfig>, da
     cam.selected = cat.find(&s.ref_body);
     if let (Some(r), 1..) = (cam.selected, s.bind_mode) {
         cam.bind(Some(r), s.bind_mode == 2, &se_core::ephemeris::Ephemeris::new(cat), s.jd);
+        if let Some(f) = cam.follow.as_mut() {
+            f.auto_rotate = s.auto_rotate;
+        }
     }
     if cam.selected.is_none() && !s.ref_body.is_empty() {
         info!("the saved object \"{}\" is not loaded yet; waiting for its system", s.ref_body);
-        commands.insert_resource(PendingRef { name: s.ref_body.clone(), bind_mode: s.bind_mode, jd: s.jd, waited_s: 0.0 });
+        commands.insert_resource(PendingRef { name: s.ref_body.clone(), bind_mode: s.bind_mode, auto_rotate: s.auto_rotate, jd: s.jd, waited_s: 0.0 });
     }
     info!("restored the session from {}", save_path().display());
 }
@@ -196,6 +204,9 @@ fn resolve_pending_ref(
     cam.pos = now.offset_m(turn * off);
     cam.rot = (turn * cam.rot).normalize();
     cam.bind(Some(r), sync, &eph, sim.jd);
+    if let Some(f) = cam.follow.as_mut() {
+        f.auto_rotate = p.auto_rotate;
+    }
     info!("bound to the saved object \"{}\" again", p.name);
 }
 
@@ -244,6 +255,7 @@ pub(crate) fn save_on_exit(
     let s = Session {
         move_mode,
         bind_mode: still_pending.map_or(if bound.is_some() { cam.bind_mode() } else { 0 }, |p| p.bind_mode),
+        auto_rotate: still_pending.map_or(bound.is_some() && cam.follow.is_some_and(|f| f.auto_rotate), |p| p.auto_rotate),
         ref_body: ref_body.or(still_pending.map(|p| p.name.clone())).unwrap_or_default(),
         pos: [cam.pos.x, cam.pos.y, cam.pos.z],
         rot: [rot.w, rot.x, rot.y, rot.z],
@@ -270,6 +282,7 @@ mod tests {
         let s = Session {
             move_mode: 3,
             bind_mode: 2,
+            auto_rotate: true,
             ref_body: "Saturn".into(),
             pos: [-123_456_789_012_345_678_901_234_567, 42, 1 << 100],
             rot: [0.5, -0.5, 0.5, 0.5],
@@ -279,6 +292,7 @@ mod tests {
         };
         let back = Session::parse(&s.to_cfg()).unwrap();
         assert_eq!(back, s);
+        assert!(!Session::parse(&s.to_cfg().replace("AutoRotate  true", "")).unwrap().auto_rotate);
         assert!(s.to_cfg().contains("Date        \"2026."));
         assert_eq!(Session::parse("Planetarium\n{\n\tBindMode 1\n}\n"), None);
         assert!(s.to_cfg().contains("MoveMode    3\n"));
@@ -345,7 +359,7 @@ mod tests {
         world.insert_resource(cam);
         world.insert_resource(SimTime { jd: jd0 + 10.0 / 86_400.0, rate: 1.0, paused: false });
         world.insert_resource(SeData { vfs: Arc::new(se_core::vfs::Vfs::new()), catalog: catalog(star) });
-        world.insert_resource(PendingRef { name: "P".into(), bind_mode: 1, jd: jd0, waited_s: 0.0 });
+        world.insert_resource(PendingRef { name: "P".into(), bind_mode: 1, auto_rotate: true, jd: jd0, waited_s: 0.0 });
         world.run_system_once(resolve_pending_ref).unwrap();
         assert!(world.get_resource::<PendingRef>().is_some() && world.resource::<FlyCamera>().selected.is_none());
         // Its system is made: selected, bound, and still where it was relative to the planet.
@@ -354,6 +368,7 @@ mod tests {
         assert!(world.get_resource::<PendingRef>().is_none());
         let cam = world.resource::<FlyCamera>();
         assert_eq!((cam.selected, cam.follow.map(|f| f.target), cam.bind_mode()), (Some(p), Some(p), 1));
+        assert!(cam.follow.unwrap().auto_rotate);
         let now = Ephemeris::new(&full).position(p, jd0 + 10.0 / 86_400.0);
         assert!((cam.pos.delta_m(now) - saved_off).length() < 1.0);
     }

@@ -504,7 +504,7 @@ fn hand_back(
     let eph = Ephemeris::new(&data.catalog);
     let near = bodies.iter().filter(|b| b.radius_m > 0.0).map(|b| (b, b.pos.delta_m(cam.pos).length() / b.radius_m - 1.0)).min_by(|a, b| a.1.total_cmp(&b.1));
     if let Some((b, _)) = near.filter(|n| n.1 < tune::OFF_BIND_RADII) {
-        cam.follow = Some(Follow::new(b.obj, matches!(b.obj, ObjectRef::Body(_)), &eph, sim.jd));
+        cam.follow = Some(Follow::automatic(b.obj, b.pos, b.orient));
     } else if let Some(obj) = hero.frame.body() {
         // Further out, what carried him: moving with it, no longer turning.
         cam.follow = Some(Follow::new(obj, false, &eph, sim.jd));

@@ -305,11 +305,10 @@ pub struct Follow {
     pub target: ObjectRef,
     pub last_pos: UPos,
     pub last_rot: DQuat,
-    /// Whether the last frame used the body's rotation.
-    pub locked: bool,
-    /// SE's "Rotate with object" (SyncRot, BindMode 2): turn with the body, not only move with it
-    /// ("Follow object", BindMode 1). SE never switches between the two by itself.
+    /// Current rotation binding, also shown in the navigation bar.
     pub sync: bool,
+    /// Go to and Land rotate only near the body. Explicit Follow and Rotate stay as chosen.
+    pub auto_rotate: bool,
 }
 
 impl Follow {
@@ -319,7 +318,34 @@ impl Follow {
 
     /// Bound to `target`, which is at `pos`, turned by `orient`, now.
     pub fn at(target: ObjectRef, sync: bool, pos: UPos, orient: DQuat) -> Self {
-        Self { target, last_pos: pos, last_rot: if sync { orient } else { DQuat::IDENTITY }, locked: sync, sync }
+        Self { target, last_pos: pos, last_rot: if sync { orient } else { DQuat::IDENTITY }, sync, auto_rotate: false }
+    }
+
+    pub fn automatic(target: ObjectRef, pos: UPos, orient: DQuat) -> Self {
+        let body = matches!(target, ObjectRef::Body(_));
+        Self { auto_rotate: body, ..Self::at(target, body, pos, orient) }
+    }
+
+    /// Test the previous centre so even a large time step cannot turn an orbit into a departure.
+    /// The gap between the two limits prevents toggling while skimming the boundary.
+    fn carry(&mut self, cam: &mut FlyCamera, now: TargetNow) {
+        let offset = cam.pos - self.last_pos;
+        let was_rotating = self.sync;
+        if self.auto_rotate {
+            let range = if was_rotating { RELEASE_RADII } else { REJOIN_RADII };
+            self.sync = now.radius > 0.0 && offset.to_meters().length_squared() <= (range * now.radius).powi(2);
+        }
+        if self.sync && was_rotating && now.radius > 0.0 {
+            let turn = (now.orient * self.last_rot.inverse()).normalize();
+            cam.pos = now.pos.offset_m(turn * offset.to_meters());
+            cam.rot = (turn * cam.rot).normalize();
+        } else {
+            // On a change of frame keep both the view and the exact offset. Never rotate a
+            // light-year-long displacement, or round it through floating point just to translate.
+            cam.pos = now.pos + offset;
+        }
+        self.last_pos = now.pos;
+        self.last_rot = if self.sync { now.orient } else { DQuat::IDENTITY };
     }
 }
 
@@ -553,6 +579,9 @@ fn velocity_preset_step(v: f64, up: bool) -> f64 {
 /// Go to arrives this many radii from the target's centre (SE's tutorials: "4 radii is a default goto
 /// distance"; 25,513 km from Earth).
 const GOTO_RADII: f64 = 4.0;
+// Both limits are outside the usual arrival point, measured from the centre of the body.
+const RELEASE_RADII: f64 = 2.0 * GOTO_RADII;
+const REJOIN_RADII: f64 = 1.5 * GOTO_RADII;
 
 /// Go to sets the assigned velocity to the arrival distance (from the target centre) divided by
 /// this many seconds: SpaceEngine arrives 25,513 km from Earth's centre at 2,551 km/s, and at the
@@ -1210,24 +1239,7 @@ pub fn travel_and_move(
     // flight runs: planets move at tens of km/s, which would otherwise sweep their
     // surface into a camera near them.
     if let Some(mut f) = cam.follow {
-        let TargetNow { pos: target_pos, orient, radius, .. } = now(f.target);
-        // Express the camera in last frame's target frame...
-        let local_off = f.last_rot.inverse() * cam.pos.delta_m(f.last_pos);
-        let local_rot = f.last_rot.inverse() * cam.rot;
-        // ...turning with the body in SE's SyncRot binding, otherwise only moving with it.
-        let locked = f.sync && radius > 0.0;
-        let rot = if locked { orient } else { DQuat::IDENTITY };
-        let (local_off, local_rot) = if locked != f.locked {
-            // Switching modes: re-derive the local frame from world values.
-            (rot.inverse() * (f.last_rot * local_off), rot.inverse() * (f.last_rot * local_rot))
-        } else {
-            (local_off, local_rot)
-        };
-        cam.pos = target_pos.offset_m(rot * local_off);
-        cam.rot = (rot * local_rot).normalize();
-        f.last_pos = target_pos;
-        f.last_rot = rot;
-        f.locked = locked;
+        f.carry(&mut cam, now(f.target));
         cam.follow = Some(f);
     }
     if let Some(mut tr) = cam.travel.take() {
@@ -1278,16 +1290,10 @@ pub fn travel_and_move(
             let d = (start_d.ln() + (end_d.ln() - start_d.ln()) * s).exp();
             let dir = start_off.normalize_or(DVec3::Z);
             cam.pos = target_pos.offset_m(dir * d);
-            // Go to binds the camera to the target at once, as in SpaceEngine, so a flight
-            // cut short (by moving or looking around) still moves with it. SE's binding is
-            // Follow ("Following Moon", its tutorial); the port rotates with planets, moons and
-            // the other bodies (the user's choice), so their surface holds still under the camera.
-            // (Bound already: the next frame's follow step switches the frame.)
-            let sync = matches!(tr.target, ObjectRef::Body(_));
-            match cam.follow.as_mut() {
-                Some(f) if f.target == tr.target => f.sync = sync,
-                _ => cam.follow = Some(Follow::at(tr.target, sync, target.pos, target.orient)),
-            }
+            // An interrupted flight still follows its target. Only nearby bodies carry our turn.
+            let mut f = Follow::automatic(tr.target, target.pos, target.orient);
+            f.sync &= d <= RELEASE_RADII * target.radius;
+            cam.follow = Some(f);
         }
         if t < 1.0 {
             cam.travel = Some(tr);
@@ -1344,7 +1350,7 @@ fn land_step(cam: &mut FlyCamera, tr: &mut Travel, target: &TargetNow, bodies: &
     let end_rot = level_rotation(tr.start_rot, up);
     cam.pos = pos.offset_m(q * (start.normalize() * (radius * k + alt)));
     cam.rot = (q * tr.start_rot.slerp(end_rot, s)).normalize();
-    cam.follow = Some(Follow::at(tr.target, true, pos, q));
+    cam.follow = Some(Follow::automatic(tr.target, pos, q));
 }
 
 /// Near clipping plane for a camera `surface_m` above the nearest surface: far out for
@@ -1633,7 +1639,7 @@ fn run_commands(
                 cam.pos = tp.offset_m(q * (up * radius * shape + up * (v[2] * 1000.0)));
                 cam.rot = look_rotation(q * fwd, q * up);
                 cam.velocity = DVec3::ZERO;
-                cam.follow = Some(Follow::at(target, true, tp, q));
+                cam.follow = Some(Follow::automatic(target, tp, q));
             }
         }
         "town" => {
@@ -1697,7 +1703,7 @@ fn run_commands(
                         cam.pos = tp.offset_m(q * (at * radius * shape + at * (alt * 1000.0)));
                         cam.rot = look_rotation(q * fwd, q * up);
                         cam.velocity = DVec3::ZERO;
-                        cam.follow = Some(Follow { target, last_pos: tp, last_rot: q, locked: true, sync: true });
+                        cam.follow = Some(Follow::automatic(target, tp, q));
                     } else {
                         info!("town: no settlement within 3000 km on {name}");
                     }
@@ -1953,10 +1959,14 @@ mod tests {
 
     /// A star and a planet on a fast orbit (about 300 km/s), with the camera 10 radii out.
     fn setup() -> (World, ObjectRef) {
+        setup_with_spin(0.0)
+    }
+
+    fn setup_with_spin(hours: f64) -> (World, ObjectRef) {
         let mut cat = se_core::catalog::Catalog::new();
         cat.load_sc(
-            r#"Star "Sun" { RA 0 Dec 0 Dist 0 Class "G2V" MassSol 1 }
-Planet "P" { ParentBody "Sun" Radius 6000 Mass 1 Orbit { SemiMajorAxis 1 Period 0.1 } }"#,
+            &r#"Star "Sun" { RA 0 Dec 0 Dist 0 Class "G2V" MassSol 1 }
+Planet "P" { ParentBody "Sun" Radius 6000 Mass 1 RotationPeriod HOURS Orbit { SemiMajorAxis 1 Period 0.1 } }"#.replace("HOURS", &hours.to_string()),
             "test",
         );
         cat.finalize();
@@ -1991,6 +2001,78 @@ Planet "P" { ParentBody "Sun" Radius 6000 Mass 1 Orbit { SemiMajorAxis 1 Period 
         let cat = &world.resource::<SeData>().catalog;
         let jd = world.resource::<SimTime>().jd;
         world.resource::<FlyCamera>().pos.delta_m(Ephemeris::new(cat).position(planet, jd))
+    }
+
+    #[test]
+    fn goto_releases_spin_without_turning_the_view_or_flight_path() {
+        let (mut world, planet) = setup_with_spin(1.0);
+        start_travel(&mut world.resource_mut::<FlyCamera>(), planet, None);
+        step(&mut world, 200);
+        let arrived = world.resource::<FlyCamera>().rot;
+        step(&mut world, 100);
+        let cam = world.resource::<FlyCamera>();
+        assert_eq!(cam.bind_mode(), 2);
+        assert!(arrived.angle_between(cam.rot) > 0.001);
+        // Leave in a single frame, then keep flying. Even a quarter turn of the planet
+        // cannot swing the camera or the previous offset around the planet.
+        let velocity = DVec3::X * 5.0e9;
+        world.resource_mut::<FlyCamera>().velocity = velocity;
+        step(&mut world, 1);
+        let before = offset(&world, planet);
+        let heading = world.resource::<FlyCamera>().rot;
+        world.resource_mut::<SimTime>().jd += 0.25 / 24.0;
+        step(&mut world, 3);
+        let cam = world.resource::<FlyCamera>();
+        assert_eq!(cam.bind_mode(), 1);
+        assert_eq!(cam.rot, heading);
+        assert_eq!(cam.velocity, velocity);
+        assert!((offset(&world, planet) - before - velocity * (3.0 * DT)).length() < 0.01);
+        assert_eq!(cam.selected, Some(planet));
+    }
+
+    #[test]
+    fn rejoining_a_planet_has_a_dead_band_and_no_snap() {
+        let (mut world, planet) = setup_with_spin(1.0);
+        start_land(&mut world.resource_mut::<FlyCamera>(), planet);
+        step(&mut world, 900);
+        let mut move_to = |radii: f64, mode| {
+            let cam = world.resource::<FlyCamera>();
+            let centre = cam.follow.unwrap().last_pos;
+            let was = cam.bind_mode();
+            let rot = cam.rot;
+            let off = DVec3::X * (6.0e6 * radii);
+            world.resource_mut::<FlyCamera>().pos = centre.offset_m(off);
+            step(&mut world, 1);
+            let cam = world.resource::<FlyCamera>();
+            assert_eq!(cam.bind_mode(), mode);
+            if mode != was {
+                assert_eq!(cam.rot, rot);
+                assert!((offset(&world, planet) - off).length() < 0.01);
+            }
+        };
+        move_to(7.0, 2);
+        move_to(9.0, 1);
+        move_to(7.0, 1);
+        move_to(5.0, 2);
+        move_to(7.0, 2);
+    }
+
+    #[test]
+    fn explicit_rotate_and_follow_override_automatic_rotation() {
+        let (mut world, planet) = setup_with_spin(1.0);
+        let cat = world.resource::<SeData>().catalog.clone();
+        let eph = Ephemeris::new(&cat);
+        for (sync, radii) in [(true, 100.0), (false, 1.1)] {
+            let jd = world.resource::<SimTime>().jd;
+            let mut cam = world.resource_mut::<FlyCamera>();
+            cam.pos = eph.position(planet, jd).offset_m(DVec3::X * (radii * 6.0e6));
+            cam.bind(Some(planet), sync, &eph, jd);
+            let before = cam.rot;
+            step(&mut world, 100);
+            let cam = world.resource::<FlyCamera>();
+            assert_eq!(cam.bind_mode(), if sync { 2 } else { 1 });
+            assert_eq!(before.angle_between(cam.rot) > 0.001, sync);
+        }
     }
 
     #[test]

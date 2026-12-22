@@ -545,7 +545,7 @@ fn place_on(sb: &mut Sandbox, cam: &mut FlyCamera, eph: &Ephemeris, jd: f64, obj
     cam.rot = (q * cam_rot).normalize();
     cam.velocity = DVec3::ZERO;
     cam.travel = None;
-    cam.follow = Some(Follow::new(obj, true, eph, jd));
+    cam.follow = Some(Follow::automatic(obj, centre, q));
     // (Its points are on the catalog's ellipsoid, from the ephemeris.)
     sb.pending = Some(Pending { obj, point, eyes: false, heading: Some(heading), cam_point, cam_rot, drawn: Some(shape) });
     enter_walk(sb);
@@ -591,7 +591,7 @@ pub(crate) fn bind_camera(cam: &mut FlyCamera, b: &SystemBody) {
     cam.travel = None;
     cam.track = false;
     cam.hold_agl = None;
-    cam.follow = Some(Follow { target: b.obj, last_pos: b.pos, last_rot: b.orient, locked: true, sync: true });
+    cam.follow = Some(Follow::automatic(b.obj, b.pos, b.orient));
 }
 
 /// The frame's keys for the walking player, the cursor, V and the Q menu. Nothing else sees his keys' presses.

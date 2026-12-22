@@ -1545,13 +1545,7 @@ impl ScriptRunner {
         cx.cam.pos = center.offset_m(q * (dir * r));
         cx.cam.rot = (q * f.start_rot.slerp(f.end_rot, s)).normalize();
         if t >= 1.0 {
-            cx.cam.follow = Some(Follow {
-                target: f.target,
-                last_pos: center,
-                last_rot: if f.sync { q } else { DQuat::IDENTITY },
-                locked: f.sync,
-                sync: f.sync,
-            });
+            cx.cam.follow = Some(Follow::at(f.target, f.sync, center, q));
             self.flight = None;
         }
     }
