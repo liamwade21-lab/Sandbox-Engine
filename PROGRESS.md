@@ -1,6 +1,6 @@
 # Progress
 
-## Now (2026-12-22) Local camera and rendering update
+## Now (2026-12-22) Sandbox Engine 1.7.0
 
 * G and Shift+G keep orbital motion but stop turning the camera outside eight body radii.
   Turning resumes inside six. Explicit bindings and older saves keep their chosen mode.
@@ -12,8 +12,12 @@
   checks, ten scene checks and seven star flight segments. Against 1.6.1 on High at 3440 × 1440
   with Volumetric quality at 0.5, FPS rose from 77 to 126 over New York, 54 to 195 in Tarantula
   and 20 to 65 orbiting Sagittarius A*. At full gas detail those space routes ran at 54 and 31 FPS.
-* Next, check a physical low memory card. The 1 and 2 GiB tests used budget limits on a 5080.
-  This build is local. The published package was left alone.
+* The Windows ZIP has 2,279 checked files and 961,315,326 bytes. Its executable matches the tested build.
+  SHA256 `04b354cf3693cfb129a6fef379ce4ac57bf8b7e3f46a6147af4634e49ce79495`.
+* The extracted copy passed all five startup checks and a flight from Earth to the Tarantula
+  Nebula and Sagittarius A*. The distant view stayed steady across six hours of Earth rotation.
+* Next, test a physical low memory card. The 1 and 2 GiB checks used budget limits on a 5080.
+  For the next release follow `docs/notes/assets-and-mods.md`.
 
 ## Earlier (2026-12-22) Sandbox Engine 1.6.1
 
