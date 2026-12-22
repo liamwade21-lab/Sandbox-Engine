@@ -46,6 +46,9 @@ out of it on 2026-11-29, word for word. Read it before working in this area; kee
 * A hot thrown rock gets basins on its first melt. The projectile's current temperature
   controls the glow. Impacts use the collision map's existing layer 3 alpha for exposed melt.
   The camera window checks that channel before allocating vents at a collision.
+  As bedrock melts from 1250 to 1750 K, traces of water can remain on individual simulation
+  cells. Fade the sea over this range to avoid rectangular gaps in a hot crater. Keep ice and
+  snow cover and the simulation's actual water amounts intact.
 * The clock in `cloud_sh.map_e1.w` advances with simulation time even with clouds hidden.
   Only nearby visible terrain draws vent meshes. The GPU tests each launch site against
   the current heat. See `.optimize/bench/lava.sh` and `.optimize/bench/flight_visuals.sh`.

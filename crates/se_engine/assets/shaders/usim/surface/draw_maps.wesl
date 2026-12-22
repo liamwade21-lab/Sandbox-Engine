@@ -280,11 +280,16 @@ fn fill(@builtin(global_invocation_id) id: vec3<u32>) {
     if k.dug.z > 0.5 {
         sea = select(0.0, 1.0, sample_tile(water, s).x > 0.0);
     }
-    // Some tiles simulate only water and gases. Let their exposed bedrock
-    // melt with the ground temperature too, even if the liquid slot is empty.
-    // Untouched terrain, water and ice keep their original appearance.
-    let exposed = weight * (1.0 - cover) * select(1.0, 1.0 - sea, k.dug.z > 0.5);
-    let melt = exposed * max(wm * smoothstep(1000.0, 1450.0, t), smoothstep(1250.0, 1750.0, t));
+    // A hot impact can leave traces of water in the simulation as the
+    // liquid boils off. At bedrock melting temperatures the same trace
+    // must not cut a square of sea out of the incandescent ground. Only
+    // non-water liquids use the lower melting range.
+    let rock_liquid = wm * select(1.0, 1.0 - sea, k.dug.z > 0.5);
+    let bedrock = smoothstep(1250.0, 1750.0, t);
+    let melt = weight * (1.0 - cover) * max(rock_liquid * smoothstep(1000.0, 1450.0, t), bedrock);
+    if k.dug.z > 0.5 {
+        sea *= 1.0 - bedrock;
+    }
     textureStore(look, at, 3, vec4<f32>(alive_of(t, acc.y, wm, dent, weight), mix(1.0, sea, weight), melt));
 }
 

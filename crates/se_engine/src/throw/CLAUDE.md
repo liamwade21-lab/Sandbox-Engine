@@ -628,6 +628,8 @@ first part). This file: what is here, who must honour it, and the gotchas.
   impact's whole small crater (a patch of 3+ texels) stays. Every reader (ground, scatter, CPU copy) reads it.
 - SE's sea where the ground changed follows the tile's WATER slot (`draw_maps.wesl` binding 11, `DrawOrder::water`), not
   any liquid: a melt of rock is a liquid too (US draws it as one). With no water slot, any liquid (as before).
+  In the draw map only, the water mask fades as the bedrock melts. See the lava section in
+  `docs/notes/rendering.md`. Keep the simulated quantities unchanged.
 - The dent's WGSL is ONE module, `usim/surface/dent.wesl` (`dent_coord`, `dent_state`, `dent_displacement`,
   `dent_alive`), imported by planet.wesl and scatter.wesl as `super::usim::surface::dent` (a nested import works); the CPU
   copy (`walk.rs`) is the same arithmetic in Rust, proved by the ignored GPU test
