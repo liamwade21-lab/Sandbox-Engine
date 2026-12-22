@@ -26,12 +26,23 @@ struct Vol {
     ints: vec4<u32>,
     // uFloatData of SE's CustomModelUniforms2 (names in nebula_raymarch.rs FLOATS)
     f: array<vec4<f32>, 39>,
+    right: vec4<f32>,
+    up: vec4<f32>,
+    forward: vec4<f32>,
 };
 
-@group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> vol: Vol;
-// SE's IqNoiseTex: 16 x 16 random texture with G, A = R, B shifted by (11, 5) (blackholes::noise_texture).
-@group(constants::MATERIAL_BIND_GROUP) @binding(1) var iq_tex: texture_2d<f32>;
-@group(constants::MATERIAL_BIND_GROUP) @binding(2) var iq_samp: sampler;
+// The direct shader and the volume grid use the same integration and noise texture.
+@if(!NEBULA_GRID) @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> vol: Vol;
+@if(!NEBULA_GRID) @group(constants::MATERIAL_BIND_GROUP) @binding(1) var iq_tex: texture_2d<f32>;
+@if(!NEBULA_GRID) @group(constants::MATERIAL_BIND_GROUP) @binding(2) var iq_samp: sampler;
+@if(!NEBULA_GRID) @group(constants::MATERIAL_BIND_GROUP) @binding(3) var gas_grid: texture_2d<f32>;
+@if(!NEBULA_GRID) @group(constants::MATERIAL_BIND_GROUP) @binding(4) var gas_smp: sampler;
+@if(NEBULA_GRID) @group(0) @binding(0) var<uniform> vol: Vol;
+@if(NEBULA_GRID) @group(0) @binding(1) var iq_tex: texture_2d<f32>;
+@if(NEBULA_GRID) @group(0) @binding(2) var iq_samp: sampler;
+@if(NEBULA_GRID) @group(0) @binding(3) var result_grid: texture_storage_2d<rgba16float, write>;
+@if(GRID_DEPTH) @group(0) @binding(4) var scene_depth: texture_depth_2d;
+@if(GRID_DEPTH_MS) @group(0) @binding(4) var scene_depth: texture_depth_multisampled_2d;
 
 // uFlags bits (nebula_raymarch_uniforms.glh).
 const SINGLE_STAR: u32 = 0x1u;
@@ -69,7 +80,7 @@ struct VertexOut {
     @location(0) ray: vec3<f32>,
 };
 
-@vertex
+@if(!NEBULA_GRID) @vertex
 fn vertex(v: Vertex) -> VertexOut {
     let rel = vol.center_rel.xyz + v.position * vol.center_rel.w * vol.scale.w;
     var clip = view.clip_from_world * vec4<f32>(rel, 0.0);
@@ -158,6 +169,20 @@ fn spiral_noise_c2(p_in: vec3<f32>) -> vec2<f32> {
     var n = vol.f[20].xy;
     var iter = vol.f[20].zw;
     var p = p_in + vol.rnd.xyz * 10.0;
+    // Many models have one common frequency for both dust and gas.
+    // Their initial offsets can still differ. Preserve both accumulations.
+    if iter.x == iter.y && vol.f[21].x == vol.f[21].y {
+        var freq = iter.x;
+        for (var i = 0; i < 8; i = i + 1) {
+            n = n - abs(sin(p.y * freq) + cos(p.x * freq)) / freq;
+            let xy = (p.xy + vec2<f32>(p.y, -p.x) * nudge) * normalizer;
+            p = vec3<f32>(xy, p.z);
+            let xz = (p.xz + vec2<f32>(p.z, -p.x) * nudge) * normalizer;
+            p = vec3<f32>(xz.x, p.y, xz.y);
+            freq = freq * vol.f[21].x;
+        }
+        return n;
+    }
     for (var i = 0; i < 8; i = i + 1) {
         n = n - abs(sin(p.y * iter) + cos(p.x * iter)) / iter;
         let xy = (p.xy + vec2<f32>(p.y, -p.x) * nudge) * normalizer;
@@ -175,6 +200,18 @@ fn spiral_noise_3d_2(p_in: vec3<f32>) -> vec2<f32> {
     var n = vol.f[22].xy;
     var iter = vol.f[22].zw;
     var p = p_in + vol.rnd.xyz * 10.0;
+    // Many models have one common frequency for both dust and gas.
+    // Their initial offsets can still differ. Preserve both accumulations.
+    if iter.x == iter.y && vol.f[23].x == vol.f[23].y {
+        var freq = iter.x;
+        for (var i = 0; i < 5; i = i + 1) {
+            n = n + (sin(p.y * freq) + cos(p.x * freq)) / freq;
+            let xz = (p.xz + vec2<f32>(p.z, -p.x) * nudge) * normalizer;
+            p = vec3<f32>(xz.x, p.y, xz.y);
+            freq = freq * vol.f[23].x;
+        }
+        return n;
+    }
     for (var i = 0; i < 5; i = i + 1) {
         n = n + (sin(p.y * iter) + cos(p.x * iter)) / iter;
         let xz = (p.xz + vec2<f32>(p.z, -p.x) * nudge) * normalizer;
@@ -338,17 +375,15 @@ fn intersect(o: vec3<f32>, d: vec3<f32>) -> vec3<f32> {
     return vec3<f32>(select(1.0, 0.0, near > far || far < 0.0), near, far);
 }
 
-@fragment
-fn fragment(in: VertexOut) -> @location(0) vec4<f32> {
+fn integrate(ray: vec3<f32>, seed: vec2<f32>) -> vec4<f32> {
     let rot = mat3x3<f32>(vol.rot0.xyz, vol.rot1.xyz, vol.rot2.xyz);
     let internal = vol.f[1].w;
     let k = internal / max(vol.scale.xyz, vec3<f32>(1.0e-3));
     let ro = rot * (-vol.center_rel.xyz / vol.center_rel.w) * k;
-    let rd = normalize(rot * normalize(in.ray) * k);
+    let rd = normalize(rot * normalize(ray) * k);
     // SE's DITHERING: seed = the clip position of the ray (per pixel here), uvd its scaled copy reading
     // DitherNoiseTex, whose contents were not traced (a hash stands in).
-    let seed = in.clip.xy;
-    let uvd = in.clip.xy * vec2<f32>(280.0, 120.0) / 1000.0;
+    let uvd = seed * vec2<f32>(280.0, 120.0) / 1000.0;
     let dither1 = 0.4 + 0.10 * hash_dot_2_to_1(seed);
     let dither2 = 0.8 + 0.08 * hash_dot_2_to_1(vec2<f32>(uvd.y, -uvd.x + 0.5 * sin(4.0 + uvd.y * 4.0)));
 
@@ -363,12 +398,12 @@ fn fragment(in: VertexOut) -> @location(0) vec4<f32> {
     var sum = vec3<f32>(0.0);
     var sum_t = vec3<f32>(1.0);
     var step_length = 1.0e-6;
-    var t = 0.0;
     let hit = intersect(ro, rd);
-    let max_dist = hit.z;
-    if hit.x > 0.5 {
-        t = hit.y * step(t, hit.y);
+    if hit.x < 0.5 {
+        return vec4<f32>(0.0);
     }
+    var t = max(hit.y, 0.0);
+    let max_dist = hit.z;
     let steps = i32(clamp(vol.ints.y, 1u, 512u));
     for (var i = 0; i < steps; i = i + 1) {
         let pos = ro + t * rd;
@@ -396,7 +431,6 @@ fn fragment(in: VertexOut) -> @location(0) vec4<f32> {
         let sigma_sc = vec3<f32>(ld * vol.f[14].w);
         let sigma_ext = max(vec3<f32>(1.0e-6), (sigma_sc + sigma_abs) * dust_density);
         let light_dir = star_pos - pos;
-        let ray_length = distance(pos, ro);
         if flag(RENDER_STAR) {
             sum = sum + light_color / (ldl * ldl * vol.f[8].w) / vol.f[9].w * sum_t;
         }
@@ -459,7 +493,7 @@ fn fragment(in: VertexOut) -> @location(0) vec4<f32> {
         }
         d = max(d, 0.75);
         d = abs(d) * dither2;
-        step_length = max(d * 0.1 * clamp(1.65 - min(ray_length, 0.0), 0.125, ldl), 0.1);
+        step_length = max(d * 0.1 * clamp(1.65, 0.125, ldl), 0.1);
         t = t + step_length;
     }
     let s = sum;
@@ -467,4 +501,70 @@ fn fragment(in: VertexOut) -> @location(0) vec4<f32> {
     let grey = dot(sum_t, vec3<f32>(0.299, 0.587, 0.114));
     // Premultiplied blending: SE's OutTransm per colour channel becomes one grey transmittance.
     return vec4<f32>(tone * vol.img.x, (1.0 - grey) * vol.img.y);
+}
+
+// The nebula sphere draws at the far plane. A grid point can only be
+// skipped if every depth sample it could contribute to is already occupied.
+// Include both sides of the bilinear filter so silhouettes stay clean.
+@if(NEBULA_GRID)
+fn covered(pixel: vec2<f32>, dims: vec2<u32>) -> bool {
+    // Only the viewport was rendered, even if the target is larger.
+    let full = vec2<u32>(vec2<f32>(vol.right.w, vol.up.w));
+    if any(full == vec2<u32>(0u)) || any(full > textureDimensions(scene_depth)) {
+        return false;
+    }
+    let ratio = vec2<f32>(full) / vec2<f32>(dims);
+    if any(ratio > vec2<f32>(2.0)) {
+        return false;
+    }
+    let center = pixel * ratio - 0.5;
+    let lo = max(vec2<i32>(ceil(center - ratio)), vec2<i32>(0));
+    let hi = min(vec2<i32>(floor(center + ratio)), vec2<i32>(full) - 1);
+    for (var y = lo.y; y <= hi.y; y++) {
+        for (var x = lo.x; x <= hi.x; x++) {
+            let pos = vec2<i32>(x, y);
+            @if(GRID_DEPTH) {
+                if textureLoad(scene_depth, pos, 0) == 0.0 { return false; }
+            }
+            @if(GRID_DEPTH_MS) {
+                for (var i = 0; i < i32(textureNumSamples(scene_depth)); i++) {
+                    if textureLoad(scene_depth, pos, i) == 0.0 { return false; }
+                }
+            }
+        }
+    }
+    return true;
+}
+
+@if(NEBULA_GRID) @compute @workgroup_size(8, 8)
+fn march_grid(@builtin(global_invocation_id) id: vec3<u32>) {
+    let dims = textureDimensions(result_grid);
+    if any(id.xy >= dims) {
+        return;
+    }
+    let px = vec2<f32>(id.xy) + 0.5;
+    if covered(px, dims) {
+        textureStore(result_grid, id.xy, vec4<f32>(0.0));
+        return;
+    }
+    let ndc = (px / vec2<f32>(dims) - 0.5) * vec2<f32>(2.0, -2.0);
+    let ray = vol.forward.xyz + ndc.x * vol.right.xyz + ndc.y * vol.up.xyz;
+    let c = integrate(ray, px);
+    textureStore(result_grid, id.xy, clamp(c, vec4<f32>(0.0), vec4<f32>(60000.0)));
+}
+
+@if(!NEBULA_GRID) @fragment
+fn fragment(in: VertexOut) -> @location(0) vec4<f32> {
+    // The grid is in the main eye's frame. Cube cameras, tiles and small models
+    // use their own rays. An unallocated material texture is the 1x1 fallback.
+    if textureDimensions(gas_grid).x > 1u && dot(-view.world_from_view[2].xyz, vol.forward.xyz) > 0.99999 {
+        let z = dot(in.ray, vol.forward.xyz);
+        let x = dot(in.ray, vol.right.xyz) / dot(vol.right.xyz, vol.right.xyz);
+        let y = dot(in.ray, vol.up.xyz) / dot(vol.up.xyz, vol.up.xyz);
+        if z > 0.0 && max(abs(x), abs(y)) <= z * 1.00001 {
+            let uv = 0.5 + vec2<f32>(x, -y) * (0.5 / z);
+            return textureSampleLevel(gas_grid, gas_smp, uv, 0.0);
+        }
+    }
+    return integrate(in.ray, in.clip.xy);
 }

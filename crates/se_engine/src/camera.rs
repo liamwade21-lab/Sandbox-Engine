@@ -1871,6 +1871,15 @@ fn run_commands(
                 g.pick_preset(&arg);
             }
         }),
+        // volres SCALE: exercise the same volumetric quality as the settings slider.
+        "volres" => commands.queue(move |w: &mut World| {
+            if let Ok(scale) = arg.trim().parse::<f32>()
+                && scale.is_finite()
+                && let Some(mut g) = w.get_resource_mut::<crate::graphics::GraphicsSettings>()
+            {
+                g.quality.volume_resolution = scale.clamp(0.1, 1.0);
+            }
+        }),
         // vclouds 0|1|2: the volumetric clouds off (SE's flat clouds), High or Ultra (comparisons).
         "vclouds" => commands.queue(move |w: &mut World| {
             if let Some(mut g) = w.get_resource_mut::<crate::graphics::GraphicsSettings>() {

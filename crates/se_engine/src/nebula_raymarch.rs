@@ -11,6 +11,8 @@
 //! Like the elliptical galaxies (`ellipticals.rs`), a sphere around the model is drawn at infinity and the
 //! fragment shader marches along the view ray, so the volume works from outside and from inside.
 
+mod grid;
+
 use std::sync::Arc;
 
 use bevy::asset::RenderAssetUsages;
@@ -145,6 +147,10 @@ pub struct RaymarchParams {
     /// x: `uFlags.x`, y: `Raymarch_step_count` (`uIntData[0].x`)
     pub ints: UVec4,
     pub f: [Vec4; FLOAT_SLOTS],
+    /// World vectors to the right, up and centre of the main view's image plane.
+    pub right: Vec4,
+    pub up: Vec4,
+    pub forward: Vec4,
 }
 
 #[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
@@ -155,6 +161,9 @@ pub struct RaymarchMaterial {
     #[texture(1)]
     #[sampler(2)]
     pub noise: Handle<Image>,
+    #[texture(3)]
+    #[sampler(4)]
+    pub grid: Option<Handle<Image>>,
     /// `galaxies::nebula_model_bias` of the nebula's distance, so nearer volumes draw over farther ones.
     pub depth_bias: f32,
 }
@@ -223,6 +232,7 @@ fn draw_fade(px: f64, bright: f32) -> f32 {
 pub(crate) struct Volumes {
     mesh: Handle<Mesh>,
     noise: Handle<Image>,
+    grids: grid::Grids,
     slots: Vec<(Entity, Handle<RaymarchMaterial>)>,
     /// [`ModelConsts`] of every model of the set they were made from.
     consts: Option<(Arc<CustomModelSet>, Vec<ModelConsts>)>,
@@ -249,6 +259,7 @@ pub struct NebulaRaymarchPlugin;
 
 impl Plugin for NebulaRaymarchPlugin {
     fn build(&self, app: &mut App) {
+        grid::build(app);
         app.add_plugins(MaterialPlugin::<RaymarchMaterial>::default())
             .init_resource::<RaymarchAssign>()
             .init_resource::<Volumes>()
@@ -267,6 +278,9 @@ pub(crate) fn update_volumes(
     st: Option<ResMut<NebulaState>>,
     mut resident: ResMut<ResidentNebulae>,
     mut vols: ResMut<Volumes>,
+    mut grid: ResMut<grid::Frame>,
+    captures: Query<(), With<crate::capture::CaptureView>>,
+    graphics: Res<crate::graphics::GraphicsSettings>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut images: ResMut<Assets<Image>>,
     mut mats: ResMut<Assets<RaymarchMaterial>>,
@@ -342,8 +356,12 @@ pub(crate) fn update_volumes(
                 img: Vec4::ZERO,
                 ints: UVec4::ZERO,
                 f: [Vec4::ZERO; FLOAT_SLOTS],
+                right: Vec4::ZERO,
+                up: Vec4::ZERO,
+                forward: Vec4::ZERO,
             },
             noise: vols.noise.clone(),
+            grid: None,
             depth_bias: crate::galaxies::NEBULA_MODEL_BIAS,
         });
         let e = commands
@@ -358,8 +376,20 @@ pub(crate) fn update_volumes(
     // DAT_14080b5a4 (GlowBrightMin x coef(GlowMagnLimit)) x the draw factor x hdrNebulaRaymarchBright; the
     // alpha brightness is the draw factor.
     let glow = 10.0 * se_glow_bright(settings.glow_mag_limit, settings.glow_bright_min, settings.raymarch_bright);
+    let full = windows.iter().next().map_or(UVec2::ZERO, |w| w.resolution.physical_size());
+    let q = &graphics.quality;
+    // Offscreen views can have their own field of view and scene depth.
+    let size = if captures.is_empty() {
+        crate::render_scale::solid_size(full.x, full.y, q.solid_target_res, q.solid_resolution)
+    } else {
+        UVec2::ZERO
+    };
+    grid.start(&mut vols.grids, size, q.volume_resolution, &vols.noise);
     for (i, (e, mat)) in vols.slots.iter().enumerate() {
-        let Some(&(_, n, m, fade)) = wanted.get(i) else {
+        let Some(&(px, n, m, fade)) = wanted.get(i) else {
+            if mats.get(mat).is_some_and(|mm| mm.grid.is_some()) && let Some(mut mm) = mats.get_mut(mat) {
+                mm.grid = None;
+            }
             if let Ok(mut v) = vis.get_mut(*e) {
                 *v = Visibility::Hidden;
             }
@@ -376,7 +406,7 @@ pub(crate) fn update_volumes(
         };
         let v3 = |a: [f64; 3]| Vec3::new(a[0] as f32, a[1] as f32, a[2] as f32);
         if let Some(mut mm) = mats.get_mut(mat) {
-            let u = RaymarchParams {
+            let mut u = RaymarchParams {
                 center_rel: (rec.pos_pc - cam_pc).as_vec3().extend(rec.radius_pc as f32),
                 rot0: inv.x_axis.extend(0.0),
                 rot1: inv.y_axis.extend(0.0),
@@ -387,10 +417,24 @@ pub(crate) fn update_volumes(
                 img: Vec4::new(model.bright as f32 * glow * fade, fade, 0.0, 0.0),
                 ints: c.ints,
                 f: c.f,
+                right: Vec4::ZERO,
+                up: Vec4::ZERO,
+                forward: Vec4::ZERO,
+            };
+            // Small models already use very few pixels. Keep their precise rays and
+            // avoid dispatching any screen-sized work for them.
+            let image = if fade > 0.001 && px * c.bound >= 0.6 * height {
+                u.right = ((cam.rot * DVec3::X) * (half_fov * aspect)).as_vec3().extend(0.0);
+                u.up = ((cam.rot * DVec3::Y) * half_fov).as_vec3().extend(0.0);
+                u.forward = (cam.rot * DVec3::NEG_Z).as_vec3().extend(0.0);
+                grid.request(&mut vols.grids, &mut images, &u)
+            } else {
+                None
             };
             let bias = nebula_model_bias((rec.pos_pc - cam_pc).length());
             // Written only when it changes: a changed material is prepared again.
-            if !crate::stars::same_bytes(&mm.u, &u) || mm.depth_bias.to_bits() != bias.to_bits() {
+            if !crate::stars::same_bytes(&mm.u, &u) || mm.depth_bias.to_bits() != bias.to_bits() || mm.grid != image {
+                mm.grid = image;
                 mm.u = u;
                 mm.depth_bias = bias;
             }
@@ -408,6 +452,7 @@ pub(crate) fn update_volumes(
             *slot = Vec4::new(n as f32, fade, 0.0, 0.0);
         }
     }
+    grid.finish(&mut vols.grids);
 }
 
 #[cfg(test)]

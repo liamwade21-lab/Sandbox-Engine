@@ -37,6 +37,14 @@ pub fn gpu_budget_mb() -> u64 {
     GPU_BUDGET.get().copied().unwrap_or(4096)
 }
 
+/// Limit one temporary RGBA16F volume target to 1/128 of usable VRAM, at most
+/// 64 MiB. At most two nebulae and one accretion disk can request a target.
+/// Larger views still render directly at the scene resolution.
+pub(crate) fn volume_target_fits(size: UVec2, budget_mb: u64) -> bool {
+    let limit = budget_mb.min(8192) * 1024 * 1024 / 128;
+    u64::from(size.x) * u64::from(size.y) <= limit / 8
+}
+
 /// Query the adapter Bevy actually chose. A registry scan can pick a different card, or one
 /// that is no longer installed. Integrated GPUs also share their heap with the CPU.
 fn vulkan_memory(adapter: &bevy::render::renderer::RenderAdapter) -> Option<(u64, u64)> {

@@ -13,7 +13,7 @@
 // map (Skybox()). The pass runs before bloom and tone mapping.
 
 import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
-import super::accretion_disk::{Hole, VolRay, VOLUMETRIC_STOP, SPEED_OF_LIGHT, volume_step, sd_bounding, star_surface, transmission, linearstep, sstep};
+import super::accretion_disk::{Hole, VolRay, VOLUMETRIC_STOP, SPEED_OF_LIGHT, volume_step, sd_bounding, star_surface, transmission, linearstep, sstep, noise_tex};
 
 struct Lens {
     // x,y: tan(fov/2) in x and y, z: frame counter (noise animation), w: hole count.
@@ -37,6 +37,7 @@ struct Lens {
 @group(0) @binding(9) var env_ny: texture_2d<f32>;
 @group(0) @binding(10) var env_pz: texture_2d<f32>;
 @group(0) @binding(11) var env_nz: texture_2d<f32>;
+@group(0) @binding(12) var disk_map: texture_2d<f32>;
 
 const MAX_MARCH: i32 = 512;
 // gr_geodesic.glh: max_scale, the numerical derivative eps.
@@ -370,7 +371,7 @@ fn trace_geodesic(h: Hole, d: vec3<f32>) -> Trace {
         }
         let seg = r1 - r0;
         let seg_len = length(seg);
-        if seg_len > 0.0 {
+        if h.star.y > 0.0 && seg_len > 0.0 {
             let sd = seg / seg_len;
             let e = star_entry(h, r0 * 0.5, sd, seg_len * 0.5);
             if e >= 0.0 {
@@ -389,21 +390,9 @@ fn trace_geodesic(h: Hole, d: vec3<f32>) -> Trace {
     return res;
 }
 
-fn load_scene(p: vec2<i32>) -> vec3<f32> {
-    let dims = vec2<i32>(textureDimensions(scene));
-    return textureLoad(scene, clamp(p, vec2<i32>(0), dims - vec2<i32>(1)), 0).rgb;
-}
-
-// Bilinear lookup at a continuous pixel position (pixel centres at +0.5).
+// The scene and environment both use clamp-to-edge linear sampling.
 fn sample_scene(pos: vec2<f32>) -> vec3<f32> {
-    let q = pos - vec2<f32>(0.5);
-    let i = vec2<i32>(floor(q));
-    let f = fract(q);
-    let a = load_scene(i);
-    let b = load_scene(i + vec2<i32>(1, 0));
-    let c = load_scene(i + vec2<i32>(0, 1));
-    let d = load_scene(i + vec2<i32>(1, 1));
-    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+    return textureSampleLevel(scene, scene_sampler, pos / vec2<f32>(textureDimensions(scene)), 0.0).rgb;
 }
 
 // Mirror-repeat a screen coordinate in 0..1 so lookups that leave the screen land
@@ -487,7 +476,7 @@ fn sky(h: Hole, o: vec3<f32>, d0: vec3<f32>, dims: vec2<f32>) -> vec3<f32> {
             let zone = mix(0.001, inner, linearstep(0.0, 0.01, deflection));
             let dd = (fb - clamp(fb, vec2<f32>(zone), vec2<f32>(1.0 - zone))) / zone;
             edge = clamp(1.0 - sqrt(dot(dd, dd)), 0.0, 1.0);
-            if edge > 0.0 {
+            if edge > 0.0 && h.light.w > 0.0 {
                 let uv = clamp(vec2<f32>(fb.x, 1.0 - fb.y), vec2<f32>(0.0), vec2<f32>(1.0));
                 frame = sample_scene(clamp(uv * dims, vec2<f32>(0.5), dims - vec2<f32>(0.5)));
             }
@@ -527,6 +516,52 @@ fn view_dir(p: vec2<f32>, dims: vec2<f32>) -> vec3<f32> {
     return normalize(vec3<f32>(ndc.x * lens.view.x, ndc.y * lens.view.y, -1.0));
 }
 
+// The disk texture stores capture in the sign of its optical depth. Reconstruct
+// the gas on the same side of the shadow as the native ray. An ordinary bilinear
+// lookup leaks bright arcs into the shadow, and re-marching high curvature pixels
+// a second time stalls a whole group of neighbouring rays.
+const CAPTURE_BIAS: f32 = 0.00006103515625;
+
+fn sample_gas(uv: vec2<f32>, captured: bool) -> vec4<f32> {
+    let size = vec2<i32>(textureDimensions(disk_map));
+    let q = uv * vec2<f32>(size) - 0.5;
+    let i = vec2<i32>(floor(q));
+    let lo = max(i, vec2<i32>(0));
+    let hi = min(i + 1, size - 1);
+    let a = textureLoad(disk_map, lo, 0);
+    let b = textureLoad(disk_map, vec2<i32>(hi.x, lo.y), 0);
+    let c = textureLoad(disk_map, vec2<i32>(lo.x, hi.y), 0);
+    let d = textureLoad(disk_map, hi, 0);
+    let f = fract(q);
+    let w = vec4<f32>(1.0 - f.x, f.x, 1.0 - f.x, f.x) * vec4<f32>(1.0 - f.y, 1.0 - f.y, f.y, f.y);
+    let alpha = vec4<f32>(a.a, b.a, c.a, d.a);
+    let mask = (alpha < vec4<f32>(0.0)) == vec4<bool>(captured);
+    let keep = select(vec4<f32>(0.0), w, mask);
+    let sum = dot(keep, vec4<f32>(1.0));
+    let k = select(w, keep / max(sum, 1.0e-6), sum > 1.0e-6);
+    let depth = select(alpha, -alpha - CAPTURE_BIAS, alpha < vec4<f32>(0.0));
+    return vec4<f32>(a.rgb * k.x + b.rgb * k.y + c.rgb * k.z + d.rgb * k.w, dot(k, depth));
+}
+
+// Only the glowing gas is evaluated on the volume grid. The native pass below still
+// integrates the light path at each pixel and refines it near sharp bends and silhouettes.
+@fragment
+fn disk_fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
+    let dims = ceil(vec2<f32>(textureDimensions(scene)) * lens.sky2.w);
+    let h = lens.holes[0];
+    let d = view_dir(in.position.xy, dims);
+    if dot(d, h.dir_d.xyz) < cos(h.params.x) {
+        return vec4<f32>(0.0);
+    }
+    let t = trace_ray(h, d, step_jitter(in.position.xy));
+    let depth = min(t.sigma, 60000.0);
+    let r = vec4<f32>(t.emission * h.params.w, select(depth, -depth - CAPTURE_BIAS, t.captured));
+    if any(r != r) {
+        return vec4<f32>(0.0);
+    }
+    return min(r, vec4<f32>(60000.0));
+}
+
 @fragment
 fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let dims = vec2<f32>(textureDimensions(scene));
@@ -554,34 +589,78 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         let ev = d0.x * lens.sky0.xyz + d0.y * lens.sky1.xyz + d0.z * lens.sky2.xyz;
         return vec4<f32>(sample_env(ev), 1.0);
     }
+    // One full geodesic per pixel. Its neighbours give the local change in the sky direction
+    // across a pixel. Take derivatives before any lanes outside the lens have returned.
+    let h = lens.holes[max(best, 0)];
+    // When no separate pass ran, this binding aliases the tiny noise texture.
+    let separate = best == 0 && textureDimensions(disk_map).x > textureDimensions(noise_tex).x;
+    var tc = empty_trace(d0);
+    if best >= 0 {
+        if separate || h.disk1.z <= 0.0 {
+            tc = trace_geodesic(h, d0);
+        } else {
+            tc = trace_ray(h, d0, step_jitter(px));
+        }
+    }
+    // A captured ray has no outgoing direction. Its *last inward* direction
+    // whips around inside the shadow. Counting that as sky curvature triggered
+    // four extra background paths and an extra disk march over the black core.
+    // The fourth component still catches every mixed capture/escape edge.
+    let footprint = select(vec4<f32>(tc.dir, f32(best)), vec4<f32>(0.0, 0.0, 0.0, -2.0), tc.captured);
+    let dx = dpdxFine(footprint);
+    let dy = dpdyFine(footprint);
     if best < 0 {
         return original;
     }
-    let h = lens.holes[best];
-
-    // The centre ray carries the volume (disk and jets).
-    let tc = trace_ray(h, d0, step_jitter(px));
-    let emission = tc.emission * h.params.w;
-    let trans = transmission(tc.sigma);
+    let bend = max(dot(dx, dx), dot(dy, dy));
+    var emission = tc.emission * h.params.w;
+    var sigma = tc.sigma;
+    if separate {
+        if all(textureDimensions(disk_map) == textureDimensions(scene)) {
+            let gas = textureLoad(disk_map, vec2<i32>(px), 0);
+            emission = gas.rgb;
+            sigma = select(gas.a, -gas.a - CAPTURE_BIAS, gas.a < 0.0);
+        } else {
+            let gas = sample_gas(px / dims, tc.captured);
+            emission = gas.rgb;
+            sigma = gas.a;
+        }
+    }
+    let trans = transmission(sigma);
 
     // Impact parameter of the centre ray decides how many background sub-samples we spend.
     let cosa = dot(d0, h.dir_d.xyz);
     let sina = length(d0 - cosa * h.dir_d.xyz);
     let b0 = h.dir_d.w * sina;
     var bg = vec3<f32>(0.0);
-    if b0 < 14.0 || h.dir_d.w < 20.0 {
+    if sigma >= VOLUMETRIC_STOP {
+        // transmission() is exactly zero.
+    } else if b0 < 14.0 || h.dir_d.w < 20.0 {
         // 4 rotated-grid samples for a crisp, anti-aliased shadow edge, photon ring and star
         // limb (the sky, or the star's surface behind the centre ray's volume).
         var offs = array<vec2<f32>, 4>(
             vec2<f32>(-0.125, -0.375), vec2<f32>(0.375, -0.125),
             vec2<f32>(0.125, 0.375), vec2<f32>(-0.375, 0.125));
-        for (var s = 0; s < 4; s = s + 1) {
-            let d = view_dir(px + offs[s], dims);
-            let ts = trace_geodesic(h, d);
-            if ts.hit {
-                bg = bg + ts.surface * h.params.w;
-            } else if !ts.captured {
-                bg = bg + sky(h, ts.dir, d, dims);
+        // Trace all four paths on a star, across the shadow edge, or where the photon
+        // ring bends the sky sharply. Else keep four sky samples, using the local ray
+        // differentials. A fully captured footprint has no background to sample.
+        let limit = 24.0 * lens.view.y / dims.y;
+        let sharp = h.star.y > 0.0 || bend > limit * limit;
+        if sharp {
+            for (var s = 0; s < 4; s = s + 1) {
+                let d = view_dir(px + offs[s], dims);
+                let ts = trace_geodesic(h, d);
+                if ts.hit {
+                    bg = bg + ts.surface * h.params.w;
+                } else if !ts.captured {
+                    bg = bg + sky(h, ts.dir, d, dims);
+                }
+            }
+        } else if !tc.captured {
+            for (var s = 0; s < 4; s = s + 1) {
+                let d = view_dir(px + offs[s], dims);
+                let o = tc.dir + offs[s].x * dx.xyz + offs[s].y * dy.xyz;
+                bg = bg + sky(h, o, d, dims);
             }
         }
         bg = bg * 0.25;
@@ -590,7 +669,8 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     } else if !tc.captured {
         bg = sky(h, tc.dir, d0, dims);
     }
-    var colour = bg * trans + emission;    // Keep NaN / overflow out of the frame (bloom would spread it over the screen).
+    var colour = bg * trans + emission;
+    // Keep NaN / overflow out of the frame (bloom would spread it over the screen).
     if any(colour != colour) {
         colour = vec3<f32>(0.0);
     }

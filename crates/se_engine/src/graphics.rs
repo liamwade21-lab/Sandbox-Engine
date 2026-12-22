@@ -3,7 +3,7 @@
 //!
 //! Preset keys the port maps: `MSAALevel`, `FXAA`, `AnisotropyLevel` (planet surface textures), `LandLOD`
 //! and `LandTargetRes` (terrain subdivision), `MaxTilesPerFrame` (terrain tiles started per frame),
-//! `VolumResolution` (ray-march steps of the nebula volumes), `StarPointMethod` (star points) and
+//! `VolumResolution` (resolution of large nebulae and accretion disks), `StarPointMethod` (star points) and
 //! `WarpPrecision` (black hole ray-march step), and the solids' render resolution `SolidResolution`,
 //! `SolidTargetRes`, `SolidUpscaleMode` and `SolidFXAA` (`render_scale.rs`), and the port's own
 //! `VolumetricClouds`, `Vegetation` and `Cities`, which SE's preset files lack ([`preset_volumetric_clouds`],

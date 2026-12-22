@@ -252,14 +252,19 @@ fn disk_properties(h: Hole, pos: vec3<f32>, time: f32, ray_dist: f32) -> VolProp
         temp = linearstep(1.0, 4.32, r);
     }
     // Gradient shadows: the noise a shadow length further out.
-    if r > 12.0 {
+    // Bound the change a shadow can make. For very dim disks even full
+    // contrast is below a half-float step at black. The heating term is
+    // below one millionth of the T^4 of the coolest Planck table entry.
+    let density = abs(5.0e-4 * dens * prop.density * turbulence * h.disk2.z);
+    let incident = density * length(h.light.rgb) / (100.0 + rho * rho);
+    if r > 12.0 && h.jet1.z != 0.0 && (incident * h.params.w > 1.0e-8 || incident > 3.0e-10) {
         let sl = h.jet1.w;
         let rg = r + sl;
         let rrg = 0.75 * sqrt(rg) * h.disk3.z;
         let tetag = teta0 * (8.0 / PI) + beta * (1.0 + 0.02 * h.disk1.y - 1.3 * rg);
         prop.gradient = smoothstep(12.0, 30.0, r) * (shell_fbm(h, vec3<f32>(rrg, tetag, hh), time, ray_dist) - turbulence) / (turbulence * sl + 1.0e-4);
     }
-    prop.density = abs(5.0e-4 * dens * prop.density * turbulence * h.disk2.z);
+    prop.density = density;
     prop.temp = mix(1.0, turbulence, h.disk5.z) * temp * h.disk1.x;
     prop.velocity = normalize(vec3<f32>(-pos.z, 0.0, pos.x)) * beta;
     prop.emission = h.disk2.y;
@@ -270,7 +275,7 @@ fn jet_properties(h: Hole, pos: vec3<f32>, time: f32) -> VolProps {
     var prop = no_props();
     let jet_density = h.jet3.y;
     let jet_length = h.jet2.z;
-    if jet_density <= 0.0 {
+    if jet_density <= 0.0 || abs(pos.y) <= 0.5 || abs(pos.y) >= jet_length {
         return prop;
     }
     var pj = -sign(pos.y) * pos;
@@ -335,7 +340,8 @@ fn volume_step(h: Hole, pos: vec3<f32>, ray_dir: vec3<f32>, dt: f32, ray_dist: f
     }
     let r = length(pos);
     let illum = prop.density * (1.0 + clamp(h.jet1.z * prop.gradient, -1.0, 1.0)) * h.light.rgb / (100.0 + r * r);
-    let temp = pow(2.0e14 * length(illum) + pow(prop.temp, 4.0), 0.25);
+    let t2 = prop.temp * prop.temp;
+    let temp = sqrt(sqrt(2.0e14 * length(illum) + t2 * t2));
     let emiss = shifted_emission(h, r, h.dir_d.w, ray_dir, prop.velocity, temp) * prop.emission + illum;
     // Densities are per render-sphere unit, steps in r_s.
     let dts = dt * h.params.y;

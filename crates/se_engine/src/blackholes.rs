@@ -1,9 +1,8 @@
 //! Black holes, neutron stars and white dwarfs: gravitational lensing, the light-bent star
 //! surface, volumetric accretion disks and jets.
 //!
-//! Everything is a single HDR post-process on the main camera (see
-//! `assets/shaders/blackhole_lens.wesl` and `docs/blackholes.md`), SE's einstein.glsl in its
-//! single-pass mode. Each frame this module finds the catalog black holes, neutron stars and
+//! HDR lensing on the main camera. Large disks can integrate their gas separately before the
+//! native-resolution shadow, star and lensed sky. Each frame we find the black holes, neutron stars and
 //! white dwarfs (SE's class-11 stars, all drawn by its GR shader) whose render sphere is big
 //! enough on screen to matter, converts them to camera-space uniforms (direction, distance in
 //! SE's gravRadius, disk frame, SE's MetricParams/StarParams/DiskParams/JetParams) and attaches
@@ -28,7 +27,8 @@ use bevy::render::render_asset::RenderAssets;
 use bevy::render::render_resource::binding_types::{sampler, texture_2d, uniform_buffer};
 use bevy::render::render_resource::*;
 use bevy::render::renderer::{RenderContext, ViewQuery};
-use bevy::render::texture::GpuImage;
+use bevy::render::diagnostic::RecordDiagnostics;
+use bevy::render::texture::{GpuImage, TextureCache};
 use bevy::render::view::ViewTarget;
 use bevy::render::{RenderApp, RenderStartup};
 use se_core::catalog::ObjectRef;
@@ -97,6 +97,7 @@ pub struct BlackHoleLens {
     /// Columns of the view -> environment rotation; `sky0.w` 1 when the environment map is valid.
     pub sky0: Vec4,
     pub sky1: Vec4,
+    /// xyz: final rotation column. w: the player's gas resolution scale.
     pub sky2: Vec4,
     pub holes: [HoleUniform; MAX_HOLES],
 }
@@ -657,6 +658,7 @@ fn update_lens(
     sim: Res<SimTime>,
     cam: Res<FlyCamera>,
     settings: Res<BlackHoleSettings>,
+    graphics: Res<crate::graphics::GraphicsSettings>,
     windows: Query<&Window>,
     cams: Query<(Entity, Has<BlackHoleLens>), With<MainCamera>>,
     mut list: ResMut<BhList>,
@@ -673,6 +675,9 @@ fn update_lens(
     surfaces.0.clear();
     let Some((cam_e, has_lens)) = cams.iter().next() else { return };
     if settings.quality == 0 || std::env::var_os("SE_NO_BLACKHOLES").is_some() {
+        if has_lens {
+            commands.entity(cam_e).remove::<BlackHoleLens>();
+        }
         return;
     }
     let cat = &data.catalog;
@@ -820,7 +825,7 @@ fn update_lens(
         view: Vec4::new(tan_x as f32, tan_y as f32, (*frame % 4096) as f32, found.len().min(MAX_HOLES) as f32),
         sky0: rot.x_axis.as_vec3().extend(if env_ok { 1.0 } else { 0.0 }),
         sky1: rot.y_axis.as_vec3().extend(if std::env::var_os("SE_BH_ENVTEST").is_some() { 1.0 } else { 0.0 }),
-        sky2: rot.z_axis.as_vec3().extend(0.0),
+        sky2: rot.z_axis.as_vec3().extend(graphics.quality.volume_resolution.clamp(0.5, 1.0)),
         holes: [HoleUniform::default(); MAX_HOLES],
     };
     for (slot, (_, hole, _, _)) in lens.holes.iter_mut().zip(found.iter()) {
@@ -965,6 +970,7 @@ struct LensPipeline {
     sampler: Sampler,
     noise_sampler: Sampler,
     pipeline: CachedRenderPipelineId,
+    volume: CachedRenderPipelineId,
 }
 
 fn init_pipeline(
@@ -991,6 +997,8 @@ fn init_pipeline(
                 texture_2d(TextureSampleType::Float { filterable: true }),
                 texture_2d(TextureSampleType::Float { filterable: true }),
                 texture_2d(TextureSampleType::Float { filterable: true }),
+                // Emission and optical depth of the most prominent disk, or the scene if unused.
+                texture_2d(TextureSampleType::Float { filterable: true }),
             ),
         ),
     );
@@ -1005,20 +1013,42 @@ fn init_pipeline(
     let sampler = render_device.create_sampler(&linear(AddressMode::ClampToEdge));
     let noise_sampler = render_device.create_sampler(&linear(AddressMode::Repeat));
     let shader: Handle<Shader> = asset_server.load("shaders/blackhole_lens.wesl");
-    let pipeline = pipeline_cache.queue_render_pipeline(RenderPipelineDescriptor {
-        label: Some("blackhole_lens".into()),
+    let make = |name: &'static str, entry: &'static str| pipeline_cache.queue_render_pipeline(RenderPipelineDescriptor {
+        label: Some(name.into()),
         layout: vec![layout.clone()],
         vertex: fullscreen.to_vertex_state(),
         fragment: Some(FragmentState {
-            shader,
+            shader: shader.clone(),
+            entry_point: Some(entry.into()),
             targets: vec![Some(ColorTargetState { format: HDR_FORMAT, blend: None, write_mask: ColorWrites::ALL })],
             ..default()
         }),
         ..default()
     });
-    commands.insert_resource(LensPipeline { layout, sampler, noise_sampler, pipeline });
+    let pipeline = make("blackhole_lens", "fragment");
+    let volume = make("blackhole_disk", "disk_fragment");
+    commands.insert_resource(LensPipeline { layout, sampler, noise_sampler, pipeline, volume });
 }
 
+// Only amortize a large, visible disk. Small lenses and stellar surfaces use the original
+// full-resolution path. No target is retained by a camera once the object is left behind.
+fn disk_size(lens: &BlackHoleLens, full: UVec2, budget_mb: u64) -> Option<UVec2> {
+    let h = lens.holes[0];
+    let scale = lens.sky2.w;
+    if !(0.5..=1.0).contains(&scale) || full.min_element() < 540 || h.disk1.z <= 0.0 || h.star.y > 0.0 || lens.sky1.w > 0.5 {
+        return None;
+    }
+    let half_view = lens.view.xy().length().atan();
+    if h.params.x < 0.5 * half_view || -h.dir_d.z < (half_view + h.params.x).min(std::f32::consts::PI).cos() {
+        return None;
+    }
+    // Even at scale 1, keeping the long gas loop out of the sky shader reduces register pressure.
+    // If the volume won't fit, trace directly as for a small or distant disk.
+    let size = (full.as_vec2() * scale).ceil().as_uvec2();
+    crate::memory::volume_target_fits(size, budget_mb).then_some(size)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn lens_pass(
     // `&BlackHoleLens` too: once the last lens is removed, Bevy keeps the view's stale uniform
     // index while the buffer behind it is refilled from fresh staging memory (garbage), so a
@@ -1029,9 +1059,10 @@ fn lens_pass(
     uniforms: Res<ComponentUniforms<BlackHoleLens>>,
     images: Option<Res<BlackHoleImages>>,
     gpu_images: Res<RenderAssets<GpuImage>>,
+    mut textures: ResMut<TextureCache>,
     mut ctx: RenderContext,
 ) {
-    let (target, index, _) = view.into_inner();
+    let (target, index, lens) = view.into_inner();
     if target.main_texture_format() != HDR_FORMAT {
         return;
     }
@@ -1049,13 +1080,14 @@ fn lens_pass(
     }
     let layout = pipeline_cache.get_bind_group_layout(&pipe.layout);
     let post = target.post_process_write();
-    let bind = ctx.render_device().create_bind_group(
+    let device = ctx.render_device().clone();
+    let group = |disk: &TextureView| device.create_bind_group(
         "blackhole_lens_group",
         &layout,
         &BindGroupEntries::sequential((
             post.source,
             &pipe.sampler,
-            binding,
+            binding.clone(),
             &planck.texture_view,
             &noise.texture_view,
             &pipe.noise_sampler,
@@ -1065,12 +1097,40 @@ fn lens_pass(
             &env[3].texture_view,
             &env[4].texture_view,
             &env[5].texture_view,
+            disk,
         )),
     );
-    let mut pass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
+    let diag = ctx.diagnostic_recorder();
+    let diag = diag.as_deref();
+    let full = UVec2::new(target.main_texture().width(), target.main_texture().height());
+    let disk = disk_size(lens, full, crate::memory::gpu_budget_mb()).zip(pipeline_cache.get_render_pipeline(pipe.volume)).map(|(size, volume)| {
+        let tex = textures.get(&device, TextureDescriptor {
+            label: Some("blackhole_disk"),
+            size: Extent3d { width: size.x, height: size.y, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: HDR_FORMAT,
+            usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let span = diag.time_span(ctx.command_encoder(), "blackhole_disk");
+        draw_lens(ctx.command_encoder(), &tex.default_view, volume, &group(post.source), index.index());
+        span.end(ctx.command_encoder());
+        tex
+    });
+    // The small, already bound noise image signals the direct path, even at 1:1 volume scale.
+    let bind = group(disk.as_ref().map_or(&noise.texture_view, |tex| &tex.default_view));
+    let span = diag.time_span(ctx.command_encoder(), "blackhole_lens");
+    draw_lens(ctx.command_encoder(), post.destination, pipeline, &bind, index.index());
+    span.end(ctx.command_encoder());
+}
+
+fn draw_lens(encoder: &mut CommandEncoder, dest: &TextureView, pipeline: &RenderPipeline, bind: &BindGroup, offset: u32) {
+    let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
         label: Some("blackhole_lens_pass"),
         color_attachments: &[Some(RenderPassColorAttachment {
-            view: post.destination,
+            view: dest,
             depth_slice: None,
             resolve_target: None,
             ops: Operations::default(),
@@ -1081,7 +1141,7 @@ fn lens_pass(
         multiview_mask: None,
     });
     pass.set_pipeline(pipeline);
-    pass.set_bind_group(0, &bind, &[index.index()]);
+    pass.set_bind_group(0, bind, &[offset]);
     pass.draw(0..3, 0..1);
 }
 
@@ -1161,6 +1221,44 @@ mod tests {
         warp = 50.0;
         add(&mut cat, "Star \"N6\" { RA 10 0 0 Dec 1 0 0 Dist 8 Class \"Q\" }\n", "test.sc");
         check(&mut list, &cat, warp);
+    }
+
+    #[test]
+    fn lens_and_volume_share_the_shader_layout() {
+        use crate::shader_text::{assert_same_record, shader, source};
+        let rust = source("blackholes.rs");
+        assert_same_record(&rust, "HoleUniform", &shader("accretion_disk.wesl"), "Hole", &[], &[]);
+        assert_same_record(
+            &rust, "BlackHoleLens", &shader("blackhole_lens.wesl"), "Lens",
+            &[("MAX_HOLES", MAX_HOLES)], &[("HoleUniform", "Hole")],
+        );
+    }
+
+    #[test]
+    fn only_a_large_visible_disk_gets_a_separate_volume_pass() {
+        let mut lens = BlackHoleLens { view: Vec4::new(1.0, 0.5, 0.0, 1.0), ..default() };
+        let size = UVec2::new(3441, 1441);
+        lens.sky2.w = 0.5;
+        lens.holes[0].params.x = 1.3;
+        lens.holes[0].dir_d.z = -1.0;
+        assert_eq!(disk_size(&lens, size, 8192), None); // no gas
+        lens.holes[0].disk1.z = 1.0;
+        assert_eq!(disk_size(&lens, size, 8192), Some(UVec2::new(1721, 721)));
+        assert_eq!(disk_size(&lens, UVec2::new(640, 480), 8192), None);
+        assert_eq!(disk_size(&lens, size, 1024), None); // over the temporary target budget
+        lens.sky2.w = 1.0;
+        assert_eq!(disk_size(&lens, size, 4096), None);
+        assert_eq!(disk_size(&lens, size, 8192), Some(size));
+        assert_eq!(disk_size(&lens, UVec2::new(7680, 4320), 24576), None);
+        lens.sky2.w = 0.5;
+        lens.holes[0].star.y = 1.0;
+        assert_eq!(disk_size(&lens, size, 8192), None); // stellar surface
+        lens.holes[0].star.y = 0.0;
+        lens.holes[0].params.x = 0.1;
+        assert_eq!(disk_size(&lens, size, 8192), None);
+        lens.holes[0].params.x = 1.3;
+        lens.holes[0].dir_d.z = 1.0;
+        assert_eq!(disk_size(&lens, size, 8192), None); // behind the camera
     }
 
     #[test]
