@@ -539,26 +539,75 @@ fn angular_radius(key: TileKey) -> f64 {
         .fold(0.0, f64::max)
 }
 
-/// Cells whose nearest point lies within `range` (m) of a camera at direction `dir` (body frame,
-/// unit) and `height` m above the ground, on a body of radius `r`.
-fn cells_in_range(dir: DVec3, height: f64, r: f64, range: f64, edge: f64, out: &mut Vec<(TileKey, f64)>) {
-    fn walk(key: TileKey, dir: DVec3, height: f64, r: f64, range: f64, edge: f64, out: &mut Vec<(TileKey, f64)>) {
-        let ang = key.center_dir().dot(dir).clamp(-1.0, 1.0).acos();
-        let ground = ((ang - angular_radius(key)).max(0.0)) * r;
-        let d = (ground * ground + height * height).sqrt();
+// Trees, grass, buildings and streets each walk the same six faces twice,
+// for visible cells and the slightly wider retention range. A cell's cone
+// depends only on its key. Its exact distance is common to all those walks.
+struct CellReach {
+    center: DVec3,
+    angle: f64,
+    distance: f64,
+    generation: u64,
+}
+
+#[derive(Default)]
+pub(crate) struct CellSearch {
+    cones: bevy::platform::collections::HashMap<TileKey, CellReach>,
+    generation: u64,
+    dir: DVec3,
+    height: f64,
+    radius: f64,
+}
+
+impl CellSearch {
+    fn begin(&mut self, dir: DVec3, height: f64, radius: f64) {
+        // Keep a moving neighbourhood, not the history of the whole trip.
+        if self.cones.len() >= 8192 {
+            self.cones.retain(|_, c| c.generation == self.generation);
+        }
+        if self.dir != dir || self.height != height || self.radius != radius {
+            self.generation += 1;
+            self.dir = dir;
+            self.height = height;
+            self.radius = radius;
+        }
+    }
+
+    fn distance(&mut self, key: TileKey) -> f64 {
+        let c = self.cones.entry(key).or_insert_with(|| CellReach {
+            center: key.center_dir(),
+            angle: angular_radius(key),
+            distance: 0.0,
+            generation: self.generation.wrapping_sub(1),
+        });
+        if c.generation != self.generation {
+            let ang = c.center.dot(self.dir).clamp(-1.0, 1.0).acos();
+            let ground = (ang - c.angle).max(0.0) * self.radius;
+            c.distance = (ground * ground + self.height * self.height).sqrt();
+            c.generation = self.generation;
+        }
+        c.distance
+    }
+
+    fn walk(&mut self, key: TileKey, range: f64, edge: f64, out: &mut Vec<(TileKey, f64)>) {
+        let d = self.distance(key);
         if d > range {
             return;
         }
-        if is_cell(key, r, edge) {
+        if is_cell(key, self.radius, edge) {
             out.push((key, d));
             return;
         }
-        for c in key.children() {
-            walk(c, dir, height, r, range, edge, out);
+        for child in key.children() {
+            self.walk(child, range, edge, out);
         }
     }
-    for face in CubeFace::ALL {
-        walk(TileKey::root(face), dir, height, r, range, edge, out);
+
+    fn find(&mut self, range: f64, edge: f64, out: &mut Vec<(TileKey, f64)>) {
+        if self.height <= range {
+            for face in CubeFace::ALL {
+                self.walk(TileKey::root(face), range, edge, out);
+            }
+        }
     }
 }
 
@@ -657,6 +706,7 @@ pub(crate) fn update_scatter(
     bodies: Query<(Entity, &SystemBody, &Terrain)>,
     stars: Query<&SystemBody>,
     surface_draw: Res<crate::throw::SurfaceDraw>,
+    mut search: Local<CellSearch>,
 ) {
     out.jobs.clear();
     out.page_uploads.clear();
@@ -762,22 +812,23 @@ pub(crate) fn update_scatter(
         sc.season = data.as_deref().map_or(Vec4::ZERO, |d| season_of(&d.catalog, body, &stars, sun_dir, sim.jd));
         sc.season_jd = sim.jd;
     }
+    search.begin(dir, height, r);
     let mut wanted = Vec::new();
     // Keep cells a little past the range (no thrashing at the edge).
     let mut keep: Vec<(TileKey, f64)> = Vec::new();
     if plants {
-        cells_in_range(dir, height, r, range, CELL_EDGE_M, &mut wanted);
-        cells_in_range(dir, height, r, range * 1.15, CELL_EDGE_M, &mut keep);
+        search.find(range, CELL_EDGE_M, &mut wanted);
+        search.find(range * 1.15, CELL_EDGE_M, &mut keep);
     }
     // The grass's finer cells near the camera (not in the test).
     let mut grass_cells = HashSet::new();
     if plants && sc.veg != VegKind::Test && lib.grass > 0 && lv.grass_range > 0.0 {
         let mut g = Vec::new();
-        cells_in_range(dir, height, r, lv.grass_range as f64 + 10.0, GRASS_EDGE_M, &mut g);
+        search.find(lv.grass_range as f64 + 10.0, GRASS_EDGE_M, &mut g);
         grass_cells.extend(g.iter().map(|c| c.0));
         wanted.extend(g);
         let mut gk = Vec::new();
-        cells_in_range(dir, height, r, (lv.grass_range as f64 + 10.0) * 1.15, GRASS_EDGE_M, &mut gk);
+        search.find((lv.grass_range as f64 + 10.0) * 1.15, GRASS_EDGE_M, &mut gk);
         keep.extend(gk);
     }
     let keep: std::collections::HashSet<TileKey> = keep.into_iter().map(|c| c.0).collect();
@@ -786,19 +837,19 @@ pub(crate) fn update_scatter(
     let mut bwanted: Vec<(TileKey, f64, u32)> = Vec::new();
     if buildings_on(&sc, &lib, terrain) {
         let (mut near, mut far, mut nk, mut fk) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-        cells_in_range(dir, height, r, lv.build_range, CELL_EDGE_M, &mut near);
-        cells_in_range(dir, height, r, lv.far_range, FAR_EDGE_M, &mut far);
+        search.find(lv.build_range, CELL_EDGE_M, &mut near);
+        search.find(lv.far_range, FAR_EDGE_M, &mut far);
         bwanted.extend(near.into_iter().map(|(k, d)| (k, d, 1)));
         // Not the far cells wholly inside the near buildings' range (they would draw none there).
         bwanted.extend(far.into_iter().filter(|&(k, d)| d + node_edge(k, r) * 1.5 > lv.build_range * 0.85).map(|(k, d)| (k, d, 2)));
-        cells_in_range(dir, height, r, lv.build_range * 1.15, CELL_EDGE_M, &mut nk);
-        cells_in_range(dir, height, r, lv.far_range * 1.15, FAR_EDGE_M, &mut fk);
+        search.find(lv.build_range * 1.15, CELL_EDGE_M, &mut nk);
+        search.find(lv.far_range * 1.15, FAR_EDGE_M, &mut fk);
         // The street objects' cells: towns of level 2 and up, not a colony's under its domes.
         let mut sk = Vec::new();
         if lv.street_range > 0.0 && terrain.civ.is_some_and(|c| c.0 >= 2) && !terrain.domes {
             let mut st = Vec::new();
-            cells_in_range(dir, height, r, lv.street_range as f64, CELL_EDGE_M, &mut st);
-            cells_in_range(dir, height, r, lv.street_range as f64 * 1.15, CELL_EDGE_M, &mut sk);
+            search.find(lv.street_range as f64, CELL_EDGE_M, &mut st);
+            search.find(lv.street_range as f64 * 1.15, CELL_EDGE_M, &mut sk);
             out.streets = !st.is_empty();
             bwanted.extend(st.into_iter().map(|(k, d)| (k, d, 3)));
         }
@@ -807,8 +858,12 @@ pub(crate) fn update_scatter(
     } else {
         sc.bcells.clear();
     }
-    let used: std::collections::HashSet<u32> = sc.cells.values().chain(sc.bcells.values()).map(|c| c.slot).collect();
-    sc.free_slots = (0..SLOTS).rev().filter(|s| !used.contains(s)).collect();
+    let mut used = [false; SLOTS as usize];
+    for c in sc.cells.values().chain(sc.bcells.values()) {
+        used[c.slot as usize] = true;
+    }
+    sc.free_slots.clear();
+    sc.free_slots.extend((0..SLOTS).rev().filter(|&s| !used[s as usize]));
     // New cells, nearest first. Every resident cell's job goes to the render world, nearest first:
     // it places the slots it has not placed yet, a few a frame (`gpu.rs` `prepare`), so a job is
     // never lost while the passes are not ready.
@@ -1110,6 +1165,48 @@ impl DMat3Ext {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cached_cell_walk_keeps_membership_distance_and_order() {
+        // Reference traversal at face edges and corners, after a turn, an
+        // altitude change, a camera jump and a change of planet radius.
+        fn visit(key: TileKey, view: &CellSearch, range: f64, edge: f64, out: &mut Vec<(TileKey, f64)>) {
+            let a = key.center_dir().dot(view.dir).clamp(-1.0, 1.0).acos();
+            let g = (a - angular_radius(key)).max(0.0) * view.radius;
+            let d = (g * g + view.height * view.height).sqrt();
+            if d <= range {
+                if is_cell(key, view.radius, edge) {
+                    out.push((key, d));
+                } else {
+                    for c in key.children() {
+                        visit(c, view, range, edge, out);
+                    }
+                }
+            }
+        }
+        let mut search = CellSearch::default();
+        for (dir, height, r) in [
+            (DVec3::Y, 1.5, 6_371_000.0),
+            (DVec3::ONE.normalize(), 1.5, 6_371_000.0),
+            (DVec3::ONE.normalize(), 450.0, 6_371_000.0),
+            (DVec3::ONE.normalize(), 450.0, 875_000.0),
+            (DVec3::new(0.0, 1.0, 1.0).normalize(), 1.0, 875_000.0),
+            (-DVec3::X, 30_000.0, 1_743_000.0),
+        ] {
+            search.begin(dir, height, r);
+            for (range, edge) in [(6800.0, CELL_EDGE_M), (130.0, GRASS_EDGE_M), (20_000.0, FAR_EDGE_M)] {
+                let mut expected = Vec::new();
+                for face in CubeFace::ALL {
+                    visit(TileKey::root(face), &search, range, edge, &mut expected);
+                }
+                for _ in 0..2 {
+                    let mut actual = Vec::new();
+                    search.find(range, edge, &mut actual);
+                    assert_eq!(actual, expected);
+                }
+            }
+        }
+    }
 
     #[test]
     fn cells_are_400_to_800_m() {

@@ -42,6 +42,7 @@ use crate::data::SeData;
 mod bindings;
 mod lava;
 mod order;
+mod skirt_pass;
 use crate::surface_tex::{BiomeUniform, SOIL_WRAP_M, SurfaceTextures};
 use crate::system::{BodyLighting, MAX_LIGHTS, SystemBody, SystemMember};
 use crate::universe::{MeterScale, ScaleAnchor, UOrientation, UPosition, UniverseSet};
@@ -893,8 +894,8 @@ impl Material for PlanetMaterial {
     }
     fn alpha_mode(&self) -> AlphaMode {
         // The sea surface lets the seabed (drawn by the ground pass) show through from above.
-        // A node's skirts in the alpha-mask phase, which Bevy draws after the opaque one in the same
-        // pass (nothing is discarded): hidden behind the neighbours' ground already drawn, their
+        // The alpha-mask phase runs after opaque ground, in its own pass on dense terrain
+        // (see skirt_pass). Nothing is discarded. Behind the neighbours' ground, the skirts'
         // pixels fail the depth test before shading. Drawn with their node they were shaded in full
         // wherever they came before the neighbour that hides them: a third of the ground's GPU time
         // near the surface (2026-11-04, the user's planet at Ultra 3440x1440: 9 of 25 ms).
@@ -1863,6 +1864,7 @@ pub struct TerrainPlugin;
 impl Plugin for TerrainPlugin {
     fn build(&self, app: &mut App) {
         order::build(app);
+        skirt_pass::build(app);
         app.add_plugins(MaterialPlugin::<PlanetMaterial>::default())
             .add_plugins(MaterialPlugin::<CloudMaterial>::default())
             .add_plugins(crate::brown_dwarf::BrownDwarfPlugin)
