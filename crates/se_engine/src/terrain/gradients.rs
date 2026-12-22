@@ -42,9 +42,13 @@ impl Gradients {
         Some(table)
     }
 
+    pub(super) fn ready_texture(&self) -> Option<&Handle<Image>> {
+        self.ready.load(Ordering::Acquire).then_some(&self.image)
+    }
+
     pub(super) fn texture(&self, noise: VertexNoise) -> Option<&Handle<Image>> {
         let terra = matches!(noise, VertexNoise::Terra | VertexNoise::TerraPartial | VertexNoise::TerraClimate);
-        (terra && self.ready.load(Ordering::Acquire)).then_some(&self.image)
+        if terra { self.ready_texture() } else { None }
     }
 }
 

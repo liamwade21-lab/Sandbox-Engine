@@ -23,8 +23,10 @@ out of it on 2026-11-29, word for word. Read it before working in this area; kee
   `gg_hash`. The last plane repeats the first on every axis. The table uses about 5.2 MiB.
   Below a 2 GiB budget, or before the table is ready, use the original calculation. Keep
   binding 25 unfiltered. Airless worlds still need the 64 × 64 × 64 cellular noise there.
+  Flat cloud shells can read the same gradient table. Volumetric cover still uses the original hash.
 * `terrain/bindings.rs` packs 16 immutable patch uniforms per page at binding 0. Binding 15 picks the
-  slot. Ground and edge walls share a slot. Water has its own. Binding 37 holds biome tables shared
+  ground slot. Flat clouds use a separate page per 16 records with the index at binding 11.
+  Ground and edge walls share a slot. Water has its own. Binding 37 holds biome tables shared
   across the body. When collision maps change, replace the shared patch and start with an empty
   uniform cache so queued frames keep their old maps and values together.
 * Large nebulae use `nebula_raymarch/grid.rs` to march up to two visible volumes before transparent
@@ -126,7 +128,7 @@ out of it on 2026-11-29, word for word. Read it before working in this area; kee
   later frame: this was the user's 80 to 40 fps. Keep the peak down: a limit on every cache of GPU
   objects (at most `PORT_LAND_NODES`, 4000, terrain nodes, the tile textures `TEXTURE_CACHE_MB`), a pool
   instead of a buffer per object, and shared terrain pages and biome tables as described above. se.log says
-  "wgpu: a new peak" every 2,000 buffers. Flat cloud shells (a material and a buffer each) are made only
+  "wgpu: a new peak" every 2,000 buffers. Flat cloud shells are made only
   for nodes down to `FLAT_CLOUD_MAX_LEVEL` while the 3D clouds draw the clouds; when flat clouds are
   really drawn (`TerrainQuality::fine_flat_clouds`: clouds off, capture views) the drawn nodes get theirs
   on demand (`shell_jobs`). `SE_FLAT_FINE=1` makes them all for comparisons. When comparing GPU times

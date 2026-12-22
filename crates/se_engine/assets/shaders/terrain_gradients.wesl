@@ -15,8 +15,8 @@ fn fill(@builtin(global_invocation_id) id: vec3<u32>) {
     textureStore(result, id, vec4<f32>(g, inverseSqrt(g.x * g.x + g.y * g.y + g.z * g.z)));
 }
 
-// The material already has a 3D noise slot. Airless patches still bind the
-// original 64-cube there, and only terra variants may read the 70-cube.
+// Terra patches and flat clouds can use the 70-cube. Airless patches
+// keep the original 64-cube in this slot for their cellular noise.
 @if(!MAKE_GRADIENTS) @group(constants::MATERIAL_BIND_GROUP) @binding(25) var noise_tex: texture_3d<f32>;
 
 @if(!MAKE_GRADIENTS) fn corner(i: vec3<i32>, d: vec3<f32>) -> f32 {

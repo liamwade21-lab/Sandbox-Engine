@@ -12,6 +12,11 @@ from it, never its code, shaders or textures.
 
 ## Gotchas
 
+* Flat shells use their own pages of 16 `CloudUniform` records in `terrain/bindings.rs`.
+  Binding 0 holds the page. Binding 11 selects the shell, while `CloudUniform.slot`
+  still selects the light record. Binding 25 reuses the terrain gradient table when
+  available. Only the flat shell fragment enables `CLOUD_GRADIENTS`. The other
+  cover passes and the low memory path use the same `gg_noise` directly.
 - Volumetric clouds (`volumetric_clouds.rs`, `volumetric_clouds.wesl`, plan in
   `docs/spec-volumetric-clouds-weather.md`): full-screen passes in `Core3d` after the main pass,
   before render_scale's `SolidUpscaleSet`, drawing into the solids' corner of the main texture. They

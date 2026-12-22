@@ -1,3 +1,6 @@
+import super::gas_giant::gg_noise;
+import super::terrain_gradients::cached_noise;
+
 // Cloud cover generators, shared by the flat cloud shells (clouds.wesl) and the volumetric clouds'
 // cover map (volumetric_clouds.wesl): SE's terra clouds (`se_terra_clouds`) and the port's own
 // procedural clouds (`proc_clouds`). Points are unit directions in the cloud layer's frame (y the pole).
@@ -94,40 +97,13 @@ fn fbm_aa(p: vec3<f32>, octaves: i32, fw: f32) -> f32 {
 // FbmClouds; tg_clouds_color.glsl), with SE's hash Perlin noise and spherical Fibonacci cells as in
 // planet.wesl's gas giants. The point is the unit direction in the layer's frame (y the pole).
 
-fn se_hash(gridcell_in: vec3<f32>) -> array<vec4<f32>, 6> {
-    const OFFSET = vec2<f32>(50.0, 161.0);
-    const DOMAIN: f32 = 69.0;
-    const SOMELARGEFLOATS = vec3<f32>(635.298681, 682.357502, 668.926525);
-    const ZINC = vec3<f32>(48.500388, 65.294118, 63.934599);
-    var gridcell = gridcell_in;
-    gridcell = gridcell - floor(gridcell * (1.0 / DOMAIN)) * DOMAIN;
-    let inc1 = select(gridcell + vec3<f32>(1.0), vec3<f32>(0.0), gridcell > vec3<f32>(DOMAIN - 1.5));
-    var P = vec4<f32>(gridcell.xy, inc1.xy) + OFFSET.xyxy;
-    P *= P;
-    P = P.xzxz * P.yyww;
-    let lowz = vec4<f32>(1.0) / (SOMELARGEFLOATS.xyzx + vec2<f32>(gridcell.z, inc1.z).xxxy * ZINC.xyzx);
-    let highz = vec2<f32>(1.0) / (SOMELARGEFLOATS.yz + inc1.zz * ZINC.yz);
-    return array<vec4<f32>, 6>(fract(P * lowz.xxxx), fract(P * lowz.yyyy), fract(P * lowz.zzzz), fract(P * lowz.wwww), fract(P * highz.xxxx), fract(P * highz.yyyy));
-}
-
 fn se_noise(p: vec3<f32>) -> f32 {
-    let Pi = floor(p);
-    let Pf = p - Pi;
-    let Pf1 = Pf - 1.0;
-    let h = se_hash(Pi);
-    let C = vec4<f32>(0.49999);
-    let gx0 = h[0] - C;
-    let gy0 = h[1] - C;
-    let gz0 = h[2] - C;
-    let gx1 = h[3] - C;
-    let gy1 = h[4] - C;
-    let gz1 = h[5] - C;
-    let r0 = inverseSqrt(gx0 * gx0 + gy0 * gy0 + gz0 * gz0) * (vec2<f32>(Pf.x, Pf1.x).xyxy * gx0 + vec2<f32>(Pf.y, Pf1.y).xxyy * gy0 + Pf.zzzz * gz0);
-    let r1 = inverseSqrt(gx1 * gx1 + gy1 * gy1 + gz1 * gz1) * (vec2<f32>(Pf.x, Pf1.x).xyxy * gx1 + vec2<f32>(Pf.y, Pf1.y).xxyy * gy1 + Pf1.zzzz * gz1);
-    let b = Pf * Pf * Pf * (Pf * (Pf * 6.0 - 15.0) + 10.0);
-    let m0 = mix(r0, r1, b.z);
-    let m1 = mix(m0.xy, m0.zw, b.y);
-    return mix(m1.x, m1.y, b.x) * 1.1547005383792515;
+    @if(CLOUD_GRADIENTS) {
+        return cached_noise(p);
+    }
+    @if(!CLOUD_GRADIENTS) {
+        return gg_noise(p);
+    }
 }
 
 fn se_hash1(p: f32) -> f32 {

@@ -56,7 +56,8 @@ struct Clouds {
     slot: u32,
 };
 
-@group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> clouds: Clouds;
+@group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> cloud_page: array<Clouds, 16>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(11) var<uniform> cloud_slot: u32;
 @group(constants::MATERIAL_BIND_GROUP) @binding(1) var clouds_tex: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(2) var clouds_smp: sampler;
 @group(constants::MATERIAL_BIND_GROUP) @binding(3) var inscatter_tex: texture_3d<f32>;
@@ -150,6 +151,7 @@ struct VertexOut {
 
 @vertex
 fn vertex(v: Vertex) -> VertexOut {
+    let clouds = &cloud_page[cloud_slot];
     let world_from_local = get_world_from_local(v.instance_index);
     let world = mesh_position_local_to_world(world_from_local, vec4<f32>(v.position, 1.0));
     var o: VertexOut;
@@ -184,6 +186,7 @@ fn tile_uv(rect: vec4<f32>, uv: vec2<f32>) -> vec2<f32> {
 
 @fragment
 fn fragment(in: VertexOut) -> @location(0) vec4<f32> {
+    let clouds = &cloud_page[cloud_slot];
     let l = normalize(lit[clouds.slot].sun_dir.xyz);
     let texel = textureSample(clouds_tex, clouds_smp, tile_uv(clouds.rect, in.uv));
     // SE's DiffMapAlpha: "None" makes the map the colour of an opaque layer (Venus); otherwise the

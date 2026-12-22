@@ -2155,6 +2155,7 @@ struct CloudPatchShared<'a> {
     irradiance: Handle<Image>,
     light_page: Handle<ShaderBuffer>,
     page_slot: u32,
+    noise: &'a Handle<Image>,
     cloud_weather: Handle<Image>,
     cloud_shadow: Handle<ShaderBuffer>,
 }
@@ -2195,13 +2196,16 @@ fn spawn_cloud_patch(
             atm: s.atm,
             slot: s.page_slot,
         },
-        clouds: ctex,
-        inscatter: s.inscatter.clone(),
-        transmittance: s.transmittance.clone(),
-        irradiance: s.irradiance.clone(),
-        light_page: s.light_page.clone(),
-        cloud_weather: s.cloud_weather.clone(),
-        cloud_shadow: s.cloud_shadow.clone(),
+        bindings: CloudBindings {
+            clouds: ctex,
+            inscatter: s.inscatter.clone(),
+            transmittance: s.transmittance.clone(),
+            irradiance: s.irradiance.clone(),
+            light_page: s.light_page.clone(),
+            cloud_weather: s.cloud_weather.clone(),
+            cloud_shadow: s.cloud_shadow.clone(),
+            noise: s.noise.clone(),
+        },
     });
     let body = s.body;
     commands
@@ -3200,6 +3204,7 @@ fn update_terrain(
                 irradiance: ground.irradiance.clone(),
                 light_page: light_page.clone(),
                 page_slot,
+                noise: defaults.gradients.as_ref().and_then(|g| g.ready_texture()).unwrap_or(&defaults.noise3d),
                 cloud_weather: cloud_assets.weather.clone(),
                 cloud_shadow: cloud_assets.shadow.clone(),
             };
@@ -3303,6 +3308,7 @@ fn update_terrain(
                 irradiance: terrain.atmosphere.as_ref().map(|a| a.irradiance.clone()).unwrap_or_else(|| defaults.black.clone()),
                 light_page,
                 page_slot,
+                noise: defaults.gradients.as_ref().and_then(|g| g.ready_texture()).unwrap_or(&defaults.noise3d),
                 cloud_weather: cloud_assets.weather.clone(),
                 cloud_shadow: cloud_assets.shadow.clone(),
             };
@@ -4197,10 +4203,14 @@ pub struct CloudUniform {
     pub slot: u32,
 }
 
-#[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
+#[derive(Asset, TypePath, Debug, Clone)]
 pub struct CloudMaterial {
-    #[uniform(0)]
-    pub u: CloudUniform,
+    u: CloudUniform,
+    bindings: CloudBindings,
+}
+
+#[derive(AsBindGroup, Debug, Clone)]
+pub struct CloudBindings {
     #[texture(1)]
     #[sampler(2)]
     pub clouds: Handle<Image>,
@@ -4222,6 +4232,8 @@ pub struct CloudMaterial {
     pub cloud_weather: Handle<Image>,
     #[storage(10, read_only)]
     pub cloud_shadow: Handle<ShaderBuffer>,
+    #[texture(25, dimension = "3d", sample_type = "float", filterable = false)]
+    pub noise: Handle<Image>,
 }
 
 impl Material for CloudMaterial {
@@ -4251,6 +4263,9 @@ impl Material for CloudMaterial {
         ])?;
         descriptor.vertex.buffers = vec![vertex_layout];
         descriptor.primitive.cull_mode = None;
+        if let Some(fragment) = descriptor.fragment.as_mut() {
+            fragment.shader_defs.push("CLOUD_GRADIENTS".into());
+        }
         Ok(())
     }
 }
