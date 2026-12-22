@@ -70,6 +70,8 @@ impl Default for ProcSettings {
 struct BuiltNode {
     mesh: Option<Mesh>,
     galaxies: Arc<Vec<ProcGalaxy>>,
+    /// Bounding sphere including the visible discs, in parsecs.
+    radius_pc: f32,
     /// Sprites in the mesh.
     drawn: usize,
 }
@@ -154,6 +156,7 @@ pub fn promote_galaxy(data: &mut SeData, field: &mut ProcGalaxyField, g: &ProcGa
 #[derive(Component)]
 pub struct ProcGalaxyNode {
     pub center_pc: DVec3,
+    radius_pc: f32,
 }
 
 pub struct ProcGalaxiesPlugin;
@@ -165,6 +168,7 @@ impl Plugin for ProcGalaxiesPlugin {
             (stream_nodes, position_nodes, promote_near, auto_gain, sync_material)
                 .chain()
                 .after(UniverseSet::Camera)
+                .after(crate::capture::SkyVisibility)
                 .before(UniverseSet::FloatingOrigin),
         );
     }
@@ -233,12 +237,16 @@ fn build_node(key: GalNodeKey, pools: [u32; 17]) -> BuiltNode {
     let galaxies = proc_galaxy::generate_node(key, &pools);
     let center = key.center();
     let (mut p, mut d, mut s, mut c, mut ix) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let mut radius_pc = 0.0f32;
     for g in &galaxies {
         let rec = galaxy_record(g);
         let ptype = profile_type(&rec);
         let normal = if ptype == 1 { (rec.orientation * DVec3::NEG_Z).as_vec3() } else { Vec3::ZERO };
         let col = type_color(&rec.kind);
         let rel = (g.pos_pc - center).as_vec3();
+        // galaxy_far's early clip accepts a 1.5-radius margin. Include a
+        // little extra for rounding and sprites close to the camera.
+        radius_pc = radius_pc.max(rel.length() + 2.0 * rec.radius_pc as f32);
         let id = sprite_id(key, g.index);
         let base = p.len() as u32;
         for k in [[-1.0f32, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]] {
@@ -267,7 +275,7 @@ fn build_node(key: GalNodeKey, pools: [u32; 17]) -> BuiltNode {
         )
     };
     let drawn = p_len;
-    BuiltNode { mesh, galaxies: Arc::new(galaxies), drawn }
+    BuiltNode { mesh, galaxies: Arc::new(galaxies), radius_pc, drawn }
 }
 
 /// The octree nodes around `cam` that are worth drawing: per level the nodes within [`REACH`] node sizes
@@ -357,7 +365,7 @@ fn stream_nodes(
                             Transform::IDENTITY,
                             Visibility::Visible,
                             NoFrustumCulling,
-                            ProcGalaxyNode { center_pc: key.center() },
+                            ProcGalaxyNode { center_pc: key.center(), radius_pc: built.radius_pc },
                         ))
                         .id()
                 });
@@ -409,11 +417,25 @@ fn stream_nodes(
     }
 }
 
-fn position_nodes(cam: Res<FlyCamera>, mut q: Query<(&ProcGalaxyNode, &mut Transform)>) {
+fn position_nodes(
+    cam: Res<FlyCamera>,
+    settings: Res<GalaxySettings>,
+    stars: Res<crate::stars::StarSettings>,
+    captures: Query<(), With<crate::capture::CaptureView>>,
+    views: Query<&crate::render_scale::SolidUpscale>,
+    mut q: Query<(&ProcGalaxyNode, &mut Transform, &mut Visibility)>,
+) {
     let cam_pc = cam.pos.to_parsecs();
-    for (node, mut tf) in &mut q {
+    let all = stars.all_around || !captures.is_empty();
+    let view = crate::stars::SkyView::new(&cam, views.iter().next(), all, 1.5 * settings.min_px + 2.0);
+    for (node, mut tf, mut vis) in &mut q {
         // Only when it moves (bit for bit): a changed transform re-extracts the node's mesh.
         let t = (node.center_pc - cam_pc).as_vec3();
+        if view.as_ref().is_some_and(|v| !v.intersects(t, node.radius_pc)) {
+            vis.set_if_neq(Visibility::Hidden);
+            continue;
+        }
+        vis.set_if_neq(Visibility::Visible);
         if tf.translation.to_array().map(f32::to_bits) != t.to_array().map(f32::to_bits) {
             tf.translation = t;
         }

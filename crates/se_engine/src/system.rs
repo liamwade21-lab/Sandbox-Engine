@@ -475,6 +475,7 @@ impl Plugin for SystemPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<ActiveSystem>()
             .init_resource::<SystemLoad>()
+            .init_resource::<OpaqueDeck>()
             .init_resource::<LightingFade>()
             .init_resource::<AmbientLighting>()
             .add_systems(Update, ambient_keys)
@@ -522,15 +523,41 @@ fn star_distance_pc(cat: &se_core::catalog::Catalog, eph: &Ephemeris, i: u32, jd
 /// Radius (pc) around the camera of the stars [`nearest_catalog_star`] keeps between catalog changes.
 const NEAR_SET_PC: f64 = 20.0;
 
-/// The catalog stars with a position (not barycentres) within [`NEAR_SET_PC`] of `centre`, in index
-/// order, for the catalog `key` ([`crate::data::SeData::catalog_key`]). While the camera's nearest
-/// star and its reach stay inside that sphere, no star outside it can be nearer or within reach,
-/// so measuring these finds the same star as measuring the whole catalog.
+/// Only positions and indices are hot during a flight. The catalog records also contain
+/// names, parsed scripts and orbits, so walking them every time the camera leaves a sphere
+/// pulls tens of megabytes of unrelated data into the cache.
 #[derive(Default)]
 struct NearSet {
     key: Option<(usize, u64)>,
     centre: DVec3,
+    radius: f64,
     stars: Vec<u32>,
+    positions: Vec<(DVec3, u32)>,
+    edits: u64,
+    resolved: usize,
+}
+
+impl NearSet {
+    fn refresh(&mut self, cat: &se_core::catalog::Catalog, key: (usize, u64)) {
+        if self.key == Some(key) {
+            return;
+        }
+        // Only the resolved prefix is immutable across appends. Re-check has_position at
+        // use time as unloads can invalidate a record without incrementing edits().
+        let from = if self.key.is_some_and(|k| k.0 == key.0) && self.edits == cat.edits() {
+            self.resolved.min(cat.resolved_stars()).min(cat.stars.len())
+        } else {
+            0
+        };
+        self.positions.truncate(self.positions.partition_point(|p| (p.1 as usize) < from));
+        self.positions.extend(cat.stars.iter().enumerate().skip(from)
+            .filter(|(_, s)| s.has_position && !s.barycenter)
+            .map(|(i, s)| (s.pos_pc, i as u32)));
+        self.edits = cat.edits();
+        self.resolved = cat.resolved_stars();
+        self.key = Some(key);
+        self.radius = 0.0;
+    }
 }
 
 /// The catalog star (not a barycentre) nearest to the camera and its distance in pc. The coarse
@@ -553,7 +580,8 @@ fn nearest_catalog_star(cat: &se_core::catalog::Catalog, eph: &Ephemeris, jd: f6
     };
     // Slack (pc) for the rounding of the distances, which grows with the coordinates.
     let slack = 1e-6 + cam_pc.abs().max_element() * 1e-9;
-    if near.key == Some(key) {
+    near.refresh(cat, key);
+    if near.radius > 0.0 {
         // `d < best` skips `hidden()` for stars that can't lower the minimum; the minimum is the same.
         let mut best = f64::INFINITY;
         for &i in &near.stars {
@@ -563,38 +591,31 @@ fn nearest_catalog_star(cat: &se_core::catalog::Catalog, eph: &Ephemeris, jd: f6
             }
         }
         let d0 = best.sqrt();
-        // A star outside the set is farther than NEAR_SET_PC - |cam - centre| >= d0 + reach.
-        if d0.is_finite() && near.centre.distance(cam_pc) + d0 + SYSTEM_REACH_PC + slack <= NEAR_SET_PC {
+        // The sphere also covers components spread out from their barycentres.
+        if d0.is_finite() && near.centre.distance(cam_pc) + d0 + SYSTEM_REACH_PC + slack <= near.radius {
             return in_reach(&mut near.stars.iter().map(|&i| i as usize), d0);
         }
     }
-    near.key = None;
-    near.stars.clear();
-    let set2 = NEAR_SET_PC * NEAR_SET_PC;
     let mut best = f64::INFINITY;
-    for (i, s) in cat.stars.iter().enumerate() {
-        if !s.has_position || s.barycenter {
-            continue;
-        }
-        let d = s.pos_pc.distance_squared(cam_pc);
-        if d <= set2 {
-            near.stars.push(i as u32);
-        }
-        if d < best && !s.hidden() {
+    for &(pos, i) in &near.positions {
+        let d = pos.distance_squared(cam_pc);
+        if d < best && drawn(i as usize) {
             best = d;
         }
     }
     let d0 = best.sqrt();
     if !d0.is_finite() {
+        near.radius = 0.0;
         return None;
     }
-    if d0 + SYSTEM_REACH_PC + slack <= NEAR_SET_PC {
-        near.key = Some(key);
-        near.centre = cam_pc;
-        return in_reach(&mut near.stars.iter().map(|&i| i as usize), d0);
-    }
-    // Between galaxies the nearest star is farther than the set reaches: no set.
-    in_reach(&mut (0..cat.stars.len()), d0)
+    // Outside the dense part of the catalog, keep enough neighbours for several more
+    // steps too. Iteration stays in index order for exact ties.
+    near.radius = if d0 + SYSTEM_REACH_PC + slack < NEAR_SET_PC { NEAR_SET_PC } else { d0 + NEAR_SET_PC + slack };
+    near.centre = cam_pc;
+    let set2 = near.radius * near.radius;
+    near.stars.clear();
+    near.stars.extend(near.positions.iter().filter(|p| p.0.distance_squared(cam_pc) <= set2).map(|p| p.1));
+    in_reach(&mut near.stars.iter().map(|&i| i as usize), d0)
 }
 
 /// A generator's output, its script parsed (with SE's life), how long that took, and the bodies
@@ -622,6 +643,22 @@ pub(crate) fn generate(cat: &se_core::catalog::Catalog, star: u32, multiples: bo
         let mut doc = se_core::sc::parse(&g.sc);
         let living = tables.map_or(0, |tab| se_core::procgen::apply_life_to_doc(&stars, tab, g.root_mass_sol, &mut doc, se_core::time::J2000));
         (g, doc, t.elapsed(), living)
+    }
+}
+
+/// At hundreds of AU per frame a planet would already be behind the camera by the time
+/// its system loads. Two successive steps distinguish flight from a teleport or a cut.
+#[derive(Default)]
+struct InterstellarFlight {
+    last: Option<DVec3>,
+    moving: bool,
+}
+
+impl InterstellarFlight {
+    fn step(&mut self, pos: DVec3) -> bool {
+        let crossed = self.last.replace(pos).is_some_and(|p| pos.distance_squared(p) > 0.002f64.powi(2));
+        let old = std::mem::replace(&mut self.moving, crossed);
+        old && crossed
     }
 }
 
@@ -705,6 +742,7 @@ fn select_active_system(
     members: Query<Entity, (With<SystemMember>, bevy::ecs::query::Allow<bevy::ecs::entity_disabling::Disabled>)>,
     mut load: ResMut<SystemLoad>,
     mut scan: Local<ActiveScan>,
+    mut flight: Local<InterstellarFlight>,
     memory: Option<Res<crate::memory::MemoryLimits>>,
 ) {
     let cam_pc = cam.pos.to_parsecs();
@@ -718,7 +756,7 @@ fn select_active_system(
         let eph = Ephemeris::new(&cat);
         let reuse = last_star
             .map(|i| (i, star_distance_pc(&cat, &eph, i, sim.jd, cam_pc)))
-            .filter(|&(_, d)| *age < 120 && last_pc.distance(cam_pc) < d * 0.01);
+            .filter(|&(_, d)| near.key == Some(cat_key) && *age < 120 && last_pc.distance(cam_pc) < d * 0.01);
         reuse.or_else(|| {
             let n = nearest_catalog_star(&cat, &eph, sim.jd, cam_pc, cat_key, near);
             *last_pc = cam_pc;
@@ -732,6 +770,21 @@ fn select_active_system(
     drop(cat);
     // A procedural star closer than any catalog star becomes a real catalog entry.
     let cat_dist = nearest.map(|(_, d)| d).unwrap_or(f64::INFINITY);
+    // Keep drawing the catalog and procedural sprites throughout fast travel. Do not
+    // promote fleeting stars, generate their planets or allocate their surface materials.
+    // Decelerating, arriving close to a star or zooming resumes normal loading immediately.
+    if flight.step(cam_pc) && cat_dist.min(nearest_proc.dist_pc) > 0.003 && cam.fov_deg > 1.0 {
+        if let Some(root) = active.root
+            && data.catalog.stars[root as usize].pos_pc.distance_squared(cam_pc) > 0.1f64.powi(2)
+        {
+            for entity in &members {
+                commands.entity(entity).despawn();
+            }
+            *load = SystemLoad::default();
+            *active = ActiveSystem { nearest_star: nearest, ..default() };
+        }
+        return;
+    }
     if let Some(ps) = nearest_proc.star.as_ref() {
         if nearest_proc.dist_pc < cat_dist * 0.9 && nearest_proc.dist_pc < crate::procstars::PROMOTE_PC {
             let rec = procedural_star_record(ps, nearest_proc.pos_pc);
@@ -1707,12 +1760,19 @@ fn update_lighting(
     }
 }
 
+/// Camera inside an optically thick giant. The photosphere, corona, atmospheric
+/// disc and flare are separate passes. Give them the same view of the sky.
+#[derive(Resource, Default)]
+pub(crate) struct OpaqueDeck(pub Option<(Entity, f32)>);
+
 /// Approximate projected radius in pixels for each body.
-fn update_projected_size(
+pub(crate) fn update_projected_size(
     cam: Res<FlyCamera>,
     windows: Query<&Window>,
     cams: Query<&Projection, With<MainCamera>>,
-    mut q: Query<&mut SystemBody>,
+    mut q: Query<(Entity, &mut SystemBody)>,
+    terrain: Query<&crate::terrain::Terrain>,
+    mut deck: ResMut<OpaqueDeck>,
 ) {
     let h = windows.iter().next().map(|w| w.height() as f64).unwrap_or(900.0);
     let fov = cams
@@ -1724,13 +1784,19 @@ fn update_projected_size(
         })
         .unwrap_or(1.0);
     let k = h * 0.5 / (fov * 0.5).tan();
-    for mut b in &mut q {
+    deck.0 = None;
+    for (entity, mut b) in &mut q {
         // A gone body covers nothing: whatever is drawn from its size on screen (ground, sky, star sphere) hides.
         if b.gone {
             b.px_radius = 0.0;
             continue;
         }
         let d = b.pos.delta_m(cam.pos).length().max(1e-3);
+        if d <= b.radius_m * 1.2 && let Ok(t) = terrain.get(entity)
+            && let Some(h) = crate::volumetric_clouds::opaque_giant_depth(&b, t, cam.pos)
+        {
+            deck.0 = Some((entity, h));
+        }
         b.px_radius = if d <= b.radius_m { 1e9 } else { (b.radius_m / (d * d - b.radius_m * b.radius_m).sqrt()) * k };
     }
 }
@@ -1953,6 +2019,9 @@ pub(crate) fn disc_tint_except(
         } else {
             (b.pos.delta_m(cam), star_dir)
         };
+        if t.is_some_and(|t| crate::volumetric_clouds::opaque_giant_depth(b, t, cam).is_some()) {
+            return Vec3::ZERO;
+        }
         let d_o = o.length();
         if d_o <= b.radius_m {
             // Below the body's radius: its horizon plane hides the lower sky.
@@ -1975,6 +2044,7 @@ pub(crate) fn disc_tint_except(
 }
 
 fn update_star_spheres(
+    deck: Res<OpaqueDeck>,
     data: Res<SeData>,
     overrides: Res<crate::throw::BodyOverrides>,
     real: Res<Time<Real>>,
@@ -1982,7 +2052,7 @@ fn update_star_spheres(
     mut q: Query<(&SystemBody, &mut StarSphere, &MeshMaterial3d<StarSurfaceMaterial>, &mut Visibility)>,
 ) {
     for (b, mut sphere, mat, mut vis) in &mut q {
-        *vis = if b.px_radius > 0.4 { Visibility::Visible } else { Visibility::Hidden };
+        *vis = if deck.0.is_none() && b.px_radius > 0.4 { Visibility::Visible } else { Visibility::Hidden };
         // A star given another light: its surface's temperature written for it at the pace of `throw::RedrawPace` (as
         // its sprite's), at once to the final light when a change ends, and once more when the light ends.
         if overrides.is_empty() && sphere.shown.is_none() {
@@ -2006,6 +2076,7 @@ fn update_star_spheres(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn update_sky_shells(
     cam: Res<FlyCamera>,
+    deck: Res<OpaqueDeck>,
     bodies: Query<(&SystemBody, &BodyLighting, Option<&crate::terrain::Terrain>, Option<&crate::eclipse::EclipseCasters>)>,
     mut shells: Query<(&SkyOf, &crate::atmosphere::SkyShell, &mut UPosition, &mut UOrientation, &mut MeterScale, &mut Visibility)>,
     emission: Res<crate::terrain::SelfEmission>,
@@ -2018,7 +2089,8 @@ pub(crate) fn update_sky_shells(
         let Ok((body, light, terrain, casters)) = bodies.get(sky.body) else { continue };
         pos.0 = body.pos;
         rot.0 = body.orient;
-        let show = body.px_radius > 0.5 && switches.atmospheres;
+        let inside = deck.0.filter(|(e, _)| *e == sky.body).map(|(_, h)| h);
+        let show = body.px_radius > 0.5 && (switches.atmospheres || inside.is_some());
         *vis = if show { Visibility::Visible } else { Visibility::Hidden };
         if !show {
             continue;
@@ -2106,8 +2178,16 @@ pub(crate) fn update_sky_shells(
                 }
                 (dirs, colors)
             },
-            // SE's glowing atmosphere (THERM), scaled as the starlight it scatters.
-            terrain.map_or(Vec3::ZERO, |t| t.glow_atmo(emission.scale())) * crate::terrain::ATM_SCATTER_SCALE * bright,
+            if let Some(depth) = inside {
+                // The sky also paints a solar disc. There is no direct sight of space
+                // below a thick deck, even before its detailed colour map is ready.
+                let mu = cam_rel.normalize_or_zero().as_vec3().dot(light.sun_dir);
+                let sun = light.sun_color * light.sun_intensity * crate::terrain::ATM_SUN_SCALE;
+                crate::volumetric_clouds::giant_background(depth, sun, mu).extend(1.0)
+            } else {
+                let glow = terrain.map_or(Vec3::ZERO, |t| t.glow_atmo(emission.scale()));
+                (glow * crate::terrain::ATM_SCATTER_SCALE * bright).extend(0.0)
+            },
         );
     }
 }
@@ -2388,6 +2468,17 @@ mod tests {
         }
         // Most frames used the kept set.
         assert!(hits > frames / 2, "{hits} of {frames}");
+    }
+
+    #[test]
+    fn rapid_flight_does_not_latch_after_arrival_or_a_camera_cut() {
+        let mut flight = InterstellarFlight::default();
+        assert!(!flight.step(DVec3::ZERO));
+        assert!(!flight.step(DVec3::X * 7.0));
+        assert!(!flight.step(DVec3::X * 7.0));
+        assert!(!flight.step(DVec3::X * 7.1));
+        assert!(flight.step(DVec3::X * 7.2));
+        assert!(!flight.step(DVec3::X * 7.20001));
     }
 
     #[test]

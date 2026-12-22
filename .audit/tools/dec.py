@@ -1,7 +1,8 @@
 """Decompile functions with the ghidra CLI into scratchpad/re/<name>.c. Usage: python -I dec.py FUN_x [FUN_y ...]"""
 import json, subprocess, sys, os
+from pathlib import Path
 
-REPO = r"C:\Users\liamw\Desktop\Sandbox Engine"
+REPO = Path(__file__).resolve().parents[2]
 OUT = os.path.join(REPO, ".audit", "work", "dec")
 os.makedirs(OUT, exist_ok=True)
 for f in sys.argv[1:]:

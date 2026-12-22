@@ -9,6 +9,8 @@
 // the derived weather, two maps blended by the date, shaped by the cells, and the fog and dust
 // cube (sim_out); then the lightning flashes of the moment where the storms are (sim_flash).
 
+import super::weather_geometry::{StormFlash, bolt_segment};
+
 struct SimUniform {
     // x: the derived maps' blend, y: the body's radius (m), z: humidity (0..1), w: the step (s).
     maps: vec4<f32>,
@@ -24,6 +26,8 @@ struct SimUniform {
     // xyz: towards the camera (sphere space, unit), w: the angle around it near flashes are looked
     // for in (rad).
     cam: vec4<f32>,
+    // Camera altitude, local search angle, simulation generation and ground datum.
+    strike: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> su: SimUniform;
@@ -40,7 +44,8 @@ struct SimUniform {
 // The weather cube (as sim_out wrote it) and the flashes: xyz where (sphere space, m from the
 // centre), w how bright now (0: none).
 @group(0) @binding(8) var weather_in: texture_cube<f32>;
-@group(0) @binding(9) var<storage, read_write> flashes: array<vec4<f32>, 8>;
+// The sim owns the origins, so all return strokes retrace the very same channel.
+@group(0) @binding(9) var<storage, read_write> flashes: array<StormFlash, 8>;
 // The fog, dust and storms cube (as sim_out wrote it).
 @group(0) @binding(10) var fx_in: texture_cube<f32>;
 
@@ -243,51 +248,71 @@ fn hash1(a: u32, b: u32) -> f32 {
     return hash(vec3<i32>(i32(a), i32(b), 7), body_seed());
 }
 
-// The flashes: each slot has its own rhythm (a flash every 1.5 to 5 s of the effects' clock, three
-// strokes within a quarter second, each fading over 50 ms: at 30 ms a frame mostly caught a stroke
-// nearly gone), and at each flash a new place: the most active storm of 32
-// tries, near the camera for six slots, anywhere for the other two; none where storms are weak, the
-// stronger the more often. (The best of 32 tries, half near and half anywhere, was nearly always on
-// the afternoon side, where storms are strongest; and the weather's convection, which the test once
-// read, is low at night even in a storm: no lightning near the camera at night.)
+// A weak leader, bright return stroke, then up to three shorter strokes down the
+// same channel. All times are on the paused/limited effects clock. A strike belongs
+// to the storm, not the camera, even if the observer moves while it is flickering.
 @compute @workgroup_size(8, 1, 1)
 fn sim_flash(@builtin(local_invocation_id) id: vec3<u32>) {
     let k = id.x;
-    if su.flash.w < 0.5 {
-        flashes[k] = vec4<f32>(0.0);
-        return;
-    }
-    let period = mix(1.5, 5.0, hash1(k, 1u));
+    let period = mix(2.0, 5.5, hash1(k, 1u));
     let phase = (su.flash.x + hash1(k, 2u) * period) / period;
-    let epoch = u32(floor(phase) % 65536.0);
+    let epoch = u32(floor(phase));
     let t = fract(phase) * period;
-    var bright = 0.0;
-    for (var j = 0u; j < 3u; j++) {
-        let at = f32(j) * mix(0.05, 0.12, hash1(k * 7u + j, epoch));
-        bright += select(0.0, exp(-(t - at) / 0.05) * mix(0.4, 1.0, hash1(k * 11u + j, epoch + 1u)), t >= at);
-    }
-    if bright < 1e-3 {
-        flashes[k] = vec4<f32>(0.0);
+    let seed = hash1(k * 13u + 5u, epoch + 29u);
+    let event_id = f32(epoch + 1u) + (su.strike.z % 128.0) * 65536.0;
+    if su.flash.w < 0.5 || su.flash.z <= su.flash.y || t > 0.54 {
+        flashes[k].source = vec4<f32>(0.0);
+        flashes[k].event = vec4<f32>(0.0);
         return;
     }
-    var best = vec3<f32>(0.0, 1.0, 0.0);
-    var conv = 0.0;
-    let near = k < 6u;
+    var bright = 0.085 * smoothstep(0.0, 0.028, t) * (1.0 - smoothstep(0.03, 0.07, t));
+    var at = 0.032;
+    let count = 1u + min(3u, u32(hash1(k + 17u, epoch + 3u) * 4.0));
+    for (var j = 0u; j < count; j++) {
+        let power = select(mix(0.35, 0.82, hash1(k * 7u + j, epoch)), 1.0, j == 0u);
+        if t >= at {
+            bright += power * exp(-(t - at) / 0.041);
+        }
+        at += mix(0.051, 0.111, hash1(k * 11u + j, epoch + 1u));
+    }
+    if flashes[k].event.z == event_id {
+        // A failed search is also cached, so a moving camera cannot ignite an old strike.
+        flashes[k].source.w = select(0.0, bright, any(flashes[k].source.xyz != vec3<f32>(0.0)));
+        flashes[k].event.y = t;
+        return;
+    }
+
+    var best = vec3<f32>(0.0);
+    var strength = 0.0;
+    var best_score = 0.0;
+    // Three local, three regional and two global slots. Searching only a 300 km
+    // neighbourhood made virtually every stroke disappear below the horizon.
+    let angle = select(mix(su.strike.y, su.cam.w, 0.27), su.strike.y, k < 3u);
     for (var i = 0u; i < 32u; i++) {
         let s = epoch * 64u + i;
-        let h = vec3<f32>(hash1(k * 101u + i, s), hash1(k * 103u + i, s), hash1(k * 107u + i, s));
-        let d = select(rand_dir(h), rand_near(su.cam.xyz, su.cam.w, h), near);
+        // Independent per-axis seeds also for slot zero (identical x/y/z would
+        // always favour the far western edge of its search).
+        let h = vec3<f32>(hash1(k * 101u + i, s), hash1(k * 103u + i + 271u, s), hash1(k * 107u + i + 619u, s));
+        let d = select(rand_dir(h), rand_near(su.cam.xyz, select(angle, su.cam.w, k == 5u), h), k < 6u);
         let c = select(textureSampleLevel(fx_in, smp, d, 0.0).b, giant_storm(d), su.flash.w > 1.5);
-        if c > conv {
-            conv = c;
+        let score = c * (0.62 + 0.38 * h.z);
+        if score > best_score {
+            best_score = score;
+            strength = c;
             best = d;
         }
     }
-    // Only real storms flash, the stronger the more often.
-    if conv < 0.15 || hash1(k, epoch + 7u) > (conv - 0.08) * 2.0 {
-        flashes[k] = vec4<f32>(0.0);
+    flashes[k].event = vec4<f32>(seed, t, event_id, su.strike.w);
+    if strength < 0.15 || hash1(k, epoch + 7u) > (strength - 0.08) * 1.8 {
+        flashes[k].source = vec4<f32>(0.0);
         return;
     }
-    let h = mix(su.flash.y, su.flash.z, mix(0.2, 0.7, hash1(k, epoch + 9u)));
-    flashes[k] = vec4<f32>(best * (su.maps.y + h), bright);
+    let h = mix(su.flash.y, su.flash.z, mix(0.14, 0.55, hash1(k, epoch + 9u)));
+    let origin = best * (su.maps.y + h);
+    flashes[k].source = vec4<f32>(origin, bright);
+    let event = flashes[k].event;
+    let bend = bolt_segment(80u, origin, event, su.maps.y, su.flash.y, su.flash.w > 1.5);
+    let tip = bolt_segment(118u, origin, event, su.maps.y, su.flash.y, su.flash.w > 1.5);
+    flashes[k].bend = vec4<f32>(origin + bend.start, 0.0);
+    flashes[k].tip = vec4<f32>(origin + tip.start, 0.0);
 }

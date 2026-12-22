@@ -345,19 +345,31 @@ pub(super) fn mips(top: Vec<[f32; 4]>, s: usize) -> Vec<Vec<[f32; 4]>> {
     out
 }
 
+/// Trees already switch to a mesh up close. Constrained devices can use the
+/// coverage-preserving lower mips of these distant views for both atlas layers.
+pub(super) fn atlas_size() -> u32 {
+    match crate::memory::gpu_budget_mb() {
+        ..=2560 => SIZE / 4,
+        ..=4096 => SIZE / 2,
+        _ => SIZE,
+    }
+}
+
 /// The baked atlas as two Bevy array images (colour sRGB, normals linear).
 pub fn images(b: &Baked) -> (Image, Image) {
     let make = |layers: &Vec<Vec<Vec<u8>>>, format: TextureFormat| {
-        let mips = layers.first().map_or(1, |l| l.len()) as u32;
-        let total: usize = layers.iter().flat_map(|l| l.iter().map(Vec::len)).sum();
+        let size = atlas_size();
+        let skip = (SIZE / size).trailing_zeros() as usize;
+        let mips = layers.first().map_or(1, |l| l.len() - skip) as u32;
+        let total: usize = layers.iter().flat_map(|l| l[skip..].iter().map(Vec::len)).sum();
         let mut data = Vec::with_capacity(total);
         for l in layers {
-            for m in l {
+            for m in &l[skip..] {
                 data.extend_from_slice(m);
             }
         }
         let mut image = Image::new_uninit(
-            Extent3d { width: SIZE, height: SIZE, depth_or_array_layers: b.layers },
+            Extent3d { width: size, height: size, depth_or_array_layers: b.layers },
             TextureDimension::D2,
             format,
             RenderAssetUsages::RENDER_WORLD,

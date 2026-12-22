@@ -2,9 +2,10 @@
 # bash .optimize/bench/session_long.sh NAME ROUNDS [env...]: a session that keeps exploring (Mars, Jupiter, the Moon,
 # two procedural planets near the ground), with Earth's view and the user's planet RS 8514-912-7-1071286-73 2 from
 # 2000 km measured each round (paused, fixed dates) and the video memory sampled every 15 s (NAME.vram).
+source "$(dirname -- "$0")/../../.audit/tools/project.sh" || exit 1
 N="$1"; R="$2"; shift 2
-cd "/c/Users/liamw/Desktop/Sandbox Engine" || exit 1
-D=.optimize/scratch/run; rm -f $D/$N.perf $D/$N.vram
+cd "$REPO" || exit 1
+D=.optimize/scratch/run; mkdir -p "$D"; rm -f $D/$N.perf $D/$N.vram
 C="preset Ultra; wait 300"
 for i in $(seq 1 $R); do
   C="$C; select Earth; date 2026-08-10 12:00:00; pause; surface 20 -40 800 -60 0; wait 900; perf earth$i; wait 600; perf trip$i; resume"

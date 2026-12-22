@@ -5,17 +5,17 @@
 # Usage: bash .audit/tools/package_release.sh VERSION OUT_DIR   (OUT_DIR outside the project)
 # PACKAGE_EXE=PATH packages another exe than the release build (to test a package made from an agent build).
 set -euo pipefail
+source "$(dirname -- "$0")/project.sh" || exit 1
 VERSION="${1:?version, e.g. 1.0.1}"
 OUT="${2:?output folder outside the project}"
-ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-EXE="${PACKAGE_EXE:-$ROOT/target/release/spaceengine-rs.exe}"
+EXE="${PACKAGE_EXE:-$REPO/target/release/spaceengine-rs.exe}"
 [ -f "$EXE" ] || { echo "build first: cargo build --release"; exit 1; }
 ZIP="$OUT/Sandbox-Engine-$VERSION-windows.zip"
 mkdir -p "$OUT"
 rm -f "$ZIP"
 # Python's zipfile (PowerShell's Compress-Archive writes backslashes in the paths). The pack and other already-compressed
 # files are stored, the rest deflated.
-python -I - "$ZIP" "$EXE" "$ROOT/crates/se_engine/assets" <<'PY'
+python -I - "$ZIP" "$EXE" "$REPO/crates/se_engine/assets" <<'PY'
 import os, sys, zipfile
 zip_path, exe, assets = sys.argv[1:4]
 parts = ["shaders", "textures", "models", "mr", "mods", "gmod", "usim"]

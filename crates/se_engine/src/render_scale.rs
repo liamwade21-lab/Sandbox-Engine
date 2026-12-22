@@ -56,6 +56,9 @@ pub const UPSCALE_MODES: [&str; 12] = [
 /// The solids' render size for a `w` x `h` view (FUN_1401910f0): the view scaled down so that its
 /// shorter side is at most `target_res`, times `resolution`, each side rounded down to even.
 pub fn solid_size(w: u32, h: u32, target_res: u32, resolution: f32) -> UVec2 {
+    if resolution >= 1.0 && target_res >= w.min(h) {
+        return UVec2::new(w, h);
+    }
     let (w, h, t) = (w as i64, h as i64, target_res as i64);
     let (mut sw, mut sh) = (w, h);
     if h < w {
@@ -187,6 +190,10 @@ fn sync_upscale(
             mode: UVec4::new(method, sharp_mode, q.solid_fxaa as u32, 0),
             size: Vec4::new(low.x as f32, low.y as f32, full.x as f32, full.y as f32),
         };
+        if full.min_element() > 1 && current.as_ref().is_none_or(|c| c.size != want.size) {
+            let actual = if want.active() { low } else { full };
+            info!("Scene {}x{} on {}x{}", actual.x, actual.y, full.x, full.y);
+        }
         match current {
             Some(mut c) => {
                 if *c != want {
@@ -373,6 +380,8 @@ mod tests {
 
     #[test]
     fn solid_size_as_se() {
+        assert_eq!(solid_size(3440, 1440, crate::graphics::NATIVE_TARGET, 1.0), UVec2::new(3440, 1440));
+        assert_eq!(solid_size(1601, 901, 1080, 1.0), UVec2::new(1601, 901));
         // 1600 x 900 under the 1080-line target: 0.85 of the window, even.
         assert_eq!(solid_size(1600, 900, 1080, 0.85), UVec2::new(1360, 764));
         // 2560 x 1440: as if 1920 x 1080.

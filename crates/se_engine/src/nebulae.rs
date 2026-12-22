@@ -40,7 +40,7 @@ use crate::camera::FlyCamera;
 use crate::data::SeData;
 use crate::galaxies::{
     ATTR_FAR_CORNER, ATTR_FAR_DATA, ATTR_FAR_SHAPE, FarParams, GalaxyFarMaterial, MAG_REF_OFFSET, NEBULA_FAR_BIAS, NEBULA_MODEL_BIAS, RESIDENT_SLOTS, main_def_doc, nebula_model_bias, GalaxyModelMaterial, GalaxySettings,
-    ModelParams, SORT_PX, SpriteAtlas, SpriteBuffers, SpriteOrder, angular_px, far_uniforms, load_atlas, pad_aabb,
+    ModelParams, SORT_PX, SpriteAtlas, SpriteBuffers, SpriteGeometry, SpriteOrder, angular_px, far_uniforms, load_atlas, pad_aabb,
     se_bright_term, se_glow_bright, setup_galaxies, sprite_vertex, update_galaxies,
 };
 
@@ -126,7 +126,7 @@ pub(crate) fn fade_in(px: f64) -> f32 {
 }
 
 struct BuiltNebula {
-    buf: SpriteBuffers,
+    geometry: SpriteGeometry,
     sprites: usize,
 }
 
@@ -200,7 +200,7 @@ fn build_nebula(inp: BuildInput) -> Option<BuiltNebula> {
         let pos = [off.x as f32, off.y as f32, off.z as f32];
         buf.push(pos, sprite_vertex(s.color, s.brightness), info);
     }
-    Some(BuiltNebula { sprites: data.sprites.len(), buf })
+    Some(BuiltNebula { sprites: data.sprites.len(), geometry: buf.finish() })
 }
 
 enum SlotState {
@@ -563,6 +563,7 @@ pub(crate) fn update_nebulae(
     windows: Query<&Window, With<PrimaryWindow>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut model_mats: ResMut<Assets<GalaxyModelMaterial>>,
+    mut sprite_buffers: ResMut<Assets<bevy::render::storage::ShaderBuffer>>,
     mut vis: Query<&mut Visibility>,
     mut resident_out: ResMut<ResidentNebulae>,
     mut assign: ResMut<crate::nebula_raymarch::RaymarchAssign>,
@@ -669,17 +670,14 @@ pub(crate) fn update_nebulae(
             uniforms: ModelParams { center_rel: Vec4::ZERO, params: Vec4::new(1.0, 2.0, 0.0, 0.0), params2: Vec4::ZERO },
             atlas: st.atlas.handle.clone(),
             depth_bias: NEBULA_MODEL_BIAS,
+            sprites: sprite_buffers.add(built.geometry.sprites),
         });
-        // Render-world only, like the galaxy models: the sort rebuilds it from `looks`.
-        let (centres, looks) = (built.buf.centres(), built.buf.looks());
-        let mut m = built.buf.into_mesh();
-        m.asset_usage = RenderAssetUsages::RENDER_WORLD;
-        let mesh = meshes.add(m);
+        let mesh = meshes.add(built.geometry.mesh);
         let entity = commands
             .spawn((Mesh3d(mesh.clone()), MeshMaterial3d(mat.clone()), Transform::IDENTITY, Visibility::Hidden, NoFrustumCulling))
             .id();
         // SE sorts nebula models too (FUN_1402b3020 -> FUN_140334b10, FUN_140334e90).
-        slot.state = SlotState::Ready(Ready { entity, mat, order: SpriteOrder::render_world(centres, looks, mesh) });
+        slot.state = SlotState::Ready(Ready { entity, mat, order: SpriteOrder::new(built.geometry.centres, mesh) });
     }
     st.slots.retain(|s| !matches!(s.state, SlotState::Failed));
     let mut i = 0;

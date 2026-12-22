@@ -8,6 +8,8 @@
 
 #![allow(dead_code)]
 
+#[path = "../config.rs"]
+mod config;
 #[path = "../atmosphere.rs"]
 mod atmosphere;
 
@@ -102,18 +104,6 @@ impl DemoArgs {
     }
 }
 
-fn asset_dir() -> PathBuf {
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            let p = dir.join("assets");
-            if p.join("shaders").is_dir() {
-                return p;
-            }
-        }
-    }
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets")
-}
-
 // ------------------------------------------------------------------------------------------------
 // Demo ground material (ray-traced sphere that calls atm_ground_atmosphere)
 // ------------------------------------------------------------------------------------------------
@@ -189,7 +179,7 @@ fn main() {
                 ..default()
             })
             .set(AssetPlugin {
-                file_path: asset_dir().to_string_lossy().into_owned(),
+                file_path: config::asset_dir().to_string_lossy().into_owned(),
                 ..default()
             }),
     )

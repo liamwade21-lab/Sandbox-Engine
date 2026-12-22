@@ -8,11 +8,12 @@
 # impact (the frames round contact), p0..p14 (the same, ten frames each), after_far / after_in (an hour after, from 20,000 km and inside the gas),
 # g_onway / g_impact / g_after (a 100 km rock seen from the ground 2,000 km away), nova (two Suns, inside the shells),
 # four (four collisions at once), round1..round5 (each after a throw and a reset: the GPU object counts).
-REPO="/c/Users/liamw/Desktop/Sandbox Engine"
-OUT="${1:?output folder}"; shift
+source "$(dirname -- "$0")/../../.audit/tools/project.sh" || exit 1
+OUT="$(cygpath -am -- "${1:?output folder}")" || exit 1
+shift
 SCENES="${*:-idle moon peak ground novas four rounds firstrt}"
 mkdir -p "$OUT"
-W="$(cygpath -m "$OUT")"
+W="$OUT"
 BASE="timing frame; date 2026-03-21 12:00:00; vclouds 2"
 cmds() {
   case "$1" in

@@ -111,17 +111,20 @@ from it, never its code, shaders or textures.
   it as well). The sun's light march is skipped where the sun has set (`tw_l` 0). Without these the
   night side's clouds were black over a moonlit ground. Test with `photo 2` (auto exposure, as the user
   plays) and Earth under a full moon (2026-11-24 14:53, 20 N 137 E is midnight under it).
-- Lightning (`weather_sim.wesl` `sim_flash`): 6 of the 8 slots look for storms only around the camera
-  (300 km or its height), 2 anywhere, each the most active storm of its 32 tries by the storms' own
-  activity (the fx cube's B, written by `sim_out`), not the weather's convection (low at night even in
-  a storm). The derived weather has convection at night (se_core weather.rs: half the afternoon's at
-  midnight). Before, no flash ever went near a camera on the night side.
+- Lightning in `weather_sim.wesl` uses eight storm slots. Three search locally, three regionally and
+  two globally. A storm's activity is B in the effects cube. The origin and seed stay fixed through a
+  leader and its return strokes. `weather_geometry.wesl` shares the channel shape between simulation
+  and drawing. Each `StormFlash` takes four vec4s in the buffer allocated in `weather_sim.rs`.
+  The last two are points on the trunk for lighting the air and the ground. Keep these and the 256
+  segments per flash in sync. Only the air in front of a bolt below the cloud base should hide it.
 - Cloud shapes (the clouds plan's step 5): cumuliform layers are fields of heaps (`layer_density`,
   `heaps`): the shape noise, spread evenly over 0..1 by a logistic fitted to its distribution (about
   0.833 +- 0.041: se_core `cargo test -p se_core print_shape_quantiles -- --ignored --nocapture`; change
-  the shape volume and refit it), read on the layer's base in two layouts (one turned: the 6 km tile
-  alone lined the gaps up in rows), picks where heaps stand and each point's strength; the types blend
-  their tops (`type_top`, `type_height`, a heap's height from its width) by weight, never their
+  the shape volume and refit it). Two wide 3D patterns pick where heaps stand. Sampling only the
+  base extruded every small patch into a pillar. Height follows width and only strong convection
+  over a broad field grows storm towers. The patterns repeat together every 32 tiles. Keep
+  `HEAP_TURN`, the frequencies and `weather_sim.rs` `drift_phase` in sync so there is no jump
+  when the wind wraps. The cloud types blend their tops (`type_top`, `type_height`) by weight, never their
   densities (that stood faint 8 km towers over every heap). Keep `heaps_ceiling` (the clear-air test's
   limit) and the mean curves (`type_density`, the far mean and the light from above) in step with
   `heaps`. Cloud types come from the regional cover (`regional_cover`, the cover map's mip 2), not the
@@ -136,17 +139,36 @@ from it, never its code, shaders or textures.
   not, `CloudPipelines::trace`): code compiled into it costs registers even where it never runs (the
   solid types' code slowed a body of veils alone by a third), so measure the user's planet
   (`.optimize/bench/rs8514_ultra.sh`, heaps) and a body of veils alone after adding to the march.
-- Weather effects (step 7): the trace draws rain/snow shafts, fog and dust (`media`) and lightning's
-  glow in clouds; `weather_fx` (full resolution, after the composite) draws near rain streaks or snow
-  flakes and lightning's light on the ground. A second cube holds fog and dust; `sim_flash` picks 8
-  flash slots into a storage buffer. The effects' clock (`Drift::fx`) runs at most at real speed and
-  stops when paused. Bodies with an atmosphere but no cloud layers also get the passes (fog, dust).
+- Weather effects in `volumetric_clouds.wesl` use `media` for rain shafts, fog and dust. Each gets
+  its own height interval, clipped against the scene, sea level and the near and far passes. The
+  full resolution `weather_fx` pass draws the ground light and splashes. `weather_vertex` draws
+  bolts, drops and flakes with depth testing in `weather_fragment`. The particle periods divide
+  the 32 m CPU wrap. Surface hits use a 64 m wrap. Keep both in sphere metres for precise motion.
+  The effects clock (`Drift::fx`) runs at most at real speed and stops when paused. Bodies with an
+  atmosphere but no cloud layers also get fog and dust.
+- Distant clouds and fog share a buffer. `cover_tau` may only sharpen a visible layer in front of
+  the terrain from above. A far side intersection once drew speckles over the ocean. Use the actual
+  shell radius in `CloudUniform.params.w` for table lookups. The triangle height draws a grid on
+  coarse shells. A single opaque map such as Venus uses R for cover and GBA for the colour in the
+  volume cube. Fade the whole column after it hides the rain underneath.
+- `planet.wesl` `weather_reflection` shades the near ocean from above on the active weather body.
+  It uses the atmosphere tables and the local cloud shadow map to estimate the reflected sky.
+  The water below and its sun glint already include the shadow. Avoid dimming the sky a second time.
+- In Git Bash run `bash .optimize/bench/weather.sh` for fixed views and checks of Venus, Earth,
+  ocean fog, rain impacts, pause, snow, lightning and cloud height over the ocean. It prints the capture directory.
   `SE_WEATHER_DEBUG=1` draws a weather map at the top of the screen (red rain, green convection, blue
   fog, orange dust, cyan flashes, white dot the camera): use it to find test spots before taking
   pictures. Flashes last about 0.3 s, so a single screenshot rarely catches one.
 - SE's gas giant cloud generator lives in `gas_giant.wesl` (noise primitives, `gg_height`,
   `gas_giant_cloud`), shared by `planet.wesl`, `brown_dwarf.wesl` and the volumetric giant decks.
   Change it there and check flat Jupiter stays identical (it was pixel-checked when split out).
+* `far_share` resolves a cloud in stages. For broken cumulus blend transmitted light over
+  a representative depth. Mixing densities here leaves a blanket until the last part of the approach.
+  Keep `mean_column` and the single layer bound in `ray_piece` tied to `type_depth`. Check High and Ultra.
+* Giant maps start loading above the visible decks. `keep_camera_above_ground` checks this frame's
+  switches and captures. The last frame's active body can strand a fast dive at the flat surface.
+  `system::OpaqueDeck` hides the sphere, corona, sky disc and flare under a thick deck. The sky supplies
+  diffuse light until the mapped volume is ready. Test both quick jumps and ordinary descents.
 - Gas giants' volumetric decks (`giant_specs`, `giant_sample`; on by default, `SE_GIANT_DECKS=0` off)
   fade in within 6 scale heights of the cloud tops and must match SE's flat bands there: a deck point's
   light counts the cloud above it from the main deck's own top there (`giant_sample` puts that column in

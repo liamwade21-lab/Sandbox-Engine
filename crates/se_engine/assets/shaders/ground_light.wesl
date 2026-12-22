@@ -47,6 +47,7 @@ struct CloudShadow {
     // The shadow map around the camera: xyz its centre in the body's frame on the reference sphere
     // (m, the ellipsoid undone), w its half-width (m); its two axes.
     map_c: vec4<f32>,
+    // xyz horizontal, w simulation seconds modulo 4096 at Io.
     map_e1: vec4<f32>,
     map_e2: vec4<f32>,
     // The Viltrumite mod's hero: where the ground holds still (planet.wesl), a line from the camera (m). `hero` its start, his soles'
@@ -189,7 +190,8 @@ fn cloud_shadow_at(
         let mean = textureSampleLevel(map, map_smp, uv, 6.0).r;
         t = mix(min(t * m / max(mean, 0.25), 1.0), t, smoothstep(0.75, 1.0, edge));
     }
-    return t;
+    // Fade cloud shadows with the active weather rather than dropping them in one frame.
+    return mix(1.0, t, sh.key.w);
 }
 
 // The star's share above the horizon at `height` m on a body of radius `r` (m), for `mu` the cosine of

@@ -143,6 +143,7 @@ impl Plugin for ProcSystemsPlugin {
                 (manage_systems, position_sprites, promote_objects, sync_materials)
                     .chain()
                     .after(UniverseSet::Camera)
+                    .after(crate::capture::SkyVisibility)
                     .before(UniverseSet::FloatingOrigin),
             );
     }

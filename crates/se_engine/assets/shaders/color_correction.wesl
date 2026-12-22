@@ -165,9 +165,15 @@ fn fast_cas(p: vec2<i32>, size: vec2<i32>, sharpness: f32) -> vec4<f32> {
     let d_min_g = min_g;
     let d_max_g = 1.0 - max_g;
     max_g = max(0.0, max_g);
-    var a = select(d_min_g / max_g, d_max_g / max_g, d_max_g < d_min_g);
-    a = sqrt(max(0.0, a)) * mix(-0.125, -0.2, sharpness);
-    return (col + colw * a) / (1.0 + 4.0 * a);
+    let a = sqrt(clamp(min(d_min_g, d_max_g) / max(max_g, 1e-6), 0.0, 1.0)) * mix(-0.125, -0.2, sharpness);
+    let sharp = (col + colw * a) / (1.0 + 4.0 * a);
+    // At full resolution an isolated coastline or the limb of a planet can
+    // otherwise gain a black or white rim far outside the sampled colours.
+    // Bound overshoot per channel. Leave room for small texture details.
+    let low = min(col.rgb, min(min(n.rgb, s.rgb), min(w.rgb, e.rgb)));
+    let high = max(col.rgb, max(max(n.rgb, s.rgb), max(w.rgb, e.rgb)));
+    let room = (high - low) * 0.12 + vec3<f32>(0.0005);
+    return vec4<f32>(clamp(sharp.rgb, low - room, high + room), col.a);
 }
 
 // hdr_final.glsl: the sharpening (when `Sharpness` > 0) and the colour correction of the tone-mapped

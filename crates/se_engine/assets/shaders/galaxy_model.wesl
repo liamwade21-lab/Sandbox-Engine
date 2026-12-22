@@ -1,6 +1,6 @@
 // 3D galaxy model sprites (emission and dust) generated from a SpaceEngine .pst model.
 //
-// Vertices: position = sprite centre relative to the galaxy centre (pc, universe frame),
+// Sprite records: position = sprite centre relative to the galaxy centre (pc, universe frame),
 // data = (tint rgb, intensity), info = (size pc, atlas tile, lod random 0..1, layer),
 // corner = quad corner. Each sprite is a camera-facing billboard with a random in-plane
 // rotation, drawn at infinity (like the starfield) so only directions matter.
@@ -37,12 +37,16 @@ fn reddening(d_pc: f32) -> vec3<f32> {
 @group(constants::MATERIAL_BIND_GROUP) @binding(1) var atlas: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(2) var atlas_sampler: sampler;
 
+struct Sprite {
+    position: vec4<f32>,
+    data: vec4<f32>,
+    info: vec4<f32>,
+};
+@group(constants::MATERIAL_BIND_GROUP) @binding(3) var<storage, read> sprites: array<Sprite>;
+
 struct Vertex {
     @builtin(instance_index) instance_index: u32,
-    @location(0) position: vec3<f32>,
-    @location(1) data: vec4<f32>,
-    @location(2) info: vec4<f32>,
-    @location(3) corner: vec2<f32>,
+    @location(0) index: u32,
 };
 
 struct VertexOut {
@@ -67,8 +71,11 @@ fn hidden() -> VertexOut {
 }
 
 @vertex
-fn vertex(v: Vertex) -> VertexOut {
-    let rel = model.center_rel.xyz + v.position;
+fn vertex(vertex_in: Vertex) -> VertexOut {
+    let v = sprites[vertex_in.index >> 2u];
+    let i = vertex_in.index & 3u;
+    let corner = vec2<f32>(select(-1.0, 1.0, i == 1u || i == 2u), select(-1.0, 1.0, i > 1u));
+    let rel = model.center_rel.xyz + v.position.xyz;
     let d = max(length(rel), 1e-9);
     let size_pc = v.info.x;
     let focal = view.clip_from_view[1][1] * view.viewport.w * 0.5;
@@ -84,7 +91,7 @@ fn vertex(v: Vertex) -> VertexOut {
     // Sub-pixel sprites keep their flux: scale intensity by the covered area.
     let small = min(s_px / r_px, 1.0);
 
-    let world_from_local = get_world_from_local(v.instance_index);
+    let world_from_local = get_world_from_local(vertex_in.instance_index);
     let wdir = normalize((world_from_local * vec4<f32>(rel / d, 0.0)).xyz);
     var clip = view.clip_from_world * vec4<f32>(wdir, 0.0);
     if clip.w <= 0.0 {
@@ -101,14 +108,14 @@ fn vertex(v: Vertex) -> VertexOut {
     let ang = v.info.z * 6.2831853;
     let c = cos(ang);
     let s = sin(ang);
-    let rc = vec2<f32>(c * v.corner.x - s * v.corner.y, s * v.corner.x + c * v.corner.y);
+    let rc = vec2<f32>(c * corner.x - s * corner.y, s * corner.x + c * corner.y);
     clip = vec4<f32>(clip.xy + rc * r_px * 2.0 / view.viewport.zw * clip.w, 0.0, clip.w);
 
     var o: VertexOut;
     o.clip = clip;
     // Reddening of the whole model by its centre's distance (SE passes one value per galaxy).
     o.color = v.data.rgb * model.params.x * reddening(length(model.center_rel.xyz));
-    o.uv = v.corner;
+    o.uv = corner;
     o.tile = v.info.y;
     o.weight = v.data.w * small * small * big * model.center_rel.w;
     o.layer = v.info.w;

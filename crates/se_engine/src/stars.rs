@@ -358,6 +358,50 @@ impl StarSettings {
     }
 }
 
+/// World-space bounds for the main sky view. Test a whole galaxy or a star
+/// node at once before queuing its sprites. Keep off-axis and cube views intact.
+pub(crate) struct SkyView {
+    rotation: Mat3,
+    extent: Vec2,
+    scale: Vec2,
+}
+
+impl SkyView {
+    pub(crate) fn new(cam: &FlyCamera, viewport: Option<&crate::render_scale::SolidUpscale>, all: bool, padding: f32) -> Option<Self> {
+        let view = viewport?;
+        if all || view.params.w < 0.5 || view.size.min_element() <= 1.0 {
+            return None;
+        }
+        // Use the smaller render height for pixel-sized halos, even while the
+        // upscaler is warming up. Allow for camera shake and viewport rounding.
+        let [w, h, full_w, full_h] = view.size.to_array();
+        let aspect = (w / h).max(full_w / full_h);
+        let margin = 2.0 * padding / h.min(full_h);
+        let slope = (cam.fov_deg.to_radians() * 0.5).tan();
+        let extent = (Vec2::new(aspect, 1.0) + margin) * slope + 0.04;
+        let scale = Vec2::new(extent.x.hypot(1.0), extent.y.hypot(1.0));
+        Some(Self { rotation: Mat3::from_quat(cam.rot.as_quat().inverse()), extent, scale })
+    }
+
+    /// Relative centre and bounding radius, both in parsecs.
+    pub(crate) fn intersects(&self, centre: Vec3, radius: f32) -> bool {
+        let p = self.rotation * centre;
+        p.z <= radius && (p.truncate().abs() + self.extent * p.z).cmple(self.scale * radius).all()
+    }
+}
+
+impl StarSettings {
+    /// Screen margin for points with brightness no more than 400 times the
+    /// faint cutoff. Brighter nodes are kept regardless of the side planes.
+    pub(crate) fn sprite_margin(&self) -> f32 {
+        let flare = flare_params(self);
+        let b = STAR_BRIGHT_MIN * 400.0;
+        let r2 = (b * 500.0).ln().max(flare.x * 500.0 * b / flare.y.max(1e-6)) * star_params(self).z;
+        let trail = if self.point_style == PointStyle::Sprites { 0.0 } else { MAX_TRAIL_PX };
+        1.5 * r2.sqrt() + trail + 2.0
+    }
+}
+
 /// Width / height of the primary window.
 pub fn window_aspect(windows: &Query<&Window, With<bevy::window::PrimaryWindow>>) -> f64 {
     windows.iter().next().map_or(16.0 / 9.0, |w| (w.width() / w.height().max(1.0)) as f64)
@@ -814,6 +858,24 @@ mod tests {
         let mut nz = c;
         nz.blur.x = -0.0;
         assert!(!same_bytes(&z, &nz) && same_bytes(&c, &c));
+    }
+
+    #[test]
+    fn sky_bounds_keep_crossing_sprites_and_all_cube_faces() {
+        let mut cam = FlyCamera::default();
+        cam.rot = DQuat::IDENTITY;
+        cam.fov_deg = 90.0;
+        let res = crate::render_scale::SolidUpscale {
+            params: Vec4::ONE, mode: UVec4::ZERO, size: Vec4::new(1280.0, 720.0, 2560.0, 1440.0),
+        };
+        let sky = SkyView::new(&cam, Some(&res), false, 10.0).unwrap();
+        assert!(sky.intersects(Vec3::NEG_Z, 0.01));
+        assert!(!sky.intersects(Vec3::Z, 0.01));
+        assert!(sky.intersects(Vec3::new(1.82, 1.1, -1.0), 0.1));
+        assert!(!sky.intersects(Vec3::new(0.0, 2.0, -1.0), 0.1));
+        assert!(sky.intersects(Vec3::ZERO, 1.0));
+        assert!(SkyView::new(&cam, Some(&res), true, 10.0).is_none());
+        assert!(SkyView::new(&cam, None, false, 0.0).is_none());
     }
 
     fn at_fov(fov: f32) -> StarSettings {

@@ -181,6 +181,7 @@ struct ArrayData {
 
 /// Block-compressed texture array (layer-major, full mip chains).
 struct BcArray {
+    first_mip: u32,
     layers: u32,
     data: Vec<u8>,
 }
@@ -320,17 +321,22 @@ pub(crate) fn rock_maps(vfs: &Vfs, name: &str) -> [Image; 3] {
 /// file's own BC blocks; a missing or unexpected file becomes `neutral` blocks.
 fn load_bc(vfs: &Vfs, names: &[String], suffix: &str, fourcc: &[u8; 4], neutral: &[u8]) -> BcArray {
     let block = neutral.len();
-    let len: usize = (0..SOIL_LEVELS).map(|l| ((SOIL_SIZE >> l).div_ceil(4) as usize).pow(2) * block).sum();
+    // Keep every material and its mip chain. Low-memory devices start at the
+    // next mip already supplied by the DDS instead of decoding or recompressing.
+    let first_mip = u32::from(crate::memory::gpu_budget_mb() <= 4096);
+    let bytes = |l: u32| ((SOIL_SIZE >> l).div_ceil(4) as usize).pow(2) * block;
+    let skip: usize = (0..first_mip).map(bytes).sum();
+    let len: usize = (first_mip..SOIL_LEVELS).map(bytes).sum();
     let mut data = Vec::with_capacity(len * names.len().max(1));
     for name in names {
         let base = name.rsplit_once('_').map_or(name.as_str(), |(b, _)| b);
         let path = format!("textures/terrain/materials/{base}_{suffix}.dds");
         let ok = vfs.read(&path).ok().filter(|b| {
             let u = |o: usize| u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
-            b.len() >= 128 + len && &b[..4] == b"DDS " && u(12) == SOIL_SIZE && u(16) == SOIL_SIZE && u(28) >= SOIL_LEVELS && &b[84..88] == fourcc
+            b.len() >= 128 + skip + len && &b[..4] == b"DDS " && u(12) == SOIL_SIZE && u(16) == SOIL_SIZE && u(28) >= SOIL_LEVELS && &b[84..88] == fourcc
         });
         match ok {
-            Some(b) => data.extend_from_slice(&b[128..128 + len]),
+            Some(b) => data.extend_from_slice(&b[128 + skip..128 + skip + len]),
             None => {
                 warn!("soil map {path}: not found or not a {SOIL_SIZE}px {} DDS", String::from_utf8_lossy(fourcc));
                 data.extend(neutral.iter().cycle().take(len));
@@ -341,6 +347,7 @@ fn load_bc(vfs: &Vfs, names: &[String], suffix: &str, fourcc: &[u8; 4], neutral:
         data.extend(neutral.iter().cycle().take(len));
     }
     BcArray {
+        first_mip,
         layers: names.len().max(1) as u32,
         data,
     }
@@ -349,8 +356,8 @@ fn load_bc(vfs: &Vfs, names: &[String], suffix: &str, fourcc: &[u8; 4], neutral:
 fn bc_image(a: BcArray, format: TextureFormat) -> Image {
     let mut image = Image::new_uninit(
         Extent3d {
-            width: SOIL_SIZE,
-            height: SOIL_SIZE,
+            width: SOIL_SIZE >> a.first_mip,
+            height: SOIL_SIZE >> a.first_mip,
             depth_or_array_layers: a.layers,
         },
         TextureDimension::D2,
@@ -358,7 +365,7 @@ fn bc_image(a: BcArray, format: TextureFormat) -> Image {
         RenderAssetUsages::RENDER_WORLD,
     );
     image.data = Some(a.data);
-    image.texture_descriptor.mip_level_count = SOIL_LEVELS;
+    image.texture_descriptor.mip_level_count = SOIL_LEVELS - a.first_mip;
     image.texture_view_descriptor = Some(TextureViewDescriptor {
         dimension: Some(TextureViewDimension::D2Array),
         ..default()
@@ -381,11 +388,12 @@ fn load_array(names: &[String], decode: impl Fn(&str) -> Option<(u32, u32, Vec<u
     let mut data = Vec::new();
     let mut index = HashMap::new();
     let mut levels = 0;
+    let side = if crate::memory::gpu_budget_mb() <= 2560 { LAYER_SIZE / 2 } else { LAYER_SIZE };
     for (i, name) in names.iter().enumerate() {
         let mut rgba = match decode(name) {
-            Some((w, h, px)) if w == h && w >= LAYER_SIZE && w.is_power_of_two() => {
+            Some((w, h, px)) if w == h && w >= side && w.is_power_of_two() => {
                 let (mut px, mut size) = (px, w);
-                while size > LAYER_SIZE {
+                while size > side {
                     px = crate::ship_assets::box_down(&px, size, size);
                     size /= 2;
                 }
@@ -397,12 +405,12 @@ fn load_array(names: &[String], decode: impl Fn(&str) -> Option<(u32, u32, Vec<u
                 } else {
                     warn!("surface texture {name}: not found");
                 }
-                vec![128; (LAYER_SIZE * LAYER_SIZE * 4) as usize]
+                vec![128; (side * side * 4) as usize]
             }
         };
         // Repeat-tiled textures: the mip chain down to 1x1 (whose texel is the mean colour,
         // which the shader uses to normalise them).
-        let mut size = LAYER_SIZE;
+        let mut size = side;
         levels = 1;
         data.extend_from_slice(&rgba);
         while size > 1 {
@@ -427,7 +435,7 @@ fn load_array(names: &[String], decode: impl Fn(&str) -> Option<(u32, u32, Vec<u
 }
 
 fn array_image(a: &ArrayData, format: TextureFormat) -> Image {
-    let size = if a.levels == 1 && a.data.len() == 4 { 1 } else { LAYER_SIZE };
+    let size = 1 << (a.levels - 1);
     let mut image = Image::new_uninit(
         Extent3d {
             width: size,

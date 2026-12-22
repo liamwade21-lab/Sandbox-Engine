@@ -7,7 +7,7 @@
 //! to the node centre (universe frame, parsecs). All nodes share one
 //! [`StarMaterial`] in "octree mode": the node entity's translation holds the node
 //! centre minus the camera, in parsecs, so camera motion only updates transforms. A new node
-//! fades in over SE's `StarFadeDuration` on a copy of that material, then joins the shared one.
+//! fades in over SE's `StarFadeDuration`. Its spare x scale carries that fade to the vertex shader.
 //! Planemos (rogue planets) are dark: they are in the nodes, never in the meshes.
 
 use std::collections::HashMap;
@@ -40,13 +40,20 @@ const STAR_NODES_DEFAULT: usize = 50_000;
 
 struct BuiltNode {
     mesh: Option<Mesh>,
+    radius_pc: f32,
+    luminosity_sqrt: f32,
     stars: Arc<Vec<ProcStar>>,
 }
 
 enum NodeState {
     Loading(Task<BuiltNode>),
-    /// `fade`: while the node fades in, its brightness (0-1) and its own material.
-    Ready { entity: Option<Entity>, stars: Arc<Vec<ProcStar>>, fade: Option<(f32, Handle<StarMaterial>)> },
+    Ready {
+        entity: Option<Entity>,
+        // A star is available for navigation as soon as its worker finishes.
+        // Avoid uploading a quad mesh for every node we pass behind the camera.
+        pending: Option<Box<(Mesh, ProcStarNode)>>,
+        stars: Arc<Vec<ProcStar>>,
+    },
 }
 
 struct NodeSlot {
@@ -210,6 +217,10 @@ pub struct ProcStarField {
     pending: Option<(usize, f32)>,
     nodes: HashMap<NodeKey, NodeSlot>,
     wanted: WantedCache,
+    /// All nodes of this exact request are loaded and uploaded, with none awaiting eviction.
+    settled: Option<u64>,
+    /// Only changes when the list of searchable stars changes.
+    star_generation: u64,
     material: Handle<StarMaterial>,
     /// SE's `StarFadeDuration` (s).
     fade_s: f32,
@@ -278,6 +289,40 @@ impl Default for NearestProcStar {
 pub struct ProcStarNode {
     /// Node centre, universe frame, parsecs.
     pub center_pc: DVec3,
+    radius_pc: f32,
+    luminosity_sqrt: f32,
+    born: f64,
+    fade_s: f32,
+}
+
+/// Bounds shared by the streamer's first upload and the per-frame visibility test.
+struct StarView {
+    cam: DVec3,
+    reach: f32,
+    sky: Option<crate::stars::SkyView>,
+}
+
+impl StarView {
+    fn new(cam: &FlyCamera, settings: &StarSettings, size: Option<&crate::render_scale::SolidUpscale>, captures: bool) -> Self {
+        Self {
+            cam: cam.pos.to_parsecs(),
+            // Invert stars.wesl's magnitude cutoff, with a small margin for float rounding.
+            reach: 10.01 * 10f32.powf(0.2 * (settings.faint_limit() + settings.zoom_mag())),
+            sky: crate::stars::SkyView::new(cam, size, captures || settings.all_around, settings.sprite_margin()),
+        }
+    }
+
+    fn visible(&self, node: &ProcStarNode, t: Vec3) -> bool {
+        let cutoff = node.luminosity_sqrt * self.reach;
+        let d2 = t.length_squared();
+        if d2 > (node.radius_pc + cutoff).powi(2) {
+            return false;
+        }
+        // Within 1/20 of the cutoff distance a very bright point can extend
+        // beyond the ordinary screen margin. Keep those nodes in all directions.
+        d2 < (node.radius_pc + 0.05 * cutoff).powi(2)
+            || self.sky.as_ref().is_none_or(|sky| sky.intersects(t, node.radius_pc))
+    }
 }
 
 pub struct ProcStarsPlugin;
@@ -366,6 +411,8 @@ fn setup_field(
         pending: None,
         nodes: HashMap::new(),
         wanted: WantedCache::default(),
+        settled: None,
+        star_generation: 0,
         material,
         fade_s: crate::stars::block_fade_seconds(&cfg),
         frame_no: 0,
@@ -410,6 +457,8 @@ impl ProcStarField {
         );
         self.octree = octree;
         self.wanted.octree_gen += 1;
+        self.settled = None;
+        self.star_generation += 1;
         self.density = density;
         self.pending = None;
         self.loaded_stars = 0;
@@ -612,13 +661,19 @@ fn build(octree: StarOctree, frame: GalaxyFrame, density: StarDensity, home: Opt
     let stars = octree.generate_where(key, &density, home.as_ref(), &|_| true);
     let center_model = octree.node_center(key);
     let (mut p, mut d, mut c, mut i) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let mut radius_sq = 0.0f32;
+    let mut brightest = f32::INFINITY;
     for s in stars.iter().filter(|s| s.luminous()) {
         let rel = (frame.rot * (s.pos - center_model)).as_vec3();
+        radius_sq = radius_sq.max(rel.length_squared());
+        brightest = brightest.min(s.abs_mag);
         push_star(&mut p, &mut d, &mut c, &mut i, rel.to_array(), s.rgb, s.abs_mag);
     }
     let mesh = (!p.is_empty()).then(|| build_sprite_mesh(p, d, c, i));
     BuiltNode {
         mesh,
+        radius_pc: radius_sq.sqrt(),
+        luminosity_sqrt: 10f32.powf(-0.2 * brightest),
         stars: Arc::new(stars),
     }
 }
@@ -629,9 +684,10 @@ fn stream_nodes(
     cam: Res<FlyCamera>,
     settings: Res<StarSettings>,
     windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
+    views: Query<&crate::render_scale::SolidUpscale>,
+    captures: Query<(), With<crate::capture::CaptureView>>,
     field: Option<ResMut<ProcStarField>>,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StarMaterial>>,
     time: Res<Time<Real>>,
     memory: Option<Res<crate::memory::MemoryLimits>>,
 ) {
@@ -672,63 +728,78 @@ fn stream_nodes(
         field.wanted.end(frame_no);
     }
 
+    // No work on a settled view. Position and visibility still follow the camera
+    // in position_nodes, including rotation in place.
+    let current = field.wanted.current_id();
+    if current.is_some() && field.settled == current {
+        return;
+    }
+    field.settled = None;
+    let mut complete = field.wanted.current.as_ref().is_some_and(|s| !s.missing && s.keys.len() == field.nodes.len());
+
     // Finish builds; new nodes fade in (SE raises a block's brightness by dt / StarFadeDuration a
     // frame, from 0 once it is ready).
     let material = field.material.clone();
-    let step = time.delta_secs() / field.fade_s;
+    let born = time.elapsed_secs_f64();
+    let view = StarView::new(&cam, &settings, views.iter().next(), !captures.is_empty());
+    // Warm a couple of hidden meshes each frame to avoid bursts when turning in place.
+    let mut prefetch = 2u32;
     let mut loaded = 0;
     for (key, slot) in field.nodes.iter_mut() {
         field.wanted.settle(slot);
-        if let NodeState::Loading(task) = &mut slot.state {
-            if let Some(built) = check_ready(task) {
-                let mut fade = None;
-                let entity = built.mesh.map(|m| {
-                    let center_pc = field.frame.to_universe(field.octree.node_center(*key));
-                    let own = materials.get(&material).map(|s| s.uniforms).map(|mut u| {
-                        u.tint = Vec4::new(0.0, 0.0, 0.0, 1.0);
-                        materials.add(StarMaterial { uniforms: u, camera: crate::stars::SPRITE_CAMERA })
-                    });
-                    let node_material = own.clone().unwrap_or_else(|| material.clone());
-                    fade = own.map(|h| (0.0, h));
-                    commands
-                        .spawn((
-                            Mesh3d(meshes.add(m)),
-                            MeshMaterial3d(node_material),
-                            Transform::IDENTITY,
-                            Visibility::Visible,
-                            NoFrustumCulling,
-                            ProcStarNode { center_pc },
-                        ))
-                        .id()
-                });
-                slot.state = NodeState::Ready { entity, stars: built.stars, fade };
-                continue;
-            }
+        if let NodeState::Loading(task) = &mut slot.state
+            && let Some(built) = check_ready(task)
+        {
+            let pending = built.mesh.map(|mesh| {
+                let node = ProcStarNode {
+                    center_pc: field.frame.to_universe(field.octree.node_center(*key)),
+                    radius_pc: built.radius_pc,
+                    luminosity_sqrt: built.luminosity_sqrt,
+                    born,
+                    fade_s: field.fade_s,
+                };
+                Box::new((mesh, node))
+            });
+            field.star_generation += 1;
+            slot.state = NodeState::Ready { entity: None, pending, stars: built.stars };
         }
-        if let NodeState::Ready { entity: Some(e), fade: fade @ Some(_), .. } = &mut slot.state {
-            let (f, own) = fade.as_mut().unwrap();
-            *f = (*f + step).min(1.0);
-            if *f >= 1.0 {
-                commands.entity(*e).insert(MeshMaterial3d(material.clone()));
-                *fade = None;
-            } else if let Some(mut m) = materials.get_mut(own) {
-                m.uniforms.tint = Vec4::new(*f, *f, *f, 1.0);
-            }
-        }
-        if let NodeState::Ready { stars, .. } = &slot.state {
+        if let NodeState::Ready { stars, pending, entity } = &mut slot.state {
             loaded += stars.len();
+            let Some((_, node)) = pending.as_deref() else { continue };
+            if !view.visible(node, (node.center_pc - view.cam).as_vec3()) {
+                if prefetch == 0 || Some(slot.set) != current {
+                    complete = false;
+                    continue;
+                }
+                prefetch -= 1;
+            }
+            let (mesh, node) = *pending.take().unwrap();
+            *entity = Some(commands.spawn((
+                Mesh3d(meshes.add(mesh)),
+                MeshMaterial3d(material.clone()),
+                Transform::IDENTITY,
+                Visibility::Visible,
+                NoFrustumCulling,
+                node,
+            )).id());
+        } else {
+            complete = false;
         }
     }
     field.loaded_stars = loaded;
+    if complete {
+        field.settled = current;
+        return;
+    }
 
     let cap = memory.map_or(usize::MAX, |m| m.star_nodes);
-    for k in unwanted(&field.nodes, field.wanted.current_id(), frame_no, cap) {
-        if let Some(NodeSlot {
-            state: NodeState::Ready { entity: Some(e), .. },
-            ..
-        }) = field.nodes.remove(&k)
-        {
-            commands.entity(e).despawn();
+    for k in unwanted(&field.nodes, current, frame_no, cap) {
+        if let Some(NodeSlot { state: NodeState::Ready { entity, stars, .. }, .. }) = field.nodes.remove(&k) {
+            field.star_generation += 1;
+            field.loaded_stars -= stars.len();
+            if let Some(e) = entity {
+                commands.entity(e).despawn();
+            }
         }
     }
 }
@@ -804,13 +875,29 @@ fn follow_galaxy(
     field.switch_to(&mut commands, g, cat, octree, density);
 }
 
-fn position_nodes(cam: Res<FlyCamera>, mut q: Query<(&ProcStarNode, &mut Transform)>) {
-    let cam_pc = cam.pos.to_parsecs();
-    for (node, mut tf) in &mut q {
-        // Only when it moves (bit for bit): a changed transform re-extracts the node's mesh.
-        let t = (node.center_pc - cam_pc).as_vec3();
-        if tf.translation.to_array().map(f32::to_bits) != t.to_array().map(f32::to_bits) {
+fn position_nodes(
+    cam: Res<FlyCamera>,
+    settings: Res<StarSettings>,
+    time: Res<Time<Real>>,
+    captures: Query<(), With<crate::capture::CaptureView>>,
+    views: Query<&crate::render_scale::SolidUpscale>,
+    mut q: Query<(&ProcStarNode, &mut Transform, &mut Visibility)>,
+) {
+    let view = StarView::new(&cam, &settings, views.iter().next(), !captures.is_empty());
+    let now = time.elapsed_secs_f64();
+    for (node, mut tf, mut vis) in &mut q {
+        let t = (node.center_pc - view.cam).as_vec3();
+        if !view.visible(node, t) {
+            vis.set_if_neq(Visibility::Hidden);
+            continue;
+        }
+        vis.set_if_neq(Visibility::Visible);
+        // The star shader uses translation only. Keep the matrix non-singular at zero
+        // brightness and return it to identity scale at the end of the fade.
+        let scale = 2.0 - ((now - node.born) as f32 / node.fade_s).clamp(0.0, 1.0);
+        if tf.translation != t || tf.scale.x != scale {
             tf.translation = t;
+            tf.scale.x = scale;
         }
     }
 }
@@ -855,9 +942,21 @@ fn nearest_star<'a>(octree: &StarOctree, nodes: &'a HashMap<NodeKey, NodeSlot>, 
     best
 }
 
-fn find_nearest(cam: Res<FlyCamera>, field: Option<Res<ProcStarField>>, mut nearest: ResMut<NearestProcStar>) {
+fn find_nearest(
+    cam: Res<FlyCamera>,
+    field: Option<Res<ProcStarField>>,
+    mut nearest: ResMut<NearestProcStar>,
+    mut last: Local<Option<(u64, DVec3)>>,
+) {
     let Some(field) = field else { return };
     let cam_model = field.frame.to_model(cam.pos.to_parsecs());
+    let key = (field.star_generation, cam_model);
+    // Cluster members can replace the field candidate later in this schedule.
+    // Reconstruct it before the next comparison if another system wrote it.
+    if *last == Some(key) && !nearest.is_changed() && field.frame_no % 120 != 0 {
+        return;
+    }
+    *last = Some(key);
     let best = nearest_star(&field.octree, &field.nodes, cam_model);
     // The report scans every loaded star (over a million): only when debug logging would show it.
     if field.frame_no % 120 == 0 && bevy::log::tracing::enabled!(bevy::log::Level::DEBUG) {
@@ -913,7 +1012,7 @@ mod tests {
     fn nearest_star_matches_a_full_scan() {
         let t = milky_way(7.0);
         let home = DVec3::new(8_500.0, 0.0, 10.0);
-        let ready = |stars| NodeSlot { state: NodeState::Ready { entity: None, stars: Arc::new(stars), fade: None }, last_used: 0, set: 0 };
+        let ready = |stars| NodeSlot { state: NodeState::Ready { entity: None, pending: None, stars: Arc::new(stars) }, last_used: 0, set: 0 };
         let mut map: HashMap<NodeKey, NodeSlot> = t
             .wanted_nodes(home, 1.0, None, 0, 400)
             .into_iter()
@@ -998,7 +1097,7 @@ mod tests {
             // Builds finish in map order, the same in both maps.
             for map in [&mut old, &mut new] {
                 for slot in map.values_mut().filter(|s| matches!(s.state, NodeState::Loading(_))).take(30) {
-                    slot.state = NodeState::Ready { entity: None, stars: Arc::new(Vec::new()), fade: None };
+                    slot.state = NodeState::Ready { entity: None, pending: None, stars: Arc::new(Vec::new()) };
                 }
             }
             if enabled {

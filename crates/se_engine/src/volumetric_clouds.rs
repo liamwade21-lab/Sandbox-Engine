@@ -71,11 +71,19 @@ pub(crate) use weather_sim::wind_at;
 pub const MAX_LAYERS: usize = 4;
 /// The cover map: a cube of this many texels per face side (Earth: about 5 km a texel, a cloud pixel
 /// from 5,000 km at Ultra), with every mip level.
-const COVER_SIZE: u32 = 2048;
-const COVER_MIPS: u32 = 12;
-/// The catalog cloud maps are resampled to faces of this size.
-const MAPPED_SIZE: usize = 2048;
-/// The shape volume repeats every 6 km (cells of 1.5 km), the detail volume every 900 m.
+fn cover_size() -> u32 {
+    match crate::memory::gpu_budget_mb() {
+        ..=2560 => 512,
+        ..=4096 => 1024,
+        _ => 2048,
+    }
+}
+
+fn cover_mips() -> u32 {
+    cover_size().ilog2() + 1
+}
+
+/// Reference periods. The cloud shader scales the solid heaps to 3.2 and 4.4 km cells.
 const SHAPE_PERIOD_M: f32 = 6_000.0;
 const DETAIL_PERIOD_M: f32 = 900.0;
 /// The ground's cloud shadow map: texels a side, and its half-width (m) around the camera.
@@ -173,6 +181,7 @@ struct CloudShadow {
     layer_b: [Vec4; MAX_LAYERS],
     /// The shadow map's frame ([`CloudView::shadow_c`]).
     map_c: Vec4,
+    /// xyz horizontal, w simulation seconds for Io's ground and ejected lava.
     map_e1: Vec4,
     map_e2: Vec4,
     /// The Viltrumite mod's hero ([`HeroSoil`]).
@@ -373,13 +382,14 @@ fn init_cloud_assets(
     device: Option<Res<RenderDevice>>,
     adapter: Option<Res<RenderAdapter>>,
 ) {
+    info!("volumetric clouds: {} pixel cover faces, {} levels", cover_size(), cover_mips());
     let mut cover = Image::new_uninit(
-        Extent3d { width: COVER_SIZE, height: COVER_SIZE, depth_or_array_layers: 6 },
+        Extent3d { width: cover_size(), height: cover_size(), depth_or_array_layers: 6 },
         TextureDimension::D2,
         COVER_FORMAT,
         RenderAssetUsages::RENDER_WORLD,
     );
-    cover.texture_descriptor.mip_level_count = COVER_MIPS;
+    cover.texture_descriptor.mip_level_count = cover_mips();
     cover.texture_descriptor.usage = TextureUsages::TEXTURE_BINDING | TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_DST;
     cover.texture_view_descriptor = Some(TextureViewDescriptor { dimension: Some(TextureViewDimension::Cube), ..default() });
     cover.sampler = bevy::image::ImageSampler::linear();
@@ -389,6 +399,7 @@ fn init_cloud_assets(
     map.texture_descriptor.mip_level_count = SHADOW_MIPS;
     // (Drawn every frame: no data to upload, which would have to hold every mip.)
     map.data = None;
+    map.copy_on_resize = false;
     map.sampler = bevy::image::ImageSampler::linear();
     let support = adapter.as_deref().map(|a| a.get_texture_format_features(SHIP_SHADE_FORMAT));
     let feature = device.as_deref().is_some_and(|d| d.features().contains(WgpuFeatures::TEXTURE_FORMAT_16BIT_NORM));
@@ -486,6 +497,8 @@ struct CloudBody {
 pub struct CloudView {
     /// Camera-relative world (universe axes, the camera at the origin) from clip.
     pub world_from_clip: Mat4,
+    /// Camera-relative sphere metres to clip, for the weather's instanced geometry.
+    pub clip_from_sphere: Mat4,
     /// The previous frame's clip from this frame's camera-relative world, through the body's frame.
     pub prev_clip_from_world: Mat4,
     /// Sphere space (the body frame divided by the ellipsoid's semi-axes, m) from world.
@@ -501,6 +514,8 @@ pub struct CloudView {
     pub layer_b: [Vec4; MAX_LAYERS],
     /// Per layer: rgb albedo, w SE's DayAmbient.
     pub layer_c: [Vec4; MAX_LAYERS],
+    /// x 1 for an opaque deck, 2 when its colour is in the cover cube, yzw as CloudLayer::look.
+    pub layer_look: [Vec4; MAX_LAYERS],
     /// xyz: towards the star (world), w: 1 when lit.
     pub sun_dir: Vec4,
     /// rgb: the star's light above the atmosphere, in the tables' scale; w: SE's `AmbientLighting`, in
@@ -527,8 +542,12 @@ pub struct CloudView {
     /// x: the effects' clock (s, wrapped), y: the body's mean temperature (K), z: lightning's
     /// brightness (the tables' scale), w: 1 to show the weather map (`SE_WEATHER_DEBUG=1`).
     pub fx2: Vec4,
-    /// xyz: the wind at the camera (sphere space, m/s).
+    /// xyz: the wind at the camera (sphere space, m/s), w: clip weather to sea level.
     pub wind: Vec4,
+    /// Camera modulo the surface pattern in metres, w the local climate's ground datum.
+    pub surface_phase: Vec4,
+    /// Camera relative to three falling particle populations for rain, then snow.
+    pub particle_phase: [Vec4; 6],
     /// A gas giant's decks: x 1 for a giant, y their density (fading in as the camera comes down), z
     /// the atmosphere's scale height (m).
     pub giant: Vec4,
@@ -691,8 +710,8 @@ struct LayerSpec {
     day_ambient: f32,
     /// Its catalog cloud map.
     map: Option<TileLayer>,
-    /// Some for a catalog gas giant's main deck: `map` is the giant's colour map, composed in colour
-    /// (`compose_face`) and tinted by this (SE's `ModulateColor`).
+    /// Compose a colour map instead of an opacity map. A giant bakes its tint into the map,
+    /// an opaque layer applies it when lit, as the flat shell does.
     tint: Option<Vec3>,
 }
 
@@ -735,6 +754,16 @@ fn layer_specs(terrain: &Terrain) -> Vec<LayerSpec> {
             tint: None,
         });
     }
+    // A single opaque layer has no other layers using the spare GBA channels. Keep red at
+    // full cover for the shadows and use the other three for the actual catalog colour (Venus).
+    if let [sp] = out.as_mut_slice()
+        && sp.cover.kind.x == 4.0
+        && let Some(map) = layers.and_then(|l| l.clouds.get(sp.index)).and_then(Option::as_ref)
+    {
+        sp.cover.kind.y = 1.0;
+        sp.map = Some(map.clone());
+        sp.tint = Some(Vec3::ONE);
+    }
     out
 }
 
@@ -745,12 +774,43 @@ fn giant_decks_on() -> bool {
     *ON.get_or_init(|| std::env::var("SE_GIANT_DECKS").map_or(true, |v| v.trim() != "0"))
 }
 
+pub(crate) fn volumes_enabled(gs: &GraphicsSettings, switches: &RenderSwitches, main_only: bool) -> bool {
+    gs.quality.volumetric_clouds > 0 && switches.clouds && main_only
+}
+
 /// How deep the camera may go into a gas giant (m above its radius): two scale heights under the
 /// view's dark limit (`giant_dark` in the shader: the deep deck's bottom, -6 H, less two more). None for
 /// other bodies and while the decks are off (the flat bands are then its surface); terrain.rs
 /// `keep_camera_above_ground` also asks that the passes work on the giant.
 pub(crate) fn giant_floor_m(terrain: &Terrain) -> Option<f64> {
     (terrain.proc.kind.is_giant() && giant_decks_on() && terrain.biome.is_some()).then(|| -10.0 * giant_scale_height(terrain))
+}
+
+/// Even the lowest belt has an opaque column above a depth of one scale height.
+/// This also hides the direct stellar disc while streaming the giant's colour map.
+/// Use the actual ellipsoid: a point high above Saturn's pole can be well inside
+/// its equatorial radius.
+pub(crate) fn opaque_giant_depth(body: &SystemBody, terrain: &Terrain, cam: se_core::upos::UPos) -> Option<f32> {
+    if !terrain.proc.kind.is_giant() || !giant_decks_on() || body.gone {
+        return None;
+    }
+    let p = cam.delta_m(body.pos);
+    if p.length_squared() > (1.2 * body.radius_m).powi(2) {
+        return None;
+    }
+    let h = body.from_shape(body.orient.inverse() * p).length() / body.scale() - terrain.radius;
+    let depth = -h / giant_scale_height(terrain);
+    (depth >= 1.0).then_some(depth as f32)
+}
+
+/// The mean column's diffuse light, until the detailed map and march cover the
+/// sky. Same extinction and colour absorption as the giant decks in the shader.
+pub(crate) fn giant_background(depth: f32, irradiance: Vec3, mu: f32) -> Vec3 {
+    let tau = (depth.min(2.0) + 0.55) * (60.0 / 3.5) + (depth - 3.5).clamp(0.0, 2.5) * (80.0 / 2.5);
+    let absorb = (-tau * Vec3::new(0.012, 0.018, 0.03)).exp();
+    let albedo = Vec3::new(0.64, 0.55, 0.44).lerp(Vec3::new(0.35, 0.25, 0.16), (depth - 2.0).clamp(0.0, 1.0));
+    let flux = (mu * 1.2 + 0.15).clamp(0.0, 1.0) * (8.0 - depth).clamp(0.0, 1.0);
+    irradiance * albedo * absorb * (0.8 * flux / (std::f32::consts::PI * (1.0 + 0.11 * tau)))
 }
 
 /// A gas giant's atmosphere's scale height (m).
@@ -850,7 +910,7 @@ fn giant_specs(terrain: &Terrain) -> Vec<LayerSpec> {
 /// A layer's bottom, top (m above the radius) and how cumuliform it is, its heights counted over the
 /// ground (m above the radius). (SE's generated layers stand 4-30 km over the ground; once only a
 /// lowest layer under 15 km was cumuliform, which left most generated worlds with veils alone.) The
-/// lowest layer reaches at most 9 km over its base (Earth's 8.1): its heaps stand within 4 km of it,
+/// lowest layer reaches at most 9 km over its base (Earth's 8.1): its heaps stand within 3.4 km of it,
 /// and a thicker layer spreads the march's steps. A layer with an opaque map (Venus's deck) stays a
 /// sheet round its shell.
 fn layer_volume(c: &CloudLayer, lowest: bool, ground: f32) -> (f32, f32, f32) {
@@ -888,12 +948,12 @@ fn layer_cover(terrain: &Terrain, c: &CloudLayer, index: usize, slot: usize, map
     cover
 }
 
-/// The catalog cloud maps of the mapped layers resampled onto the cover map's faces: `MAPPED_SIZE`^2
+/// The catalog cloud maps of the mapped layers resampled onto the cover map's faces: `cover_size()`²
 /// RGBA per face, layer `slot`'s opacity (the map's red) in channel `slot`, from the layer's tiles at
 /// level 4 (or its deepest), averaged down; a thread a face.
 fn compose_maps(vfs: &se_core::vfs::Vfs, maps: &[(usize, TileLayer, Option<Vec3>)]) -> Vec<u8> {
     let started = std::time::Instant::now();
-    let n = MAPPED_SIZE;
+    let n = cover_size() as usize;
     let mut out = vec![0u8; 6 * n * n * 4];
     std::thread::scope(|scope| {
         for (face, part) in CubeFace::ALL.into_iter().zip(out.chunks_mut(n * n * 4)) {
@@ -917,15 +977,40 @@ fn compose_maps(vfs: &se_core::vfs::Vfs, maps: &[(usize, TileLayer, Option<Vec3>
 /// One face of `compose_maps` (`out` its texels): a cloud map's red channel into its slot's channel; a
 /// giant's colour map (`tint` Some) into all four, rgb as the square root of its linear colour (as
 /// the generator's, `cover_gen`), a its brightness.
+// Each tile has the same two-texel gutter. Reuse the filter coordinates for
+// every row, rather than flooring and clamping them 12 times per colour sample.
+fn tile_taps(size: u32, span: usize) -> Vec<[(usize, usize, f32); 2]> {
+    let scale = size as f32 / 256.0;
+    (0..span)
+        .map(|i| {
+            [0.25, 0.75].map(|offset| {
+                let p = ((2.0 + (i as f32 + offset) / span as f32 * 252.0) * scale - 0.5).clamp(0.0, (size - 1) as f32);
+                let k = p as usize;
+                (k, (k + 1).min(size as usize - 1), p - k as f32)
+            })
+        })
+        .collect()
+}
+
 fn compose_face(vfs: &se_core::vfs::Vfs, maps: &[(usize, TileLayer, Option<Vec3>)], face: CubeFace, out: &mut [u8]) {
-    let n = MAPPED_SIZE;
+    let n = cover_size() as usize;
+    // Linearise the filtered sample, as before. Interpolating in this table
+    // is accurate to much less than one output code and saves 300M powf calls.
+    static LINEAR: std::sync::OnceLock<[f32; 4081]> = std::sync::OnceLock::new();
+    let lut = LINEAR.get_or_init(|| {
+        std::array::from_fn(|i| {
+            let s = i as f32 / (255.0 * 16.0);
+            if s <= 0.04045 { s / 12.92 } else { ((s + 0.055) / 1.055).powf(2.4) }
+        })
+    });
     let linear = |v: f32| {
-        let s = v / 255.0;
-        if s <= 0.04045 { s / 12.92 } else { ((s + 0.055) / 1.055).powf(2.4) }
+        let i = (v * 16.0) as usize;
+        let j = i.min(lut.len() - 2);
+        lut[j] + (lut[j + 1] - lut[j]) * (v * 16.0 - j as f32)
     };
     for (slot, layer, tint) in maps {
-        // Level 4 averaged down: about two of its texels to one of the face's.
-        let level = layer.max_level.min(4);
+        // About two source texels per output texel on each memory profile.
+        let level = layer.max_level.min((n.ilog2() - 7) as u8);
         let tiles = 1usize << level;
         for row in 0..tiles {
             for col in 0..tiles {
@@ -934,32 +1019,35 @@ fn compose_face(vfs: &se_core::vfs::Vfs, maps: &[(usize, TileLayer, Option<Vec3>
                     continue;
                 };
                 let (w, h) = img.dimensions();
-                let k = w as f32 / 256.0;
-                let channel = |c: usize, x: f32, y: f32| {
-                    let (x0, y0) = (x.floor().clamp(0.0, w as f32 - 1.0), y.floor().clamp(0.0, h as f32 - 1.0));
-                    let (x1, y1) = ((x0 + 1.0).min(w as f32 - 1.0), (y0 + 1.0).min(h as f32 - 1.0));
-                    let (fx, fy) = ((x - x0).clamp(0.0, 1.0), (y - y0).clamp(0.0, 1.0));
-                    let p = |x: f32, y: f32| img.get_pixel(x as u32, y as u32)[c] as f32;
-                    let top = p(x0, y0) + (p(x1, y0) - p(x0, y0)) * fx;
-                    let bot = p(x0, y1) + (p(x1, y1) - p(x0, y1)) * fx;
-                    top + (bot - top) * fy
-                };
+                if w == 0 || h == 0 {
+                    continue;
+                }
                 let span = n / tiles;
-                for y in row * span..(row + 1) * span {
-                    for x in col * span..(col + 1) * span {
-                        // The tile's inner 252 texels (as clouds.wesl `tile_uv`), 2 x 2 samples over the
-                        // output texel's footprint.
+                let xs = tile_taps(w, span);
+                let ys = tile_taps(h, span);
+                let pixels = img.as_raw();
+                for (y, yt) in ys.iter().enumerate() {
+                    for (x, xt) in xs.iter().enumerate() {
                         let mut v = Vec3::ZERO;
-                        for (sx, sy) in [(-0.25, -0.25), (0.25, -0.25), (-0.25, 0.25), (0.25, 0.25)] {
-                            let lu = ((x as f32 + 0.5 + sx) / n as f32) * tiles as f32 - col as f32;
-                            let lv = ((y as f32 + 0.5 + sy) / n as f32) * tiles as f32 - row as f32;
-                            let (tx, ty) = ((2.0 + lu * 252.0) * k - 0.5, (2.0 + lv * 252.0) * k - 0.5);
-                            v += match tint {
-                                Some(_) => Vec3::new(linear(channel(0, tx, ty)), linear(channel(1, tx, ty)), linear(channel(2, tx, ty))),
-                                None => Vec3::splat(channel(0, tx, ty)),
-                            } / 4.0;
+                        // Four bilinear samples per output texel. Share pixel fetches
+                        // across RGB, and leave terrestrial coverage in map space.
+                        for &(y0, y1, fy) in yt {
+                            let (r0, r1) = (y0 * w as usize, y1 * w as usize);
+                            for &(x0, x1, fx) in xt {
+                                let channel = |c: usize| {
+                                    let p = |at: usize| pixels[4 * at + c] as f32;
+                                    let top = p(r0 + x0) + (p(r0 + x1) - p(r0 + x0)) * fx;
+                                    let bot = p(r1 + x0) + (p(r1 + x1) - p(r1 + x0)) * fx;
+                                    top + (bot - top) * fy
+                                };
+                                if tint.is_some() {
+                                    v += Vec3::new(linear(channel(0)), linear(channel(1)), linear(channel(2))) * 0.25;
+                                } else {
+                                    v.x += channel(0) * 0.25;
+                                }
+                            }
                         }
-                        let at = (y * n + x) * 4;
+                        let at = ((row * span + y) * n + col * span + x) * 4;
                         match tint {
                             Some(t) => {
                                 let c = (v * *t).clamp(Vec3::ZERO, Vec3::ONE);
@@ -977,7 +1065,7 @@ fn compose_face(vfs: &se_core::vfs::Vfs, maps: &[(usize, TileLayer, Option<Vec3>
 }
 
 fn mapped_image(data: Vec<u8>) -> Image {
-    let n = MAPPED_SIZE as u32;
+    let n = cover_size();
     let mut image = Image::new(
         Extent3d { width: n, height: n, depth_or_array_layers: 6 },
         TextureDimension::D2,
@@ -1050,7 +1138,7 @@ fn update_cloud_view(
     let quality = gs.quality.volumetric_clouds.min(2);
     // The offscreen views (HD screenshot tiles, skybox faces, projection modes) don't draw these
     // passes yet: while one exists the flat shells stand in everywhere (spec step 9).
-    let enabled = quality > 0 && switches.clouds && captures.is_empty();
+    let enabled = volumes_enabled(&gs, &switches, captures.is_empty());
     let active = enabled
         .then(|| {
             bodies
@@ -1065,8 +1153,14 @@ fn update_cloud_view(
                 .filter(|(_, b, _, _)| !b.gone)
                 .map(|(e, b, t, l)| (e, b, t, l, cam.pos.delta_m(b.pos)))
                 .filter(|(_, b, t, _, rel)| {
-                    // A gas giant's decks only once the camera comes down towards them.
-                    rel.length() / b.scale() < if t.proc.kind.is_giant() { t.radius + GIANT_NEAR * giant_scale_height(t) } else { MAX_RANGE_RADII * t.radius }
+                    if t.proc.kind.is_giant() {
+                        // Prepare the map ahead of a fast descent. The actual ray march
+                        // still starts at GIANT_NEAR and uses this same height frame.
+                        let h = b.from_shape(b.orient.inverse() * *rel).length() / b.scale() - t.radius;
+                        h < (0.06 * t.radius).max(12.0 * giant_scale_height(t))
+                    } else {
+                        rel.length() / b.scale() < MAX_RANGE_RADII * t.radius
+                    }
                 })
                 .min_by(|a, b| (a.4.length() / a.1.scale() - a.2.radius).total_cmp(&(b.4.length() / b.1.scale() - b.2.radius)))
         })
@@ -1149,6 +1243,7 @@ fn update_cloud_view(
             let mut layer_a = [Vec4::ZERO; MAX_LAYERS];
             let mut layer_b = [Vec4::ZERO; MAX_LAYERS];
             let mut layer_c = [Vec4::ZERO; MAX_LAYERS];
+            let mut layer_look = [Vec4::ZERO; MAX_LAYERS];
             let mut spins = [0.0f64; MAX_LAYERS];
             for (i, sp) in specs.iter().enumerate() {
                 let spin = terrain.clouds.get(sp.index).map_or(0.0, |c| c.spin_at(time.jd));
@@ -1156,6 +1251,10 @@ fn update_cloud_view(
                 layer_a[i] = sp.geom;
                 layer_b[i] = Vec4::new(spin.cos() as f32, spin.sin() as f32, sp.extinction, 0.0);
                 layer_c[i] = sp.color.extend(sp.day_ambient);
+                if let Some(c) = terrain.clouds.get(sp.index) {
+                    layer_look[i] = c.look;
+                    layer_look[i].x = if c.opaque_map { 1.0 + sp.cover.kind.y } else { 0.0 };
+                }
             }
             // No layers (an atmosphere's fog and dust only): both 0, the shells empty.
             let lowest = if specs.is_empty() { 0.0 } else { specs.iter().map(|s| s.geom.x).fold(f32::MAX, f32::min) };
@@ -1204,6 +1303,7 @@ fn update_cloud_view(
                 .map(|a| AtmosphereParamsUniform { look: terrain.atm_look, ..a.uniform() });
             out = CloudView {
                 world_from_clip: world_from_clip.as_mat4(),
+                clip_from_sphere: (DMat4::from_mat3(s) * world_from_clip).inverse().as_mat4(),
                 prev_clip_from_world: prev_clip_from_world.as_mat4(),
                 sphere_from_world: DMat4::from_mat3(s).as_mat4(),
                 cam: cam_s.as_vec3().extend(terrain.radius as f32),
@@ -1211,6 +1311,7 @@ fn update_cloud_view(
                 layer_a,
                 layer_b,
                 layer_c,
+                layer_look,
                 sun_dir: light.sun_dir.extend(if lit { 1.0 } else { 0.0 }),
                 sun_light: (light.sun_color * light.sun_intensity * ATM_SUN_SCALE).extend(ambient.0 * ATM_SUN_SCALE),
                 params: Vec4::new(
@@ -1228,7 +1329,7 @@ fn update_cloud_view(
                 atm_flags: Vec4::new(
                     atm_u.is_some() as u32 as f32,
                     crate::terrain::scatter_rel(terrain.atm_bright),
-                    (terrain.radius * std::f64::consts::FRAC_PI_2 / COVER_SIZE as f64) as f32,
+                    (terrain.radius * std::f64::consts::FRAC_PI_2 / cover_size() as f64) as f32,
                     highest,
                 ),
                 shadow_c: mc.as_vec3().extend(SHADOW_HALF_M as f32),
@@ -1241,6 +1342,8 @@ fn update_cloud_view(
                 fx: Vec4::ZERO,
                 fx2: Vec4::ZERO,
                 wind: Vec4::ZERO,
+                surface_phase: cam_s.rem_euclid(DVec3::splat(64.0)).as_vec3().extend(terrain.ground_mid_m()),
+                particle_phase: [Vec4::ZERO; 6],
                 giant: Vec4::new(
                     giant as u32 as f32,
                     giant_fade(r - terrain.radius, giant_scale_height(terrain)) as f32,
@@ -1314,6 +1417,9 @@ fn update_cloud_view(
         Some(e) if ready_fade.0 == Some(e) => (ready_fade.1 + real.delta_secs() / READY_FADE_S).min(1.0),
         _ => 0.0,
     };
+    // The giant already fades with altitude. Never crossfade a clear view of
+    // the Sun into an opaque deck after teleporting under it.
+    let ready_share = if shown.is_some() && out.giant.x > 0.5 { ready_share.max(out.giant.y) } else { ready_share };
     *ready_fade = (shown, ready_share);
     let (clouds_share, air_share, weather_share) = if lod_on() {
         let r = ready_share as f64;
@@ -1330,8 +1436,13 @@ fn update_cloud_view(
     if shown.is_none() {
         shadow = CloudShadow::default();
     }
-    shadow.key.w = weather_share;
+    shadow.key.w = if lod_on() { weather_share } else { 1.0 };
     shadow.sun.w = 1.0 - clouds_share;
+    // Surface effects use this shared frame buffer even with clouds disabled. Update
+    // one clock only when Io can be resolved, instead of relighting every terrain tile.
+    if bodies.iter().any(|(_, b, terrain, _)| b.px_radius > 4.0 && crate::terrain::io_lava::is_io(&terrain.surface)) {
+        shadow.map_e1.w = ((time.jd - se_core::time::J2000) * 86400.0).rem_euclid(4096.0) as f32;
+    }
     shadow.hero = hero_soil.start;
     shadow.hero_end = hero_soil.end;
     shadow.beam = BeamRecord::of(&ship_beam);
@@ -1493,6 +1604,7 @@ struct CloudPipelines {
     resolve: CachedRenderPipelineId,
     composite: [CachedRenderPipelineId; 2],
     fx: [CachedRenderPipelineId; 2],
+    sprites: [CachedRenderPipelineId; 2],
     cover_gen: CachedRenderPipelineId,
     cover_down: CachedRenderPipelineId,
     /// The same for the weather's pattern.
@@ -1567,6 +1679,7 @@ fn init_pipelines(
                 (15, cube()),
                 (16, cube()),
                 (19, texture_2d_array(TextureSampleType::Float { filterable: true })),
+                (27, cube()),
             ),
         ),
     );
@@ -1574,7 +1687,7 @@ fn init_pipelines(
         BindGroupLayoutDescriptor::new(
             "vol_clouds_fx",
             &BindGroupLayoutEntries::with_indices(
-                frag,
+                ShaderStages::VERTEX_FRAGMENT,
                 (
                     (0, view_u()),
                     (11, size_u()),
@@ -1590,6 +1703,10 @@ fn init_pipelines(
                     (18, storage_buffer_read_only_sized(false, None)),
                     (19, texture_2d_array(TextureSampleType::Float { filterable: true })),
                     (27, texture_cube(TextureSampleType::Float { filterable: true })),
+                    (33, filterable()),
+                    (34, unfilterable()),
+                    (35, filterable()),
+                    (36, unfilterable()),
                 ),
             ),
         )
@@ -1610,6 +1727,7 @@ fn init_pipelines(
                     (15, cube()),
                     (16, cube()),
                     (19, texture_2d_array(TextureSampleType::Float { filterable: true })),
+                    (27, cube()),
                 ),
             ),
         )
@@ -1682,6 +1800,28 @@ fn init_pipelines(
         resolve: queue(&resolve_layout, "resolve", None, vec![target(HDR_FORMAT, None), target(TextureFormat::R32Float, None)]),
         composite: [0, 1].map(|m| queue(&composite_layout[m], "composite", Some(m == 1), vec![target(HDR_FORMAT, Some(over))])),
         fx: [0, 1].map(|m| queue(&fx_layout[m], "weather_fx", Some(m == 1), vec![target(HDR_FORMAT, Some(over))])),
+        sprites: [0, 1].map(|m| {
+            let def = if m == 1 { "MSAA" } else { "NO_MSAA" };
+            cache.queue_render_pipeline(RenderPipelineDescriptor {
+                label: Some("vol_clouds_weather_sprites".into()),
+                layout: vec![fx_layout[m].clone()],
+                vertex: VertexState {
+                    shader: shader.clone(),
+                    shader_defs: vec![def.into()],
+                    entry_point: Some("weather_vertex".into()),
+                    ..default()
+                },
+                primitive: PrimitiveState { topology: PrimitiveTopology::TriangleStrip, cull_mode: None, ..default() },
+                fragment: Some(FragmentState {
+                    shader: shader.clone(),
+                    shader_defs: vec![def.into()],
+                    entry_point: Some("weather_fragment".into()),
+                    targets: vec![target(HDR_FORMAT, Some(over))],
+                    ..default()
+                }),
+                ..default()
+            })
+        }),
         cover_gen: queue(&gen_layout, "cover_gen", None, vec![target(COVER_FORMAT, None), target(PATTERN_FORMAT, None)]),
         cover_down: queue(&down_layout, "cover_down", None, vec![target(COVER_FORMAT, None)]),
         pattern_down: queue(&down_layout, "cover_down", None, vec![target(PATTERN_FORMAT, None)]),
@@ -1771,10 +1911,19 @@ fn prepare_textures(
     mut commands: Commands,
     mut cache: ResMut<TextureCache>,
     device: Res<RenderDevice>,
-    views: Query<(Entity, &bevy::render::camera::ExtractedCamera, &CloudView)>,
+    ready: Res<CloudsReady>,
+    views: Query<(Entity, &bevy::render::camera::ExtractedCamera, &CloudView, Has<CloudTextures>)>,
 ) {
-    for (entity, camera, view) in &views {
-        let Some(full) = camera.physical_viewport_size.filter(|_| view.params.x > 0.5) else { continue };
+    for (entity, camera, view, allocated) in &views {
+        let Some(full) = camera.physical_viewport_size.filter(|s| s.min_element() > 0 && view.params.x > 0.5) else {
+            // Release both histories on leaving a planet. Keeping this component
+            // alive pinned the previous planet's full screen targets in space.
+            if allocated {
+                commands.entity(entity).remove::<CloudTextures>();
+            }
+            ready.0.store(0, Ordering::Relaxed);
+            continue;
+        };
         let div = view.params.w.max(1.0) as u32;
         let tex_at = |cache: &mut TextureCache, label: &'static str, format: TextureFormat, size: UVec2| {
             cache.get(
@@ -1890,7 +2039,7 @@ fn build_cover(
         let face = map.built;
         let (Some(gen_buf), Some(face_buf)) = (
             uniform_buffer_of(device, "vol_clouds_cover_gen", &body.cover),
-            uniform_buffer_of(device, "vol_clouds_cover_face", &Vec4::new(face as f32, COVER_SIZE as f32, 0.0, 0.0)),
+            uniform_buffer_of(device, "vol_clouds_cover_face", &Vec4::new(face as f32, cover_size() as f32, 0.0, 0.0)),
         ) else {
             return false;
         };
@@ -1900,18 +2049,18 @@ fn build_cover(
             &BindGroupEntries::with_indices(((20, gen_buf.as_entire_binding()), (21, mapped), (9, &pipelines.clamp), (23, face_buf.as_entire_binding()))),
         );
         let (dst, pdst) = (face_view_of(&cover.texture, face, 0), face_view_of(&pattern.texture, face, 0));
-        fullscreen_pass(encoder, "vol_clouds_cover_gen", &[color_attachment(&dst), color_attachment(&pdst)], gen_pipe, &group, &[], UVec2::splat(COVER_SIZE));
+        fullscreen_pass(encoder, "vol_clouds_cover_gen", &[color_attachment(&dst), color_attachment(&pdst)], gen_pipe, &group, &[], UVec2::splat(cover_size()));
         map.built += 1;
         return false;
     }
     let layout = cache.get_bind_group_layout(&pipelines.down_layout);
     for (texture, pipe) in [(&cover.texture, down), (&pattern.texture, pattern_down)] {
-        for mip in 1..COVER_MIPS {
+        for mip in 1..cover_mips() {
             for face in 0..6 {
                 let src = face_view_of(texture, face, mip - 1);
                 let dst = face_view_of(texture, face, mip);
                 let group = device.create_bind_group("vol_clouds_cover_down", &layout, &BindGroupEntries::with_indices(((24, &src),)));
-                fullscreen_pass(encoder, "vol_clouds_cover_down", &[color_attachment(&dst)], pipe, &group, &[], UVec2::splat((COVER_SIZE >> mip).max(1)));
+                fullscreen_pass(encoder, "vol_clouds_cover_down", &[color_attachment(&dst)], pipe, &group, &[], UVec2::splat((cover_size() >> mip).max(1)));
             }
         }
     }
@@ -1963,6 +2112,13 @@ fn clouds_pass(
     let encoder = ctx.command_encoder();
     encoder.push_debug_group("volumetric_clouds");
     let complete = build_cover(&mut cover, &body, &pipelines, &cache, &device, &images, &fallback, (cover_image, pattern), encoder);
+    if cv.giant.x > 0.5 && cv.giant.y <= 0.0 {
+        // Just prefetching. No weather simulation, shadow or full screen passes.
+        encoder.pop_debug_group();
+        time_span.end(encoder);
+        ready.0.store(0, Ordering::Relaxed);
+        return;
+    }
     let detailed = detail::build(&mut detail_gpu, &detail_cover, &body, &pipelines, &cache, &device, encoder);
     let detail_view = detail_gpu.view().unwrap_or(&fallback.d2_array.texture_view);
     let map = assets.as_ref().and_then(|a| images.get(&a.map));
@@ -2116,26 +2272,6 @@ fn draw_clouds(
     let light_view = &light.tex[light.front].1;
     let trace_group_for = |size_buf: &Buffer, low_depth: &TextureView| trace_group_with(size_buf, low_depth, light_view, &front_buf, &no_gen);
     let trace_group = trace_group_for(&size_buf, &tex.low_depth.default_view);
-    let fx_group = device.create_bind_group(
-        "vol_clouds_fx",
-        &layout(&pipelines.fx_layout[m]),
-        &BindGroupEntries::with_indices((
-            (0, binding.clone()),
-            (11, size_buf.as_entire_binding()),
-            (1, &depth_view),
-            (3, &shape.texture_view),
-            (5, &pipelines.repeat),
-            (9, &pipelines.clamp),
-            (13, atm[1]),
-            (14, atm[2]),
-            (15, cube),
-            (16, weather),
-            (17, fx_cube),
-            (18, flashes.as_entire_binding()),
-            (19, detail_cover),
-            (27, pattern),
-        )),
-    );
     let resolve_group = device.create_bind_group(
         "vol_clouds_resolve",
         &layout(&pipelines.resolve_layout),
@@ -2150,6 +2286,7 @@ fn draw_clouds(
             (15, cube),
             (16, weather),
             (19, detail_cover),
+            (27, pattern),
         )),
     );
     let composite_group = device.create_bind_group(
@@ -2166,6 +2303,7 @@ fn draw_clouds(
             (15, cube),
             (16, weather),
             (19, detail_cover),
+            (27, pattern),
         )),
     );
     let offsets = [index.index()];
@@ -2244,6 +2382,7 @@ fn draw_clouds(
                         (15, cube),
                         (16, weather),
                         (19, detail_cover),
+                        (27, pattern),
                     )),
                 );
                 let ncomposite_group = device.create_bind_group(
@@ -2260,6 +2399,7 @@ fn draw_clouds(
                         (15, cube),
                         (16, weather),
                         (19, detail_cover),
+                        (27, pattern),
                     )),
                 );
                 fullscreen_pass(encoder, "vol_clouds_near_depth", &[color_attachment(&near.low_depth.default_view)], depth_down, &ndepth_group, &offsets, nsize);
@@ -2292,7 +2432,36 @@ fn draw_clouds(
         }
     }
     span.end(encoder);
-    // The effects near the camera, over the clouds.
+    // The effects near the camera, over the clouds. The bolt fragments use both
+    // distances and transmittances so the near cloud deck can hide a distant stroke.
+    let (near_light, near_distance) = tex.near.as_ref()
+        .filter(|_| near_history.frame == frame && cv.lod.z > 0.0)
+        .map(|n| (&n.history[near_history.parity].default_view, &n.trace_dist.default_view))
+        .unwrap_or((&tex.history[write].default_view, &tex.trace_dist.default_view));
+    let fx_group = device.create_bind_group(
+        "vol_clouds_fx",
+        &layout(&pipelines.fx_layout[m]),
+        &BindGroupEntries::with_indices((
+            (0, binding.clone()),
+            (11, size_buf.as_entire_binding()),
+            (1, &depth_view),
+            (3, &shape.texture_view),
+            (5, &pipelines.repeat),
+            (9, &pipelines.clamp),
+            (13, atm[1]),
+            (14, atm[2]),
+            (15, cube),
+            (16, weather),
+            (17, fx_cube),
+            (18, flashes.as_entire_binding()),
+            (19, detail_cover),
+            (27, pattern),
+            (33, &tex.history[write].default_view),
+            (34, &tex.trace_dist.default_view),
+            (35, near_light),
+            (36, near_distance),
+        )),
+    );
     let scene = RenderPassColorAttachment {
         view: target.main_texture_view(),
         depth_slice: None,
@@ -2300,7 +2469,35 @@ fn draw_clouds(
         ops: Operations { load: LoadOp::Load, store: StoreOp::Store },
     };
     let span = diagnostics.time_span(encoder, "fx");
-    fullscreen_pass(encoder, "vol_clouds_fx", &[Some(scene)], fx, &fx_group, &offsets, solid);
+    // One strip per lightning segment, then one per falling drop or flake. No vertex
+    // buffers or per-particle CPU uploads. Empty weather rejects the strips in the vertex shader.
+    const BOLT_SEGMENTS: u32 = 8 * 256;
+    const PARTICLES: u32 = 3 * 8192;
+    let underwater = cv.wind.w > 0.5 && cv.cam2.y < 0.0;
+    let rain = !underwater && cv.fx.x > 0.5 && cv.cam2.y < cv.cam2.z && cv.giant.x < 0.5;
+    let bolts = !underwater && cv.fx.y > 0.5 && cv.atm_flags.w > cv.cam2.z;
+    if rain || bolts || cv.fx2.w > 0.5 {
+        let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+            label: Some("vol_clouds_fx"),
+            color_attachments: &[Some(scene)],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_viewport(0.0, 0.0, solid.x as f32, solid.y as f32, 0.0, 1.0);
+        pass.set_pipeline(fx);
+        pass.set_bind_group(0, &fx_group, &offsets);
+        pass.draw(0..3, 0..1);
+        if let Some(sprites) = cache.get_render_pipeline(pipelines.sprites[m]) {
+            let start = if bolts { 0 } else { BOLT_SEGMENTS };
+            let end = if rain { BOLT_SEGMENTS + PARTICLES } else { BOLT_SEGMENTS };
+            if end > start {
+                pass.set_pipeline(sprites);
+                pass.draw(0..4, start..end);
+            }
+        }
+    }
     span.end(encoder);
     true
 }
@@ -2355,6 +2552,32 @@ mod tests {
         assert_eq!(cloud_size(UVec2::new(3440, 1440), 2), UVec2::new(1720, 720));
         assert_eq!(cloud_size(UVec2::new(2193, 918), 4), UVec2::new(549, 230));
         assert_eq!(cloud_size(UVec2::new(1, 1), 4), UVec2::ONE);
+    }
+
+    #[test]
+    fn giant_background_loses_light_at_depth_and_at_night() {
+        let lit = |h| giant_background(h, Vec3::ONE, 1.0);
+        assert!(lit(1.0).cmpgt(lit(2.0)).all());
+        assert!(lit(2.0).cmpgt(lit(5.0)).all());
+        assert!(lit(5.0).x > lit(5.0).z);
+        assert_eq!(lit(9.0), Vec3::ZERO);
+        assert_eq!(giant_background(1.0, Vec3::ONE, -1.0), Vec3::ZERO);
+    }
+
+    #[test]
+    fn mapped_cloud_taps_stay_in_bounds_and_match_the_texture_gutter() {
+        for size in [1, 128, 256, 512] {
+            for span in [128, 256, 512] {
+                for (x, pair) in tile_taps(size, span).iter().enumerate() {
+                    for (i, &(lo, hi, frac)) in pair.iter().enumerate() {
+                        let u = (x as f32 + 0.25 + i as f32 * 0.5) / span as f32;
+                        let p = ((2.0 + u * 252.0) * size as f32 / 256.0 - 0.5).clamp(0.0, size as f32 - 1.0);
+                        assert!(lo <= hi && hi < size as usize);
+                        assert_eq!(lo as f32 + frac, p);
+                    }
+                }
+            }
+        }
     }
 
     #[test]

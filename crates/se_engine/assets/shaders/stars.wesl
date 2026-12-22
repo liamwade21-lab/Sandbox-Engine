@@ -321,7 +321,10 @@ fn vertex(v: Vertex) -> VertexOut {
     var o: VertexOut;
     o.clip = clip;
     // The light spreads along the trail.
-    o.color = col * b * fade / (1.0 + 2.0 * half);
+    // Procedural nodes pass the linear fade in their otherwise unused x scale.
+    // Identity is fully lit, including cluster meshes which use the same anchor mode.
+    let node_fade = select(1.0, clamp(2.0 - world_from_local[0].x, 0.0, 1.0), star.anchor.w > 1.5 && !batched);
+    o.color = col * b * fade * node_fade / (1.0 + 2.0 * half);
     o.uv = vec2<f32>(v.corner.x * (1.0 + half), v.corner.y);
     o.edge = edge;
     o.trail = half;

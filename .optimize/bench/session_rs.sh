@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # bash .optimize/bench/session_rs.sh NAME ROUNDS [env...]: on the user's planet RS 8514-912-7-1071286-73 2 only: each round two new spots at
 # 3 km, then the same view from 2000 km measured (paused, fixed date). NAME.perf.
+source "$(dirname -- "$0")/../../.audit/tools/project.sh" || exit 1
 N="$1"; R="$2"; shift 2
-cd "/c/Users/liamw/Desktop/Sandbox Engine" || exit 1
-D=.optimize/scratch/run; rm -f $D/$N.perf
+cd "$REPO" || exit 1
+D=.optimize/scratch/run; mkdir -p "$D"; rm -f $D/$N.perf
 C="preset Ultra; wait 600; rs RS 8514-912-7-1071286-73; wait 600; select RS 8514-912-7-1071286-73 2; go 10000; wait 300"
 for i in $(seq 1 $R); do
   C="$C; resume; surface $((i*9)) $((i*23)) 3 -10 0; wait 500; surface $((i*13-40)) $((i*37-90)) 3 -10 0; wait 500"

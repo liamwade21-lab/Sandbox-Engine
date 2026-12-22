@@ -3,8 +3,9 @@
 # Usage: [PORT_BIN=...] bash hero_proof.sh OUTDIR [day|night|both]
 #   day:   a forest by day; he stands, walks, takes off, cruises (trace, feet, sound trace, boom log, state lines, a picture)
 #   night: a street in New York by night, where the street lamps light him (state lines, a picture)
-OUT="$1"; WHICH="${2:-both}"; mkdir -p "$OUT"
-RUN="/c/Users/liamw/Desktop/Sandbox Engine/.audit/tools/runport.sh"
+source "$(dirname -- "$0")/../project.sh" || exit 1
+OUT="$(cygpath -am -- "${1:?output folder}")" || exit 1; WHICH="${2:-both}"; mkdir -p "$OUT"
+RUN="$REPO/.audit/tools/runport.sh"
 lines() { grep -E " viltrumite: | mods: " "$1" | sed -E 's/^[0-9TZ:.-]+ +//; s/[0-9.]+ (ms|s) (after|to)/N \1 \2/g; s/in [0-9]+ ms/in N ms/g' | cut -c1-260 > "$2"; }
 if [ "$WHICH" != night ]; then
   rm -f "$OUT/hero.trace" "$OUT/hero.feet" "$OUT/sound.trace" "$OUT/boom.csv"

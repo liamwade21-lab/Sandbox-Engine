@@ -85,6 +85,7 @@ fn settings_window(
     mut hud: ResMut<crate::hud::HudState>,
     mut gfx_ui: ResMut<GraphicsUi>,
     mut state: Local<WindowState>,
+    windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
     (mut i18n, data, mut skin): (ResMut<I18n>, Res<crate::data::SeData>, ResMut<crate::skin::Skin>),
     (mut stars, mut overlay, mut cam): (ResMut<StarSettings>, ResMut<crate::overlay::OverlaySettings>, ResMut<FlyCamera>),
     (mut music, mut sound, mut ship_mouse): (Option<ResMut<crate::music::MusicState>>, ResMut<crate::sound::SoundSettings>, Option<ResMut<crate::sidewinder::MouseSetting>>),
@@ -176,7 +177,18 @@ fn settings_window(
                     ui.add(egui::Slider::new(&mut q.land_lod, -2.0..=2.0).step_by(0.5).text(i18n.tr("Landscape LOD")));
                     ui.add(egui::Slider::new(&mut q.max_tiles_per_frame, 1..=16).text(i18n.tr("Terrain tiles per frame")));
                     // `SolidResolution`, `SolidUpscaleMode`, `SolidFXAA` (render_scale.rs).
-                    ui.add(egui::Slider::new(&mut q.solid_resolution, 0.1..=1.0).step_by(0.05).text(i18n.tr("Solid objects resolution")));
+                    if ui.add(egui::Slider::new(&mut q.solid_resolution, 0.1..=1.0).step_by(0.05).text(i18n.tr("Solid objects resolution"))).changed() {
+                        q.solid_target_res = crate::graphics::NATIVE_TARGET;
+                    }
+                    if let Some(w) = windows.iter().next() {
+                        let full = w.resolution.physical_size();
+                        let size = if pr.mode == 0 {
+                            crate::render_scale::solid_size(full.x, full.y, q.solid_target_res, q.solid_resolution)
+                        } else {
+                            full
+                        };
+                        ui.small(format!("{}  {} × {}", i18n.tr("Render resolution"), size.x, size.y));
+                    }
                     let mut m = q.solid_upscale_mode.min(11) as usize;
                     if combo(ui, "solid_upscale", "Upscale filter", &mut m, &crate::render_scale::UPSCALE_MODES, &i18n) {
                         q.solid_upscale_mode = m as u32;

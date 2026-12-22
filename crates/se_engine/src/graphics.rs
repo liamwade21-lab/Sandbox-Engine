@@ -92,8 +92,8 @@ impl Default for Quality {
             volume_resolution: 0.5,
             star_points: 2,
             warp_precision: 0.8,
-            solid_resolution: 0.85,
-            solid_target_res: 1080,
+            solid_resolution: 1.0,
+            solid_target_res: NATIVE_TARGET,
             solid_upscale_mode: 8,
             solid_fxaa: true,
             volumetric_clouds: 1,
@@ -203,6 +203,21 @@ impl Quality {
         out
     }
 
+    /// Migrate the exact stock High and Ultra combinations. An explicit scale or other
+    /// cap from a custom preset is preserved. The slider sets a fraction of the real window.
+    pub fn native_for_stock_preset(&mut self, name: &str) {
+        let custom = name.eq_ignore_ascii_case("custom");
+        let high = (custom || name.eq_ignore_ascii_case("high")) && self.solid_resolution == 0.85 && self.solid_target_res == 1080;
+        let ultra = (custom || name.eq_ignore_ascii_case("ultra")) && self.solid_resolution == 1.0 && self.solid_target_res == 1440;
+        if high || ultra {
+            self.solid_resolution = 1.0;
+            self.solid_target_res = NATIVE_TARGET;
+            if self.land_target_res == 1080.0 {
+                self.land_target_res = if ultra { 2160.0 } else { 1440.0 };
+            }
+        }
+    }
+
     /// Terrain split distance factor: SE's `LandLOD` is a power of two of the detail. SE's split
     /// constant (`FUN_1404acdd0`) is `2^LandLOD * max(1, A/B)`: never coarser on small screens, and
     /// finer on screens taller than 1080 only as far as `LandTargetRes` allows ("kept as like the
@@ -234,10 +249,15 @@ pub fn preset_scatter(name: &str) -> u32 {
     }
 }
 
+/// At least the renderer's maximum 2D texture size. Still round trips through older settings files.
+pub const NATIVE_TARGET: u32 = 16384;
+
 /// One of the install's preset files, over the defaults and the port's own keys for that preset.
 fn preset_quality(name: &str, text: &str) -> Quality {
     let scatter = preset_scatter(name);
-    Quality::from_cfg(text, &Quality { volumetric_clouds: preset_volumetric_clouds(name), vegetation: scatter, cities: scatter, ..Quality::default() })
+    let mut q = Quality::from_cfg(text, &Quality { volumetric_clouds: preset_volumetric_clouds(name), vegetation: scatter, cities: scatter, ..Quality::default() });
+    q.native_for_stock_preset(name);
+    q
 }
 
 /// FUN_14030b0e0's "optimal config" on a hardware or version change: the preset for the video memory
@@ -251,26 +271,9 @@ pub fn optimal_preset(vram_mb: u64) -> &'static str {
     }
 }
 
-/// The largest adapter's video memory in MB, from the display adapters' registry entries (Windows;
-/// the port has no other way to ask without a new dependency).
+/// The selected adapter's usable memory, including any stricter player limit.
 pub fn video_memory_mb() -> Option<u64> {
-    if !cfg!(windows) {
-        return None;
-    }
-    let out = std::process::Command::new("reg")
-        .args(["query", r"HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}", "/s", "/v", "HardwareInformation.qwMemorySize"])
-        .output()
-        .ok()?;
-    parse_vram(&String::from_utf8_lossy(&out.stdout))
-}
-
-/// The largest `REG_QWORD 0x...` in `reg query` output, in MB.
-fn parse_vram(text: &str) -> Option<u64> {
-    text.lines()
-        .filter(|l| l.contains("qwMemorySize"))
-        .filter_map(|l| l.split_whitespace().last().and_then(|h| u64::from_str_radix(h.trim_start_matches("0x"), 16).ok()))
-        .max()
-        .map(|b| b / (1024 * 1024))
+    crate::memory::GPU_BUDGET.get().copied()
 }
 
 /// The active quality and the presets of the install.
@@ -374,7 +377,14 @@ fn load_presets(cfg: Res<EngineConfig>, mut gs: ResMut<GraphicsSettings>) {
         })
         .collect();
     info!("graphics presets: {}", gs.presets.len());
-    let name = gs.preset.clone();
+    let name = if cfg.safe_gpu {
+        "Potato".to_owned()
+    } else if crate::settings::scripted(&cfg) && std::env::var_os("SE_VRAM_MB").is_some() {
+        // Reproduce a first run with a lower test budget, without reading player settings.
+        optimal_preset(crate::memory::gpu_budget_mb()).to_owned()
+    } else {
+        gs.preset.clone()
+    };
     gs.apply_preset(&name);
 }
 
@@ -465,6 +475,20 @@ mod tests {
     }
 
     #[test]
+    fn native_high_preserves_other_scales() {
+        let mut q = Quality { solid_resolution: 0.85, solid_target_res: 1080, ..default() };
+        q.native_for_stock_preset("Custom");
+        assert_eq!((q.solid_resolution, q.solid_target_res, q.land_target_res), (1.0, NATIVE_TARGET, 1440.0));
+        q.solid_resolution = 0.85;
+        q.native_for_stock_preset("Custom");
+        assert_eq!(q.solid_resolution, 0.85);
+        let low = Quality { solid_resolution: 0.6, solid_target_res: 1080, ..default() };
+        let mut unchanged = low.clone();
+        unchanged.native_for_stock_preset("Custom");
+        assert_eq!(unchanged, low);
+    }
+
+    #[test]
     fn keeps_every_preset_key_and_round_trips() {
         let text = "Memory\n{\n\tVideoMemorySize 4096\n}\nRenderingQuality\n{\n\tFXAA true\n\tTextureCompress false\n}\nPointRendering\n{\n\tStarPointMethod 3\n}\nWarpRendering\n{\n\tWarpPrecision 0.6\n}\n";
         let q = Quality::from_cfg(text, &Quality::default());
@@ -500,7 +524,5 @@ mod tests {
         assert_eq!(optimal_preset(3000), "Low");
         assert_eq!(optimal_preset(4096), "Medium");
         assert_eq!(optimal_preset(16304), "High");
-        let reg = "    HardwareInformation.qwMemorySize    REG_QWORD    0x20000000\r\n    HardwareInformation.qwMemorySize    REG_QWORD    0x3faf00000\r\n";
-        assert_eq!(parse_vram(reg), Some(16303));
     }
 }

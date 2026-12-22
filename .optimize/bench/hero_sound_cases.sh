@@ -4,7 +4,8 @@
 # 60 km over Earth, slowed through 1,200 m/s by the air alone. hyperx: X out of Hyper flight. hyperslow: Shift let go in Hyper.
 # reon: turned off in Hyper and on again (no leaving-Hyper sound). jupiter, star: Ctrl held against a stop with nothing to stand on, then flying away from it. goto: Shift+G from orbit into Earth's air.
 # Prints what fired, and the levels at each settled speed.
-REPO="/c/Users/liamw/Desktop/Sandbox Engine"; cd "$REPO" || exit 1
+source "$(dirname -- "$0")/../../.audit/tools/project.sh" || exit 1
+cd "$REPO" || exit 1
 OUT="$1"; shift
 S=".optimize/scratch/run/$OUT"; mkdir -p "$S"
 start() { echo "timing frame; date 2026-06-21 10:00:00; $1; wait ${2:-1200}; mods on viltrumite; wait 120"; }
@@ -25,7 +26,7 @@ for CASE in "$@"; do
     *) echo "no case $CASE"; continue ;;
   esac
   echo "== $CASE"
-  PORT_BIN="${PORT_BIN:-target/agent/spaceengine-rs.exe}" bash .audit/tools/runport.sh "$S/$CASE.png" 5 "$C; hero sound trace off; wait 5" > /dev/null 2>&1
+  PORT_BIN="${PORT_BIN:-$BENCH_BIN}" bash .audit/tools/runport.sh "$S/$CASE.png" 5 "$C; hero sound trace off; wait 5" > /dev/null 2>&1
   grep -E "panicked|ERROR" "$S/$CASE.png.log" | cut -c1-200 | head -3
   grep -E "fired, gain" "$S/$CASE.png.log" | sed -E 's/.*hero sound: //; s/ fired,//' | awk '{print $1, $3, $5}' | uniq -c | awk '{print "  " $1 "x", $2, "gain", $3, "pitch", $4}'
   grep -E "hero sound: on true" "$S/$CASE.png.log" | sed -E 's/.*state ([A-Za-z]+) .*air speed ([0-9.e+-]+) m\/s q ([0-9.e+-]+) Pa mach ([0-9.e+-]+).* p ([0-9.e+-]+) Pa.*fastFlight_loop level ([0-9.]+) pitch ([0-9.]+).*fasterFlight_loop level ([0-9.]+).*sentry_flightfx_loop level ([0-9.]+).*/  \1 air \2 m\/s q \3 mach \4 p \5 | fast \6 at \7, faster \8, hum \9/' | cut -c1-300

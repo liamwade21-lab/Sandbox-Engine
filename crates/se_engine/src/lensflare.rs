@@ -29,7 +29,6 @@ use crate::camera::{FlyCamera, MainCamera};
 use crate::config::EngineConfig;
 use crate::data::SeData;
 use crate::system::SystemBody;
-use crate::universe::UniverseSet;
 
 const FLARE_DIR: &str = "textures/flares";
 /// Extra gain of the ghost layer: its atlas tiles are dim (peak 0.13) yet SE shows the ghosts clearly.
@@ -158,7 +157,7 @@ impl Plugin for LensFlarePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<LensFlareSettings>()
             .add_systems(Startup, load_presets)
-            .add_systems(PostUpdate, update_flares.after(UniverseSet::Camera).after(crate::blackholes::LensSet));
+            .add_systems(PostUpdate, update_flares.after(crate::system::update_projected_size).after(crate::blackholes::LensSet));
     }
 }
 
@@ -300,6 +299,7 @@ fn pseudo_uniform(b: &mut SeBloom, p: Option<&PseudoFlare>, bright: f32, aspect:
 #[allow(clippy::too_many_arguments)]
 fn update_flares(
     mut commands: Commands,
+    deck: Res<crate::system::OpaqueDeck>,
     settings: Res<LensFlareSettings>,
     presets: Option<Res<FlarePresets>>,
     data: Res<SeData>,
@@ -320,7 +320,7 @@ fn update_flares(
 
     let mut sources: Vec<(f64, Vec2, f32, Vec4)> = Vec::new();
     // (A gone star has no flare; one given another light flares by it: `throw::BodyOverrides`.)
-    for b in bodies.iter().filter(|b| b.star && !b.gone) {
+    for b in bodies.iter().filter(|b| deck.0.is_none() && b.star && !b.gone) {
         let ObjectRef::Star(i) = b.obj else { continue };
         let abs_mag = overrides.get(b.obj).and_then(|o| o.star).map_or(cat.stars[i as usize].abs_mag, |l| se_core::star::abs_mag_from_lum(l.luminosity_suns()));
         let rel = b.pos.delta_m(cam.pos);

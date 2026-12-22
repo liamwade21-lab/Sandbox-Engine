@@ -1,11 +1,11 @@
 # Sandbox Engine (the SpaceEngine Rust/Bevy port, version 2)
 
-**This folder is the project** (`C:\Users\liamw\Desktop\Sandbox Engine`, since 2026-11-12: the user's "in new sessions you
-will be working in there from now on"). It is a clean copy of version 2 (`C:\Users\liamw\Desktop\SpaceEngine Rust Port
+**This folder is the project.** See `AGENTS.md` for current build and launch instructions.
+It is a clean copy of version 2 (`C:\Users\liamw\Desktop\SpaceEngine Rust Port
 Version 2`: its git history, plus `re/` and `.audit/work`, which git doesn't hold), made because that folder had grown
 bloated with build files and test pictures; it stays as it is, as does version 1 (`C:\Users\liamw\Desktop\Space Engine
 Recomp`), from which version 2 was copied on 2026-11-02. Work here, never in the older
-folders. The test scripts (`.audit/tools`, `.optimize/bench`) point at this folder; the older
+folders. The test scripts (`.audit/tools`, `.optimize/bench`) locate the project from their own files. The older
 briefs and reports in `.audit`, `.bugfinder`, `.optimize` and `docs` still name the version 1 or 2 folders, as
 history. Release zips go in `release/` (out of git). Version 2 keeps the user's settings, log, saved session, places and ships in its own
 `%APPDATA%\SpaceEngine-rs-v2` folder (`settings.rs` `USER_DIR`; the atmosphere cache too). On its

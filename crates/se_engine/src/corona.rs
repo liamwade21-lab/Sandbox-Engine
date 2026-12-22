@@ -47,7 +47,7 @@ impl Plugin for CoronaPlugin {
                 PostUpdate,
                 (spawn_coronas, update_coronas)
                     .chain()
-                    .after(UniverseSet::Camera)
+                    .after(crate::system::update_projected_size)
                     .before(UniverseSet::FloatingOrigin),
             );
     }
@@ -231,6 +231,7 @@ fn spawn_coronas(
 
 fn update_coronas(
     sim: Res<SimTime>,
+    deck: Res<crate::system::OpaqueDeck>,
     bodies: Query<&SystemBody>,
     mut coronas: Query<(&CoronaOf, &mut UPosition, &mut UOrientation, &mut ScaleAnchor, &mut MeterScale, &mut Visibility)>,
     mut mats: ResMut<Assets<CoronaMaterial>>,
@@ -238,7 +239,7 @@ fn update_coronas(
     for (corona, mut pos, mut orient, mut anchor, mut scale, mut vis) in &mut coronas {
         let Ok(b) = bodies.get(corona.star) else { continue };
         // (A gone star has none: `throw::BodyOverrides`.)
-        let show = !b.gone && b.px_radius >= MIN_PX_RADIUS;
+        let show = deck.0.is_none() && !b.gone && b.px_radius >= MIN_PX_RADIUS;
         let v = if show { Visibility::Visible } else { Visibility::Hidden };
         if *vis != v {
             *vis = v;

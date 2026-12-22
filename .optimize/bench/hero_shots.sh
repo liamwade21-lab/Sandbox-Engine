@@ -3,7 +3,8 @@
 # On the Sahara: X and a fall, a jump, a sprint's jump, Space held, a dive, Shift in Hover held to Hyper, the right button, then
 # keys mashed; then the sea. FPS is what `timing frame` steps by (each `wait` scales with it, `hero keys` goes by real seconds), so
 # 20, 60 and 240 must fire the same list. Prints what fired, and the most one-shots playing at once.
-REPO="/c/Users/liamw/Desktop/Sandbox Engine"; cd "$REPO" || exit 1
+source "$(dirname -- "$0")/../../.audit/tools/project.sh" || exit 1
+cd "$REPO" || exit 1
 S=.optimize/scratch/run/s6; mkdir -p "$S"; N="$1"; FPS="${2:-60}"
 F="$(cygpath -m "$REPO/$S/$N.csv")"
 w() { echo "wait $(( $1 * FPS / 60 ))"; }
@@ -19,7 +20,7 @@ C="$C; hero keys rmb 2; $(w 150); hero sound"                                # T
 for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do C="$C; hero keys shift 0.05; $(w 12)"; done   # Shift mashed
 for i in 1 2 3 4 5 6 7 8 9 10; do C="$C; hero keys w 0.05; $(w 40)"; done        # W mashed
 C="$C; hero sound; hero keys off; $(w 60); hero sound trace off; mods off; $(w 30); hero sound; $(w 5)"
-PORT_BIN="${PORT_BIN:-target/agent/spaceengine-rs.exe}" bash .audit/tools/runport.sh "$S/$N.png" 5 "$C" > /dev/null 2>&1
+PORT_BIN="${PORT_BIN:-$BENCH_BIN}" bash .audit/tools/runport.sh "$S/$N.png" 5 "$C" > /dev/null 2>&1
 grep -E "panicked|ERROR" "$S/$N.png.log" | cut -c1-200 | head -3
 grep -E "fired, gain" "$S/$N.png.log" | sed -E 's/.*hero sound: //; s/ fired,//' | awk '{print $1, $3, $5}' | uniq -c | awk '{print "  " $1 "x", $2, "gain", $3, "pitch", $4}'
 grep -E "hero sound: on false" "$S/$N.png.log" | tail -1 | sed -E 's/.*(entities .*)/  off: \1/' | cut -c1-500

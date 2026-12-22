@@ -1323,7 +1323,7 @@ fn finish_bake(
     lib.impostor_color = Some(images.add(color));
     lib.impostor_normal = Some(images.add(normal));
     lib.generation += 1;
-    info!("scatter: impostors baked ({} layers of {} px)", baked.layers, impostor::SIZE);
+    info!("scatter: impostors baked ({} layers of {} px)", baked.layers, impostor::atlas_size());
     src.baked = Some(Arc::new(baked));
 }
 

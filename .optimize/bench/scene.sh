@@ -3,8 +3,9 @@
 # Runs the release port uncapped (SE_NO_VSYNC) with the frame-time logger (SE_PERF, perf.rs).
 # The commands mark segments with `perf SEG` ... `perf end`. Writes OUTDIR/NAME.perf (one line
 # per segment), OUTDIR/NAME.png (final frame), OUTDIR/NAME.mem (peak working set, MB).
-REPO="/c/Users/liamw/Desktop/Sandbox Engine"
+source "$(dirname -- "$0")/../../.audit/tools/project.sh" || exit 1
 NAME="$1"; CMDS="$2"; OUT="${3:-$REPO/.optimize/scratch}"
+OUT="$(cygpath -am -- "$OUT")" || exit 1
 mkdir -p "$OUT"; rm -f "$OUT/$NAME.perf"
 ( peak=0; while sleep 2; do
     v=$(powershell.exe -NoProfile -Command "(Get-Process spaceengine-rs -ErrorAction SilentlyContinue | Select-Object -First 1).PeakWorkingSet64" 2>/dev/null | tr -d '\r')

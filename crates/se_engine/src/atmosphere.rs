@@ -52,6 +52,9 @@ pub struct AtmosphereCache {
     models: std::collections::HashMap<String, Option<AtmosphereGpu>>,
     preload: Option<Task<Vec<(String, AtmTables)>>>,
     parsed: Vec<(String, AtmTables)>,
+    /// Models backed by a file in the mounted catalog can be evicted and reloaded.
+    /// Generated, cfg-only atmospheres have no such fallback.
+    reloadable: std::collections::HashSet<String>,
     started: bool,
     /// SE's `CacheSizeAtmoModels` (0: no limit, main-def.cfg's value): beyond it the least
     /// recently asked-for models are dropped (their bodies keep their handles).
@@ -80,12 +83,16 @@ impl AtmosphereCache {
             return;
         }
         let analytic = self.analytic_transm;
+        let paths = vfs.list_ext("models/atmospheres", "atm");
+        let file_name = |p: &str| p.rsplit('/').next()?.rsplit_once('.').map(|(name, _)| name.to_ascii_lowercase());
+        self.reloadable = paths.iter().filter_map(|p| file_name(p)).collect();
+        let reloadable = self.reloadable.clone();
+        let preload_files = self.cap == 0 || self.cap >= paths.len();
         self.preload = Some(AsyncComputeTaskPool::get().spawn(async move {
-            let mut out: Vec<(String, AtmTables)> = vfs
-                .list_ext("models/atmospheres", "atm")
-                .into_iter()
+            let mut out: Vec<(String, AtmTables)> = paths.into_iter()
+                .filter(|_| preload_files)
                 .filter_map(|path| {
-                    let name = path.rsplit('/').next()?.strip_suffix(".atm")?.to_ascii_lowercase();
+                    let name = file_name(&path)?;
                     Some((name, AtmTables::parse(&vfs.read(&path).ok()?).ok()?))
                 })
                 .collect();
@@ -99,7 +106,7 @@ impl AtmosphereCache {
             let dir = std::env::var_os("APPDATA").map_or_else(|| std::path::PathBuf::from("cache"), |p| std::path::PathBuf::from(p).join("SpaceEngine-rs-v2").join("cache")).join("atmospheres");
             for (name, params) in models {
                 let key = name.to_ascii_lowercase();
-                if out.iter().any(|(n, _)| *n == key) {
+                if (!preload_files && reloadable.contains(&key)) || out.iter().any(|(n, _)| *n == key) {
                     continue;
                 }
                 let file = dir.join(format!("{name}.atm"));
@@ -149,7 +156,13 @@ impl AtmosphereCache {
         }
         while self.models.len() > self.cap {
             let used = &self.used;
-            let Some(old) = self.models.keys().filter(|k| **k != name).min_by_key(|k| used.get(*k).copied().unwrap_or(0)).cloned() else { break };
+            // A live body's handles keep the allocation alive. Evicting its cache
+            // entry would only create another copy for the next planet in the system.
+            let Some(old) = self.models.iter()
+                .filter(|(k, value)| **k != name && (value.is_none() || self.reloadable.contains(*k)))
+                .filter(|(_, value)| !value.as_ref().is_some_and(|g| matches!(&g.inscatter, Handle::Strong(h) if std::sync::Arc::strong_count(h) > 1)))
+                .min_by_key(|(k, _)| used.get(*k).copied().unwrap_or(0))
+                .map(|(k, _)| k.clone()) else { break };
             self.models.remove(&old);
             self.used.remove(&old);
         }
@@ -168,7 +181,9 @@ fn upload_preloaded(mut cache: ResMut<AtmosphereCache>, mut images: ResMut<Asset
     }
     // With a cache size, preloading stops once it is full (it would only push models out).
     if cache.cap > 0 && cache.models.len() >= cache.cap {
-        cache.parsed.clear();
+        let cache = &mut *cache;
+        cache.parsed.retain(|(name, _)| !cache.reloadable.contains(name));
+        return;
     }
     if let Some((name, t)) = cache.parsed.pop() {
         if !cache.models.contains_key(&name) {
@@ -464,7 +479,8 @@ pub struct SkyUniform {
     pub shadow: Vec4,
     /// Each light's eclipse casters, the main star first ([`crate::eclipse::EclipseCasters`]).
     pub eclipse: [EclipseLight; SKY_EXTRA_LIGHTS + 1],
-    /// SE's GlowColorAtmo (terrain.rs `glow_color_atmo`) in the units of `light_irradiance`; 0 none.
+    /// SE's GlowColorAtmo in the units of `light_irradiance`. With w = 1,
+    /// the diffuse background below an opaque gas giant deck instead.
     pub glow: Vec4,
 }
 
@@ -675,14 +691,14 @@ pub fn sky_uniform_update(
     occluder: Vec4,
     disc_irradiance: Vec3,
     extra: ([Vec4; SKY_EXTRA_LIGHTS], [Vec4; SKY_EXTRA_LIGHTS]),
-    glow: Vec3,
+    glow: Vec4,
 ) {
     for handle in std::iter::once(&shell.material).chain(&shell.dimming) {
         if let Some(mut m) = materials.get_mut(handle) {
             m.set_sun(dir_to_star, sun_irradiance, sun_angular_radius);
             m.set_occluder(occluder, disc_irradiance);
             (m.uniform.light_dir, m.uniform.light_irradiance) = extra;
-            m.uniform.glow = glow.extend(0.0);
+            m.uniform.glow = glow;
         }
     }
 }

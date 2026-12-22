@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Scene-by-scene A/B, alternating which build goes first each round: bash ab.sh OUTDIR ROUNDS SCENE...
 # AB_BASE / AB_NEW pick the two exes (default: the morning baseline vs target/release).
-R="/c/Users/liamw/Desktop/Sandbox Engine"; B="$R/.optimize/bench"; OUT="$1"; N="$2"; shift 2
-BASE="${AB_BASE:-$R/.optimize/scratch/baseexe/spaceengine-rs.exe}"; NEW="${AB_NEW:-$R/target/release/spaceengine-rs.exe}"
+source "$(dirname -- "$0")/../../.audit/tools/project.sh" || exit 1
+B="$REPO/.optimize/bench"; OUT="$1"; N="$2"; shift 2
+BASE="${AB_BASE:-$REPO/.optimize/scratch/baseexe/spaceengine-rs.exe}"; NEW="${AB_NEW:-$REPO/target/release/spaceengine-rs.exe}"
 for r in $(seq 1 "$N"); do
   for s in "$@"; do
     if [ $((r % 2)) -eq 1 ]; then order="base new"; else order="new base"; fi

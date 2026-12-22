@@ -440,7 +440,7 @@ fn load_settings(mut commands: Commands, cfg: Res<EngineConfig>, data: Res<SeDat
     let changed = doc.is_none()
         || saved_gpu.as_deref().is_some_and(|g| g != gpu_now)
         || saved_version.as_deref().is_some_and(|v| v != env!("CARGO_PKG_VERSION"));
-    let rewrite = changed || saved_version.is_none() || saved_gpu.is_none();
+    let rewrite = cfg.safe_gpu || changed || saved_version.is_none() || saved_gpu.is_none();
     if let Some(doc) = &doc {
         if let Some(b) = doc.sub("Settings") {
             let f = |k: &str, v: &mut f32| {
@@ -580,12 +580,23 @@ fn load_settings(mut commands: Commands, cfg: Res<EngineConfig>, data: Res<SeDat
             load_graphics(g, &mut live.gfx, &mut live.lens, &mut live.bloom);
         }
     }
-    if changed {
-        if let Some(mb) = crate::graphics::video_memory_mb() {
-            let preset = crate::graphics::optimal_preset(mb);
-            info!("{} - loading the {preset} graphics preset ({mb} MB of video memory)", if doc.is_none() { "first run" } else { "hardware or version change detected" });
-            live.gfx.pick_preset(preset);
+    if cfg.safe_gpu {
+        // Keep the original file available when replacing an unusable preset.
+        if let Some(text) = &text {
+            let backup = user_file("settings.before-gpu-recovery.cfg");
+            if !backup.exists() {
+                let _ = write_atomic(&backup, text);
+            }
         }
+        warn!("GPU recovery: windowed at 1280x720, minimum graphics preset. Adjust graphics after startup.");
+        live.gfx.pick_preset("Potato");
+        // Drop any saved multi-face render targets on the recovery launch.
+        live.capture.0.mode = 0;
+    } else if changed {
+        let mb = crate::memory::gpu_budget_mb();
+        let preset = crate::graphics::optimal_preset(mb);
+        info!("{} - loading the {preset} graphics preset ({mb} MB of video memory)", if doc.is_none() { "first run" } else { "hardware or version change detected" });
+        live.gfx.pick_preset(preset);
     }
     let mut saved = Saved {
         last: Snapshot::capture(&live),
@@ -665,7 +676,10 @@ fn save_now(saved: &mut Saved, live: &Live, holders: &Holders) {
             let _ = std::fs::create_dir_all(dir);
         }
         match write_atomic(&path, &now.to_cfg()) {
-            Ok(()) => debug!("saved settings to {}", path.display()),
+            Ok(()) => {
+                debug!("saved settings to {}", path.display());
+                crate::log_file::finish_recovery();
+            }
             Err(e) => warn!("cannot save settings to {}: {e}", path.display()),
         }
         saved.last = now;
@@ -734,6 +748,9 @@ fn load_graphics(g: &se_core::sc::Block, gfx: &mut GraphicsSettings, lens: &mut 
     }
     text.push_str("}\n");
     let mut q = Quality::from_cfg(&text, &gfx.quality);
+    if crate::memory::gpu_budget_mb() > 4096 {
+        q.native_for_stock_preset(&gfx.preset);
+    }
     // Only preset keys: the window, lens flare and bloom keys of the block are not part of it.
     let preset_keys: Vec<String> = gfx.presets.first().map(|(_, p)| p.keys.iter().map(|(k, _)| k.clone()).collect()).unwrap_or_default();
     if !preset_keys.is_empty() {

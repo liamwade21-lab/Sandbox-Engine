@@ -4,8 +4,9 @@
 import bevy_pbr::render::mesh_functions::{get_world_from_local, mesh_position_local_to_world, mesh_normal_local_to_world};
 import bevy_pbr::render::view_transformations::position_world_to_clip;
 import bevy_pbr::render::mesh_view_bindings::globals;
-import super::atmosphere_common::{AtmParams, ATM_AMBIENT_SCALE, atm_surface_irradiance, atm_apply_aerial, atm_transmittance_sun};
+import super::atmosphere_common::{AtmParams, ATM_AMBIENT_SCALE, atm_sky_radiance, atm_surface_light, atm_received, atm_apply_aerial};
 import super::eclipse::{EclipseLight, eclipse_light};
+import super::io_lava::{io_swell, io_lake, io_eruption, io_globule};
 import super::usim::blackbody::{knee_glow};
 import super::cloud_cover::{weather_cover, weather_shaped, climb_dist};
 import super::gas_giant::{GiantParams, gas_giant_albedo, gg_fbm, gg_hash, gg_hash1, gg_isf, gg_noise, gg_rotate};
@@ -353,9 +354,32 @@ fn camera_altitude(world_from_local: mat4x4<f32>) -> f32 {
     return (2.0 * r * a + a * a + b2) / (sqrt((r + a) * (r + a) + b2) + r);
 }
 
+// The vent vertices live in the same terrain patch, sharing its transform, depth
+// buffer and lifetime. Their unit sphere normals describe the animated geometry.
+fn lava_vertex(v: Vertex, world_from_local: mat4x4<f32>) -> VertexOut {
+    var o: VertexOut;
+    let distance = length(v.position - camera_local(world_from_local));
+    let blob = io_eruption(v.normal, -2.0 - v.uv.x, v.uv.y, v.height, v.morph, cloud_sh.map_e1.w, distance);
+    let radial = normalize(v.body_dir);
+    let east = normalize(cross(select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(radial.y) > 0.95), radial));
+    let axes = mat3x3<f32>(east, radial, cross(east, radial));
+    let local = v.position + axes * blob.xyz + radial * surf_vertex_dent(v.position);
+    let world = mesh_position_local_to_world(world_from_local, vec4<f32>(local, 1.0));
+    o.clip = select(vec4<f32>(2.0, 2.0, 2.0, 1.0), position_world_to_clip(world.xyz), blob.w > 0.0);
+    o.world_pos = world.xyz;
+    o.world_normal = mesh_normal_local_to_world(axes * v.normal, v.instance_index);
+    o.uv = v.uv;
+    o.height = blob.w;
+    o.body_dir = v.normal;
+    return o;
+}
+
 @vertex
 fn vertex(v: Vertex) -> VertexOut {
     let world_from_local = get_world_from_local(v.instance_index);
+    if planet.glow.w < -0.5 && v.uv.x < -1.0 {
+        return lava_vertex(v, world_from_local);
+    }
     // Geomorph: on the parent's shape where the node has just split from it (twice the split
     // distance), its own from 1.4 times the split distance in.
     var morph = 1.0;
@@ -366,9 +390,21 @@ fn vertex(v: Vertex) -> VertexOut {
     }
     var local = v.position + v.morph.xyz * (1.0 - morph);
     var height = v.height + v.morph.w * (1.0 - morph);
+    var liquid = 0.0;
+    if planet.glow.w < -0.5 && planet.rect_lights.w > 0.5 && planet.water.w < 0.5 {
+        let heat = textureSampleLevel(lights_tex, lights_smp, tile_uv(planet.rect_lights, v.uv), 0.0).r;
+        liquid = smoothstep(0.045, 0.116, heat);
+        if liquid > 0.0 {
+            let xy = planet.soil_tile.xy + v.uv * planet.soil_tile.z;
+            let spacing = (2.0 - morph) * planet.soil_tile.z / 32.0;
+            let lift = liquid * io_swell(xy, cloud_sh.map_e1.w, spacing);
+            local += normalize(local - planet.planet.xyz) * lift;
+            height += lift;
+        }
+    }
     // SE's detail displacement ("3D stones", planet.glsl DET + DISP): within the soils' 2 km the
     // ground rises and falls by the soils' height maps. Not on the water surface.
-    if planet.biomes.flags.y > 0.5 && planet.water.w < 0.5 {
+    if planet.biomes.flags.y > 0.5 && planet.water.w < 0.5 && liquid < 1.0 {
         let scale = length(world_from_local[0].xyz);
         let w0 = (world_from_local * vec4<f32>(local, 1.0)).xyz;
         var fade = clamp(2.0 - length(w0) / max(scale, 1e-30) / 1000.0, 0.0, 1.0);
@@ -393,7 +429,7 @@ fn vertex(v: Vertex) -> VertexOut {
             let ground = soil_ground_v(v.uv, normalize(v.body_dir), height, slope, spacing);
             let xy = planet.soil_tile.xy + v.uv * planet.soil_tile.z;
             // Read at the vertex spacing, the parent's where the node is still on its shape.
-            let d = soil_disp_v(xy, spacing, 1.0 - morph, ground, slope) * fade;
+            let d = soil_disp_v(xy, spacing, 1.0 - morph, ground, slope) * fade * (1.0 - liquid);
             local += up_l * d;
             height += d;
         }
@@ -680,10 +716,10 @@ fn sample_layer(l: vec4<f32>, lp: LayerPos, w: vec3<f32>) -> SampleLook {
     // smooth from orbit): its contrast fades in as the repeat grows on screen.
     let on_screen = smoothstep(48.0, 384.0, l.y / max(g_footprint_m, 1.0e-3));
     let k = select(0.0, l.z, l.x >= 0.0) * on_screen;
-    // Seen closer than its texels (512 a period), a layer shows its bilinear blobs: its relief
+    // Seen closer than its texels (up to 512 a period), a layer shows its bilinear blobs: its relief
     // fades out from 2 to 8 screen pixels a texel and its colour to half (SE's ground is plain
     // between the soils' metres and the samples' scale, a few hundred metres up).
-    let close = 1.0 - smoothstep(2.0, 8.0, l.y / 512.0 / max(g_footprint_m, 1.0e-4));
+    let close = 1.0 - smoothstep(2.0, 8.0, l.y / f32(textureDimensions(sample_tex).x) / max(g_footprint_m, 1.0e-4));
     var o: SampleLook;
     o.col = vec3<f32>(1.0);
     o.grad = vec3<f32>(0.0);
@@ -1478,7 +1514,7 @@ const SOIL_OCTAVE_STRENGTH: f32 = 0.55;
 fn soil_layer(l: i32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, period_m: f32, rot: bool) -> SoilTexel {
     let n = max(i32(round(SOIL_WRAP_M / period_m)), 1);
     var o = soil_zoned(l, uv, dx, dy, n, f32(l * 3), rot);
-    let texels = max(length(dx), length(dy)) * 1024.0;
+    let texels = max(length(dx), length(dy)) * f32(textureDimensions(soil_tex).x);
     let k = (1.0 - smoothstep(1.0 / SOIL_OCTAVE, 1.0, texels)) * SOIL_OCTAVE_STRENGTH;
     if k > 0.005 {
         let f = soil_zoned(l, uv * SOIL_OCTAVE, dx * SOIL_OCTAVE, dy * SOIL_OCTAVE, n * i32(SOIL_OCTAVE), f32(l * 3) + 1.5, rot);
@@ -1497,13 +1533,10 @@ fn soil_zoned(l: i32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, n: i32, seed:
     let za = floor(kz);
     let fr = kz - za;
     // One zone where the blend has not begun or is done (as in `sample_layer`).
-    if fr < 0.1 {
-        return soil_texel(l, uv, dx, dy, za, rot);
+    let a = soil_texel(l, uv, dx, dy, select(za, za + 1.0, fr >= 0.9), rot);
+    if fr < 0.1 || fr >= 0.9 {
+        return a;
     }
-    if fr >= 0.9 {
-        return soil_texel(l, uv, dx, dy, za + 1.0, rot);
-    }
-    let a = soil_texel(l, uv, dx, dy, za, rot);
     let b = soil_texel(l, uv, dx, dy, za + 1.0, rot);
     let t = smoothstep(0.2, 0.8, fr - 0.1 * dot(a.col - b.col, vec3<f32>(1.0)));
     var o: SoilTexel;
@@ -1536,10 +1569,13 @@ fn soil_look(k: i32, xy: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, q: f32, surf: 
     if s.x >= 0.0 && q > 0.0 {
         let dl = i32(s.x);
         det_avg = to_gamma(textureSampleLevel(soil_tex, soil_smp, vec2<f32>(0.5), dl, 20.0).rgb);
-        let d = soil_layer(dl, xy / s.y, dx / s.y, dy / s.y, s.y, b.z > 0.5);
-        det = mix(det_avg, d.col, qd);
-        det_slope = d.slope * qd;
-        det_rh = mix(vec2<f32>(0.8, 1.0), d.rhao.rb, qd);
+        det = det_avg;
+        if qd > 0.0 {
+            let d = soil_layer(dl, xy / s.y, dx / s.y, dy / s.y, s.y, b.z > 0.5);
+            det = mix(det_avg, d.col, qd);
+            det_slope = d.slope * qd;
+            det_rh = mix(vec2<f32>(0.8, 1.0), d.rhao.rb, qd);
+        }
     }
     var lum = 1.0;
     var lum_avg = 1.0;
@@ -1548,10 +1584,15 @@ fn soil_look(k: i32, xy: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, q: f32, surf: 
     if s.z >= 0.0 {
         let ml = i32(s.z);
         lum_avg = luma(to_gamma(textureSampleLevel(soil_tex, soil_smp, vec2<f32>(0.5), ml, 20.0).rgb));
-        let m = soil_layer(ml, xy / s.w, dx / s.w, dy / s.w, s.w, b.w > 0.5);
-        lum = mix(lum_avg, luma(m.col), rm);
-        mod_slope = m.slope * rm;
-        mod_ao = mix(1.0, m.rhao.b, rm);
+        lum = lum_avg;
+        mod_slope = vec2<f32>(0.0);
+        mod_ao = 1.0;
+        if rm > 0.0 {
+            let m = soil_layer(ml, xy / s.w, dx / s.w, dy / s.w, s.w, b.w > 0.5);
+            lum = mix(lum_avg, luma(m.col), rm);
+            mod_slope = m.slope * rm;
+            mod_ao = mix(1.0, m.rhao.b, rm);
+        }
     }
     var o: SoilLook;
     // Colour: (detail x Modul brightness) taken to the ground's colour. SE moves each texel in HSV
@@ -1696,13 +1737,10 @@ fn soil_layer_h(l: i32, uv: vec2<f32>, lod: f32, period_m: f32, rot: bool) -> f3
     let kz = 8.0 * clamp(vnoise_tiled(vec3<f32>(uv, f32(l * 3)), vec2<i32>(n, n)).x * 0.5 + 0.5, 0.0, 0.9999);
     let za = floor(kz);
     let fr = kz - za;
-    if fr < 0.1 {
-        return soil_texel_h(l, uv, lod, za, rot).w;
+    let a = soil_texel_h(l, uv, lod, select(za, za + 1.0, fr >= 0.9), rot);
+    if fr < 0.1 || fr >= 0.9 {
+        return a.w;
     }
-    if fr >= 0.9 {
-        return soil_texel_h(l, uv, lod, za + 1.0, rot).w;
-    }
-    let a = soil_texel_h(l, uv, lod, za, rot);
     let b = soil_texel_h(l, uv, lod, za + 1.0, rot);
     let t = smoothstep(0.2, 0.8, fr - 0.1 * dot(a.rgb - b.rgb, vec3<f32>(1.0)));
     return mix(a.w, b.w, t);
@@ -1711,7 +1749,7 @@ fn soil_layer_h(l: i32, uv: vec2<f32>, lod: f32, period_m: f32, rot: bool) -> f3
 // One soil's displacement (m) at node metres `xy`: SE's detail height (tg_detail_maps.glsl: the
 // detail layer's height mixed towards the Modul's by ModHeight times the layers' scale ratio, then
 // x ScaleHeight) around the textures' means. The layers are read at the mip of the vertex spacing
-// (1024 texels a period), `shift` mips coarser.
+// (up to 1024 texels a period), `shift` mips coarser.
 fn soil_disp(k: i32, xy: vec2<f32>, spacing: f32, shift: f32) -> f32 {
     if k < 0 || k >= i32(planet.biomes.flags.w) {
         return 0.0;
@@ -1726,12 +1764,12 @@ fn soil_disp(k: i32, xy: vec2<f32>, spacing: f32, shift: f32) -> f32 {
     var hm = vec2<f32>(0.0);
     if s.x >= 0.0 {
         let l = i32(s.x);
-        let lod = max(log2(max(spacing * 1024.0 / s.y, 1e-6)) + shift, 0.0);
+        let lod = max(log2(max(spacing * f32(textureDimensions(soil_rhao_tex).x) / s.y, 1e-6)) + shift, 0.0);
         h = vec2<f32>(soil_layer_h(l, xy / s.y, lod, s.y, b.z > 0.5), textureSampleLevel(soil_rhao_tex, soil_smp, vec2<f32>(0.5), l, 20.0).g);
     }
     if s.z >= 0.0 {
         let l = i32(s.z);
-        let lod = max(log2(max(spacing * 1024.0 / s.w, 1e-6)) + shift, 0.0);
+        let lod = max(log2(max(spacing * f32(textureDimensions(soil_rhao_tex).x) / s.w, 1e-6)) + shift, 0.0);
         hm = vec2<f32>(soil_layer_h(l, xy / s.w, lod, s.w, b.w > 0.5), textureSampleLevel(soil_rhao_tex, soil_smp, vec2<f32>(0.5), l, 20.0).g);
         let a = select(1.0, planet.biomes.soil_mod[k].w * min(s.y / s.w, s.w / s.y), s.x >= 0.0);
         h = mix(h, hm, a);
@@ -1901,10 +1939,14 @@ fn vnoise_tiled(p: vec3<f32>, period: vec2<i32>) -> vec3<f32> {
     let u = f * f * (3.0 - 2.0 * f);
     let du = 6.0 * f * (1.0 - f);
     let b = vec3<i32>(i);
-    let x0 = ((b.x % period.x) + period.x) % period.x;
-    let y0 = ((b.y % period.y) + period.y) % period.y;
-    let x1 = (x0 + 1) % period.x;
-    let y1 = (y0 + 1) % period.y;
+    // One signed remainder per axis. The next corner can only wrap to zero.
+    let rem = b.xy % period;
+    let lo = select(rem, rem + period, rem < vec2<i32>(0));
+    let hi = select(lo + 1, vec2<i32>(0), lo + 1 == period);
+    let x0 = lo.x;
+    let y0 = lo.y;
+    let x1 = hi.x;
+    let y1 = hi.y;
     var v = vec2<f32>(0.0);
     var dx = vec2<f32>(0.0);
     var dy = vec2<f32>(0.0);
@@ -1941,11 +1983,13 @@ fn wave_slopes(xy: vec2<f32>, footprint_m: f32, t: f32, total_var: f32) -> vec3<
     let s_chop = sqrt(0.88 * total_var / 5.0) / 0.8;
     for (var o = 0; o < 5; o++) {
         let c = 2.0 / pow(2.0, f32(o));
-        let per = vec2<i32>(i32(WAVE_WRAP_M / c), i32(WAVE_WRAP_M / (2.0 * c)));
-        let drift = sqrt(9.81 * c / 6.2831853) * t;
-        let n = vnoise_tiled(vec3<f32>((xy.x - drift) / c, xy.y / (2.0 * c), t * 0.6 / sqrt(c) + f32(o) * 17.0), per);
         let shown = 1.0 - smoothstep(0.6, 1.6, footprint_m / (2.0 * c));
-        g += vec2<f32>(n.y, 0.5 * n.z) * (s_chop * shown);
+        if shown > 0.0 {
+            let per = vec2<i32>(i32(WAVE_WRAP_M / c), i32(WAVE_WRAP_M / (2.0 * c)));
+            let drift = sqrt(9.81 * c / 6.2831853) * t;
+            let n = vnoise_tiled(vec3<f32>((xy.x - drift) / c, xy.y / (2.0 * c), t * 0.6 / sqrt(c) + f32(o) * 17.0), per);
+            g += vec2<f32>(n.y, 0.5 * n.z) * (s_chop * shown);
+        }
         faded += 0.88 * total_var / 5.0 * (1.0 - shown);
     }
     return vec3<f32>(g, faded);
@@ -2123,6 +2167,7 @@ fn ground_spec(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, a_in: f32) -> f32 {
 
 struct Surf {
     col: vec3<f32>,
+    cloud_trans: f32,
     // Sun light at sea level (after the atmosphere) and the irradiance of a level surface there.
     sun_at_ground: vec3<f32>,
     e_level: vec3<f32>,
@@ -2409,10 +2454,11 @@ fn lit_ground(in: VertexOut, n_se: vec3<f32>, up: vec3<f32>, l: vec3<f32>, pos_k
     // Sun light reaching the surface (reddened through the atmosphere) and sky light.
     let terminator = horizon_shadow(in.height, dot(up, l));
     var s: Surf;
+    s.cloud_trans = clouds;
     s.e_sun = e_sun;
     s.sun_at_ground = sun * terminator;
     // A ship's shadow (ground_light.wesl `ship_shade_at`): the share of the star's direct light that reaches the pixel past the
-    // ship, as the direct term's own visibility (`atm_surface_irradiance`'s `sun_vis`; the airless path's direct term times
+    // ship, as the direct term's own visibility (`atm_received`'s `sun_vis`; the airless path's direct term times
     // it), so the sky light keeps its own value; and the same share of the direct light everything after reads (the Hapke
     // term, the water, the sheen, the glints). The level-ground light (the town lights' cutoff) keeps all of it. Only while a
     // ship casts (one uniform branch): otherwise the old calls, untouched. The pixel's place from the camera in metres.
@@ -2422,15 +2468,10 @@ fn lit_ground(in: VertexOut, n_se: vec3<f32>, up: vec3<f32>, l: vec3<f32>, pos_k
         ship_vis = ship_shade_at(cloud_sh.shade, ship_moments, cloud_map_smp, in.world_pos * (planet.planet.w / max(in.centre.w, 1e-30)));
     }
     if has_atm {
-        if ship {
-            s.col = albedo / PI * atm_surface_irradiance(planet.atm, transmittance_tex, irradiance_tex, atm_smp, pos_km, ns, l, e_sun, ship_vis);
-        } else {
-            let e = atm_surface_irradiance(planet.atm, transmittance_tex, irradiance_tex, atm_smp, pos_km, ns, l, e_sun, 1.0);
-            s.col = albedo / PI * e;
-        }
-        let r = length(pos_km);
-        s.sun_at_ground = sun * atm_transmittance_sun(planet.atm, transmittance_tex, atm_smp, r, dot(pos_km / r, l));
-        s.e_level = atm_surface_irradiance(planet.atm, transmittance_tex, irradiance_tex, atm_smp, pos_km, up, l, e_sun, 1.0);
+        let light = atm_surface_light(planet.atm, transmittance_tex, irradiance_tex, atm_smp, pos_km, l);
+        s.col = albedo / PI * atm_received(light, ns, l, e_sun, ship_vis);
+        s.sun_at_ground = sun * light.direct;
+        s.e_level = atm_received(light, up, l, e_sun, 1.0);
     } else {
         // Same radiometric scale as the atmosphere path (albedo / pi * irradiance).
         s.col = albedo / PI * max(dot(ns, l), 0.0) * terminator * sun * planet.atm_flags.y;
@@ -2486,10 +2527,10 @@ fn lit_ground(in: VertexOut, n_se: vec3<f32>, up: vec3<f32>, l: vec3<f32>, pos_k
         var ground_x = sun_x * term_x;
         var level_x: vec3<f32>;
         if has_atm {
-            s.col += albedo / PI * atm_surface_irradiance(planet.atm, transmittance_tex, irradiance_tex, atm_smp, pos_km, ns, lx, e_x, 1.0);
-            level_x = atm_surface_irradiance(planet.atm, transmittance_tex, irradiance_tex, atm_smp, pos_km, up, lx, e_x, 1.0);
-            let r = length(pos_km);
-            ground_x = sun_x * atm_transmittance_sun(planet.atm, transmittance_tex, atm_smp, r, dot(pos_km / r, lx));
+            let light = atm_surface_light(planet.atm, transmittance_tex, irradiance_tex, atm_smp, pos_km, lx);
+            s.col += albedo / PI * atm_received(light, ns, lx, e_x, 1.0);
+            level_x = atm_received(light, up, lx, e_x, 1.0);
+            ground_x = sun_x * light.direct;
         } else {
             s.col += albedo / PI * max(dot(ns, lx), 0.0) * term_x * e_x;
             level_x = max(dot(up, lx), 0.0) * term_x * e_x;
@@ -2595,26 +2636,33 @@ const CITY_LIGHTS_CUTOFF: f32 = 0.001;
 fn city_lights_on(e_city: vec3<f32>) -> f32 {
     let cut = max(CITY_LIGHTS_CUTOFF * lit[planet.slot].sun_dir.w * planet.atm_flags.y, 1e-12);
     let lum = dot(e_city, vec3<f32>(0.3, 0.59, 0.11));
-    return 1.0 - smoothstep(cut * 0.2, cut, lum) * planet.glow.w;
+    return 1.0 - smoothstep(cut * 0.2, cut, lum) * max(planet.glow.w, 0.0);
 }
 
 // City lights at night and aerial perspective, for a camera above the sea. SE's surface pass casts
 // no cloud shadows (planet.glsl's Shadow is rings x eclipse only; the clouds are their own shell
 // drawn over the ground, which also covers the city lights).
-fn finish(in: VertexOut, col_in: vec3<f32>, up: vec3<f32>, l: vec3<f32>, e_sun: vec3<f32>, e_city: vec3<f32>, city: f32, lamp: f32) -> vec3<f32> {
+fn finish(in: VertexOut, col_in: vec3<f32>, up: vec3<f32>, l: vec3<f32>, e_sun: vec3<f32>, e_city: vec3<f32>, city: f32, lamp: f32, coverage: f32) -> vec3<f32> {
     var col = col_in;
 
     // A generated planet's civilization's lights (settlement.wesl): `city` is their density, already
     // switched by the night (`lit_ground`). Times the self-emission setting (`levels.z`), not the
     // glow map's brightness (`levels.y`: 0 on bodies without a glow map).
     if city > 0.0 {
-        col += planet.civ_light.rgb * (planet.civ.z * CIV_LIGHT * city * lamp * lit[planet.slot].levels.z);
+        col += planet.civ_light.rgb * (planet.civ.z * CIV_LIGHT * city * lamp * lit[planet.slot].levels.z * coverage);
     }
 
     // The glow map (city lights, Io's lava) in the catalog's GlowColor, by SE's switch.
     if planet.rect_lights.w > 0.5 {
-        let glow = textureSample(lights_tex, lights_smp, tile_uv(planet.rect_lights, in.uv)).rgb * planet.glow.rgb;
-        col += glow * (city_lights_on(e_city) * lit[planet.slot].levels.y * lamp);
+        let map = textureSample(lights_tex, lights_smp, tile_uv(planet.rect_lights, in.uv)).rgb;
+        let original = col + map * planet.glow.rgb * (city_lights_on(e_city) * lit[planet.slot].levels.y * lamp * coverage);
+        if planet.glow.w < -0.5 {
+            let xy = planet.soil_tile.xy + in.uv * planet.soil_tile.z;
+            let facing = abs(dot(normalize(-in.world_pos), up));
+            col = io_lake(col, original, map.r, xy, vec2<f32>(planet.city_tile.xy), cloud_sh.map_e1.w, g_footprint_m, lit[planet.slot].levels.y, facing);
+        } else {
+            col = original;
+        }
     }
 
     // Aerial perspective: haze and attenuation between the camera and the ground.
@@ -2633,7 +2681,9 @@ fn finish(in: VertexOut, col_in: vec3<f32>, up: vec3<f32>, l: vec3<f32>, e_sun: 
         view_km *= max(r_ground / max(length(view_km), 1e-6), 1.0);
         // The brightest star's, the further stars' and a glowing atmosphere's haze (shared with the
         // objects on the ground).
-        col = ground_haze(planet.atm, inscatter_tex, transmittance_tex, atm_smp, col, cam_km, view_km, in.axis_x, in.axis_y, in.axis_z, l, e_sun, lit[planet.slot], planet.atm_flags);
+        var flags = planet.atm_flags;
+        flags.z *= coverage;
+        col = ground_haze(planet.atm, inscatter_tex, transmittance_tex, atm_smp, col, cam_km, view_km, in.axis_x, in.axis_y, in.axis_z, l, e_sun, lit[planet.slot], flags);
     }
     return col;
 }
@@ -2705,6 +2755,10 @@ fn water_depth(in: VertexOut) -> f32 {
 
 @fragment
 fn fragment(in: VertexOut) -> @location(0) vec4<f32> {
+    if planet.glow.w < -0.5 && in.uv.x < -1.0 {
+        let facing = abs(dot(normalize(in.world_normal), normalize(-in.world_pos)));
+        return vec4<f32>(io_globule(normalize(in.body_dir), facing, in.height, -2.0 - in.uv.x, in.uv.y, lit[planet.slot].levels.y), 1.0);
+    }
     @if(SELENA_AT_VERTICES) {
         g_selena = in.selena;
     }
@@ -2729,13 +2783,60 @@ fn fragment(in: VertexOut) -> @location(0) vec4<f32> {
         col = se_ground_water(in, s, col, up, v);
     }
     // Under water the view is all water: no aerial perspective or night lights over it.
-    return vec4<f32>(select(finish(in, col, up, l, s.e_sun, s.e_city, s.city, s.lamp), col, under), 1.0);
+    if under {
+        return vec4<f32>(col, 1.0);
+    }
+    return vec4<f32>(finish(in, col, up, l, s.e_sun, s.e_city, s.city, s.lamp, 1.0), 1.0);
 }
 
 // SE's 3D water (water.glsl): the sea surface near the camera, drawn over the ground pass with
 // premultiplied alpha. Lit as the ground pass's flat sea (Cook-Torrance on the waves' normal, the
 // water's colour, ambient), its opacity the Fresnel term (and from under water the absorption's
 // fog), whole to 1 / WaterParams.z from the camera and gone at twice that.
+// Skylight reflected in waves under a weather system. The seabed and the
+// solar glint already take the clouds' shadow, but the sky above the sea
+// must stay visible even when those terms are both dark. Approximate the
+// cloud field with its existing footprint in the local shadow texture.
+fn weather_reflection(in: VertexOut, s: Surf, up: vec3<f32>, n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, d: f32) -> vec3<f32> {
+    if lit[planet.slot].flags.x < 0.5 || cloud_sh.key.z < 0.5 || cloud_sh.key.w <= 0.0
+        || abs(cloud_sh.key.x - planet.proc_params2.x) > 0.5 || abs(cloud_sh.key.y - planet.proc_params2.y) > 1e-4
+        || in.cam_alt < 0.0 || d > 35.0 || s.water < 0.5 * s.tile_sea {
+        return vec3<f32>(0.0);
+    }
+    // The unresolved waves blur the reflection as the footprint grows.
+    // Otherwise the last few periodic swells alias into long stripes.
+    let blurred = smoothstep(0.18, 2.6, g_footprint_m);
+    var mean = up;
+    if blurred > 0.0 && g_footprint_m < 60.0 {
+        // Broad patches of swell take over from the small crests. The same
+        // coordinates and wrap as wave_slopes keep this attached to the sea.
+        let xy = planet.soil_tile.xy + in.uv * planet.soil_tile.z;
+        let swell = vnoise_tiled(vec3<f32>((xy.x - 7.0 * globals.time) / 64.0, xy.y / 128.0, globals.time * 0.08), vec2<i32>(64, 32));
+        let u = normalize(in.tangent_u - up * dot(in.tangent_u, up));
+        let strength = min(0.024, planet.params.w * 0.07) * (1.0 - smoothstep(14.0, 60.0, g_footprint_m));
+        mean -= (swell.y * u + 0.55 * swell.z * cross(up, u)) * strength;
+    }
+    let facet = normalize(mix(n, mean, blurred));
+    let ray = reflect(-v, facet);
+    let mu = dot(up, ray);
+    let dir = normalize(ray + up * max(0.0, 0.035 - mu));
+    let sky = atm_sky_radiance(planet.atm, inscatter_tex, transmittance_tex, atm_smp,
+        up * (planet.atm.radii.x + 0.01), dir, l).radiance * planet.atm_flags.z;
+    let day = max(dot(up, l), 0.0);
+    let layer = cloud_sh.layer_a[0];
+    let h = max(0.0, layer.x + min(600.0, 0.07 * (layer.y - layer.x)));
+    let r = normalize(in.body_dir) * planet.planet.w - cloud_sh.map_c.xyz;
+    let q = r + h * (body_axes(in, dir) / max(0.045, mu) - cloud_sh.sun.xyz / max(0.1, day));
+    let uv = vec2<f32>(dot(q, cloud_sh.map_e1.xyz), dot(q, cloud_sh.map_e2.xyz)) / max(1.0, cloud_sh.map_c.w);
+    let valid = (1.0 - smoothstep(0.68, 1.0, max(abs(uv.x), abs(uv.y)))) * smoothstep(0.08, 0.28, day);
+    let trans = textureSampleLevel(cloud_map, cloud_map_smp, uv * 0.5 + 0.5, 1.6).r;
+    let cloud = clamp((1.0 - mix(s.cloud_trans, trans, valid)) / 0.75, 0.0, 1.0);
+    let deck = vec3<f32>(0.098, 0.107, 0.123) * day * mix(0.47, 1.0, smoothstep(0.24, 0.91, s.cloud_trans));
+    let irradiance = s.e_sun / max(0.28, s.cloud_trans);
+    let fresnel = 0.032 + 0.67 * pow(1.0 - clamp(abs(dot(v, facet)), 0.0, 1.0), 4.65);
+    return mix(sky, deck, cloud * 0.94) * irradiance * (fresnel * cloud_sh.key.w * (1.0 - smoothstep(12.0, 35.0, d)));
+}
+
 @fragment
 fn water_fragment(in: VertexOut) -> @location(0) vec4<f32> {
     let up = normalize(in.up);
@@ -2757,18 +2858,32 @@ fn water_fragment(in: VertexOut) -> @location(0) vec4<f32> {
     let a0 = max(planet.params.w * planet.params.w, 0.002);
     let a_facet = min(a0, 0.04);
     let waves = clamp(2.0 - d * 0.1, 0.0, 1.0);
-    let nw = normalize(mix(up, wave_normal(in, up, 0.5 * (a0 * a0 - a_facet * a_facet)).xyz, waves * waves));
+    var nw = up;
+    if waves > 0.0 {
+        nw = normalize(mix(up, wave_normal(in, up, 0.5 * (a0 * a0 - a_facet * a_facet)).xyz, waves * waves));
+    }
     // WaterSurfColor.a: the ShowWater animation, squared.
     let a = lit[planet.slot].levels.w * lit[planet.slot].levels.w;
     let col = planet.ocean_sea.rgb;
     let horizon = water_horizon_opacity(in.cam_alt);
 
-    // From above there is no fog (water.glsl:400-403). The ground pass drew the ground's haze under
-    // the surface (`finish` of nothing), so only the surface's share of it is added.
-    let sa = sea_light(s, nw, v, planet.params.w);
-    let alpha_a = clamp(0.02 + horizon * 0.98 * pow(1.0 - abs(dot(v, nw)), 4.0), 0.0, 1.0) * a * fade;
-    let surf = sa.spec * (planet.params.y * a * fade) + col * (sa.diff + water_amb_light(s, col)) * alpha_a;
-    let above = vec4<f32>(finish(in, surf, up, l, s.e_sun, s.e_city, 0.0, 1.0) - finish(in, vec3<f32>(0.0), up, l, s.e_sun, s.e_city, 0.0, 1.0) * (1.0 - alpha_a), alpha_a);
+    // The ground already carries its share of the haze. Transmittance scales
+    // the premultiplied surface directly. Only added light and haze need the
+    // coverage factor. This avoids a second full aerial perspective lookup.
+    let flange = any(in.uv < vec2<f32>(-1e-4)) || any(in.uv > vec2<f32>(1.0 + 1e-4));
+    if s.water < 0.5 * s.tile_sea || s.tile_sea < 0.004 || lit[planet.slot].levels.w <= 0.0 || fade_x > 1.0 {
+        discard;
+    }
+    if in.cam_alt >= 0.0 {
+        if flange {
+            discard;
+        }
+        let sa = sea_light(s, nw, v, planet.params.w);
+        let alpha_a = clamp(0.02 + horizon * 0.98 * pow(1.0 - abs(dot(v, nw)), 4.0), 0.0, 1.0) * a * fade;
+        let reflected = weather_reflection(in, s, up, nw, v, l, d);
+        let surf = (sa.spec * planet.params.y + reflected) * (a * fade) + col * (sa.diff + water_amb_light(s, col)) * alpha_a;
+        return vec4<f32>(finish(in, surf, up, l, s.e_sun, s.e_city, 0.0, 1.0, alpha_a), alpha_a) * s.tile_sea;
+    }
 
     // From under water the whole path is in the water: the surface (lit from above, so no glint
     // towards the camera) fades through the absorption into the underwater fog, which also makes it
@@ -2782,16 +2897,10 @@ fn water_fragment(in: VertexOut) -> @location(0) vec4<f32> {
     let spec_b = sb.spec * (planet.params.y * a) * att.rgb * (1.0 - op_w);
     let below = vec4<f32>(spec_b * fade + (diff_b + rest_b) * alpha_b, alpha_b);
 
-    // Land (by the water map) shows through: the ground below sea level there is dry. The
-    // flanges past the node's edges (uv outside 0..1) only close the cracks seen from below where
-    // the fog has made the surface opaque; elsewhere they would blend a second layer of surface
-    // over the neighbour.
-    let flange = any(in.uv < vec2<f32>(-1e-4)) || any(in.uv > vec2<f32>(1.0 + 1e-4));
-    let flange_off = in.cam_alt >= 0.0 || op_w < 0.95;
-    // (Throw: `s.water` holds the collision's share of the sea, `tile_sea`, which fades the surface instead: no cut at
-    // half of it. Where the sea is hidden it is not drawn at all, so it hides nothing behind it.)
-    if s.water < 0.5 * s.tile_sea || s.tile_sea < 0.004 || (flange && flange_off) || lit[planet.slot].levels.w <= 0.0 || fade_x > 1.0 {
+    // Only close underwater cracks where fog hides the overlap with the
+    // neighbouring tile. The collision layer still fades the whole surface.
+    if flange && op_w < 0.95 {
         discard;
     }
-    return select(above, below, in.cam_alt < 0.0) * s.tile_sea;
+    return below * s.tile_sea;
 }

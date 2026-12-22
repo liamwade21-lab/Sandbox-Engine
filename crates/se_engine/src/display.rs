@@ -101,6 +101,9 @@ impl DisplaySettings {
 
 /// The display settings the window opened with (read before the app starts).
 pub fn startup_settings(cfg: &EngineConfig) -> DisplaySettings {
+    if cfg.safe_gpu {
+        return DisplaySettings { size: UVec2::new(1280, 720), maximized: false, ..default() };
+    }
     if crate::settings::scripted(cfg) {
         return DisplaySettings::default();
     }

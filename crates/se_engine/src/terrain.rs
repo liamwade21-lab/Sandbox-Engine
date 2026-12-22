@@ -39,6 +39,7 @@ use se_core::vfs::Vfs;
 use crate::atmosphere::{AtmosphereGpu, AtmosphereParamsUniform};
 use crate::camera::FlyCamera;
 use crate::data::SeData;
+pub(crate) mod io_lava;
 use crate::surface_tex::{BiomeUniform, SOIL_WRAP_M, SurfaceTextures};
 use crate::system::{BodyLighting, MAX_LIGHTS, SystemBody, SystemMember};
 use crate::universe::{MeterScale, ScaleAnchor, UOrientation, UPosition, UniverseSet};
@@ -122,6 +123,7 @@ pub struct PlanetUniform {
     pub thermal2: Vec4,
     /// SE's GlowColor: rgb the catalog's tint of the glow map, w its mode (1 "Night": off where
     /// light reaches the ground, 0 "Permanent").
+    /// A negative mode selects the animated permanent lava on Io.
     pub glow: Vec4,
     /// SE's ice glint (planet.glsl AICE): x SpecBrightIce, y RoughnessIce, z 1 when the colour map's
     /// alpha is the ice mask (`DiffMapAlpha "Ice"`), else 0 (no glint); w SE's WaterSurfColor.a, the
@@ -1758,6 +1760,7 @@ fn catmull_rom(r: [f64; 4], t: f64) -> f64 {
 #[derive(Resource, Clone, Default)]
 pub struct TileCaches {
     heights: Arc<Mutex<HashMap<String, Arc<HeightTile>>>>,
+    io_pools: Arc<std::sync::OnceLock<io_lava::Pools>>,
     textures: Arc<Mutex<HashMap<String, CachedTexture>>>,
     /// Lights tiles decoded for levelling the roads (road_level.rs).
     lums: crate::road_level::LumCache,
@@ -1956,7 +1959,50 @@ impl Terrain {
 }
 
 /// Decode an 8-bit tile into an sRGB (or linear) RGBA image.
-fn decode_texture(bytes: &[u8], srgb: bool) -> Option<Image> {
+/// Only the six root faces remain on screen when a planet shrinks to a few pixels.
+/// Give them a complete chain without adding a third to every close terrain tile.
+/// Each texel averages radiance, so city lights and bright clouds keep their energy.
+fn orbital_mips(image: &mut Image, srgb: bool) {
+    use std::sync::LazyLock;
+    static LINEAR: LazyLock<[f32; 256]> = LazyLock::new(|| std::array::from_fn(|i| {
+        let v = i as f32 / 255.0;
+        if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+    }));
+    static SRGB: LazyLock<[u8; 4097]> = LazyLock::new(|| std::array::from_fn(|i| {
+        (crate::capture::srgb_encode(i as f32 / 4096.0) * 255.0).round() as u8
+    }));
+    let (linear, encode) = (&*LINEAR, &*SRGB);
+    let extent = image.texture_descriptor.size;
+    let (mut w, mut h) = (extent.width as usize, extent.height as usize);
+    let Some(data) = image.data.as_mut() else { return };
+    data.reserve(data.len() / 3 + 4);
+    let mut start = 0;
+    while w > 1 || h > 1 {
+        let next = data.len();
+        let (nw, nh) = ((w / 2).max(1), (h / 2).max(1));
+        for y in 0..nh {
+            for x in 0..nw {
+                let i = start + (2 * y * w + 2 * x) * 4;
+                let right = i + usize::from(w > 1) * 4;
+                let row = usize::from(h > 1) * w * 4;
+                for c in 0..4 {
+                    let v = [data[i + c], data[right + c], data[i + row + c], data[right + row + c]];
+                    let mean = if srgb && c < 3 {
+                        let sum = v.map(|s| linear[s as usize]).into_iter().sum::<f32>();
+                        encode[(sum * 1024.0).round() as usize]
+                    } else {
+                        ((v.into_iter().map(u16::from).sum::<u16>() + 2) / 4) as u8
+                    };
+                    data.push(mean);
+                }
+            }
+        }
+        (start, w, h) = (next, nw, nh);
+        image.texture_descriptor.mip_level_count += 1;
+    }
+}
+
+fn decode_texture(bytes: &[u8], srgb: bool, orbital: bool) -> Option<Image> {
     let img = image::load_from_memory(bytes).ok()?.to_rgba8();
     let (w, h) = img.dimensions();
     let mut image = Image::new(
@@ -1970,11 +2016,16 @@ fn decode_texture(bytes: &[u8], srgb: bool) -> Option<Image> {
         if srgb { TextureFormat::Rgba8UnormSrgb } else { TextureFormat::Rgba8Unorm },
         RenderAssetUsages::RENDER_WORLD,
     );
+    if orbital {
+        orbital_mips(&mut image, srgb);
+    }
     image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
         address_mode_u: ImageAddressMode::ClampToEdge,
         address_mode_v: ImageAddressMode::ClampToEdge,
         mag_filter: ImageFilterMode::Linear,
         min_filter: ImageFilterMode::Linear,
+        mipmap_filter: ImageFilterMode::Linear,
+        anisotropy_clamp: if orbital { 4 } else { 1 },
         ..default()
     });
     Some(image)
@@ -1997,8 +2048,8 @@ struct BuildInput {
     layers: Arc<TerrainLayers>,
     vfs: Arc<Vfs>,
     caches: TileCaches,
-    /// Texture tiles (path, srgb) that still need decoding.
-    textures: Vec<(String, bool)>,
+    /// Texture tiles that still need decoding.
+    textures: Vec<TileRead>,
     /// The drawn cloud layers: (layer index, shell radius m).
     cloud_radii: Vec<(usize, f64)>,
     proc: ProcSurface,
@@ -2050,12 +2101,27 @@ fn cloud_patches(key: TileKey, cloud_radii: Vec<(usize, f64)>) -> Vec<(usize, Me
     }).collect()
 }
 
-/// Decodes texture tiles (path, sRGB) on a worker thread.
-fn decode_tiles(vfs: &Vfs, textures: Vec<(String, bool)>) -> Vec<DecodedTexture> {
+struct TileRead {
+    path: String,
+    srgb: bool,
+    orbital: bool,
+}
+
+fn request_texture(requests: &mut Vec<TileRead>, cached: &HashMap<String, CachedTexture>, layer: Option<&TileLayer>, key: TileKey, srgb: bool) {
+    let Some(layer) = layer else { return };
+    let source = layer.source(key);
+    let path = layer.tile_path(source);
+    if !cached.contains_key(&path) && !requests.iter().any(|r| r.path == path) {
+        requests.push(TileRead { path, srgb, orbital: source.level == 0 });
+    }
+}
+
+/// Decodes texture tiles on a worker thread.
+fn decode_tiles(vfs: &Vfs, textures: Vec<TileRead>) -> Vec<DecodedTexture> {
     let mut decoded = Vec::new();
-    for (path, srgb) in textures {
+    for TileRead { path, srgb, orbital } in textures {
         if let Ok(bytes) = vfs.read(&path) {
-            if let Some(image) = decode_texture(&bytes, srgb) {
+            if let Some(image) = decode_texture(&bytes, srgb, orbital) {
                 decoded.push(DecodedTexture { path, image });
             }
         }
@@ -2100,7 +2166,7 @@ fn spawn_cloud_patch(
     let cmat = cloud_mats.add(CloudMaterial {
         u: CloudUniform {
             rect: crect,
-            params: Vec4::new(c.opacity.min(1.0), c.bump_m, if c.opaque_map { 1.0 } else { 0.0 }, 0.0),
+            params: Vec4::new(c.opacity.min(1.0), c.bump_m, if c.opaque_map { 1.0 } else { 0.0 }, (terrain.radius + c.height) as f32),
             planet: (-ccenter).as_vec3().extend(terrain.radius as f32),
             proc: terrain
                 .cloud_proc
@@ -2186,6 +2252,12 @@ fn build_node(input: BuildInput) -> NodeBuild {
         };
         Some((anc, tile))
     });
+    let pools = match (&layers.lights, &layers.bump) {
+        (Some(lights), Some(bump)) if io_lava::is_io(&surface) => {
+            Some(caches.io_pools.get_or_init(|| io_lava::Pools::read(&vfs, lights, bump)))
+        }
+        _ => None,
+    };
     let (u0, v0, size) = key.uv_rect();
     let center = key.center_dir() * radius;
     // Real bump data resolves features down to about one tile pixel.
@@ -2219,6 +2291,8 @@ fn build_node(input: BuildInput) -> NodeBuild {
                     let k = (base.abs() / 300.0).min(1.0);
                     let h = base + detail * k * k;
                     if base < 0.0 { h.min(base * 0.25) } else { h.max(base * 0.25) }
+                } else if let Some(lava) = pools {
+                    lava.height(&surface, key.face, u, v, base + detail)
                 } else {
                     base + detail
                 }
@@ -2503,6 +2577,13 @@ fn build_node(input: BuildInput) -> NodeBuild {
     dirs.truncate(GRID * GRID);
     morph.truncate(GRID * GRID);
     indices.truncate(n_tri);
+    if let Some(lava) = pools {
+        let mut vents = io_lava::Vents {
+            positions: &mut positions, normals: &mut normals, uvs: &mut uvs,
+            heights: &mut heights, dirs: &mut dirs, morph: &mut morph, indices: &mut indices,
+        };
+        vents.build(lava, key, radius, &surface, center);
+    }
     let mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
         .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
         .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
@@ -2806,7 +2887,7 @@ fn update_terrain(
     mut materials: ResMut<Assets<PlanetMaterial>>,
     mut cloud_mats: ResMut<Assets<CloudMaterial>>,
     mut bodies: Query<(Entity, &SystemBody, &BodyLighting, &mut Terrain, Option<&crate::eclipse::EclipseCasters>)>,
-    (ambient, emission, water_display, switches, volumetric, cloud_assets, pipes, scatter): (
+    (ambient, emission, water_display, switches, volumetric, cloud_assets, pipes, scatter, splash): (
         Res<crate::system::AmbientLighting>,
         Res<SelfEmission>,
         Res<WaterDisplay>,
@@ -2815,6 +2896,7 @@ fn update_terrain(
         Option<Res<crate::volumetric_clouds::CloudShadowAssets>>,
         Res<crate::pipeline_watch::GroundPipelines>,
         Option<Res<crate::scatter::Scatter>>,
+        Option<Res<crate::splash::Splash>>,
     ),
     clouds_q: Query<&CloudNode, Allow<Disabled>>,
     mut vis_q: Query<(&mut Visibility, Has<Disabled>), (Or<(With<TerrainNode>, With<CloudNode>)>, Allow<Disabled>)>,
@@ -2836,8 +2918,23 @@ fn update_terrain(
     let (Some(defaults), Some(surface_tex), Some(cloud_assets)) = (defaults, surface_tex, cloud_assets) else { return };
     let mut in_flight: usize = bodies.iter().map(|(_, _, _, t, _)| t.loading.len()).sum();
     // Tiles started this frame, over all bodies (SE's `MaxTilesPerFrame`).
+    // The first scene is hidden by the loading screen. Fill the existing
+    // worker slots there, then honour the normal frame limit during play.
+    let requests_per_frame = if splash.is_some_and(|s| s.covering()) { MAX_IN_FLIGHT } else { quality.tiles_per_frame };
     let mut started = 0usize;
     for (body_entity, body, light, mut terrain, casters) in &mut bodies {
+        let resolved = body.px_radius > 0.5 && !terrain.suspended;
+        // A system can have thousands of subpixel moons and asteroids. After
+        // the frame that hides their patches and drains their jobs there is
+        // no light page, ring shadow or tile state left to update.
+        if !resolved && terrain.biome_chosen && !terrain.body_light_fresh && terrain.loading_nodes() == 0
+            && terrain.vis_inputs.is_none() && terrain.drawn.is_empty() && terrain.visible.is_empty()
+        {
+            if !terrain.nodes.is_empty() {
+                terrain.frame += 1; // keep cached tiles ageing for eviction
+            }
+            continue;
+        }
         // SE's EclipseCasters per light (eclipse.rs), none with the eclipses switch off.
         terrain.casters = casters.filter(|_| switches.eclipses).map_or_else(Default::default, |c| c.lights);
         let terrain = &mut *terrain;
@@ -2875,7 +2972,6 @@ fn update_terrain(
         }
         terrain.frame += 1;
         let frame = terrain.frame;
-        let resolved = body.px_radius > 0.5 && !terrain.suspended;
         // The body's rings, for their shadow on the surface.
         let ring = rings
             .iter()
@@ -3013,7 +3109,7 @@ fn update_terrain(
                     let omega = (light.star_radius_m / d).powi(2).max(1e-30);
                     Vec4::new((1.0 / (std::f64::consts::PI * omega)) as f32, light.star_teff, THERMAL_EMISSION_SHIFT, emission.scale())
                 },
-                glow:Vec3::from_array(s.glow_color.map(|c| c as f32)).extend(if s.glow_permanent { 0.0 } else { 1.0 }),
+                glow: Vec3::from_array(s.glow_color.map(|c| c as f32)).extend(if io_lava::is_io(s) { -1.0 } else if s.glow_permanent { 0.0 } else { 1.0 }),
                 ice: Vec4::new(
                     s.spec_bright_ice
                         .unwrap_or_else(|| se_core::planet_tiles::ice_spec_default(terrain.surf_gen.classes.surface, terrain.surf_gen.classes.atmo > 0))
@@ -3270,10 +3366,10 @@ fn update_terrain(
             requests.clear();
             requests.extend(CubeFace::ALL.map(TileKey::root).into_iter().filter(|k| !terrain.nodes.contains_key(k)));
         }
-        // Under a gas giant's flat bands (its cloud tops' surface) while the volumetric clouds draw its
-        // decks, the bands are hidden: seen from below only the nodes' skirts showed, a grid of lines
+        // Hide a giant's bands from underneath even while its cloud map loads.
+        // Seen from below only the nodes' skirts showed, a grid of lines
         // over the sky (the user's 2026-11-04 video). (Its nodes still load, for the way back up.)
-        if terrain.proc.kind.is_giant() && volumetric.body == Some(body_entity) && cam_body.length() < terrain.radius {
+        if terrain.proc.kind.is_giant() && cam_body.length() < terrain.radius {
             visible.clear();
         }
         // A turned cloud layer (FlipMap, Velocity) shows each node's patch elsewhere: its patches are
@@ -3342,7 +3438,7 @@ fn update_terrain(
         }
         let gen_level = gen_max_level(terrain.radius);
         for key in requests {
-            if in_flight >= MAX_IN_FLIGHT || (quality.time_budget_ms.is_none() && started >= quality.tiles_per_frame) {
+            if in_flight >= MAX_IN_FLIGHT || (quality.time_budget_ms.is_none() && started >= requests_per_frame) {
                 break;
             }
             if terrain.nodes.contains_key(&key) {
@@ -3391,11 +3487,7 @@ fn update_terrain(
                     .map(|(_, (l, c))| (l.as_ref(), c.opaque_map)),
             )
             {
-                if let (Some(path), _) = layer_rect(layer, key) {
-                    if !tex_cache.contains_key(&path) && !textures.iter().any(|(p, _)| *p == path) {
-                        textures.push((path, srgb));
-                    }
-                }
+                request_texture(&mut textures, &tex_cache, layer, key, srgb);
             }
             drop(tex_cache);
             let input = BuildInput {
@@ -3442,13 +3534,9 @@ fn update_terrain(
                         terrain.shells_waiting += 1;
                         continue;
                     }
-                    let mut textures: Vec<(String, bool)> = Vec::new();
+                    let mut textures = Vec::new();
                     for (i, _) in &radii {
-                        if let (Some(path), _) = layer_rect(layers.clouds[*i].as_ref(), key) {
-                            if !tex_cache.contains_key(&path) && !textures.iter().any(|(p, _)| *p == path) {
-                                textures.push((path, terrain.clouds[*i].opaque_map));
-                            }
-                        }
+                        request_texture(&mut textures, &tex_cache, layers.clouds[*i].as_ref(), key, terrain.clouds[*i].opaque_map);
                     }
                     let (radii, vfs) = (radii.clone(), data.vfs.clone());
                     let task = AsyncComputeTaskPool::get().spawn(async move { ShellBuild { cloud: cloud_patches(key, radii), textures: decode_tiles(&vfs, textures) } });
@@ -3663,7 +3751,12 @@ fn vis_inputs_same(t: &Terrain, visible: &[TileKey], cloud_visible: &[Option<Vec
 fn trim_texture_cache(caches: &TileCaches, now: u32) {
     // (`SE_TILE_CACHE_MB` overrides the limit, for comparisons.)
     static CAP: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    let cap = *CAP.get_or_init(|| std::env::var("SE_TILE_CACHE_MB").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(TEXTURE_CACHE_MB)) << 20;
+    let cap = *CAP.get_or_init(|| std::env::var("SE_TILE_CACHE_MB").ok().and_then(|v| v.trim().parse().ok()).unwrap_or_else(|| match crate::memory::gpu_budget_mb() {
+        ..=2560 => 96,
+        ..=4096 => 192,
+        ..=6144 => 384,
+        _ => TEXTURE_CACHE_MB,
+    })) << 20;
     let Ok(mut c) = caches.textures.lock() else { return };
     let mut total: usize = c.values().map(|t| t.bytes).sum();
     if total <= cap {
@@ -3865,7 +3958,9 @@ pub(crate) struct FloorHold {
 /// below the camera in high mountains.
 pub(crate) fn keep_camera_above_ground(
     mut cam: ResMut<FlyCamera>,
-    clouds: Res<crate::volumetric_clouds::VolumetricClouds>,
+    graphics: Res<crate::graphics::GraphicsSettings>,
+    switches: Res<crate::switches::RenderSwitches>,
+    captures: Query<(), With<crate::capture::CaptureView>>,
     bodies: Query<(Entity, &SystemBody, &Terrain)>,
     spheres: Query<&SystemBody, Without<Terrain>>,
     mut proj: Query<&mut Projection, With<crate::camera::MainCamera>>,
@@ -3919,7 +4014,11 @@ pub(crate) fn keep_camera_above_ground(
         }
         // A gas giant whose volumetric decks are drawn: the camera goes down through them, to below the
         // view's dark limit (its flat bands are only their tops).
-        let floor = crate::volumetric_clouds::giant_floor_m(terrain).filter(|_| clouds.active == Some(e));
+        // The selected cloud body is from the previous frame. On a fast dive, clamping to
+        // that frame's flat bands strands the camera there even once the map is ready.
+        let floor = crate::volumetric_clouds::giant_floor_m(terrain).filter(|_| {
+            terrain.atmosphere.is_some() && crate::volumetric_clouds::volumes_enabled(&graphics, &switches, captures.is_empty())
+        });
         // Before any of the surface loads, a world without oceans has its ground at the
         // reference radius; one with oceans is left alone, as its seabed is unknown.
         let Some(ground) = floor.or_else(|| terrain.ground_height(dir_body)).or((!terrain.has_ocean).then_some(0.0)) else {
@@ -4054,7 +4153,8 @@ pub struct CloudUniform {
     /// Cloud tile sub-rectangle: xy offset, z size, w enabled.
     pub rect: Vec4,
     /// x opacity, y relief of the cloud tops (m; SE's `BumpHeight` with a `BumpMap`, else 0),
-    /// z 1 when the map is the colour of an opaque layer (`CloudLayer::opaque_map`).
+    /// z 1 when the map is the colour of an opaque layer (`CloudLayer::opaque_map`),
+    /// w nominal radius (m), before the coarse shell is lifted for rasterization.
     pub params: Vec4,
     /// xyz: planet centre in node-local coordinates (m); w: planet radius (m).
     pub planet: Vec4,
@@ -4250,6 +4350,26 @@ mod tests {
         assert_eq!(SelfEmission::default().scale(), 1.0);
         assert_eq!(SelfEmission { enabled: true, bright: 2.5 }.scale(), 2.5);
         assert_eq!(SelfEmission { enabled: false, bright: 2.5 }.scale(), 0.0);
+    }
+
+    #[test]
+    fn orbital_filter_preserves_linear_light_and_coverage() {
+        let pixels = [0u8, 64, 255, 0, 255, 64, 0, 255].repeat(4);
+        for srgb in [true, false] {
+            let mut image = Image::new(
+                Extent3d { width: 4, height: 2, depth_or_array_layers: 1 },
+                TextureDimension::D2,
+                pixels.clone(),
+                if srgb { TextureFormat::Rgba8UnormSrgb } else { TextureFormat::Rgba8Unorm },
+                RenderAssetUsages::RENDER_WORLD,
+            );
+            orbital_mips(&mut image, srgb);
+            assert_eq!(image.texture_descriptor.mip_level_count, 3);
+            let data = image.data.unwrap();
+            assert_eq!(&data[..32], pixels.as_slice());
+            let grey = if srgb { 188 } else { 128 };
+            assert_eq!(&data[32..], &[grey, 64, grey, 128].repeat(3));
+        }
     }
 
     #[test]

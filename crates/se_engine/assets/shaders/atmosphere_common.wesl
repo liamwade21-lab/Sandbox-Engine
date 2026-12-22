@@ -216,7 +216,10 @@ fn atm_path(p: AtmParams, tex_s: texture_3d<f32>, tex_t: texture_2d<f32>, smp: s
     var t = t_in;
     var r = length(x);
     var mu = dot(x, v) / r;
-    let disc = r * r * (mu * mu - 1.0) + rt * rt;
+    // From orbit the radial subtraction loses the atmosphere's thickness. The
+    // perpendicular to the ray stays the size of the planet at every distance.
+    let offset = cross(x, v);
+    let disc = select(r * r * (mu * mu - 1.0) + rt * rt, rt * rt - dot(offset, offset), r > 1.5 * rt);
     if disc < 0.0 {
         return res; // ray misses the atmosphere
     }
@@ -322,6 +325,31 @@ fn atm_sky_radiance(p: AtmParams, tex_s: texture_3d<f32>, tex_t: texture_2d<f32>
 // Ground helpers (for terrain / planet surface shaders)
 // ---------------------------------------------------------------------------------------------
 
+// Both the tilted terrain and the horizontal surface used by water and
+// city lighting see the same sky. Read the tables once per light.
+struct SurfaceLight {
+    up: vec3<f32>,
+    direct: vec3<f32>,
+    sky: vec3<f32>,
+}
+
+fn atm_surface_light(p: AtmParams, tex_t: texture_2d<f32>, tex_e: texture_2d<f32>, smp: sampler,
+                     pos: vec3<f32>, sun_dir: vec3<f32>) -> SurfaceLight {
+    let r = length(pos);
+    let up = pos / r;
+    let mu_s = dot(up, sun_dir);
+    let t_sun = atm_transmittance_sun(p, tex_t, smp, r, mu_s);
+    let e_sky = atm_irradiance(p, tex_e, smp, r, mu_s) * (p.look.w * ATM_PI * ATM_AMBIENT_SCALE);
+    return SurfaceLight(up, t_sun, e_sky);
+}
+
+fn atm_received(light: SurfaceLight, normal: vec3<f32>, sun_dir: vec3<f32>,
+                sun_irradiance: vec3<f32>, sun_vis: f32) -> vec3<f32> {
+    let direct = light.direct * max(dot(normal, sun_dir), 0.0) * sun_vis;
+    let sky = light.sky * (0.5 + 0.5 * dot(normal, light.up));
+    return sun_irradiance * (direct + sky);
+}
+
 // Irradiance (rgb, in the units of `sun_irradiance`) on a surface at `pos` with unit `normal`, for a
 // radiance of albedo / pi times it: attenuated direct sun plus sky light. `sun_vis` in [0,1] scales
 // the direct term (shadows). The sky light is SE's ambient term (planet.glsl): the table's irradiance
@@ -329,14 +357,8 @@ fn atm_sky_radiance(p: AtmParams, tex_s: texture_3d<f32>, tex_t: texture_2d<f32>
 fn atm_surface_irradiance(p: AtmParams, tex_t: texture_2d<f32>, tex_e: texture_2d<f32>, smp: sampler,
                           pos: vec3<f32>, normal: vec3<f32>, sun_dir: vec3<f32>,
                           sun_irradiance: vec3<f32>, sun_vis: f32) -> vec3<f32> {
-    let r = length(pos);
-    let up = pos / r;
-    let mu_s = dot(up, sun_dir);
-    let t_sun = atm_transmittance_sun(p, tex_t, smp, r, mu_s);
-    let e_sky = atm_irradiance(p, tex_e, smp, r, mu_s) * (p.look.w * ATM_PI * ATM_AMBIENT_SCALE);
-    let direct = t_sun * max(dot(normal, sun_dir), 0.0) * sun_vis;
-    let sky = e_sky * (0.5 + 0.5 * dot(normal, up));
-    return sun_irradiance * (direct + sky);
+    let light = atm_surface_light(p, tex_t, tex_e, smp, pos, sun_dir);
+    return atm_received(light, normal, sun_dir, sun_irradiance, sun_vis);
 }
 
 // Apply aerial perspective to the radiance `surface` leaving the point `pos` towards `cam`:

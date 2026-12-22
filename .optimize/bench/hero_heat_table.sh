@@ -2,15 +2,16 @@
 # F9's table against the game's real air: he flies level at each speed of a line of the table, and the log says what his skin reached.
 #   bash .optimize/bench/hero_heat_table.sh [top]
 # Then, for each world, straight up through the top of the boom and back: the log says at what height the barrier's state changes.
-REPO="/c/Users/liamw/Desktop/Sandbox Engine"; cd "$REPO" || exit 1
-S=.optimize/scratch/run/s7; mkdir -p "$S"; W="C:/Users/liamw/Desktop/Sandbox Engine/$S"
+source "$(dirname -- "$0")/../../.audit/tools/project.sh" || exit 1
+cd "$REPO" || exit 1
+S=.optimize/scratch/run/s7; mkdir -p "$S"; W="$(cygpath -am "$S")"
 line() { # NAME "select BODY; surface ..." HEIGHT V1 V2 V3 V4 V5
   N="$1"; P="$2"; H="$3"; shift 3
   C="timing frame; date 2026-06-21 12:00:00; $P; wait 300; mods on viltrumite; wait 200; hero air; hero boom $W/$N.csv"
   for v in "$@"; do
     C="$C; hero cruise $v $H; wait 170"
   done
-  PORT_BIN="${PORT_BIN:-target/agent/spaceengine-rs.exe}" bash .audit/tools/runport.sh "$S/$N.png" 5 "$C" > /dev/null 2>&1
+  PORT_BIN="${PORT_BIN:-$BENCH_BIN}" bash .audit/tools/runport.sh "$S/$N.png" 5 "$C" > /dev/null 2>&1
   grep -E "panicked|ERROR" "$S/$N.png.log" | cut -c1-200 | head -3
   python -I - "$S/$N.csv" "$N" "$@" <<'PY'
 import sys, csv
@@ -37,7 +38,7 @@ PY
 top() { # NAME "select BODY; surface ..." CLIMB_FRAMES
   N="$1"; P="$2"; F="$3"
   C="timing frame; date 2026-06-21 12:00:00; $P; wait 300; mods on viltrumite; wait 200; hero boom $W/$N.csv; hero aim 0 89; hero keys w+shift 3.5; wait 215; hero keys w 300; wait $F; hero aim 0 -89; hero keys w+shift 3.2; wait 195; hero keys w 300; wait $F"
-  PORT_BIN="${PORT_BIN:-target/agent/spaceengine-rs.exe}" bash .audit/tools/runport.sh "$S/$N.png" 5 "$C" > /dev/null 2>&1
+  PORT_BIN="${PORT_BIN:-$BENCH_BIN}" bash .audit/tools/runport.sh "$S/$N.png" 5 "$C" > /dev/null 2>&1
   grep -E "panicked|ERROR" "$S/$N.png.log" | cut -c1-200 | head -3
   python -I - "$S/$N.csv" "$N" <<'PY'
 import sys, csv

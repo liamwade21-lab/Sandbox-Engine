@@ -63,9 +63,7 @@ const DEFAULT_MAP_MODE: u32 = 0;
 pub(crate) const ATTR_FAR_DATA: MeshVertexAttribute = MeshVertexAttribute::new("GalFarData", 0x6A1A_0001, VertexFormat::Float32x4);
 pub(crate) const ATTR_FAR_SHAPE: MeshVertexAttribute = MeshVertexAttribute::new("GalFarShape", 0x6A1A_0002, VertexFormat::Float32x4);
 pub(crate) const ATTR_FAR_CORNER: MeshVertexAttribute = MeshVertexAttribute::new("GalFarCorner", 0x6A1A_0003, VertexFormat::Float32x4);
-pub(crate) const ATTR_MODEL_DATA: MeshVertexAttribute = MeshVertexAttribute::new("GalModelData", 0x6A1A_0004, VertexFormat::Float32x4);
-pub(crate) const ATTR_MODEL_INFO: MeshVertexAttribute = MeshVertexAttribute::new("GalModelInfo", 0x6A1A_0005, VertexFormat::Float32x4);
-pub(crate) const ATTR_MODEL_CORNER: MeshVertexAttribute = MeshVertexAttribute::new("GalModelCorner", 0x6A1A_0006, VertexFormat::Float32x2);
+const ATTR_MODEL_VERTEX: MeshVertexAttribute = MeshVertexAttribute::new("ModelVertex", 0x6A1A_0004, VertexFormat::Uint32);
 
 /// Objects whose far sprite fades out behind their 3D model (`FarParams::resident`, `galaxy_far.wesl`).
 pub(crate) const RESIDENT_SLOTS: usize = 16;
@@ -172,7 +170,7 @@ pub struct ModelParams {
     pub params2: Vec4,
 }
 
-#[derive(Clone, Copy, Debug, ShaderType)]
+#[derive(Clone, Copy, Debug, PartialEq, ShaderType)]
 pub struct PlaneParams {
     pub center_rel: Vec4,
     pub axis_x: Vec4,
@@ -229,6 +227,9 @@ pub struct GalaxyModelMaterial {
     #[texture(1)]
     #[sampler(2)]
     pub atlas: Handle<Image>,
+    /// One record per sprite. Sorting only replaces a compact list of corner indices.
+    #[storage(3, read_only)]
+    pub sprites: Handle<ShaderBuffer>,
     /// `GALAXY_MODEL_BIAS`, or `NEBULA_MODEL_BIAS` for nebulae.
     pub depth_bias: f32,
 }
@@ -248,7 +249,7 @@ impl Material for GalaxyModelMaterial {
     }
     fn depth_bias(&self) -> f32 {
         // Transparent items sort by the view-space depth of their mesh AABB centre plus this bias; our
-        // meshes are padded to a symmetric AABB (centre 0), so the bias is the sort key. Galaxies draw
+        // models have no position attribute and an identity transform, so the bias is the sort key. Galaxies draw
         // before everything else transparent but the stars: an atmosphere's sky shell, drawn over
         // them, lets them through by its transmittance and hides them in a bright sky (`sky.wesl`).
         // Depth testing against the opaque bodies still hides the galaxy behind them. Order: far
@@ -262,12 +263,7 @@ impl Material for GalaxyModelMaterial {
         layout: &MeshVertexBufferLayoutRef,
         _key: MaterialPipelineKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
-        let vertex_layout = layout.0.get_layout(&[
-            Mesh::ATTRIBUTE_POSITION.at_shader_location(0),
-            ATTR_MODEL_DATA.at_shader_location(1),
-            ATTR_MODEL_INFO.at_shader_location(2),
-            ATTR_MODEL_CORNER.at_shader_location(3),
-        ])?;
+        let vertex_layout = layout.0.get_layout(&[ATTR_MODEL_VERTEX.at_shader_location(0)])?;
         descriptor.vertex.buffers = vec![vertex_layout];
         descriptor.primitive.cull_mode = None;
         debug_depth(descriptor);
@@ -438,11 +434,9 @@ pub(crate) fn type_color(kind: &str) -> [f32; 3] {
 
 #[derive(Default)]
 pub(crate) struct SpriteBuffers {
-    pub positions: Vec<[f32; 3]>,
-    pub data: Vec<[f32; 4]>,
-    pub info: Vec<[f32; 4]>,
-    pub corners: Vec<[f32; 2]>,
-    pub indices: Vec<u32>,
+    centres: Vec<[f32; 3]>,
+    radius: f32,
+    bytes: Vec<u8>,
 }
 
 /// Adds two unreferenced vertices so the mesh AABB is centred on the origin (see `depth_bias`).
@@ -455,81 +449,52 @@ pub(crate) fn pad_aabb(positions: &mut Vec<[f32; 3]>) -> f32 {
 
 impl SpriteBuffers {
     pub(crate) fn push(&mut self, pos: [f32; 3], data: [f32; 4], info: [f32; 4]) {
-        let base = self.positions.len() as u32;
-        self.push_corners(pos, data, info);
-        self.indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+        self.centres.push(pos);
+        // Enclose the full rotated billboard, not just the sprite centre.
+        self.radius = self.radius.max(Vec3::from_array(pos).length() + info[0].abs() * 1.5);
+        // Three aligned vec4s in galaxy_model.wesl. Keep every component at full precision.
+        let record = [[pos[0], pos[1], pos[2], 0.0], data, info];
+        self.bytes.extend_from_slice(bytemuck::bytes_of(&record));
     }
 
-    fn push_corners(&mut self, pos: [f32; 3], data: [f32; 4], info: [f32; 4]) {
-        for c in [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]] {
-            self.positions.push(pos);
-            self.data.push(data);
-            self.info.push(info);
-            self.corners.push(c);
+    pub(crate) fn finish(mut self) -> SpriteGeometry {
+        let count = self.centres.len();
+        // Some texture-only models have no sprite emission. The binding still needs one record.
+        if count == 0 {
+            self.bytes.resize(48, 0);
         }
-    }
-
-    /// Each sprite's centre (one per quad).
-    pub(crate) fn centres(&self) -> Vec<[f32; 3]> {
-        self.positions.iter().step_by(4).copied().collect()
-    }
-
-    /// Each sprite's data and info (one per quad), for buffers filled by `push`.
-    pub(crate) fn looks(&self) -> SpriteLooks {
-        debug_assert!(self.data.len() == self.positions.len() && self.info.len() == self.positions.len());
-        SpriteLooks { data: self.data.iter().step_by(4).copied().collect(), info: self.info.iter().step_by(4).copied().collect() }
-    }
-
-    /// The mesh keeps its main-world copy (`SpriteOrder::new` swaps its index buffer); galaxy models
-    /// then make it render-world only (`SpriteOrder::render_world` rebuilds it).
-    pub(crate) fn into_mesh(mut self) -> Mesh {
-        pad_aabb(&mut self.positions);
-        self.data.extend([[0.0; 4]; 2]);
-        self.info.extend([[0.0; 4]; 2]);
-        self.corners.extend([[0.0; 2]; 2]);
-        Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default())
-            .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, self.positions)
-            .with_inserted_attribute(ATTR_MODEL_DATA, self.data)
-            .with_inserted_attribute(ATTR_MODEL_INFO, self.info)
-            .with_inserted_attribute(ATTR_MODEL_CORNER, self.corners)
-            .with_inserted_indices(Indices::U32(self.indices))
+        let mut indices = Vec::with_capacity(count * 6);
+        for i in 0..count as u32 {
+            let b = i * 4;
+            indices.extend_from_slice(&[b, b + 1, b + 2, b, b + 2, b + 3]);
+        }
+        SpriteGeometry {
+            centres: self.centres,
+            radius: self.radius,
+            sprites: ShaderBuffer::new(self.bytes, RenderAssetUsages::RENDER_WORLD),
+            mesh: model_mesh(count, indices),
+        }
     }
 }
 
-/// Per sprite of a model, what `SpriteBuffers::push` was given besides its centre: enough to
-/// rebuild the mesh, so the mesh itself lives only in the render world (232 bytes a sprite
-/// there, 44 here with the centre).
-pub(crate) struct SpriteLooks {
-    data: Vec<[f32; 4]>,
-    info: Vec<[f32; 4]>,
+/// Only a local corner number per vertex. Bevy packs meshes into shared slabs, so the GPU
+/// vertex index alone would include the slab offset. This keeps indexing local to the model.
+fn model_mesh(count: usize, indices: Vec<u32>) -> Mesh {
+    let corners: Vec<u32> = (0..4 * count as u32).collect();
+    Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
+        .with_inserted_attribute(ATTR_MODEL_VERTEX, corners)
+        .with_inserted_indices(Indices::U32(indices))
 }
 
-impl SpriteLooks {
-    /// The mesh `into_mesh` made of these sprites, drawn in the order of `indices`.
-    fn mesh(&self, centres: &[[f32; 3]], indices: Vec<u32>) -> Mesh {
-        let n = centres.len() * 4 + 2;
-        let mut buf = SpriteBuffers {
-            positions: Vec::with_capacity(n),
-            data: Vec::with_capacity(n),
-            info: Vec::with_capacity(n),
-            corners: Vec::with_capacity(n),
-            indices,
-        };
-        for ((&pos, &data), &info) in centres.iter().zip(&self.data).zip(&self.info) {
-            buf.push_corners(pos, data, info);
-        }
-        let mut mesh = buf.into_mesh();
-        mesh.asset_usage = RenderAssetUsages::RENDER_WORLD;
-        mesh
-    }
+pub(crate) struct SpriteGeometry {
+    pub(crate) radius: f32,
+    pub(crate) centres: Vec<[f32; 3]>,
+    pub(crate) mesh: Mesh,
+    pub(crate) sprites: ShaderBuffer,
 }
 
 struct BuiltModel {
-    /// Emission, dust and bulge sprites in generation order (SE's VBO order before sorting), for
-    /// the render world only.
-    mesh: Mesh,
-    centres: Vec<[f32; 3]>,
-    looks: SpriteLooks,
+    geometry: SpriteGeometry,
     map: Option<DensityMap>,
     sprites: usize,
     plane: Option<FrontPlane>,
@@ -538,6 +503,72 @@ struct BuiltModel {
 /// A model's front texture (with mipmaps).
 struct FrontPlane {
     image: Image,
+    name: String,
+    source_side: u32,
+}
+
+// Even with 64 resident galaxies, all the previews together are at most 22 MiB.
+// Use actual mip levels so switching to the full chain does not change a distant galaxy.
+const PREVIEW_SIDE: u32 = 256;
+
+struct Plane {
+    entity: Entity,
+    material: Handle<GalaxyPlaneMaterial>,
+    preview: Handle<Image>,
+    name: String,
+    source_side: u32,
+    side: u32,
+    loading: Option<(u32, Task<Option<FrontPlane>>)>,
+}
+
+fn plane_side(diameter: f64, current: u32, limit: u32) -> u32 {
+    // Load the next level before magnification, release well after it goes out of use.
+    let mut side = current.clamp(PREVIEW_SIDE, limit);
+    while side < limit && diameter > 0.75 * side as f64 {
+        side *= 2;
+    }
+    while side > PREVIEW_SIDE && diameter < 0.25 * side as f64 {
+        side /= 2;
+    }
+    side
+}
+
+impl Plane {
+    fn stream(&mut self, diameter: f64, limit: u32, vfs: &Arc<Vfs>, images: &mut Assets<Image>, available: &mut usize) -> Option<Handle<Image>> {
+        let current = self.loading.as_ref().map_or(self.side, |p| p.0);
+        let wanted = plane_side(diameter, current, limit.min(self.source_side.next_power_of_two()).max(PREVIEW_SIDE));
+        // A fast jump can invalidate a load. Let its worker finish, but never upload stale data.
+        if let Some((side, job)) = &mut self.loading {
+            let result = check_ready(job)?;
+            let completed = *side;
+            self.loading = None;
+            if let Some(fp) = result {
+                if completed == wanted {
+                    self.side = completed;
+                    return Some(images.add(fp.image));
+                }
+            } else {
+                // A mod can disappear while playing. Keep the working fallback.
+                self.source_side = PREVIEW_SIDE;
+                return None;
+            }
+        }
+        if wanted == self.side {
+            return None;
+        }
+        if wanted == PREVIEW_SIDE {
+            self.side = PREVIEW_SIDE;
+            return Some(self.preview.clone());
+        }
+        if *available != 0 {
+            *available -= 1;
+            let name = self.name.clone();
+            let vfs = vfs.clone();
+            let job = AsyncComputeTaskPool::get().spawn(async move { front_plane(&vfs, &name, wanted) });
+            self.loading = Some((wanted, job));
+        }
+        None
+    }
 }
 
 struct BuildInput {
@@ -614,15 +645,10 @@ fn build_model(inp: BuildInput) -> Option<BuiltModel> {
         }
         buf.push(pos, d, info);
     }
-    let plane = tex.front_texture.as_deref().and_then(|name| front_plane(&vfs, name));
-    let (centres, looks) = (buf.centres(), buf.looks());
-    let mut mesh = buf.into_mesh();
-    mesh.asset_usage = RenderAssetUsages::RENDER_WORLD;
+    let plane = tex.front_texture.as_deref().and_then(|name| front_plane(&vfs, name, PREVIEW_SIDE));
     Some(BuiltModel {
         sprites: data.sprites.len(),
-        mesh,
-        centres,
-        looks,
+        geometry: buf.finish(),
         map: data.emission_map,
         plane,
     })
@@ -659,51 +685,24 @@ pub(crate) fn back_to_front(centres: &[[f32; 3]], eye: [f32; 3]) -> Vec<u32> {
 /// SE sorts a galaxy model when it is larger than this (radius, px; the flag set around 0x14029bfe9).
 pub(crate) const SORT_PX: f64 = 10.0;
 
-/// The draw order of one resident sprite model. SE rebuilds it per view; the port re-sorts on the async
-/// pool when the camera has moved by more than 2% of its distance to the model centre, and swaps the
-/// index buffer in when the job is done (one upload per re-sort, none per frame). A mesh kept only in
-/// the render world is rebuilt whole by the job from the sprites instead.
+/// Re-sort on a worker when the eye has moved by more than 2% of its distance to
+/// the model centre. The 48-byte sprite records never move, only the draw order does.
 pub(crate) struct SpriteOrder {
     centres: Arc<Vec<[f32; 3]>>,
-    /// The sprites of a render-world mesh.
-    looks: Option<Arc<SpriteLooks>>,
     mesh: Handle<Mesh>,
     sorted_eye: Option<Vec3>,
-    task: Option<(Vec3, Task<Sorted>)>,
-}
-
-enum Sorted {
-    Indices(Vec<u32>),
-    Mesh(Mesh),
+    task: Option<(Vec3, Task<Mesh>)>,
 }
 
 impl SpriteOrder {
-    /// For a mesh with its main-world copy (`SpriteBuffers::into_mesh`).
     pub(crate) fn new(centres: Vec<[f32; 3]>, mesh: Handle<Mesh>) -> Self {
-        Self { centres: Arc::new(centres), looks: None, mesh, sorted_eye: None, task: None }
+        Self { centres: Arc::new(centres), mesh, sorted_eye: None, task: None }
     }
 
-    /// For the render-world mesh `into_mesh` made of these sprites.
-    pub(crate) fn render_world(centres: Vec<[f32; 3]>, looks: SpriteLooks, mesh: Handle<Mesh>) -> Self {
-        Self { looks: Some(Arc::new(looks)), ..Self::new(centres, mesh) }
-    }
-
-    /// `eye`: the camera relative to the model centre (pc, universe frame); `sort`: the model is drawn
-    /// large enough for SE to sort it.
     pub(crate) fn update(&mut self, eye: Vec3, sort: bool, meshes: &mut Assets<Mesh>) {
         if let Some((at, task)) = self.task.as_mut() {
             if let Some(sorted) = check_ready(task) {
-                match sorted {
-                    Sorted::Indices(idx) => {
-                        if let Some(mut m) = meshes.get_mut(&self.mesh) {
-                            m.insert_indices(Indices::U32(idx));
-                        }
-                    }
-                    Sorted::Mesh(m) => {
-                        // Into the same handle: the entity keeps its mesh, now sorted.
-                        let _ = meshes.insert(&self.mesh, m);
-                    }
-                }
+                let _ = meshes.insert(&self.mesh, sorted);
                 self.sorted_eye = Some(*at);
                 self.task = None;
             }
@@ -713,13 +712,9 @@ impl SpriteOrder {
         if !sort || moved <= 0.02 * eye.length() {
             return;
         }
-        let (centres, looks, e) = (self.centres.clone(), self.looks.clone(), eye.to_array());
+        let centres = self.centres.clone();
         let task = AsyncComputeTaskPool::get().spawn(async move {
-            let idx = back_to_front(&centres, e);
-            match looks {
-                Some(l) => Sorted::Mesh(l.mesh(&centres, idx)),
-                None => Sorted::Indices(idx),
-            }
+            model_mesh(centres.len(), back_to_front(&centres, eye.to_array()))
         });
         self.task = Some((eye, task));
     }
@@ -751,9 +746,14 @@ pub(crate) fn se_bright_term(limit: f32, m_app: f32, scale: f32, bright_min: f32
 /// SE's `DSOGamma` (main-def.cfg), applied to the front texture (galaxy_plane.glsl).
 const DSO_GAMMA: f32 = 0.7;
 /// Loads a front texture with its mip chain.
-fn front_plane(vfs: &Vfs, name: &str) -> Option<FrontPlane> {
+fn front_plane(vfs: &Vfs, name: &str, max_side: u32) -> Option<FrontPlane> {
     let bytes = vfs.read(&format!("textures/galaxies/{name}")).ok()?;
     let mut level = image::load_from_memory(&bytes).ok()?.to_rgba8();
+    let source_side = level.width().max(level.height());
+    while level.width().max(level.height()) > max_side {
+        let (nw, nh) = ((level.width() / 2).max(1), (level.height() / 2).max(1));
+        level = image::imageops::resize(&level, nw, nh, image::imageops::FilterType::Triangle);
+    }
     let (w, h) = level.dimensions();
     let mut data = Vec::new();
     let mut mips = 0;
@@ -783,7 +783,7 @@ fn front_plane(vfs: &Vfs, name: &str) -> Option<FrontPlane> {
         anisotropy_clamp: 8,
         ..default()
     });
-    Some(FrontPlane { image })
+    Some(FrontPlane { image, name: name.to_owned(), source_side })
 }
 
 /// A unit quad (corners at +-1) with the texture's columns along +x and its rows down +y.
@@ -913,10 +913,10 @@ enum SlotState {
 
 struct ReadyModel {
     entity: Entity,
+    radius: f32,
     mat: Handle<GalaxyModelMaterial>,
     order: SpriteOrder,
-    /// The front texture's disc: entity, material.
-    plane: Option<(Entity, Handle<GalaxyPlaneMaterial>)>,
+    plane: Option<Plane>,
     sprites: usize,
     /// Emission voxel map (the density of the stars generated inside the galaxy).
     map: Option<Arc<DensityMap>>,
@@ -1192,6 +1192,12 @@ pub(crate) fn setup_galaxies(
         settings.max_models = num("CacheSizeGalModels").map_or(settings.max_models, |v| (v as usize).clamp(1, MAX_SLOTS));
         settings.enabled &= flag("ShowCatGalaxies").unwrap_or(true);
     }
+    settings.max_models = settings.max_models.min(match crate::memory::gpu_budget_mb() {
+        ..=2560 => 8,
+        ..=4096 => 18,
+        ..=6144 => 32,
+        _ => MAX_SLOTS,
+    });
     let vfs = data.vfs.clone();
     let cat = data.catalog.clone();
 
@@ -1395,6 +1401,8 @@ pub(crate) fn update_galaxies(
     windows: Query<&Window, With<PrimaryWindow>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut model_mats: ResMut<Assets<GalaxyModelMaterial>>,
+    mut sprite_buffers: ResMut<Assets<ShaderBuffer>>,
+    (view, captures, stars): (Query<&crate::render_scale::SolidUpscale>, Query<(), With<crate::capture::CaptureView>>, Res<crate::stars::StarSettings>),
     mut vis: Query<&mut Visibility>,
     (mut plane_mats, mut images): (ResMut<Assets<GalaxyPlaneMaterial>>, ResMut<Assets<Image>>),
 ) {
@@ -1517,9 +1525,10 @@ pub(crate) fn update_galaxies(
                 params2: Vec4::ZERO,
             },
             atlas: st.atlas.clone(),
+            sprites: sprite_buffers.add(built.geometry.sprites),
             depth_bias: GALAXY_MODEL_BIAS,
         });
-        let mesh = meshes.add(built.mesh);
+        let mesh = meshes.add(built.geometry.mesh);
         let entity = commands
             .spawn((
                 Mesh3d(mesh.clone()),
@@ -1531,9 +1540,10 @@ pub(crate) fn update_galaxies(
             ))
             .id();
         let plane = built.plane.map(|fp| {
+            let preview = images.add(fp.image);
             let mat = plane_mats.add(GalaxyPlaneMaterial {
                 uniforms: PlaneParams { center_rel: Vec4::ZERO, axis_x: Vec4::ZERO, axis_y: Vec4::ZERO, params: Vec4::ZERO },
-                texture: images.add(fp.image),
+                texture: preview.clone(),
             });
             let e = commands
                 .spawn((
@@ -1545,12 +1555,13 @@ pub(crate) fn update_galaxies(
                     GalaxyEntity,
                 ))
                 .id();
-            (e, mat)
+            Plane { entity: e, material: mat, preview, name: fp.name, source_side: fp.source_side, side: PREVIEW_SIDE, loading: None }
         });
         slot.state = SlotState::Ready(ReadyModel {
             entity,
+            radius: built.geometry.radius,
             mat,
-            order: SpriteOrder::render_world(built.centres, built.looks, mesh),
+            order: SpriteOrder::new(built.geometry.centres, mesh),
             plane,
             sprites: built.sprites,
             map,
@@ -1581,6 +1592,16 @@ pub(crate) fn update_galaxies(
     far_u.params2.z = gain;
     far_u.params2.w = VISION_CAP;
     let mut n_res = 0;
+    // Only the largest projected galaxies can use the top mips. Bound concurrent decodes
+    // and the total memory even when a telescope view magnifies the entire catalog.
+    let top_sides = match crate::memory::gpu_budget_mb() {
+        ..=2560 => [1024, 512, 512, 256],
+        ..=4096 => [2048, 1024, 512, 512],
+        _ => [4096, 4096, 2048, 2048],
+    };
+    let loading = st.slots.iter().filter(|s| matches!(&s.state, SlotState::Ready(r) if r.plane.as_ref().is_some_and(|p| p.loading.is_some()))).count();
+    let mut available = 2usize.saturating_sub(loading);
+    let view = crate::stars::SkyView::new(&cam, view.iter().next(), stars.all_around || !captures.is_empty(), 1.5 * MODEL_MIN_PX + 2.0);
     for slot in st.slots.iter_mut() {
         let SlotState::Ready(ready) = &mut slot.state else { continue };
         let rec = &cat.galaxies[slot.galaxy];
@@ -1605,41 +1626,54 @@ pub(crate) fn update_galaxies(
         let bright = se_bright_term(limit, m_app as f32, settings.bright_min * gain, settings.bright_min);
         let fade = if bright > 0.0 { fade } else { 0.0 };
         let center_rel = center_rel.truncate().extend(fade);
+        // Keep the fade and the density map for navigation in every direction.
+        // Only the draw and depth sort are view-dependent.
+        let in_view = |r| view.as_ref().is_none_or(|v| v.intersects(center_rel.truncate(), r));
+        let show_model = fade > 0.001 && in_view(ready.radius);
         let k_emission = glow * def.brightness;
         let k_dust = settings.dust_strength * def.transparency * bright;
         // The front texture (galaxy_plane.glsl): EyePos.w = p2 x GalaxyFrontTexBright, p2 = p1 x the chain
         // without the model's Brightness (FUN_140299fe0:189).
-        if let Some((e, mat)) = &ready.plane {
+        if let Some(plane) = &mut ready.plane {
             let unit_pc = rec.radius_pc * def.model_scale().x as f64;
             let axis_x = rec.orientation * se_to_port(DEFAULT_MAP_MODE, DVec3::new(unit_pc, 0.0, 0.0));
             let axis_y = rec.orientation * se_to_port(DEFAULT_MAP_MODE, DVec3::new(0.0, unit_pc, 0.0));
             let k_plane = glow * settings.front_tex_bright * bright;
-            // A hidden entity draws nothing: its material is written again on the frame it shows.
-            if fade > 0.001
-                && let Some(mut m) = plane_mats.get_mut(mat)
+            let show_plane = fade > 0.001 && in_view(unit_pc.abs() as f32 * 1.5);
+            let limit = wanted.iter().take(top_sides.len()).position(|w| w.1 == slot.galaxy).map_or(PREVIEW_SIDE, |i| top_sides[i]);
+            let diameter = if fade > 0.001 { 2.0 * angular_px(unit_pc, d, focal) } else { 0.0 };
+            let texture = plane.stream(diameter, limit, &data.vfs, &mut images, &mut available);
+            let uniforms = PlaneParams {
+                center_rel,
+                axis_x: axis_x.as_vec3().extend(0.0),
+                axis_y: axis_y.as_vec3().extend(0.0),
+                params: Vec4::new(k_plane, 1.0 / DSO_GAMMA, unit_pc as f32, 0.0),
+            };
+            if (texture.is_some() || (show_plane && plane_mats.get(&plane.material).is_some_and(|m| m.uniforms != uniforms)))
+                && let Some(mut m) = plane_mats.get_mut(&plane.material)
             {
-                m.uniforms = PlaneParams {
-                    center_rel,
-                    axis_x: axis_x.as_vec3().extend(0.0),
-                    axis_y: axis_y.as_vec3().extend(0.0),
-                    params: Vec4::new(k_plane, 1.0 / DSO_GAMMA, unit_pc as f32, 0.0),
-                };
+                m.uniforms = uniforms;
+                if let Some(texture) = texture {
+                    m.texture = texture;
+                }
             }
-            if let Ok(mut v) = vis.get_mut(*e) {
-                v.set_if_neq(if fade > 0.001 { Visibility::Visible } else { Visibility::Hidden });
+            if let Ok(mut v) = vis.get_mut(plane.entity) {
+                v.set_if_neq(if show_plane { Visibility::Visible } else { Visibility::Hidden });
             }
         }
-        if fade > 0.001
+        let params = Vec4::new(k_emission, MODEL_MIN_PX, k_dust, 0.0);
+        if show_model
+            && model_mats.get(&ready.mat).is_some_and(|m| m.uniforms.center_rel != center_rel || m.uniforms.params != params)
             && let Some(mut m) = model_mats.get_mut(&ready.mat)
         {
             m.uniforms.center_rel = center_rel;
             // The dust colour is subtracted at the emission brightness (SE: Color.rgb *= emBright).
-            m.uniforms.params = Vec4::new(k_emission, MODEL_MIN_PX, k_dust, 0.0);
+            m.uniforms.params = params;
         }
         if let Ok(mut v) = vis.get_mut(ready.entity) {
-            v.set_if_neq(if fade > 0.001 { Visibility::Visible } else { Visibility::Hidden });
+            v.set_if_neq(if show_model { Visibility::Visible } else { Visibility::Hidden });
         }
-        ready.order.update(-center_rel.truncate(), fade > 0.001 && px > SORT_PX, &mut meshes);
+        ready.order.update(-center_rel.truncate(), show_model && px > SORT_PX, &mut meshes);
         if n_res < RESIDENT_SLOTS && fade > 0.0 {
             far_u.resident[n_res] = Vec4::new(slot.galaxy as f32, fade, 0.0, 0.0);
             n_res += 1;
@@ -1662,7 +1696,7 @@ fn write_far(mut st: ResMut<GalaxyState>, mut far_mats: ResMut<Assets<GalaxyFarM
 
 fn despawn_slot(commands: &mut Commands, slot: Slot) {
     if let SlotState::Ready(r) = slot.state {
-        for e in std::iter::once(r.entity).chain(r.plane.map(|p| p.0)) {
+        for e in std::iter::once(r.entity).chain(r.plane.map(|p| p.entity)) {
             commands.entity(e).despawn();
         }
     }
@@ -1671,6 +1705,15 @@ fn despawn_slot(commands: &mut Commands, slot: Slot) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn projected_plane_detail_has_hysteresis_and_a_hard_limit() {
+        assert_eq!(plane_side(5.0, 4096, 4096), PREVIEW_SIDE);
+        assert_eq!(plane_side(200.0, 256, 4096), 512);
+        assert_eq!(plane_side(150.0, 512, 4096), 512);
+        assert_eq!(plane_side(f64::INFINITY, 256, 2048), 2048);
+        assert_eq!(plane_side(f64::INFINITY, 2048, 256), 256);
+    }
 
     #[test]
     fn sprite_vertex_clamps_like_se_bytes() {
@@ -1685,33 +1728,33 @@ mod tests {
         assert_eq!(back_to_front(&c, [0.0; 3]), vec![4, 5, 6, 4, 6, 7, 8, 9, 10, 8, 10, 11, 0, 1, 2, 0, 2, 3]);
     }
 
-    fn mesh_bytes(m: &Mesh) -> (PrimitiveTopology, Vec<(&'static str, Vec<u8>)>, Vec<u32>) {
-        let attrs = m.attributes().map(|(a, v)| (a.name, v.get_bytes().to_vec())).collect();
-        let Some(Indices::U32(idx)) = m.indices() else { panic!("u32 indices") };
-        (m.primitive_topology(), attrs, idx.clone())
+    #[test]
+    fn front_texture_does_not_toggle_on_a_zoom_boundary() {
+        assert_eq!(plane_side(193.0, 256, 4096), 512);
+        assert_eq!(plane_side(190.0, 512, 4096), 512);
+        assert_eq!(plane_side(126.0, 512, 4096), 256);
+        assert_eq!(plane_side(3000.0, 256, 4096), 4096);
+        assert_eq!(plane_side(5000.0, 4096, 1024), 1024);
+        assert_eq!(plane_side(5.0, 4096, 4096), 256);
     }
 
     #[test]
-    fn rebuilt_sorted_meshes_match_into_mesh() {
-        let mut s = 0x2545_f491u32;
-        let mut r = || {
-            s = s.wrapping_mul(0x19660d).wrapping_add(0x3c6ef35f);
-            (s >> 8) as f32 / 16_777_216.0 * 2.0 - 1.0
-        };
-        for n in [0, 1, 7, 1000] {
-            let mut buf = SpriteBuffers::default();
-            for _ in 0..n {
-                buf.push([r() * 50.0, r() * 50.0, r() * 3.0], [r(), r(), r(), r()], [r(), r(), r(), r()]);
-            }
-            let (centres, looks) = (buf.centres(), buf.looks());
-            let eye = [r() * 80.0, r() * 80.0, 20.0];
-            let mut old = buf.into_mesh();
-            old.insert_indices(Indices::U32(back_to_front(&centres, eye)));
-            let new = looks.mesh(&centres, back_to_front(&centres, eye));
-            assert_eq!(new.asset_usage, RenderAssetUsages::RENDER_WORLD);
-            assert_eq!(old.attributes().count(), 4);
-            assert!(mesh_bytes(&old) == mesh_bytes(&new), "{n} sprites");
+    fn sorting_changes_only_the_corner_order() {
+        let mut buf = SpriteBuffers::default();
+        for x in [2.0, -8.0, 0.5] {
+            buf.push([x, 0.0, 1.0], [0.1, 0.2, 0.3, 0.4], [0.5, 2.0, 0.7, 1.0]);
         }
+        assert_eq!(buf.bytes.len(), 3 * 48);
+        let mut raw = [0.0f32; 12];
+        bytemuck::bytes_of_mut(&mut raw).copy_from_slice(&buf.bytes[48..96]);
+        assert_eq!(raw, [-8.0, 0.0, 1.0, 0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 2.0, 0.7, 1.0]);
+        let g = buf.finish();
+        let sorted = model_mesh(3, back_to_front(&g.centres, [0.0; 3]));
+        assert_eq!(sorted.asset_usage, RenderAssetUsages::RENDER_WORLD);
+        assert_eq!(sorted.count_vertices(), 12);
+        assert_eq!(sorted.attribute(ATTR_MODEL_VERTEX).unwrap().get_bytes(), g.mesh.attribute(ATTR_MODEL_VERTEX).unwrap().get_bytes());
+        let Some(Indices::U32(idx)) = sorted.indices() else { panic!() };
+        assert_eq!(idx, &[4, 5, 6, 4, 6, 7, 0, 1, 2, 0, 2, 3, 8, 9, 10, 8, 10, 11]);
     }
 
     #[test]

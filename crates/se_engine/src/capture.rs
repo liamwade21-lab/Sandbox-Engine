@@ -497,14 +497,18 @@ fn run_skybox(
     });
 }
 
-/// While cube faces render (a projection mode or the skybox export), stars and deep-sky objects load
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct SkyVisibility;
+
+/// While cube faces render (projection, skybox export, black hole lensing or warp), stars and deep-sky objects load
 /// all around the camera, not only in the main camera's cone (`StarSettings::view_cone`).
 fn sky_all_around(
     state: Res<SkyboxState>,
     proj: Res<crate::projection::ProjectionSettings>,
+    environment: Option<Res<crate::blackholes::EnvCapture>>,
     mut stars: ResMut<crate::stars::StarSettings>,
 ) {
-    let on = state.0.is_some() || proj.mode != 0;
+    let on = state.0.is_some() || proj.mode != 0 || environment.is_some_and(|e| e.want);
     if stars.all_around != on {
         stars.all_around = on;
     }
@@ -620,7 +624,10 @@ impl Plugin for CapturePlugin {
             .init_resource::<SkyboxState>()
             .add_systems(Startup, load_skybox_format)
             .add_systems(PreUpdate, capture_commands)
-            .add_systems(Update, (run_skybox, sky_all_around).chain())
+            .add_systems(Update, run_skybox)
+            // Lens and warp can request all six faces at once. Wait for that decision
+            // before anyone culls the stars or the sides would be empty on entry.
+            .add_systems(PostUpdate, sky_all_around.in_set(SkyVisibility).after(crate::blackholes::LensSet).before(crate::procstars::ProcStarSet))
             .add_systems(PostUpdate, follow_main.after(UniverseSet::Camera).before(TransformSystems::Propagate))
             .add_systems(PostUpdate, sub_view_frusta.after(VisibilitySystems::UpdateFrusta).before(VisibilitySystems::CheckVisibility));
     }

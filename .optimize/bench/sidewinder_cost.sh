@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # The Sidewinder mod's cost at the user's size and settings (step 7.2): on foot before any spawn, the ship parked in view,
 # seated on the ground, flying, in supercruise. Real frame times (no `timing frame`), VSync off. bash sidewinder_cost.sh NAME
-REPO="/c/Users/liamw/Desktop/Sandbox Engine"; cd "$REPO" || exit 1
+source "$(dirname -- "$0")/../../.audit/tools/project.sh" || exit 1
+cd "$REPO" || exit 1
 S=.optimize/scratch/run; mkdir -p "$S"; N="${1:-swcost}"; rm -f "$S/$N.perf"
 C="vclouds 2; levels 3; date 2026-11-12 01:00:00; wait 1800; perf foot; wait 600; perf x; sw spawn; wait 300; perf parked; wait 600; perf x; sw board; wait 200; perf seated; wait 600; perf x; sw gear; sw thrust 0 1 0 3; wait 400; perf flying; wait 600; perf x; sw stick 1 0 0 4; wait 400; sw jump; wait 1800; perf cruise; wait 600; perf end; wait 30"
 env SE_SANDBOX=1 SE_PERF="$S/$N.perf" SE_NO_VSYNC=1 PORT_BIN="${PORT_BIN:-target/release/spaceengine-rs.exe}" bash .audit/tools/runport.sh "$S/$N.png" 5 "$C" --size 3440x1440 > /dev/null 2>&1

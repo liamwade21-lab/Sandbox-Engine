@@ -1,6 +1,55 @@
 # Progress
 
-## Now (2026-12-07): you can land on the rocks you throw (they have the game's own ground); out as version 1.5.1
+## Now (2026-12-21) Sandbox Engine 1.6.0
+
+* Verified the release ZIP against the tested Windows build and assets, including all 2,278 entries.
+  The archive is `release/Sandbox-Engine-1.6.0-windows.zip` (961,214,533 bytes).
+* This version includes the cloud, weather, Io, rendering, memory and startup changes below.
+  Publishing and live download checks are pending. See `docs/notes/assets-and-mods.md` for the steps.
+
+## Earlier (2026-12-21) Flight, clouds, Io and startup
+
+* Gas giant clouds block the Sun and flares on entry. Earth keeps its cloud shapes on descent.
+  Fog follows valleys on Mars. Io has level lava pools with moving crust, bubbles and spray.
+* High and Ultra render at native resolution. Old stock caps migrate on larger GPUs. Other
+  custom scales are preserved. The low memory presets still reduce resolution.
+* The game reads the Vulkan memory budget, streams galaxy textures and shares star materials.
+  During fast travel it waits to build passing systems. GPU memory errors trigger a safe restart.
+* In two 3440 × 1440 runs on an RTX 5080, fast flight averaged 176 FPS, up from 59.
+  Fresh launch peak dedicated memory fell from 6,138 to 3,761 MiB. A repeated trip with a
+  2 GB budget peaked at 1,746 MiB. Native resolution costs more in some ground scenes.
+* Rebuilt `target\release\spaceengine-rs.exe`. Release tests had 2,067 passes, 0 failures
+  and 199 ignored. All 22 visual checks and eight extracted ZIP startup scenarios passed.
+  All 10 benchmark scenes loaded the intended views. The local ZIP and comparisons are in
+  `Documents\Work\Sandbox Engine`. Nothing published.
+* Next, check the reported PCs with `se.log` and `se-crash.log`. Budget tests used the 5080.
+  See `AGENTS.md` for checks and `docs/manual.md` for recovery with `--safe-gpu`.
+
+## Earlier (2026-12-20) Clouds and weather
+
+* Venus keeps its cloud colour on approach. Earth keeps its cloud bands on the way out.
+  Scattered clouds are lower and wider. Strong storms can still grow tall.
+* Rain and snow move with the wind. Drops splash on the ground and make rings on water.
+  Branching lightning lights clouds and nearby ground. Fog follows the terrain and sea level.
+* The ocean reflects the sky using the local cloud shadow map. This is an approximation.
+  The detailed weather effects run on High and Ultra. The other presets keep flat clouds.
+* Rebuilt `target\release\spaceengine-rs.exe`. Tests had 2,052 passes, 0 failures and 199 ignored.
+  All 10 visual checks passed. The original game failed 8 of those checks.
+* No known blocker in the tested scenes. Nothing was published. Run `bash .optimize/bench/weather.sh`
+  again after changing the shaders. See `AGENTS.md` for setup.
+
+## Earlier (2026-12-20) The local build and test scripts work after the move
+
+* Installed Rust and Cargo 1.100.1, Microsoft C++ Build Tools, the Windows SDK and Git Bash.
+  The image checks use an isolated Python environment in `.optimize/scratch/python`.
+* Rebuilt `target\release\spaceengine-rs.exe`. The game and demo find the checkout from the executable.
+  Scripts use their own location. Cargo launches the game by default. See `AGENTS.md` for commands.
+* Verified the current checkout, a renamed copy, and the standalone folder. The game found Steam,
+  4,963 props and all three mods. The core, game, demo and skate tests had 2,049 passes, 0 failures
+  and 199 ignored tests. The remaining compiler warnings are in unchanged files.
+* No open issue with either fix. The published 1.5.1 build and its zip are unchanged.
+
+## Before (2026-12-07): you can land on the rocks you throw (they have the game's own ground); out as version 1.5.1
 
 Your words: "i can't land on the planets i throw, there is no collision at all. fix this so there is collision and just
 reuse space engine terrain for the planets that are thrown."

@@ -8,8 +8,9 @@
 # median, the CPU time of the main schedules / the render thread's preparation (unaffected by a frame cap from
 # outside), the GPU time and the counts (GPU objects must stay flat); video memory every 15 s in NAME.vram.
 # NAME.perf / .log in .optimize/scratch/run. Set PORT_BIN to test another exe.
+source "$(dirname -- "$0")/../../.audit/tools/project.sh" || exit 1
 N="$1"; R="$2"; shift 2
-cd "/c/Users/liamw/Desktop/Sandbox Engine" || exit 1
+cd "$REPO" || exit 1
 D=.optimize/scratch/run; mkdir -p $D; rm -f $D/$N.perf $D/$N.vram
 U="RS 8514-495-4-971-146"; L="RS 8514-928-8-5906585-158"; W="WISEPA J090649.36+473538.6"; S="SDSS J212413.88+010000.2"
 P="agl off; rs $U; wait 400; select $U 2; date 2026-11-03 22:10:00; pause; surface 10 20 30 -20 0; wait 1500"
@@ -25,7 +26,7 @@ for i in $(seq 1 $R); do
 done
 C="$C; $P; perf p_end; wait 600; perf end; wait 30"
 powershell -NoProfile -Command "\$f='$D/$N.vram'; Start-Sleep 20; while (\$p = Get-Process spaceengine-rs -ErrorAction SilentlyContinue) { \$c = (Get-Counter ('\GPU Process Memory(pid_' + \$p.Id + '*)\Dedicated Usage') -ErrorAction SilentlyContinue).CounterSamples | Measure-Object CookedValue -Sum; ('{0} {1:N0}' -f (Get-Date -Format HH:mm:ss), (\$c.Sum/1MB)) | Out-File -Append -Encoding ascii \$f; Start-Sleep 15 }" &
-NO_COLOR=1 RUST_LOG_STYLE=never SE_NO_MUSIC=1 SE_NO_VSYNC=1 SE_PERF="$D/$N.perf" env "$@" timeout 3000 ${PORT_BIN:-target/release/spaceengine-rs.exe} --run "$C" --screenshot $D/$N.png --frames 5 --size 3440x1440 > $D/$N.log 2>&1
+NO_COLOR=1 RUST_LOG_STYLE=never SE_NO_MUSIC=1 SE_NO_VSYNC=1 SE_PERF="$D/$N.perf" env "$@" timeout 3000 "${PORT_BIN:-target/release/spaceengine-rs.exe}" --run "$C" --screenshot $D/$N.png --frames 5 --size 3440x1440 > $D/$N.log 2>&1
 echo "exit $?"; wait
 grep -E "not found|panic|ERROR" $D/$N.log | cut -c1-160 | sort | uniq -c | head -8
 python -I .optimize/bench/session_table.py "$D/$N.perf"

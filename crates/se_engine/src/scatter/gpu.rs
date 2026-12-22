@@ -302,6 +302,37 @@ fn buffer(device: &RenderDevice, label: &'static str, size: u64, usage: BufferUs
     device.create_buffer(&BufferDescriptor { label: Some(label), size: size.max(16), usage, mapped_at_creation: false })
 }
 
+// Cells have stable slot and page numbers. Allocate only the range they have
+// reached, and copy it on growth so a new tile never invalidates placed plants.
+const FIRST_SLOTS: u32 = 64;
+const FIRST_PAGES: u32 = 128;
+const VERT_BYTES: u64 = PAGE_VERTS as u64 * 16;
+
+fn resident_bytes(used: usize, limit: u32, stride: u64) -> u64 {
+    used.min(limit as usize).next_power_of_two().min(limit as usize) as u64 * stride
+}
+
+fn grow_residency(gpu: &mut ScatterGpu, frame: &ScatterFrame, device: &RenderDevice, queue: &RenderQueue) {
+    let instances = resident_bytes(frame.cells.len(), SLOTS, SLOT_CAP as u64 * 4);
+    let verts = resident_bytes(frame.pages.len(), PAGES, VERT_BYTES);
+    if instances <= gpu.instances.size() && verts <= gpu.page_pos.size() {
+        return;
+    }
+    let mut encoder = device.create_command_encoder(&CommandEncoderDescriptor { label: Some("scatter_grow") });
+    let mut grow = |buf: &mut Buffer, label: &'static str, size: u64| {
+        if size > buf.size() {
+            let new = buffer(device, label, size, BufferUsages::STORAGE | BufferUsages::COPY_SRC | BufferUsages::COPY_DST);
+            encoder.copy_buffer_to_buffer(buf, 0, &new, 0, Some(buf.size()));
+            *buf = new;
+        }
+    };
+    grow(&mut gpu.instances, "scatter_instances", instances);
+    grow(&mut gpu.noises, "scatter_noises", 2 * instances);
+    grow(&mut gpu.page_pos, "scatter_page_pos", verts);
+    // Queue this copy before the writes for newly assigned or recycled pages.
+    queue.submit([encoder.finish()]);
+}
+
 fn init_gpu(
     mut commands: Commands,
     device: Res<RenderDevice>,
@@ -438,12 +469,12 @@ fn init_gpu(
     }
     commands.insert_resource(draw);
     commands.insert_resource(ScatterGpu {
-        instances: buffer(&device, "scatter_instances", SLOTS as u64 * SLOT_CAP as u64 * 4, storage),
-        noises: buffer(&device, "scatter_noises", SLOTS as u64 * SLOT_CAP as u64 * 8, storage),
+        instances: buffer(&device, "scatter_instances", FIRST_SLOTS as u64 * SLOT_CAP as u64 * 4, storage | BufferUsages::COPY_SRC),
+        noises: buffer(&device, "scatter_noises", FIRST_SLOTS as u64 * SLOT_CAP as u64 * 8, storage | BufferUsages::COPY_SRC),
         counts: buffer(&device, "scatter_counts", SLOTS as u64 * 4, storage),
         cells: buffer(&device, "scatter_cells", SLOTS as u64 * std::mem::size_of::<super::CellGpu>() as u64, storage),
         tree: buffer(&device, "scatter_tree", TREE_MAX as u64 * 4, storage),
-        page_pos: buffer(&device, "scatter_page_pos", PAGES as u64 * PAGE_VERTS as u64 * 16, storage),
+        page_pos: buffer(&device, "scatter_page_pos", FIRST_PAGES as u64 * VERT_BYTES, storage | BufferUsages::COPY_SRC),
         page_info: buffer(&device, "scatter_page_info", PAGES as u64 * 48, storage),
         jobs: buffer(&device, "scatter_jobs", MAX_JOBS as u64 * std::mem::size_of::<super::PlaceJob>() as u64, storage),
         body: UniformBuffer::default(),
@@ -557,10 +588,11 @@ fn prepare(
     gpu.active = false;
     gpu.probe_frame = None;
     let (Some(frame), Some(lib)) = (frame, lib) else { return };
+    grow_residency(&mut gpu, &frame, &device, &queue);
     // The height pages first: the main world sends each once, whatever this frame draws.
     for (page, verts) in &frame.page_uploads {
         if *page < PAGES {
-            queue.write_buffer(&gpu.page_pos, *page as u64 * PAGE_VERTS as u64 * 16, bytes(verts.as_slice()));
+            queue.write_buffer(&gpu.page_pos, *page as u64 * VERT_BYTES, bytes(verts.as_slice()));
         }
     }
     if gpu.debug.as_ref().is_some_and(|d| d.frame % 120 == 1) {

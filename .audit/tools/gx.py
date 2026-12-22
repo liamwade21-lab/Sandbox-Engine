@@ -1,7 +1,8 @@
 """String -> referencing functions. Usage: python -I gx.py Substring [Substring ...] (exact value match preferred)"""
 import json, subprocess, sys
+from pathlib import Path
 
-REPO = r"C:\Users\liamw\Desktop\Sandbox Engine"
+REPO = Path(__file__).resolve().parents[2]
 P = ["--projects-dir", "re/ghidra_projects", "--project", "se"]
 
 

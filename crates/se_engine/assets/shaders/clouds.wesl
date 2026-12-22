@@ -33,7 +33,7 @@ struct PatchLight {
 // The fixed part of the material; the lighting is in `lit`.
 struct Clouds {
     rect: vec4<f32>,
-    // x opacity, y relief of the cloud tops (m), z 1: the map is the colour of an opaque layer
+    // x opacity, y relief (m), z 1 for opaque colour maps, w true shell radius (m)
     params: vec4<f32>,
     // xyz: planet centre (node-local), w: planet radius
     planet: vec4<f32>,
@@ -143,6 +143,9 @@ struct VertexOut {
     @location(4) body_dir: vec3<f32>,
     // The direction to the star in the layer's frame (the substellar point of locked worlds).
     @location(5) @interpolate(flat) sun_body: vec3<f32>,
+    // Spherical atmosphere coordinates, with the same rotation as the world light.
+    @location(6) @interpolate(flat) cam_km: vec3<f32>,
+    @location(7) sphere_dir: vec3<f32>,
 };
 
 @vertex
@@ -159,7 +162,16 @@ fn vertex(v: Vertex) -> VertexOut {
     // Node meshes are in the body frame, offset from the planet centre.
     o.body_dir = v.position - clouds.planet.xyz;
     let s = lit[clouds.slot].sun_dir.xyz;
-    o.sun_body = normalize(vec3<f32>(dot(normalize(world_from_local[0].xyz), s), dot(normalize(world_from_local[1].xyz), s), dot(normalize(world_from_local[2].xyz), s)) + vec3<f32>(1e-12));
+    let ax = world_from_local[0].xyz;
+    let ay = world_from_local[1].xyz;
+    let az = world_from_local[2].xyz;
+    let rotation = mat3x3<f32>(normalize(ax), normalize(ay), normalize(az));
+    o.sun_body = normalize(transpose(rotation) * s + vec3<f32>(1e-12));
+    // Undo the ellipsoid for the tables, as the terrain shader does. Interpolated
+    // positions on a coarse triangle can dip kilometres below the true layer.
+    let inv_scale = clouds.atm.radii.x / max(clouds.planet.w * vec3<f32>(length(ax), length(ay), length(az)), vec3<f32>(1e-30));
+    o.cam_km = rotation * ((transpose(rotation) * -centre) * inv_scale);
+    o.sphere_dir = rotation * v.normal;
     return o;
 }
 
@@ -172,7 +184,6 @@ fn tile_uv(rect: vec4<f32>, uv: vec2<f32>) -> vec2<f32> {
 
 @fragment
 fn fragment(in: VertexOut) -> @location(0) vec4<f32> {
-    let up = normalize(in.up);
     let l = normalize(lit[clouds.slot].sun_dir.xyz);
     let texel = textureSample(clouds_tex, clouds_smp, tile_uv(clouds.rect, in.uv));
     // SE's DiffMapAlpha: "None" makes the map the colour of an opaque layer (Venus); otherwise the
@@ -218,7 +229,7 @@ fn fragment(in: VertexOut) -> @location(0) vec4<f32> {
         }
     }
     // SE drops texels under 5% and rescales the rest (`cloudsFade`).
-    let cover = weather_cover(se_cut(density), mul, add, clouds.params.x);
+    let cover = select(weather_cover(se_cut(density), mul, add, clouds.params.x), clouds.params.x, opaque);
     if cover <= 0.0 || share <= 0.0 {
         discard;
     }
@@ -231,14 +242,15 @@ fn fragment(in: VertexOut) -> @location(0) vec4<f32> {
     let shadow = eclipse_light(lit[clouds.slot].eclipse[0], rel / max(in.centre.w, 1e-30), l);
     // Star light above the atmosphere, in the tables' scale.
     let e_top = lit[clouds.slot].sun_color.rgb * lit[clouds.slot].sun_dir.w * shadow * clouds.atm_flags.y;
-    let mu_s = dot(up, l);
-    // The planet's shadow: lit until the star sets below the horizon at the cloud's height.
-    let rr = clamp(in.centre.w / max(length(rel), 1e-30), 0.0, 1.0);
+    let radial = normalize(in.sphere_dir);
+    let mu_s = dot(radial, l);
+    // Evaluate the horizon and the air at the intended height, independent of tessellation.
+    let shell = select(length(clouds.planet.xyz), clouds.params.w, clouds.params.w > 0.0);
+    let rr = clamp(clouds.planet.w / max(shell, 1e-30), 0.0, 1.0);
     let hor = clamp((sqrt(1.0 - rr * rr) + mu_s) * 500.0, 0.0, 1.0);
     var e_sun = e_top * hor;
     var sky = vec3<f32>(0.0);
-    let to_table = clouds.atm.radii.x / max(in.centre.w, 1e-30);
-    let pos_km = rel * to_table;
+    let pos_km = radial * (clouds.atm.radii.x * shell / max(clouds.planet.w, 1e-30));
     let has_atm = lit[clouds.slot].flags.x > 0.5;
     if has_atm {
         let r = length(pos_km);
@@ -272,7 +284,7 @@ fn fragment(in: VertexOut) -> @location(0) vec4<f32> {
         }
         let lx = normalize(lit[clouds.slot].light_dir[i].xyz);
         let top_x = lit[clouds.slot].light_color[i].rgb * eclipse_light(lit[clouds.slot].eclipse[i + 1], rel / max(in.centre.w, 1e-30), lx) * clouds.atm_flags.y;
-        let mu_x = dot(up, lx);
+        let mu_x = dot(radial, lx);
         var sun_x = top_x * clamp((sqrt(1.0 - rr * rr) + mu_x) * 500.0, 0.0, 1.0);
         var sky_x = vec3<f32>(0.0);
         if has_atm {
@@ -292,14 +304,17 @@ fn fragment(in: VertexOut) -> @location(0) vec4<f32> {
     }
     // The haze between the camera and the cloud (the ground's own lies under it).
     if has_atm {
-        col = atm_apply_aerial(clouds.atm, inscatter_tex, transmittance_tex, atm_smp, col, -in.centre.xyz * to_table, pos_km, l, e_top * clouds.atm_flags.z);
+        col = atm_apply_aerial(clouds.atm, inscatter_tex, transmittance_tex, atm_smp, col, in.cam_km, pos_km, l, e_top * clouds.atm_flags.z);
         for (var i = 0; i < 3; i++) {
             if lit[clouds.slot].light_dir[i].w < 0.5 {
                 break;
             }
             let e_x = lit[clouds.slot].light_color[i].rgb * clouds.atm_flags.y * clouds.atm_flags.z;
-            col += atm_apply_aerial(clouds.atm, inscatter_tex, transmittance_tex, atm_smp, vec3<f32>(0.0), -in.centre.xyz * to_table, pos_km, normalize(lit[clouds.slot].light_dir[i].xyz), e_x);
+            col += atm_apply_aerial(clouds.atm, inscatter_tex, transmittance_tex, atm_smp, vec3<f32>(0.0), in.cam_km, pos_km, normalize(lit[clouds.slot].light_dir[i].xyz), e_x);
         }
     }
-    return vec4<f32>(col, a * share);
+    // The march is composited OVER this shell. Divide by its remaining transmittance
+    // so two half shares of the same opaque cloud do not reveal 25% of the ground.
+    let alpha = a * share / max(1.0 - a * (1.0 - share), 1e-5);
+    return vec4<f32>(col, clamp(alpha, 0.0, 1.0));
 }

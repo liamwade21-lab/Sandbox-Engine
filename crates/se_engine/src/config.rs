@@ -1,7 +1,7 @@
 //! Command line / environment configuration.
 
 use bevy::prelude::*;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 const DEFAULT_SE_PATH: &str = "D:/SteamLibrary/steamapps/common/SpaceEngine";
 
@@ -16,6 +16,8 @@ pub struct EngineConfig {
     pub mr_path: PathBuf,
     pub width: u32,
     pub height: u32,
+    /// Windowed recovery with small caches following an allocation failure, or by request.
+    pub safe_gpu: bool,
     /// Object to start at (catalog name).
     pub start_at: String,
     /// `--start` was given: the saved session (`session.rs`) is not restored.
@@ -46,6 +48,7 @@ impl EngineConfig {
                 .unwrap_or_default(),
             width: 1600,
             height: 900,
+            safe_gpu: false,
             start_at: "Earth".into(),
             start_given: false,
             screenshot: None,
@@ -64,6 +67,7 @@ impl EngineConfig {
                     }
                 }
                 "--mr-path" => cfg.mr_path = args.next().map(PathBuf::from).unwrap_or(cfg.mr_path),
+                "--safe-gpu" => cfg.safe_gpu = true,
                 "--size" => {
                     if let Some((w, h)) = args.next().as_deref().and_then(|s| s.split_once('x')) {
                         cfg.width = w.parse().unwrap_or(cfg.width);
@@ -85,7 +89,7 @@ impl EngineConfig {
                 "--script-auto" => cfg.script_auto = true,
                 "--help" | "-h" => {
                     println!(
-                        "spaceengine-rs [--se-path DIR] [--mr-path DIR] [--size WxH] [--start NAME] \
+                        "spaceengine-rs [--se-path DIR] [--mr-path DIR] [--size WxH] [--safe-gpu] [--start NAME] \
                          [--run \"cmd; cmd\"] [--script PATH.se [--script-auto]] [--screenshot FILE.png --frames N]"
                     );
                     std::process::exit(0);
@@ -97,36 +101,37 @@ impl EngineConfig {
     }
 }
 
-/// The `assets` folder next to the executable (what a player's copy ships with).
-fn exe_assets() -> Option<PathBuf> {
-    Some(std::env::current_exe().ok()?.parent()?.join("assets"))
+/// Only use a checkout containing this executable. The build directory can move, and a
+/// player launching from a different folder must never pick up the developer's files.
+fn source_assets_in(exe_dir: &Path) -> Option<PathBuf> {
+    let root = exe_dir.ancestors().find(|root| {
+        root.join("Cargo.toml").is_file()
+            && root.join("crates/se_engine/Cargo.toml").is_file()
+            && root.join("crates/se_core/Cargo.toml").is_file()
+    })?;
+    let assets = root.join("crates/se_engine/assets");
+    assets.join("shaders").is_dir().then_some(assets)
 }
 
-/// The crate's own assets in the source tree, only for an exe that runs from inside the project
-/// folder (`target\release`, test builds, bench copies in `.optimize/scratch`). A copy outside it,
-/// what players get, never reads the source tree, even on the PC that built it.
-pub fn source_assets() -> Option<PathBuf> {
-    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let project = std::fs::canonicalize(manifest.join("..").join("..")).ok()?;
-    let exe = std::fs::canonicalize(std::env::current_exe().ok()?).ok()?;
-    let tree = manifest.join("assets");
-    (exe.starts_with(&project) && tree.join("shaders").is_dir()).then_some(tree)
+fn source_assets() -> Option<PathBuf> {
+    static SOURCE: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    SOURCE.get_or_init(|| source_assets_in(std::env::current_exe().ok()?.parent()?)).clone()
 }
 
-/// Directory holding the port's own assets (shaders, textures, models, Megaton Rainfall's copy, the
-/// mods, Garry's Mod's pack), found once: `assets/` next to the executable (what a player's copy
-/// ships with, the user's 2026-11-12: nothing but code in the exe), then the source tree for an exe
-/// inside the project (`source_assets`).
+fn choose_assets(beside: PathBuf, source: Option<PathBuf>) -> PathBuf {
+    if beside.join("shaders").is_dir() { beside } else { source.unwrap_or(beside) }
+}
+
+/// A player's assets beside the executable take priority. Development builds can also
+/// run directly from target, its test folders, or the project's benchmark folders.
 pub fn asset_dir() -> PathBuf {
     static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     DIR.get_or_init(|| {
-        let beside = exe_assets();
-        if let Some(p) = beside.as_ref().filter(|p| p.join("shaders").is_dir()) {
-            return p.clone();
-        }
-        source_assets()
-            .or(beside)
-            .unwrap_or_else(|| PathBuf::from("assets"))
+        let beside = std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(|dir| dir.join("assets")))
+            .unwrap_or_else(|| PathBuf::from("assets"));
+        choose_assets(beside, source_assets())
     })
     .clone()
 }
@@ -151,4 +156,39 @@ pub fn asset_roots() -> Vec<PathBuf> {
 /// One of the port's own files, `rel` inside an assets folder, from the first root that has it.
 pub fn asset_file(rel: &std::path::Path) -> Option<PathBuf> {
     asset_roots().into_iter().map(|r| r.join(rel)).find(|p| p.is_file())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn moved_checkout_and_standalone_download() {
+        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let temp = std::env::temp_dir().join(format!("sandbox assets {} {nonce}", std::process::id()));
+        std::fs::create_dir(&temp).unwrap();
+        let project = temp.join("renamed checkout");
+        let source = project.join("crates/se_engine/assets");
+        let beside = temp.join("download/assets");
+        std::fs::create_dir_all(source.join("shaders")).unwrap();
+        std::fs::create_dir_all(project.join("crates/se_core")).unwrap();
+        let release = project.join("target/release");
+        // A matching directory name alone is not our workspace.
+        assert_eq!(source_assets_in(&release), None);
+        for manifest in ["Cargo.toml", "crates/se_core/Cargo.toml", "crates/se_engine/Cargo.toml"] {
+            std::fs::write(project.join(manifest), "").unwrap();
+        }
+        for dir in ["target/release", "target/release/deps", ".optimize/scratch/bench"] {
+            assert_eq!(source_assets_in(&project.join(dir)).as_ref(), Some(&source));
+        }
+        std::fs::rename(source.join("shaders"), source.join("missing")).unwrap();
+        assert_eq!(source_assets_in(&release), None);
+        std::fs::rename(source.join("missing"), source.join("shaders")).unwrap();
+        assert_eq!(source_assets_in(&temp.join("download")), None);
+        assert_eq!(choose_assets(beside.clone(), None), beside);
+        assert_eq!(choose_assets(beside.clone(), Some(source.clone())), source);
+        std::fs::create_dir_all(beside.join("shaders")).unwrap();
+        assert_eq!(choose_assets(beside.clone(), Some(source)), beside);
+        std::fs::remove_dir_all(temp).unwrap();
+    }
 }

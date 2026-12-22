@@ -60,6 +60,12 @@ pub fn check(cfg: &mut EngineConfig) -> String {
     }
 }
 
+/// The same platform error dialog for a failed graphics startup.
+#[cfg(windows)]
+pub(crate) fn show_graphics_error(text: &str) {
+    win::message(text, win::ERROR);
+}
+
 /// Stops before the window opens with `text` in a message box (on stderr only in test runs).
 pub fn fail(cfg: &EngineConfig, text: &str) -> ! {
     eprintln!("{text}");

@@ -12,7 +12,9 @@ out of it on 2026-11-29, word for word. Read it before working in this area; kee
   unpacked to `%LOCALAPPDATA%\SpaceEngine-rs-v2\assets`): gone, and a player's old unpacked copy there is no longer read.
   Order (`config::asset_dir`, found once): an `assets` folder beside the exe with `shaders` in it, then the source tree but
   ONLY for an exe inside the project folder (`config::source_assets`: `target\release`, tests, bench copies in
-  `.optimize/scratch`, so shader edits need no rebuild there). Never read `CARGO_MANIFEST_DIR` at run time outside tests: go
+  `.optimize/scratch`, so shader edits need no rebuild there). Both the game and atmosphere demo look for
+  the workspace and both crate manifests above the running executable. A moved checkout keeps working, even
+  when launched from another folder. Never read `CARGO_MANIFEST_DIR` at run time outside tests: go
   through `config::asset_file` / `asset_roots` (v1.0.0 did, and everyone else's universe was black). If nothing is found the
   port stops with a message saying where the assets folder belongs (`ownership::check_assets`). The Megaton Rainfall
   install default (`DEFAULT_MR_PATH`) is used only by an exe inside the project. Test a release the way a player gets it:

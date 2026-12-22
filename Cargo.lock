@@ -5534,6 +5534,7 @@ dependencies = [
 name = "se_engine"
 version = "0.1.0"
 dependencies = [
+ "ash",
  "bevy",
  "bevy_egui",
  "bytemuck",
@@ -5549,6 +5550,7 @@ dependencies = [
  "skate-core",
  "skate-data",
  "skate-sim",
+ "wgpu",
  "windows-sys 0.61.2",
 ]
 

@@ -4,7 +4,7 @@
 //! `weather_at`, the ground's far cloud shadows):
 //! - the derived weather (`se_core::weather`): maps for dates 10 simulated minutes apart, made ahead
 //!   on a worker thread (at once on arrival and after a date jump), blended by the date;
-//! - a coarse simulation on the GPU (`weather_sim.wesl`, six faces of 128 x 128 cells): thunderstorm
+//! - a coarse simulation on the GPU (`weather_sim.wesl`, six faces of 256 x 256 cells): thunderstorm
 //!   clusters that start where the derived weather's convection allows, grow, leave cooled air that
 //!   keeps new ones away for a while, spread anvils that linger, carried by the derived winds,
 //!   stepped every 5 simulated minutes.
@@ -253,9 +253,37 @@ pub(super) struct Drift {
     key: Option<u64>,
     shape: DVec3,
     detail: DVec3,
+    /// Integrated motion in the planet's frame. Project the camera into a repeating box only
+    /// after subtracting this displacement. Looking around or moving cannot drag the drops.
+    particles: [DVec3; 6],
     /// The effects' clock (s): lightning, falling rain and snow. It runs at most as fast as real
     /// time, stands still when paused, and starts from the date after a jump.
     fx: f64,
+}
+
+/// The cloud shader's two rotated/scaled patterns, erosion and rain shafts all
+/// repeat after 32 texture tiles per axis. Wrapping after one tile made the
+/// secondary pattern jump, in particular on the first step into a headwind.
+fn drift_phase(offset: DVec3, step: DVec3, period: f32) -> DVec3 {
+    let span = DVec3::splat(32.0 * period as f64);
+    (offset + step + span * 0.5).rem_euclid(span) - span * 0.5
+}
+
+/// Different-sized raindrops and snowflakes fall at different speeds and take different
+/// shares of the wind. A 32 m period leaves room to fade out before a particle wraps.
+const FALL_MPS: [f64; 6] = [5.7, 7.4, 9.0, 0.65, 1.0, 1.45];
+const WIND_SHARE: [f64; 6] = [0.8, 0.65, 0.5, 0.78, 0.65, 0.5];
+const PARTICLE_PERIOD_M: f64 = 32.0;
+
+fn particle_phases(offsets: &mut [DVec3; 6], camera: DVec3, wind: DVec3, dt: f64) -> [Vec4; 6] {
+    let period = DVec3::splat(PARTICLE_PERIOD_M);
+    let up = camera.normalize_or(DVec3::Y);
+    let wind = (wind - up * up.dot(wind)).clamp_length_max(22.0);
+    std::array::from_fn(|i| {
+        let velocity = wind * WIND_SHARE[i] - up * FALL_MPS[i];
+        offsets[i] = (offsets[i] + velocity * dt).rem_euclid(period);
+        (camera - offsets[i]).rem_euclid(period).as_vec3().extend(FALL_MPS[i] as f32)
+    })
 }
 
 /// The simulation passes' inputs. Layout must match `weather_sim.wesl` `SimUniform`.
@@ -276,6 +304,8 @@ pub(super) struct SimUniform {
     /// xyz: towards the camera (sphere space, unit), w: the angle around it near flashes are looked
     /// for in (rad).
     cam: Vec4,
+    /// Camera height, local search radius, simulation generation, and solid ground datum.
+    strike: Vec4,
 }
 
 /// `SE_WEATHER_SIM=0` leaves the simulation's cells out of the weather cube (comparisons).
@@ -338,6 +368,7 @@ pub(super) fn update_weather(
     let blend = if t.proc.kind.is_giant() || neutral_on() { maps.neutral(e, &mut images, &assets.derived) } else { maps.update(e, &c, sun, jd, time.rate, &mut images, &assets.derived) };
 
     let rel = cam.pos.delta_m(b.pos);
+    let cam_s = (b.orient.inverse() * rel) / b.drawn_shape();
     let key = Some(cloud_body.id);
     let (last_jd, last_seed) = (clock.last_jd, clock.seed_id);
     let mode = clock.advance(key, jd, time.rate, time.paused, real.delta_secs_f64(), rel.length() < LIVE_RADII * t.radius);
@@ -355,14 +386,17 @@ pub(super) fn update_weather(
     if mode == SimMode::Live && clock.seed_id == last_seed {
         let step = (wind * ((jd - last_jd) * DAY_S)).clamp_length_max(2_000.0);
         let s = step / b.shape;
-        drift.shape = (drift.shape + s).rem_euclid(DVec3::splat(SHAPE_PERIOD_M as f64));
-        drift.detail = (drift.detail + s).rem_euclid(DVec3::splat(DETAIL_PERIOD_M as f64));
+        let giant = t.proc.kind.is_giant();
+        drift.shape = drift_phase(drift.shape, s, if giant { GIANT_SHAPE_PERIOD_M } else { SHAPE_PERIOD_M });
+        drift.detail = drift_phase(drift.detail, s, if giant { GIANT_DETAIL_PERIOD_M } else { DETAIL_PERIOD_M });
         motion = b.orient * step;
     }
+    let fx_dt = if time.paused { 0.0 } else { real.delta_secs_f64() * time.rate.abs().min(1.0) };
     if clock.seed_id != last_seed {
+        drift.particles = [DVec3::ZERO; 6];
         drift.fx = (jd * DAY_S).rem_euclid(FX_WRAP_S);
     } else if !time.paused {
-        drift.fx = (drift.fx + real.delta_secs_f64() * time.rate.abs().min(1.0)).rem_euclid(FX_WRAP_S);
+        drift.fx = (drift.fx + fx_dt).rem_euclid(FX_WRAP_S);
     }
     let mut flash_h = Vec2::ZERO;
     if let Ok(mut v) = views.single_mut() {
@@ -373,13 +407,20 @@ pub(super) fn update_weather(
         v.fx = Vec4::new(flag(switches.rain), flag(switches.lightning), flag(switches.fog), flag(switches.dust));
         // Lightning peaks at about Earth's sunlight on the cloud around it.
         v.fx2 = Vec4::new(drift.fx as f32, t.proc.temperature_k as f32, 0.6 * ATM_SUN_SCALE, debug_map() as u32 as f32);
-        v.wind = (wind / b.shape).as_vec3().extend(0.0);
+        // The transparent water pass leaves the seabed in the depth buffer. Use
+        // the same sea level and collision exceptions as keep_camera_above_ground.
+        let ocean = t.has_ocean && (t.dent().is_none() || t.sea_at(cam_s.normalize_or(DVec3::Y)) != Some(false));
+        v.wind = (wind / b.shape).as_vec3().extend(flag(ocean));
+        v.particle_phase = particle_phases(&mut drift.particles, cam_s, wind / b.shape, fx_dt);
         // (A gas giant's lightning is in its water clouds, about the main deck's base: -3.2 to -1.8
         // scale heights.)
         flash_h = if v.giant.x > 0.5 { Vec2::new(-3.2, -1.8) * v.giant.z } else { Vec2::new(v.cam2.z, v.atm_flags.w.min(v.cam2.z + 10_000.0)) };
     }
 
     let follow = matches!(mode, SimMode::Follow(_));
+    let height = cam_s.length() - t.radius;
+    let giant = t.proc.kind.is_giant();
+    let radius = if giant { FLASH_NEAR_GIANT_M } else { FLASH_NEAR_M };
     let slice = if follow { jd } else { clock.t0 } * DAY_S / SEED_SLICE_S;
     *frame = SimFrame {
         body_id: cloud_body.id,
@@ -392,7 +433,13 @@ pub(super) fn update_weather(
             step: Vec4::new(0.0, (c.seed % 10_000) as f32 / 10_000.0, (t.radius / 300_000.0).clamp(3.0, 25.0) as f32, 0.0),
             seed: Vec4::new(slice.floor().rem_euclid(4096.0) as f32, slice.fract() as f32, if follow { 1.0 } else { clock.frac(jd) }, cells_on() as u32 as f32),
             flash: Vec4::new(drift.fx as f32, flash_h.x, flash_h.y, if !switches.lightning { 0.0 } else if t.proc.kind.is_giant() { 2.0 } else { 1.0 }),
-            cam: ((b.orient.inverse() * rel) / b.shape).normalize_or(DVec3::Y).as_vec3().extend((if t.proc.kind.is_giant() { FLASH_NEAR_GIANT_M } else { FLASH_NEAR_M }.max(rel.length() - t.radius) / t.radius).min(1.2) as f32),
+            cam: cam_s.normalize_or(DVec3::Y).as_vec3().extend((radius.max(height) / t.radius).min(1.2) as f32),
+            strike: Vec4::new(
+                height as f32,
+                (if giant { 125_000.0_f64 } else { 18_000.0_f64 }.max(height) / t.radius).min(1.2) as f32,
+                (clock.seed_id % (1 << 23)) as f32,
+                t.ground_mid_m(),
+            ),
         },
     };
 }
@@ -548,7 +595,9 @@ pub(super) fn run_sim(
         let fx_view = |dimension| fx.create_view(&TextureViewDescriptor { dimension: Some(dimension), ..Default::default() });
         let flashes = device.create_buffer(&BufferDescriptor {
             label: Some("weather_flashes"),
-            size: FLASHES * 16,
+            // weather_geometry.wesl StormFlash: the source, stroke parameters,
+            // and two points sampled from the channel for the surrounding light.
+            size: FLASHES * 4 * 16,
             usage: BufferUsages::STORAGE,
             mapped_at_creation: false,
         });
@@ -650,6 +699,49 @@ mod tests {
     use super::*;
 
     const JD: f64 = 2_461_000.25;
+
+    #[test]
+    fn wind_wraps_all_cloud_scales_together() {
+        for tile in [SHAPE_PERIOD_M, DETAIL_PERIOD_M, GIANT_SHAPE_PERIOD_M, GIANT_DETAIL_PERIOD_M] {
+            let step = DVec3::new(-0.5, 0.75, -1.0);
+            assert_eq!(drift_phase(DVec3::ZERO, step, tile), step);
+            let edge = DVec3::new(-16.0, 16.0, 1.0) * tile as f64;
+            let wrapped = drift_phase(edge, step, tile);
+            let tiles = (edge + step - wrapped) / tile as f64;
+            assert_eq!(tiles, DVec3::new(-32.0, 32.0, 0.0));
+            for scale in [15.0, 11.0, 19.0, 32.0, 64.0, 88.0] {
+                let cycles = tiles * (scale / 32.0);
+                assert_eq!(cycles, cycles.round());
+            }
+        }
+    }
+
+    #[test]
+    fn falling_particles_follow_wind_not_the_camera() {
+        let camera = DVec3::new(0.03125, 6_378_123.875, 1.125);
+        let wind = DVec3::new(8.0, 0.0, -3.0);
+        let mut drift = [DVec3::ZERO; 6];
+        let initial = particle_phases(&mut drift, camera, wind, 0.0);
+        let moved = particle_phases(&mut drift, camera + DVec3::Y * 0.01, wind, 0.0);
+        assert!((moved[0].y - initial[0].y - 0.01).abs() < 0.00001);
+        // One full box is a translation by the same physical field.
+        assert_eq!(particle_phases(&mut drift, camera + DVec3::X * PARTICLE_PERIOD_M, wind, 0.0), initial);
+        let phases = particle_phases(&mut drift, camera, wind, 0.5);
+        assert_eq!(particle_phases(&mut drift, camera, wind, 0.0), phases);
+        let period = Vec3::splat(PARTICLE_PERIOD_M as f32);
+        for i in 0..6 {
+            let displacement = (initial[i].truncate() - phases[i].truncate() + period * 0.5).rem_euclid(period) - period * 0.5;
+            let expected = wind.as_vec3() * (WIND_SHARE[i] as f32 * 0.5) - Vec3::Y * (FALL_MPS[i] as f32 * 0.5);
+            assert!((displacement - expected).length() < 1e-5);
+        }
+        assert!(phases[3].w < phases[0].w);
+    }
+
+    #[test]
+    fn weather_record_matches_the_shader() {
+        use crate::shader_text::{assert_same_record, shader, source};
+        assert_same_record(&source("volumetric_clouds/weather_sim.rs"), "SimUniform", &shader("weather_sim.wesl"), "SimUniform", &[], &[]);
+    }
 
     #[test]
     fn live_steps_jumps_seed_pause_freezes() {

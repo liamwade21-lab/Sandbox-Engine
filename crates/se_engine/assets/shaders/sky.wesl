@@ -33,7 +33,7 @@ struct SkyUniform {
     shadow: vec4<f32>,
     // Each light's eclipse casters, the main star first.
     eclipse: array<EclipseLight, 4>,
-    // SE's GlowColorAtmo (terrain.rs glow_color_atmo), in the units of `light_irradiance`.
+    // GlowColorAtmo, or the diffuse background below an opaque giant deck (w = 1).
     glow: vec4<f32>,
 };
 
@@ -243,6 +243,9 @@ fn sky_look(in: VertexOut) -> SkyLook {
 // Pass 3: the sky's light, added (premultiplied blending with alpha 0).
 @fragment
 fn fragment(in: VertexOut) -> @location(0) vec4<f32> {
+    if sky.glow.w > 0.5 {
+        return sky.glow;
+    }
     return vec4<f32>(sky_look(in).col, 0.0);
 }
 
@@ -251,6 +254,9 @@ fn fragment(in: VertexOut) -> @location(0) vec4<f32> {
 // nothing without AtmoExtinction.
 @fragment
 fn extinction(in: VertexOut) -> @location(0) vec4<f32> {
+    if sky.glow.w > 0.5 {
+        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    }
     return vec4<f32>(mix(vec3<f32>(1.0), sky_look(in).transmittance, sky.shadow.w), 1.0);
 }
 
@@ -261,6 +267,9 @@ const DAYLIGHT_LUM: f32 = 0.004;
 
 @fragment
 fn daylight(in: VertexOut) -> @location(0) vec4<f32> {
+    if sky.glow.w > 0.5 {
+        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    }
     let lum = dot(sky_look(in).col, vec3<f32>(0.2126, 0.7152, 0.0722));
     return vec4<f32>(vec3<f32>(exp(-lum / DAYLIGHT_LUM)), 1.0);
 }

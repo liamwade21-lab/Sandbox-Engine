@@ -8,10 +8,9 @@
 //! (procstars.rs, procgalaxies.rs), `CacheSizeGalSysModels` the generated star clusters and nebulae
 //! of galaxies (procsystems.rs) and `CacheSizeAtmoModels` the atmosphere models (atmosphere.rs).
 //!
-//! Not ported: the RAM and VRAM caps themselves (`VideoMemoryStrategy`, `VideoMemorySize`,
-//! `VideoMemoryReserved`, `RAMSizeMax`, `RAMSizeMaxPercentage`) only set what the log reports, as the
-//! port has no memory manager that budgets its allocations against them; `CacheSizeLandTextures`
-//! (SE's terrain texture array; the port's surface textures are per-file) and the
+//! The selected Vulkan heap budget limits residency in addition to the configured cache sizes.
+//! RAM caps remain informational. The port stores individual files instead of a land texture array.
+//! Not ported: the
 //! `CacheSize*ModelsVRAM` minimums. `CacheSizeGalModels` sets how many galaxy models stay resident
 //! (galaxies.rs); the nebula models are a fixed few (nebulae.rs `max_models`).
 
@@ -24,8 +23,98 @@ pub struct MemoryPlugin;
 impl Plugin for MemoryPlugin {
     fn build(&self, app: &mut App) {
         let limits = app.world().get_resource::<EngineConfig>().map(MemoryLimits::load).unwrap_or_default();
-        app.insert_resource(limits).add_systems(Startup, (log_memory, size_atmosphere_cache));
+        app.insert_resource(limits)
+            .add_systems(PreStartup, configure_video_memory)
+            .add_systems(Startup, size_atmosphere_cache);
     }
+}
+
+/// Device-local memory usable by this process, in MiB. The renderer is created before PreStartup.
+/// Keep the same limits for workers, the main world and the separate render world.
+pub(crate) static GPU_BUDGET: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+
+pub fn gpu_budget_mb() -> u64 {
+    GPU_BUDGET.get().copied().unwrap_or(4096)
+}
+
+/// Query the adapter Bevy actually chose. A registry scan can pick a different card, or one
+/// that is no longer installed. Integrated GPUs also share their heap with the CPU.
+fn vulkan_memory(adapter: &bevy::render::renderer::RenderAdapter) -> Option<(u64, u64)> {
+    use ash::vk;
+    // SAFETY: the adapter guard keeps both the physical device and instance alive. Only
+    // read-only property queries are made and no Vulkan handles escape this scope.
+    let raw = unsafe { adapter.as_hal::<wgpu::hal::api::Vulkan>() }?;
+    let instance = raw.shared_instance().raw_instance();
+    let device = raw.raw_physical_device();
+    let mut budget = vk::PhysicalDeviceMemoryBudgetPropertiesEXT::default();
+    let mut properties = vk::PhysicalDeviceMemoryProperties2::default();
+    if raw.physical_device_capabilities().supports_extension(ash::ext::memory_budget::NAME) {
+        properties = properties.push_next(&mut budget);
+    }
+    // SAFETY: same live instance/device, valid output chain, optional extension checked above.
+    unsafe { instance.get_physical_device_memory_properties2(device, &mut properties) };
+    let heaps = properties.memory_properties;
+    let (i, heap) = heaps.memory_heaps[..heaps.memory_heap_count as usize]
+        .iter().enumerate()
+        .filter(|(_, h)| h.flags.contains(vk::MemoryHeapFlags::DEVICE_LOCAL))
+        .max_by_key(|(_, h)| h.size)?;
+    let size = heap.size >> 20;
+    let allowed = budget.heap_budget[i] >> 20;
+    (size > 0).then_some((size, if allowed > 0 { allowed.min(size) } else { size }))
+}
+
+fn video_budget(physical: u64, allowed: u64, shared: bool, limits: &MemoryLimits, cap: Option<u64>) -> u64 {
+    let mut mb = physical.min(allowed);
+    if shared {
+        mb = mb.min(3072);
+    }
+    if limits.video_strategy == 0 && limits.video_size_mb > 0 {
+        mb = mb.min(limits.video_size_mb);
+    }
+    mb.saturating_sub(limits.video_reserved_mb).min(cap.unwrap_or(u64::MAX))
+}
+
+/// A recovered launch saves the minimum preset. Keep its small caches on
+/// subsequent launches until the player changes presets or graphics devices.
+fn minimum_profile(text: &str, gpu: &str) -> bool {
+    let doc = se_core::sc::parse(text);
+    doc.sub("Graphics").is_some_and(|g| g.str("GPU") == Some(gpu)
+        && g.str("Preset").is_some_and(|name| name.eq_ignore_ascii_case("Potato")))
+}
+
+fn configure_video_memory(adapter: Option<Res<bevy::render::renderer::RenderAdapter>>, cfg: Res<EngineConfig>, mut limits: ResMut<MemoryLimits>) {
+    let device = adapter.as_deref().and_then(vulkan_memory);
+    let (physical, allowed) = device.unwrap_or((3072, 3072));
+    let info = adapter.as_ref().map(|a| a.get_info());
+    let shared = info.as_ref().is_some_and(|a| a.device_type != wgpu::DeviceType::DiscreteGpu);
+    let cap = std::env::var("SE_VRAM_MB").ok().and_then(|s| s.parse::<u64>().ok()).filter(|n| *n > 0);
+    let small = cfg.safe_gpu || (!crate::settings::scripted(&cfg)
+        && info.as_ref().is_some_and(|a| std::fs::read_to_string(crate::settings::user_file("settings.cfg"))
+            .is_ok_and(|text| minimum_profile(&text, &a.name))));
+    let cap = if small { Some(cap.unwrap_or(1536).min(1536)) } else { cap };
+    let mb = video_budget(physical, allowed, shared, &limits, cap);
+    GPU_BUDGET.set(mb).ok();
+    let (land, stars, galaxies, atmospheres) = match mb {
+        ..=2560 => (960, 2304, 1024, 3),
+        ..=4096 => (1800, 4096, 2048, 5),
+        ..=6144 => (3000, 8192, 4096, 9),
+        _ => (PORT_LAND_NODES, 50000, 10000, 20),
+    };
+    if std::env::var_os("SE_LAND_NODES").is_none() {
+        limits.land_nodes = limits.land_nodes.min(land);
+    }
+    limits.star_nodes = limits.star_nodes.min(stars);
+    limits.gal_nodes = limits.gal_nodes.min(galaxies);
+    limits.atmo_models = if limits.atmo_models == 0 { atmospheres } else { limits.atmo_models.min(atmospheres) };
+    // Keep the original SE config report separate from the limits we actually apply.
+    for line in limits.report(ram_mb(), device.map(|(size, _)| size)) {
+        info!("{line}");
+    }
+    if device.is_none() {
+        warn!("Could not query the Vulkan heap. Using a conservative memory profile.");
+    }
+    info!("Vulkan local memory {physical} MiB, driver budget {allowed} MiB, shared {shared}, cache profile {mb} MiB (terrain {}, stars {}, atmospheres {})",
+        limits.land_nodes, limits.star_nodes, limits.atmo_models);
 }
 
 fn size_atmosphere_cache(limits: Res<MemoryLimits>, cfg: Res<EngineConfig>, cache: Option<ResMut<crate::atmosphere::AtmosphereCache>>) {
@@ -247,18 +336,27 @@ pub fn process_mb() -> Option<(u64, u64)> {
     None
 }
 
-/// Writes SE's memory report to the log, from a worker (the VRAM query starts a `reg` process).
-fn log_memory(limits: Res<MemoryLimits>) {
-    let limits = limits.clone();
-    std::thread::spawn(move || {
-        for line in limits.report(ram_mb(), crate::graphics::video_memory_mb()) {
-            info!("{line}");
-        }
-    });
-}
-
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn minimum_profile_follows_the_saved_device_and_preset() {
+        let file = "Graphics\n{\n    GPU \"Adapter A\"\n    Preset \"Potato\"\n}\n";
+        assert!(super::minimum_profile(file, "Adapter A"));
+        assert!(!super::minimum_profile(file, "Adapter B"));
+        assert!(!super::minimum_profile(&file.replace("Potato", "High"), "Adapter A"));
+    }
+
+    #[test]
+    fn budget_never_assumes_the_config_minimum_is_real() {
+        let mut m = super::MemoryLimits::default();
+        assert_eq!(super::video_budget(2048, 1760, false, &m, None), 1710);
+        assert_eq!(super::video_budget(12288, 10000, true, &m, None), 3022);
+        assert_eq!(super::video_budget(8192, 10600, false, &m, Some(2048)), 2048);
+        m.video_strategy = 0;
+        assert_eq!(super::video_budget(8192, 7000, false, &m, None), 3022);
+        assert_eq!(super::video_budget(1024, 900, false, &m, Some(8192)), 850);
+    }
+
     use super::*;
 
     #[test]

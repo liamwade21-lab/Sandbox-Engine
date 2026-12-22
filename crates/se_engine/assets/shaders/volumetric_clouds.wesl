@@ -23,6 +23,7 @@
 import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
 import super::atmosphere_common::{AtmParams, ATM_AMBIENT_SCALE, atm_transmittance_sun, atm_irradiance, atm_path};
 import super::cloud_cover::{se_terra_clouds, proc_clouds, weather_cover, weather_shaped, fbm_aa, climb_dist};
+import super::weather_geometry::{StormFlash, weather_rand, weather_rand3, bolt_segment};
 import super::gas_giant::{GiantParams, gas_giant_cloud};
 import super::usim::surface::dent::{dent_coord, dent_state, dent_bilinear};
 
@@ -40,6 +41,8 @@ const DETAIL_LEVELS: i32 = 3;
 struct CloudView {
     // Camera-relative world (universe axes, the camera at the origin) from clip.
     world_from_clip: mat4x4<f32>,
+    // Camera-relative sphere metres to clip (particles and lightning).
+    clip_from_sphere: mat4x4<f32>,
     // The previous frame's clip from this frame's camera-relative world, through the body's frame.
     prev_clip_from_world: mat4x4<f32>,
     // Sphere space from world (upper 3x3).
@@ -55,6 +58,8 @@ struct CloudView {
     layer_b: array<vec4<f32>, 4>,
     // Per layer: rgb albedo, w SE's DayAmbient.
     layer_c: array<vec4<f32>, 4>,
+    // x 1 for opaque, 2 for opaque with a colour map. yzw subsurface brightness, power and Hapke.
+    layer_look: array<vec4<f32>, 4>,
     // xyz: towards the star (world), w: 1 when lit.
     sun_dir: vec4<f32>,
     // rgb: the star's light above the atmosphere, in the tables' scale; w SE's AmbientLighting, in it.
@@ -79,8 +84,11 @@ struct CloudView {
     // x: the effects' clock (s), y: the body's mean temperature (K), z: lightning's brightness, w: 1
     // to show the weather map.
     fx2: vec4<f32>,
-    // xyz: the wind at the camera (sphere space, m/s).
+    // xyz: wind at the camera (sphere space, m/s), w: clip at sea level.
     wind: vec4<f32>,
+    // Camera position modulo surface and particle periods, reduced in f64.
+    surface_phase: vec4<f32>,
+    particle_phase: array<vec4<f32>, 6>,
     // A gas giant's decks: x 1 for a giant, y their density (fading in as the camera comes down), z
     // the scale height (m).
     giant: vec4<f32>,
@@ -166,8 +174,12 @@ struct CoverGen {
 @group(0) @binding(16) var weather_tex: texture_cube<f32>;
 // The fog and dust cube (weather_sim.wesl `sim_out`): R fog, G dust.
 @group(0) @binding(17) var fx_tex: texture_cube<f32>;
-// The lightning flashes (weather_sim.wesl `sim_flash`): xyz where (sphere space, m), w brightness.
-@group(0) @binding(18) var<storage, read> flashes: array<vec4<f32>, 8>;
+// The lightning channel and light sources from weather_sim.wesl sim_flash.
+@group(0) @binding(18) var<storage, read> flashes: array<StormFlash, 8>;
+@group(0) @binding(33) var far_clouds: texture_2d<f32>;
+@group(0) @binding(34) var far_distance: texture_2d<f32>;
+@group(0) @binding(35) var near_clouds: texture_2d<f32>;
+@group(0) @binding(36) var near_distance: texture_2d<f32>;
 // The weather's own cloud's pattern (`weather_pattern`), on SE's tile faces in the body frame.
 @group(0) @binding(27) var pattern_tex: texture_cube<f32>;
 // The light volume (volumetric_clouds.rs `LightVolume`; blackrack's design, docs/ksp-clouds-notes.md
@@ -279,6 +291,12 @@ fn cover_gen(in: FullscreenVertexOutput) -> CoverOut {
         out.cover = vec4<f32>(sqrt(gc.rgb), clamp(gc.a / 3.0, 0.0, 1.0));
         return out;
     }
+    // An opaque colour map occupies the spare channels of a single layer. The ground
+    // and all density queries still see its full opacity in red.
+    if cg.layers[0].kind.x == 4.0 && cg.layers[0].kind.y > 0.5 {
+        out.cover = vec4<f32>(1.0, textureSampleLevel(mapped_tex, clamp_smp, in.uv, face, 0.0).rgb);
+        return out;
+    }
     // A sub-sample's angular size.
     let fp = 0.5 * PI * texel / f32(COVER_SUB);
     out.cover = vec4<f32>(0.0);
@@ -360,9 +378,12 @@ fn solid_uv(p: vec2<f32>) -> vec2<f32> {
     return p / cs.size.xy;
 }
 
-// The centre of a cloud texel's block, in the solids' uv.
+// The sample within a cloud texel's block, in the solids' uv.
 fn cloud_uv(lp: vec2<i32>) -> vec2<f32> {
-    return (vec2<f32>(lp) + 0.5) * f32(divisor()) / cs.size.xy;
+    // Match depth_down's actual depth sample. A half-pixel disagreement at 200,000 km
+    // clipped entire decks against the ground on one side of the disc.
+    let div = divisor();
+    return (vec2<f32>(lp * div + div / 2) + 0.5) / cs.size.xy;
 }
 
 fn quarter() -> bool {
@@ -418,8 +439,21 @@ fn jitter(p: vec2<f32>) -> f32 {
 // Where the ray o + t d (o in sphere space at radius |o| = cam2.x) enters and leaves the sphere of
 // radius R + h; (1, -1) when it misses. The constant term comes from the altitude computed in double
 // precision on the CPU, so it stays exact near the camera's own layer.
-fn sphere_hits(h: f32, a: f32, b: f32) -> vec2<f32> {
+fn sphere_hits(h: f32, a: f32, b: f32, d: vec3<f32>) -> vec2<f32> {
     let big_r = cv.cam.w;
+    if cv.cam2.x > 1.5 * big_r {
+        // In orbit b*b and a*c are both as large as the distance squared. Subtracting
+        // them in f32 can lose a whole 600 m layer on Venus. The perpendicular distance
+        // to this line is common to ALL shells and remains planet sized even at 60 radii.
+        let offset = cross(cv.cam.xyz, d);
+        let radius = big_r + h;
+        let delta = a * radius * radius - dot(offset, offset);
+        if delta < 0.0 {
+            return vec2<f32>(1.0, -1.0);
+        }
+        let half_chord = sqrt(delta);
+        return (-b + vec2<f32>(-half_chord, half_chord)) / a;
+    }
     let c = (cv.cam2.y - h) * (cv.cam2.x + big_r + h);
     let disc = b * b - a * c;
     if disc < 0.0 {
@@ -511,27 +545,20 @@ fn profile(hf: f32, cumulus: f32) -> f32 {
 // The cloud types (blackrack's, docs/ksp-clouds-notes.md section 1, and Guerrilla's Nubis): 0 fair-weather
 // cumulus (separate heaps), 1 stratocumulus (heaps merged into a lumpy sheet with gaps), 2 an overcast deck
 // (flat base, lumpy top), 3 towers (through the layer, with an anvil) and 4 veils (the stratiform share).
-// The solid types (0-3) are fields of heaps (`heaps`): a coarse noise read on the layer's base, spread
-// evenly, picks where the heaps stand (the share of the area the type's field covers under the cover) and
-// each point's strength (0 at a heap's edge, 1 at its core); the cloud reaches up to the type's top for
-// that strength (`type_top`: domes rising steeply from the edge and rounding over the core) from a flat
-// base, its surface lumped by a finer noise and billowed by the erosion. (A 3D noise thresholded by the
-// cover filled each of SE's cover blobs, near 1 inside, from the ground up: slabs with flat sides in the
-// blob's outline.) Each type has a depth above the layer's bottom, a mean density curve (the share of its
-// heaps reaching a height: the far clouds' mean and the light from the cloud above) and an erosion curve,
-// small at the base and strong higher up, where the detail noise turns billowy.
+// The solid types (0-3) combine two broad, three-dimensional patterns. Each
+// type has a depth above the layer's base, a mean density curve for distant
+// light, and an erosion curve for the visible billows. Their tops blend to one
+// surface so a small amount of convection cannot leave a second, taller cloud.
 const TYPES: i32 = 5;
 
-// Type t's depth (m) in a layer `deep` m deep: fair-weather cumulus up to 1.8 km tall (physical sizes:
-// blackrack's are the same on his small planets), towering cumulus up to 4 km, veils through the whole
-// layer. (Storm cells through the whole layer are the clouds plan's step 7: on heaps a kilometre wide
-// the towers stood as spires.)
+// Maximum vertical extent (m). Storms can grow well above the low clouds,
+// but never break through the top of the layer.
 fn type_depth(t: i32, deep: f32) -> f32 {
     switch t {
-        case 0: { return min(1800.0, deep); }
-        case 1: { return min(1000.0, deep); }
-        case 2: { return min(900.0, deep); }
-        case 3: { return min(4000.0, deep); }
+        case 0: { return min(1270.0, deep); }
+        case 1: { return min(860.0, deep); }
+        case 2: { return min(790.0, deep); }
+        case 3: { return min(3400.0, deep); }
         default: { return deep; }
     }
 }
@@ -547,14 +574,12 @@ fn type_field(t: i32) -> f32 {
     }
 }
 
-// The height type t's heaps reach (a fraction of its depth) in a field covering a share f of the area
-// under convection conv: fair-weather cumulus about 0.6 times as tall as they are wide (their width the
-// heap noise's 1.5 km cells times about the root of f; the full 1.8 km for all of them made spires),
-// taller with convection.
+// Height follows the width of the patch, even in rising air. Adding height
+// independent of cover gave tiny isolated clouds the same height as large ones.
 fn type_height(t: i32, f: f32, conv: f32) -> f32 {
     switch t {
-        case 0: { return clamp(0.6 * sqrt(f) + 0.5 * conv, 0.15, 1.0); }
-        case 3: { return clamp(0.9 * sqrt(f) + 0.5 * conv, 0.2, 1.0); }
+        case 0: { return clamp(sqrt(f) * (0.52 + 0.24 * conv), 0.17, 1.0); }
+        case 3: { return clamp(sqrt(f) * (0.62 + 0.64 * conv), 0.14, 1.0); }
         default: { return 1.0; }
     }
 }
@@ -599,20 +624,18 @@ fn type_density(t: i32, hf: f32) -> f32 {
 
 fn type_erosion(t: i32, hf: f32) -> f32 {
     switch t {
-        case 0: { return mix(0.15, 0.75, smoothstep(0.02, 0.2, hf)); }
-        case 1: { return mix(0.1, 0.35, smoothstep(0.1, 0.6, hf)); }
+        case 0: { return mix(0.35, 0.92, smoothstep(0.01, 0.19, hf)); }
+        case 1: { return mix(0.21, 0.60, smoothstep(0.07, 0.52, hf)); }
         case 2: { return mix(0.06, 0.25, smoothstep(0.3, 1.0, hf)); }
-        case 3: { return mix(0.1, 0.35, smoothstep(0.05, 0.5, hf)); }
+        case 3: { return mix(0.26, 0.71, smoothstep(0.04, 0.40, hf)); }
         default: { return 0.15 * (1.0 - 0.5 * hf); }
     }
 }
 
-// The types' weights for a layer whose clouds are `cumulus` cumuliform, under a regional cover
-// (`regional_cover`) and convection:
-// towers where there is convection, else cumulus under a thin cover, stratocumulus under a broken one, a
-// deck under an overcast; veils for the stratiform share.
+// Let strong updrafts form towers only in a broad cloud field. Weak
+// convection alone used to turn fair weather cumulus into thin pillars.
 fn type_weights(cumulus: f32, cover: f32, conv: f32) -> array<f32, 5> {
-    let towers = cumulus * conv;
+    let towers = cumulus * smoothstep(0.30, 0.93, conv) * smoothstep(0.12, 0.65, cover);
     let rest = cumulus - towers;
     let sc = smoothstep(0.45, 0.75, cover);
     let ov = smoothstep(0.8, 0.97, cover);
@@ -661,7 +684,7 @@ fn layer_shape(a: vec4<f32>, rc: f32, cover: f32, conv: f32, h: f32) -> Shape {
 // The solid types' cloud (0..1) at height h over a point whose heap noise, spread evenly, is u, under a
 // cover and convection conv, the heaps' strength moved by `lump` (a 3D noise: bulging sides and tops):
 // inside below the types' top, a 350 m soft skin under its surface (the erosion's room: the billows), the
-// base flat. The types blend their tops and strengths by their weights w, so each point has one surface.
+// base nearly flat. The types blend their tops and strengths by their weights w, so each point has one surface.
 // (Blending their clouds instead, a 1 % share of towers stood faint 8 km ghosts over every heap.) The
 // towers' anvil only where they are most of the mix.
 fn heaps(a: vec4<f32>, w: array<f32, 5>, cover: f32, conv: f32, u: f32, h: f32, lump: f32) -> f32 {
@@ -676,8 +699,10 @@ fn heaps(a: vec4<f32>, w: array<f32, 5>, cover: f32, conv: f32, u: f32, h: f32, 
         }
         ws += w[t];
         let f = max(type_field(t) * cover, 1e-3);
-        let s = clamp((u + f - 1.0) / f + lump, 0.0, 1.0);
-        top += w[t] * type_top(t, s) * type_height(t, f, conv) * type_depth(t, deep) * smoothstep(0.0, 0.03, s);
+        // Erosion removes a narrow band even near the base. Keep the projected footprint
+        // stable when the lobes resolve and compensate for that lost edge.
+        let s = clamp((u + f - 1.0) / f + 0.13 + lump * mix(0.5, 1.0, smoothstep(0.0, 350.0, z)), 0.0, 1.0);
+        top += w[t] * type_top(t, s) * type_height(t, f, conv) * type_depth(t, deep) * smoothstep(0.0, 0.09, s);
         side += w[t] * s;
     }
     top /= max(ws, 1e-6);
@@ -688,7 +713,7 @@ fn heaps(a: vec4<f32>, w: array<f32, 5>, cover: f32, conv: f32, u: f32, h: f32, 
     if w[3] > 0.2 * ws {
         m = max(m, type_anvil(3, z / type_depth(3, deep)) * smoothstep(0.0, 0.05, side) * smoothstep(0.2, 0.5, w[3] / ws));
     }
-    return m * smoothstep(0.0, 70.0, z);
+    return m * smoothstep(0.0, 125.0, z - 70.0 * (1.0 - side) + 48.0 * lump);
 }
 
 // The highest the solid types' heaps reach (m above a layer's bottom) under the weights w, a cover and
@@ -729,8 +754,12 @@ fn shape_above(a: vec4<f32>, rc: f32, cover: f32, conv: f32, h: f32) -> vec2<f32
     return vec2<f32>(above / max(0.6 * total, 1.0), f);
 }
 
-// The turn of the heaps' second layout (`layer_density`): 37 degrees about an arbitrary axis.
-const HEAP_TURN: mat3x3<f32> = mat3x3<f32>(vec3<f32>(0.814429, 0.363554, -0.452254), vec3<f32>(-0.265714, 0.926538, 0.266315), vec3<f32>(0.515851, -0.096724, 0.851201));
+// Scale the two cloud patterns by 15/32 and 11/32 and turn the second.
+// Columns of this matrix are perpendicular with length 11. Integer entries
+// keep both patterns continuous when wind drift wraps at 32 tiles on any axis.
+const HEAP_TURN: mat3x3<f32> = mat3x3<f32>(
+    vec3<f32>(9.0, 2.0, -6.0), vec3<f32>(2.0, 9.0, 6.0), vec3<f32>(6.0, -6.0, 7.0)
+);
 
 // The shape volume's value at a texel (Perlin-Worley lifted by Worley fBm, about 0.64-0.97).
 fn shape_value(s: vec4<f32>) -> f32 {
@@ -746,19 +775,39 @@ fn spread(v: f32) -> f32 {
     return 1.0 / (1.0 + exp(-41.5 * (v - 0.833)));
 }
 
-// The share of a layer's clouds seen as their mean (`layer_density`'s `avg`) at a footprint of fp m, for a
-// layer whose clouds are `cumulus` cumuliform: solid heaps (up to about half the noise's 1.5 km cells wide)
-// from a quarter of a cell on, before they shrink below the traced texels (which then caught some and
-// missed others, the noise's tiles in stripes from 400 km); veils, a texture over the whole area, from
-// a tenth on.
+// A footprint grows roughly exponentially on approach. Keep the broad shapes until
+// a texel spans most of a heap. The finer lobes and the erosion fade earlier, at
+// their own scales. A short linear fade here once drew a moving wall of grey.
 fn far_share(fp: f32, cumulus: f32) -> f32 {
-    return smoothstep(mix(0.1, 0.015, cumulus), mix(0.5, 0.06, cumulus), fp * cv.params.y);
+    let size = max(fp * cv.params.y, 1e-6);
+    let solid = smoothstep(-4.35, -1.18, log2(size));
+    return mix(smoothstep(0.1, 0.5, size), solid, cumulus);
+}
+
+// A cloud field narrower than an orbital pixel is a mean column. Distribute its optical
+// depth over a normalised profile instead of hoping a jittered kilometre step hits a low
+// heap. Do this only from above the atmosphere, never down a horizon from inside a cloud.
+fn column_share(fp: f32) -> f32 {
+    return smoothstep(700.0, 4200.0, fp) * smoothstep(50000.0, 350000.0, cv.cam2.y - cv.atm_flags.w);
+}
+
+// Broken clouds leave gaps where an area average of the weather map alone
+// would put a continuous grey film. The same area is represented by heaps nearby,
+// by a mean column when unresolved, and by the original shell at planetary scale.
+fn mean_column(a: vec4<f32>, cover: f32, h: f32) -> f32 {
+    let layer = max(a.y - a.x, 1.0);
+    let depth = select(layer, type_depth(3, layer), a.w >= 1.0);
+    let filled = mix(0.49, 1.0, smoothstep(0.4, 0.94, cover));
+    let distant = smoothstep(0.06, 0.90, cv.cam2.y / cv.cam.w);
+    let area = cover * mix(1.0, filled, a.w * (1.0 - distant));
+    let u = clamp((h - a.x) / depth, 0.0, 1.0);
+    return -log(1.0 - 0.999 * area) * (6.0 * u * (1.0 - u)) / depth;
 }
 
 // Layer i's density at the sphere-space point x seen with a footprint of fp m. The cover is the
 // flat shells' opacity, so the clouds keep it as their mean opacity seen from above. A cumuliform layer's
-// clouds are solid heaps over a share of the area (`heaps`), dense inside (an optical depth of about 60
-// through them: crisp edges, as real cumulus'); a stratiform layer's are veils over the whole area,
+// clouds are solid heaps over a share of the area (`heaps`), dense inside with soft edges.
+// A stratiform layer's are veils over the whole area,
 // textured by the shape noise, their optical depth the cover's. Beyond the noise's resolution only the
 // mean is left (the flat shells' look from afar). `erode` false leaves the detail noise out (the light
 // march's farther samples).
@@ -768,47 +817,55 @@ fn layer_density(i: i32, x: vec3<f32>, h: f32, fp: f32, wx: vec4<f32>, erode: bo
         return 0.0;
     }
     // SE's cover, shaped by the weather (belts, storms, the day's convection).
-    let cover = weather_cover(cover_at(i, x, fp), wx.x, wx.y, a.z);
+    let cover = layer_cover_at(i, x, fp, wx);
     if cover <= 0.01 {
         return 0.0;
+    }
+    let orbit = column_share(fp);
+    let column_mean = mean_column(a, cover, h) / cv.layer_b[i].z;
+    if orbit >= 1.0 {
+        return column_mean;
     }
     let rc = regional_cover(i, x, wx);
     let sh = layer_shape(a, rc, cover, wx.z, h);
     if sh.d <= 0.0 {
-        return 0.0;
+        return column_mean * orbit;
     }
     let solid = a.w;
     let column = 0.6 * max(sh.depth, 1.0) * cv.layer_b[i].z;
     // Averaged over the whole area (seen from afar): the cover's opacity over the heaps' share of it
     // (after the erosion, which takes about a sixth of it).
-    let avg = -log(1.0 - 0.995 * cover * sh.f * mix(1.0, 0.85, a.w)) / (0.6 * max(sh.md, 1.0) * cv.layer_b[i].z) * sh.d;
-    // The heaps' noise (1.5 km cells), averaged out where they shrink to a few pixels (`far_share`).
-    let freq = cv.params.y;
+    let occupied = mix(0.52, 0.96, smoothstep(0.45, 0.92, rc));
+    let avg = -log(1.0 - 0.995 * cover * sh.f * mix(1.0, occupied, a.w)) / (0.6 * max(sh.md, 1.0) * cv.layer_b[i].z) * sh.d;
+    // Frequency in multiples of 1/32 keeps wind wrap continuous (weather_sim.rs, drift_phase).
+    let freq = cv.params.y * (round(mix(32.0, 15.0, solid)) / 32.0);
     let far = far_share(fp, solid);
     var near = avg;
     if far < 1.0 {
-        // Read on the layer's base for solid clouds (each heap a column whose top its strength sets), in
-        // 3D for veils.
-        let xb = mix(x, x * ((cv.cam.w + a.x) / (cv.cam.w + h)), solid);
-        let n1 = shape_value(textureSampleLevel(shape_tex, repeat_smp, fract((xb - cv.noise_off.xyz) * freq), lod_for(fp, freq, 128.0)));
+        // Keep some vertical coherence without extruding the footprint up
+        // the entire layer. The second pattern below varies freely with height.
+        let xb = x - x * ((h - a.x) * (0.32 * solid) / (cv.cam.w + h));
+        // A mip bigger than the heap's core averages its noise below the threshold
+        // before the optical average can take over. Filter the edge independently.
+        let shape_fp = mix(fp, min(fp, 260.0), solid);
+        let n1 = shape_value(textureSampleLevel(shape_tex, repeat_smp, fract((xb - cv.noise_off.xyz) * freq), lod_for(shape_fp, freq, 128.0)));
         var ms = 0.0;
         var lump = 0.0;
         // (Left out of the march for a body whose clouds are all veils, `HEAPS` not set: compiled in,
         // its registers slowed every veil sample by about a third.)
         @if(HEAPS) {
         if solid > 0.0 {
-            // A second layout, its cells 1.37 times as large and turned, the heaps from either (the
-            // larger of two even values, squared, is even again): the noise's 6 km tile alone lined the
-            // gaps up in rows towards the horizon.
-            let n1b = shape_value(textureSampleLevel(shape_tex, repeat_smp, fract((HEAP_TURN * (xb - cv.noise_off.xyz)) * (0.73 * freq)), lod_for(fp, 0.73 * freq, 128.0)));
+            // The larger of two uniform samples, squared, is uniform again.
+            let turned = HEAP_TURN * (x - cv.noise_off.xyz) * (cv.params.y / 32.0);
+            let n1b = shape_value(textureSampleLevel(shape_tex, repeat_smp, fract(turned), lod_for(shape_fp, cv.params.y * (11.0 / 32.0), 128.0)));
             let ub = max(spread(n1), spread(n1b));
-            // Lumps: the shape noise at 500 m cells moving the heaps' strength by up to 0.3, faded out
-            // before its cells shrink below the footprint.
-            let freq2 = 3.0 * freq;
-            let lw = 1.0 - far_share(fp * 3.0, 1.0);
+            // Fine lobes from the same 3D sample. Fade them before their
+            // cells fall below the sample footprint.
+            let freq2 = 2.75 * cv.params.y;
+            let lw = 1.0 - far_share(fp * 2.75, 1.0);
             if lw > 0.0 {
-                let n2 = shape_value(textureSampleLevel(shape_tex, repeat_smp, fract((x - cv.noise_off.xyz) * freq2), lod_for(fp, freq2, 128.0)));
-                lump = 0.6 * lw * (spread(n2) - 0.5);
+                let n2 = textureSampleLevel(shape_tex, repeat_smp, fract((x - cv.noise_off.xyz) * freq2), lod_for(fp, freq2, 128.0));
+                lump = lw * (0.71 * (spread(shape_value(n2)) - 0.5) + 0.87 * (n2.b - 0.47) + 0.50 * (n2.a - 0.47));
             }
             ms = heaps(a, type_weights(a.w, rc, wx.z), cover, wx.z, ub * ub, h, lump);
         }
@@ -822,13 +879,14 @@ fn layer_density(i: i32, x: vec3<f32>, h: f32, fp: f32, wx: vec4<f32>, erode: bo
         // end makes no line): wispy at a solid cloud's base, billowy (the noise inverted) above it, its
         // tile 450 m for solid clouds (cells of 225, 112 and 56 m: cauliflower; at 900 m smooth lobes)
         // and 900 m for veils.
-        let dfreq = cv.params.z * mix(1.0, 2.0, solid);
+        let dfreq = cv.params.z * (round(mix(32.0, 64.0, solid)) / 32.0);
         let ew = 1.0 - smoothstep(0.1, 0.4, fp * dfreq);
         if erode && max(ms, mv) > 0.0 && ew > 0.0 {
             let e = textureSampleLevel(detail_tex, repeat_smp, fract((x - cv.detail_off.xyz) * dfreq), lod_for(fp, dfreq, 32.0));
-            let efbm = e.r * 0.625 + e.g * 0.25 + e.b * 0.125;
+            let veil = e.r * 0.625 + e.g * 0.25 + e.b * 0.125;
+            let efbm = clamp(0.48 + 2.2 * (e.r * 0.58 + e.g * 0.26 + e.b * 0.16 - 0.46), 0.08, 0.92);
             ms = remap(ms, mix(0.5, mix(efbm, 1.0 - efbm, clamp(sh.hf * 10.0, 0.0, 1.0)), ew) * sh.e, 1.0, 0.0, 1.0);
-            mv = remap(mv, mix(0.5, efbm, ew) * sh.e, 1.0, 0.0, 1.0);
+            mv = remap(mv, mix(0.5, veil, ew) * sh.e, 1.0, 0.0, 1.0);
         } else if max(ms, mv) > 0.0 {
             // (Its mean where it is averaged out, else the clouds grew fatter there: a white band.)
             ms = remap(ms, 0.5 * sh.e, 1.0, 0.0, 1.0);
@@ -836,17 +894,24 @@ fn layer_density(i: i32, x: vec3<f32>, h: f32, fp: f32, wx: vec4<f32>, erode: bo
         }
         // A near-overcast veil closes smoothly in its lower part (its last holes would be pinpricks).
         let close = smoothstep(0.75, 0.95, cover) * (1.0 - wx.z) * (1.0 - smoothstep(0.25, 0.6, sh.hf));
-        // A solid cloud's surface sharpened to about 20 m of the skin (four times as much, about 60 m, made
-        // a soft halo some 30 pixels wide round a cumulus 5 km away), softer where the march's steps are
-        // long (its footprint is at least a quarter of a step: steps of 300 m far away through a 20 m
-        // skin made grainy clouds); inside it an optical depth of 60 through 0.6 of its types' depth
-        // (0.055 /m in a fair-weather cumulus, as real ones: 24 lit their bases nearly as brightly as
-        // their tops).
-        let sharp = clamp(350.0 / (3.0 * fp), 3.0, 16.0);
-        near = (solid * 60.0 * clamp(ms * sharp, 0.0, 1.0) / 0.9
+        // A soft transition at the rim, denser inside. Broaden that rim
+        // where the ray steps would otherwise skip past it.
+        let sharp = clamp(210.0 / (2.0 * fp), 1.75, 2.25);
+        near = (solid * 28.0 * clamp(ms * sharp, 0.0, 1.0) / 0.9
             + (1.0 - solid) * -log(1.0 - min(cover, 0.995)) * mix(clamp(mv * 2.0, 0.0, 1.0), 1.0, close) / 0.8) / column;
     }
-    return mix(near, avg, far);
+    var filtered = mix(near, avg, far);
+    if solid > 0.0 && far > 0.0 && far < 1.0 {
+        // A pixel averages the light through holes and through a cloud, not
+        // the densities. Even 5% of a dense core in the old mix blocked most
+        // of the light. Integrate over the representative thickness here, then
+        // turn the filtered transmission back into extinction for the march.
+        let depth = max(0.4 * sh.md * cv.layer_b[i].z, 1e-5);
+        let through = mix(exp(-near * depth), exp(-avg * depth), far);
+        let optical = -log(max(through, 1e-8)) / depth;
+        filtered = mix(filtered, optical, solid);
+    }
+    return mix(filtered, column_mean, orbit);
 }
 
 struct Sample {
@@ -974,6 +1039,27 @@ fn weather_textured(x: vec3<f32>, fp: f32) -> vec4<f32> {
     return wx;
 }
 
+// DiffMapAlpha None stores colour, not cloud holes. The spare three channels contain
+// square-root linear RGB, in exactly the rotating frame used by the flat tiles.
+fn cloud_albedo(i: i32, x: vec3<f32>, fp: f32) -> vec3<f32> {
+    let tint = cv.layer_c[i].rgb;
+    if cv.layer_look[i].x < 1.5 {
+        return tint;
+    }
+    let turn = cv.layer_b[i].xy;
+    let d = vec3<f32>(turn.x * x.x - turn.y * x.z, x.y, turn.y * x.x + turn.x * x.z);
+    let lod = clamp(log2(max(fp / cv.atm_flags.z, 1e-6)), 0.0, 11.0);
+    let rgb = textureSampleLevel(cover_tex, clamp_smp, d, lod).gba;
+    return tint * rgb * rgb;
+}
+
+fn layer_cover_at(i: i32, x: vec3<f32>, fp: f32, wx: vec4<f32>) -> f32 {
+    if cv.layer_look[i].x > 0.5 {
+        return cv.layer_a[i].z;
+    }
+    return weather_cover(cover_at(i, x, fp), wx.x, wx.y, cv.layer_a[i].z);
+}
+
 // The clouds at x under the weather wx (`weather_textured` there or nearby).
 fn sample_with(x: vec3<f32>, fp: f32, wx: vec4<f32>, erode: bool) -> Sample {
     var s: Sample;
@@ -994,7 +1080,7 @@ fn sample_with(x: vec3<f32>, fp: f32, wx: vec4<f32>, erode: bool) -> Sample {
             s.layer = i;
         }
     }
-    s.albedo = cv.layer_c[s.layer].rgb;
+    s.albedo = cloud_albedo(s.layer, x, fp);
     return s;
 }
 
@@ -1025,7 +1111,7 @@ fn maybe_cloud(x: vec3<f32>, fp: f32) -> bool {
             wx.y = select(0.5 * wx.y, 1.0, wx.y > 0.002);
             read = true;
         }
-        let c = weather_cover(cover_at(i, x, fp), wx.x, wx.y, a.z);
+        let c = layer_cover_at(i, x, fp, wx);
         if c <= 0.01 {
             continue;
         }
@@ -1033,7 +1119,7 @@ fn maybe_cloud(x: vec3<f32>, fp: f32) -> bool {
         // them the air is clear. (Marched finely up to the layer's top, 9 km on Earth over heaps a
         // kilometre tall, a cumulus field cost twice as much.)
         @if(HEAPS) {
-        if a.w > 0.99 && h - a.x > heaps_ceiling(a, type_weights(a.w, regional_cover(i, x, wx), wx.z), c, wx.z) + 150.0 {
+        if a.w > 0.99 && column_share(fp) <= 0.0 && h - a.x > heaps_ceiling(a, type_weights(a.w, regional_cover(i, x, wx), wx.z), c, wx.z) + 150.0 {
             continue;
         }
         }
@@ -1055,7 +1141,7 @@ fn light_column(x: vec3<f32>, fp: f32, mu: f32, wx: vec4<f32>) -> f32 {
         if h >= a.y || a.z <= 0.0 {
             continue;
         }
-        let cover = weather_cover(cover_at(i, x, fp), wx.x, wx.y, a.z);
+        let cover = layer_cover_at(i, x, fp, wx);
         if cover <= 0.01 {
             continue;
         }
@@ -1189,20 +1275,36 @@ const GROUND_ALBEDO: vec3<f32> = vec3<f32>(0.10, 0.11, 0.08);
 const FREEZE_K: f32 = 273.15;
 const DUST_ALBEDO: vec3<f32> = vec3<f32>(0.68, 0.5, 0.34);
 
-// Lightning's light at x (sphere space): each flash glows through the cloud around it, and dimmer
-// over some 20 km of the storm's top (the light it scatters out through the cloud: lightning seen
-// from orbit lights the cloud tops over tens of km; the near glow alone was a dim smudge). A gas
-// giant's, some 50 km deep under its main deck's tops, spread over 50 km.
+// A bright local pool inside the storm and a much fainter halo in its anvil.
+// Keep the broad scatter for distant storm tops and for the deep decks of giants.
+fn channel_distance_sq(x: vec3<f32>, start: vec3<f32>, end: vec3<f32>) -> f32 {
+    let line = end - start;
+    let delta = x - start;
+    let t = clamp(dot(delta, line) / max(1.0, dot(line, line)), 0.0, 1.0);
+    let gap = delta - t * line;
+    return dot(gap, gap);
+}
+
 fn lightning_at(x: vec3<f32>) -> vec3<f32> {
     if cv.fx.y < 0.5 {
         return vec3<f32>(0.0);
     }
     var e = 0.0;
     for (var k = 0; k < 8; k++) {
-        let f = flashes[k];
+        let f = flashes[k].source;
         if f.w > 0.0 {
             let r = length(x - f.xyz);
-            e += f.w * select(exp(-r / 6000.0) + 0.2 * exp(-r / 20000.0), exp(-r / 6000.0) + 2.0 * exp(-r / 50000.0), cv.giant.x > 0.5);
+            let halo = mix(0.034, 0.20, smoothstep(15000.0, 140000.0, cv.cam2.y));
+            var storm = 0.68 * exp(-r / 1550.0) + halo * exp(-r / 16000.0);
+            // Illuminate the cloud where the channel actually breaks through it.
+            // The source alone is often buried kilometres inside opaque cloud.
+            if r < 22000.0 && cv.giant.x < 0.5 {
+                let bend = flashes[k].bend.xyz;
+                let a = channel_distance_sq(x, f.xyz, bend);
+                let b = channel_distance_sq(x, bend, flashes[k].tip.xyz);
+                storm += 0.72 * exp(-sqrt(min(a, b)) / 640.0) * smoothstep(0.008, 0.030, flashes[k].event.y);
+            }
+            e += f.w * select(storm, exp(-r / 6000.0) + 2.0 * exp(-r / 50000.0), cv.giant.x > 0.5);
         }
     }
     return FLASH_COLOR * (e * cv.fx2.z);
@@ -1286,7 +1388,14 @@ fn precip_at(x: vec3<f32>, h: f32, li: i32, l_s: vec3<f32>) -> vec3<f32> {
     if h >= base {
         return vec3<f32>(0.0);
     }
-    let snow = air_temp(x, l_s) < FREEZE_K;
+    let temperature = air_temp(x, l_s);
+    // A hot lower atmosphere evaporates the falling drops (virga). In particular
+    // the high deck on Venus cannot send terrestrial rain down to its surface.
+    let survival = 1.0 - smoothstep(328.0, 380.0, temperature);
+    if survival <= 0.0 {
+        return vec3<f32>(0.0);
+    }
+    let snow = temperature < FREEZE_K;
     let fall = select(7.0, 1.5, snow);
     // Where it left the cloud base, drifting with the wind on the way down.
     let xb = normalize(x - cv.wind.xyz * ((base - h) / fall)) * (cv.cam.w + base);
@@ -1294,99 +1403,155 @@ fn precip_at(x: vec3<f32>, h: f32, li: i32, l_s: vec3<f32>) -> vec3<f32> {
     if wb.w < 0.02 {
         return vec3<f32>(0.0);
     }
-    let cover = weather_cover(cover_at(li, xb, 2000.0), wb.x, wb.y, cv.layer_a[li].z);
-    let n = textureSampleLevel(shape_tex, repeat_smp, fract((xb - cv.noise_off.xyz) * (cv.params.y / 1.7)), 2.0).g;
+    let cover = layer_cover_at(li, xb, 2000.0, wb);
+    let n = textureSampleLevel(shape_tex, repeat_smp, fract((xb - cv.noise_off.xyz) * (cv.params.y * (19.0 / 32.0))), 2.0).g;
     // A deck's steady rain falls everywhere under it, showers in shafts.
     let shaft = mix(1.0, smoothstep(0.3, 0.65, n), clamp(wb.z * 1.5, 0.0, 1.0)) * smoothstep(0.45, 0.85, cover);
-    let sigma = wb.w * 2.5e-3 * shaft * smoothstep(base, base - 300.0, h) * select(1.0, 1.6, snow);
+    let sigma = wb.w * smoothstep(0.02, 0.06, wb.w) * survival * 2.5e-3 * shaft * (1.0 - smoothstep(base - 300.0, base, h)) * select(1.0, 1.6, snow);
     return vec3<f32>(sigma, select(0.0, 1.0, snow), cover);
 }
 
-// The part of the ray o + t d below height h, up to t_max and at most `cap` long.
-fn below(h: f32, a: f32, b: f32, t_max: f32, cap: f32) -> vec2<f32> {
-    let s = sphere_hits(h, a, b);
-    if s.x > s.y || s.y <= 0.0 {
-        return vec2<f32>(1.0, -1.0);
-    }
-    let t0 = max(s.x, 0.0);
-    return vec2<f32>(t0, min(min(s.y, t_max), t0 + cap));
+// Clip each medium independently to the visible part of this pass. Sharing the dust
+// layer's 8 km interval left rain only one sample, or none at all. Never take a
+// second copy of the near air when the far pass begins.
+fn below(h: f32, a: f32, b: f32, d: vec3<f32>, bounds: vec2<f32>, cap: f32) -> vec2<f32> {
+    let s = sphere_hits(h, a, b, d);
+    let start = max(s.x, 0.0);
+    return vec2<f32>(max(start, bounds.x), min(min(s.y, bounds.y), start + cap));
 }
 
 struct Media {
     light: vec3<f32>,
     trans: f32,
+    dist: f32,
 };
 
-// The weather in the air along the ray up to t_max: rain and snow shafts and dust in ten samples,
-// fog near the ground integrated over its height (120 m scale), all lit by the star and the sky.
-fn media(o: vec3<f32>, d: vec3<f32>, a: f32, b: f32, t_max: f32, cos_t: f32, l_s: vec3<f32>, jit: f32) -> Media {
-    var m: Media;
-    m.light = vec3<f32>(0.0);
-    m.trans = 1.0;
-    let rain_on = cv.fx.x > 0.5;
-    let dust_on = cv.fx.w > 0.5;
-    let li = select(-1, rain_layer(), rain_on);
-    let top = max(select(0.0, cv.layer_a[max(li, 0)].x, li >= 0), select(0.0, 8000.0, dust_on));
-    let seg = below(top, a, b, t_max, 60000.0);
-    if top > 0.0 && seg.y > seg.x {
-        let dt = (seg.y - seg.x) / 10.0;
-        for (var i = 0; i < 10; i++) {
-            let x = o + d * (seg.x + (f32(i) + jit) * dt);
-            let h = length(x) - cv.cam.w;
-            var pr = vec3<f32>(0.0);
-            if li >= 0 {
-                pr = precip_at(x, h, li, l_s);
-            }
-            var dust = 0.0;
-            if dust_on {
-                dust = textureSampleLevel(fx_tex, clamp_smp, x, 0.0).g * 1.2e-3 * exp(-max(h, 0.0) / 2500.0);
-            }
-            let sigma = pr.x + dust;
-            if sigma > 1e-8 {
-                let al = air_light(x, l_s, pr.z);
+// Integrate an exponential vertical profile over a line segment. Constant-density
+// air below the datum still has a finite integral. Subtracting two clamped heights
+// and dividing by the raw height difference used to cut holes through fog banks.
+fn scale_height(h0: f32, h1: f32, height: f32) -> f32 {
+    let lo = min(h0, h1);
+    let hi = max(h0, h1);
+    if hi <= 0.0 {
+        return 1.0;
+    }
+    if hi - lo < 0.01 * height {
+        return exp(-max(0.0, (lo + hi) * 0.5) / height);
+    }
+    return (max(-lo, 0.0) + height * (exp(-max(lo, 0.0) / height) - exp(-hi / height))) / (hi - lo);
+}
+
+// Sum optical depths over the real path to the scene. Fog and dust are smooth
+// fields in the weather cube. Integrating their vertical falloff removes the
+// horizon bands that jittered point samples left, particularly near the ground.
+fn media(o: vec3<f32>, d: vec3<f32>, a: f32, b: f32, bounds: vec2<f32>, surface_t: f32, cos_t: f32, l_s: vec3<f32>) -> Media {
+    var m = Media(vec3<f32>(0.0), 1.0, 0.0);
+    if bounds.y <= bounds.x || cv.giant.x > 0.5 {
+        return m;
+    }
+    let datum = cv.surface_phase.w;
+    var weight = 0.0;
+    var moment = 0.0;
+    var source = vec3<f32>(0.0);
+    let li = rain_layer();
+    if cv.fx.x > 0.5 && li >= 0 {
+        let seg = below(cv.layer_a[li].x, a, b, d, bounds, 52000.0);
+        if seg.y > seg.x {
+            let dt = (seg.y - seg.x) / 8.0;
+            for (var i = 0; i < 8; i++) {
+                let t = seg.x + (f32(i) + 0.5) * dt;
+                let x = o + d * t;
+                let pr = precip_at(x, length(x) - cv.cam.w, li, l_s);
+                if pr.x <= 1e-8 {
+                    continue;
+                }
                 let snow = pr.y > 0.5;
-                let src = pr.x * select(vec3<f32>(0.6), vec3<f32>(0.95), snow) * air_scatter(al, cos_t, select(0.6, 0.4, snow))
-                    + dust * DUST_ALBEDO * air_scatter(al, cos_t, 0.6);
-                let st = exp(-sigma * dt);
-                m.light += m.trans * src * (1.0 - st) / sigma;
-                m.trans *= st;
+                let tau = pr.x * dt * select(0.52, 0.65, snow);
+                let al = air_light(x, l_s, pr.z);
+                source += tau * select(0.74, 0.95, snow) * air_scatter(al, cos_t, select(0.48, 0.32, snow));
+                weight += tau;
+                moment += tau * t;
             }
         }
     }
-    if cv.fx.z > 0.5 {
-        let fs = below(1500.0, a, b, t_max, 40000.0);
-        if fs.y > fs.x {
-            // Four pieces along which the height changes linearly.
-            let dt = (fs.y - fs.x) / 4.0;
-            var h0 = length(o + d * fs.x) - cv.cam.w;
-            var tau = 0.0;
-            for (var k = 1; k <= 4; k++) {
-                let x1 = o + d * (fs.x + f32(k) * dt);
-                let h1 = length(x1) - cv.cam.w;
-                let s0 = textureSampleLevel(fx_tex, clamp_smp, x1, 0.0).r * 0.012;
-                let e0 = exp(-max(h0, 0.0) / 120.0);
-                let e1 = exp(-max(h1, 0.0) / 120.0);
-                var piece = e0;
-                if abs(h1 - h0) > 0.5 {
-                    piece = (e0 - e1) * 120.0 / (h1 - h0);
+    // The wide dust column and the shallow, cool fog layer. Sample the middle of
+    // each segment and use the same lighting on either side of the layer boundary.
+    for (var j = 0; j < 2; j++) {
+        let fog = j == 1;
+        if select(cv.fx.w, cv.fx.z, fog) < 0.5 {
+            continue;
+        }
+        let height = select(2100.0, 115.0, fog);
+        // The relief midpoint can sit kilometres above a valley. Filling that
+        // whole column at sea-level fog density made individual weather cells
+        // visible as opaque blue blocks from orbit. Follow the visible ground
+        // down into basins, stopping at the tangent on a ray across the limb.
+        // Use the unsplit ray so the two passes agree on the same vertical profile.
+        var base = datum;
+        if fog && datum > 0.0 {
+            let closest = clamp(-b / a, 0.0, surface_t);
+            base = min(datum, length(o + d * closest) - cv.cam.w);
+        }
+        let seg = below(base + height * 6.0, a, b, d, bounds, select(70000.0, 38000.0, fog));
+        if seg.y <= seg.x {
+            continue;
+        }
+        let dt = (seg.y - seg.x) / 5.0;
+        var h0 = length(o + d * seg.x) - cv.cam.w - base;
+        var tau = 0.0;
+        var centre = 0.0;
+        for (var i = 0; i < 5; i++) {
+            let t = seg.x + (f32(i) + 0.5) * dt;
+            let x = o + d * t;
+            let h1 = length(o + d * (t + dt * 0.5)) - cv.cam.w - base;
+            let wx = textureSampleLevel(fx_tex, clamp_smp, x, 0.0);
+            let strength = select(wx.g, wx.r, fog);
+            // Suppress the faint tail of a weather cell, not the entire horizon.
+            let bank = smoothstep(0.008, select(0.115, 0.063, fog), strength);
+            var density = strength * bank * select(0.00070, 0.0034, fog);
+            // A weather cell can be 80 km wide. Break a uniform sheet of fog into
+            // slowly drifting banks. Integrate only detail wider than the sample
+            // spacing, fading to its mean for long rays and orbital views.
+            if fog && density > 1e-7 {
+                let fp = max(0.48 * dt, t * 0.001);
+                let freq = cv.params.y;
+                let local = 1.0 - smoothstep(250.0, 1300.0, fp);
+                var billow = 0.5;
+                if local > 0.0 {
+                    let tex = textureSampleLevel(shape_tex, repeat_smp, fract((x - cv.noise_off.xyz) * freq), max(1.5, lod_for(fp, freq, 128.0)));
+                    billow = mix(billow, spread(shape_value(tex)), local);
                 }
-                tau += s0 * piece * dt;
-                h0 = h1;
+                density *= mix(0.30, 1.20, billow);
             }
-            if tau > 1e-5 {
-                let al = air_light(o + d * mix(fs.x, fs.y, 0.7), l_s, 0.0);
-                let tf = exp(-tau);
-                let fog = (1.0 - tf) * 0.9 * air_scatter(al, cos_t, 0.7);
-                // Seen from inside the fog it is in front of the rest, from above behind it.
-                if cv.cam2.y < 1500.0 {
-                    m.light = fog + tf * m.light;
-                } else {
-                    m.light += m.trans * fog;
-                }
-                m.trans *= tf;
-            }
+            let step_od = density * dt * scale_height(h0, h1, height);
+            tau += step_od;
+            centre += step_od * t;
+            h0 = h1;
+        }
+        if tau > 1e-5 {
+            let x = o + d * (centre / tau);
+            let al = air_light(x, l_s, 0.0);
+            let tint = select(DUST_ALBEDO, vec3<f32>(0.80, 0.88, 0.98), fog);
+            source += tau * tint * air_scatter(al, cos_t, select(0.50, 0.36, fog));
+            weight += tau;
+            moment += centre;
         }
     }
+    if weight <= 1e-5 {
+        return m;
+    }
+    m.dist = moment / weight;
+    m.trans = exp(-min(weight, 40.0));
+    var radiance = source / weight + lightning_at(o + d * m.dist) * 0.065;
+    // SpaceEngine's aerial perspective is already in the scene behind us. Restore
+    // only the light between the observer and the part the weather obscures.
+    if cv.atm_flags.x > 0.5 && m.dist > 40.0 {
+        let to_km = cv.atm.radii.x / cv.cam.w;
+        let air = atm_path(cv.atm, inscatter_tex, transmittance_tex, clamp_smp,
+            o * to_km, normalize(d), l_s, length(d) * m.dist * to_km);
+        radiance = radiance * air.transmittance + cv.sun_light.rgb * cv.sun_dir.w * cv.atm_flags.y * air.inscatter;
+    }
+    m.light = (1.0 - m.trans) * radiance;
     return m;
 }
 
@@ -1493,8 +1658,17 @@ fn step_rate(pcs: array<vec2<f32>, 8>, lo: f32, hi: f32, steps: f32) -> f32 {
 // 4 km, each step at nearly the same heights in it: as the camera's height changed the steps' heights
 // moved, and whole cloud features in the layer came and went as the user zoomed, the user's
 // 2026-11-04 video.)
+fn solid_deck() -> bool {
+    return cv.giant.x < 0.5 && cv.layer_look[0].x > 0.5 && cv.layer_a[1].z <= 0.0;
+}
+
 fn march_dt(tw: f32, q: f32, lo: f32, cap: f32, foot: f32, piece: f32, per_piece: bool) -> f32 {
-    let dt = max(clamp(q * tw, lo, cap), foot * tw);
+    // A partly crossed opaque sheet can have less than one ordinary step left.
+    // Integrate whole midpoint intervals, down to its very last few metres.
+    if solid_deck() && piece < 1200.0 {
+        return piece / max(8.0, ceil(piece / lo));
+    }
+    let dt = min(piece, max(clamp(q * tw, lo, cap), foot * tw));
     return select(dt, min(dt, max(piece * 0.125, lo)), per_piece);
 }
 
@@ -1502,16 +1676,17 @@ fn march_dt(tw: f32, q: f32, lo: f32, cap: f32, foot: f32, piece: f32, per_piece
 // for k < 4 on the way down through band k (in through its top, out through its bottom, or all of it
 // where the ray turns inside the band), for k >= 4 on the way back up through band 7 - k; clipped to
 // lo..hi (empty: y <= x). The gaps between the bands are left out of the march.
-fn ray_piece(k: i32, a: f32, b: f32, lo: f32, hi: f32) -> vec2<f32> {
+fn ray_piece(k: i32, a: f32, b: f32, d: vec3<f32>, lo: f32, hi: f32) -> vec2<f32> {
     let band = cv.bands[select(7 - k, k, k < 4)];
     if band.y <= band.x {
         return vec2<f32>(1.0, -1.0);
     }
-    let top = sphere_hits(band.y, a, b);
+    let only_heaps = cv.giant.x < 0.5 && cv.layer_a[0].w >= 1.0 && cv.layer_a[1].z <= 0.0;
+    let top = sphere_hits(select(band.y, band.x + type_depth(3, band.y - band.x), only_heaps), a, b, d);
     if top.x > top.y {
         return vec2<f32>(1.0, -1.0);
     }
-    let bot = sphere_hits(band.x, a, b);
+    let bot = sphere_hits(band.x, a, b, d);
     let through = bot.x <= bot.y;
     var p = vec2<f32>(top.x, select(top.y, bot.x, through));
     if k >= 4 {
@@ -1549,7 +1724,7 @@ fn trace(in: FullscreenVertexOutput) -> Trace {
     // the radius the surface isn't drawn at all.
     if cv.giant.x > 0.5 && limit < FAR && cv.cam2.y > 0.0 && length(o + d * limit) < cv.cam.w * 1.002 {
         // Where this ray meets the surface, or comes nearest to it.
-        let s = sphere_hits(0.0, a, b);
+        let s = sphere_hits(0.0, a, b, d);
         let t = select(-b / a, s.x, s.x <= s.y);
         if t > 0.0 && limit >= 0.5 * t {
             limit = FAR;
@@ -1557,14 +1732,23 @@ fn trace(in: FullscreenVertexOutput) -> Trace {
     }
     let bottom_h = cv.cam2.z;
     let top_h = cv.atm_flags.w;
-    let ground = sphere_hits(min(bottom_h, 0.0) - 500.0, a, b);
+    // Water is transparent and leaves the bed in the opaque depth texture.
+    // Integrating another 500 m of fog there obscured the sea even from orbit.
+    let floor_h = select(min(bottom_h, 0.0) - 500.0, 0.0, cv.wind.w > 0.5);
+    let ground = sphere_hits(floor_h, a, b, d);
     var t_max = limit;
     if ground.x <= ground.y && ground.y > 0.0 {
-        t_max = min(t_max, max(ground.x, 0.0));
+        // Beneath a giant's bottom deck there is no solid ground. An upward
+        // ray still crosses that deck. Clipping such rays to zero exposed the
+        // sky again in the gap before the camera's depth limit.
+        if cv.giant.x < 0.5 || cv.cam2.y >= floor_h || b <= 0.0 {
+            t_max = min(t_max, max(ground.x, 0.0));
+        }
     }
     // The part of the ray (`CloudSize::params` w): all of it, beyond the near pass's range, within it.
     let mode = cs.params.w;
     let r_near = cv.lod.z;
+    let surface_t = t_max;
     if mode > 1.5 {
         t_max = min(t_max, r_near);
     }
@@ -1579,36 +1763,31 @@ fn trace(in: FullscreenVertexOutput) -> Trace {
         mix(hg(cos_t, 0.2), hg(cos_t, -0.0625), 0.35),
         mix(hg(cos_t, 0.1), hg(cos_t, -0.03125), 0.35),
     );
-    // The weather in the air, drawn even where the ray meets no cloud.
-    // (The near pass draws the clouds only: the far one has the air's weather over the whole ray.)
-    var m: Media;
-    m.light = vec3<f32>(0.0);
-    m.trans = 1.0;
-    if mode < 1.5 {
-        m = media(o, d, a, b, t_max, cos_t, l_s, fract(jitter(in.position.xy) + 0.5));
-        m.light *= cv.lod.y;
-        m.trans = mix(1.0, m.trans, cv.lod.y);
+    // Trace weather and clouds over the same intervals, even on a ray with no cloud.
+    let t_lo = select(0.0, r_near, mode > 0.5 && mode < 1.5);
+    let m = media(o, d, a, b, vec2<f32>(t_lo, t_max), surface_t, cos_t, l_s);
+    if m.trans < 0.995 {
+        out.dist.x = m.dist;
     }
-    out.light = vec4<f32>(m.light, m.trans);
+    out.light = vec4<f32>(m.light * cv.lod.y, mix(1.0, m.trans, cv.lod.y));
     // An atmosphere without cloud layers (its fog and dust only), or beyond the far cross-fade (the
     // flat shells draw the clouds).
     if top_h <= 0.0 || cv.lod.x <= 0.0 {
         out.light = giant_dark(out.light, out.dist.x);
         return out;
     }
-    let top = sphere_hits(top_h, a, b);
+    let top = sphere_hits(top_h, a, b, d);
     if top.y <= 0.0 || top.x > top.y {
         out.light = giant_dark(out.light, out.dist.x);
         return out;
     }
     // The ray's pieces inside the cloud bands (`ray_piece`): the march goes through them alone, its
     // steps spread over them (the gaps between the layers left out).
-    let t_lo = select(0.0, r_near, mode > 0.5 && mode < 1.5);
     var pcs: array<vec2<f32>, 8>;
     var total = 0.0;
     var first = vec2<f32>(-1.0);
     for (var k = 0; k < 8; k++) {
-        let p = ray_piece(k, a, b, t_lo, t_max);
+        let p = ray_piece(k, a, b, d, t_lo, t_max);
         pcs[k] = p;
         if p.y > p.x {
             total += p.y - p.x;
@@ -1634,7 +1813,19 @@ fn trace(in: FullscreenVertexOutput) -> Trace {
     let dt_cap = max(dt0, total / (24.0 * fine_n));
     var q = 0.0;
     if mode < 1.5 {
-        q = max(step_rate(pcs, d_min, dt_cap, n_steps), 0.004 / fine_n);
+        // At 100 km, 0.004 steps straight over many fair-weather clouds.
+        q = select(0.004, 0.00135, cv.giant.x < 0.5 && cv.layer_a[0].w > 0.5) / fine_n;
+        // No bisection when the minimum rate already fits the step budget.
+        // This is the common case looking down from outside the atmosphere.
+        if total > d_min * n_steps {
+            var count = 0.0;
+            for (var k = 0; k < 8; k++) {
+                count += steps_over(pcs[k], q, d_min, dt_cap);
+            }
+            if count > n_steps {
+                q = step_rate(pcs, d_min, dt_cap, n_steps);
+            }
+        }
     }
     let has_atm = cv.atm_flags.x > 0.5;
     let to_km = cv.atm.radii.x / cv.cam.w;
@@ -1649,9 +1840,9 @@ fn trace(in: FullscreenVertexOutput) -> Trace {
     // light most of the march's cost).
     var last_k = vec3<f32>(0.0);
     var reuse_ok = false;
-    let jit = jitter(in.position.xy);
+    let jit = select(jitter(in.position.xy), 0.5, solid_deck());
     let lo = select(dt0, d_min, mode < 1.5);
-    let foot = 0.4 / fine_n * px_angle;
+    let foot = select(0.4, 0.18, cv.giant.x < 0.5 && cv.layer_a[0].w > 0.5) / fine_n * px_angle;
     let far = mode < 1.5;
     // Each piece from a start jittered over its whole first step (over less of it, the steps sat at
     // the same distances into the piece on every frame).
@@ -1682,7 +1873,7 @@ fn trace(in: FullscreenVertexOutput) -> Trace {
         while t >= t_off + max(pc.y - pc.x, 0.0) && pk < 7 {
             t_off += max(pc.y - pc.x, 0.0);
             pk += 1;
-            pc = ray_piece(pk, a, b, t_lo, t_max);
+            pc = pcs[pk];
             moved = true;
         }
         if moved {
@@ -1695,7 +1886,9 @@ fn trace(in: FullscreenVertexOutput) -> Trace {
         let fp = max(tw * px_angle, dt * 0.25);
         if coarse {
             let long = max(min(4.0 * dt, dt_cap), dt);
-            if maybe_cloud(x, max(fp, long)) {
+            // Never skip the tail of a band. It can hold the entire cloud base,
+            // particularly when looking down through clear air above small heaps.
+            if tw + long >= pc.y || maybe_cloud(x, max(fp, long)) {
                 coarse = false;
                 empty = 0;
                 fine_until = t + long;
@@ -1785,7 +1978,7 @@ fn trace(in: FullscreenVertexOutput) -> Trace {
             // blackrack's four: a soft glow deep inside), and the diffuse light deep in the cloud, as a
             // thick conservative slab transmits it (two-stream: 1 / (1 + 3/4 (1 - g) tau), g 0.85),
             // radiating evenly: a cloud top about as bright as a white Lambert surface, the base of a
-            // cumulus (an optical depth of about 60 through it) a tenth of that. The slab takes the
+            // cumulus dimmer according to the depth above it. The slab takes the
             // star's light as a horizontal surface does (by the sun's height), towers' sides some of it
             // at any height. The bounces grow with the local density (blackrack's: dense cores glow, thin
             // edges stay dim).
@@ -1820,7 +2013,33 @@ fn trace(in: FullscreenVertexOutput) -> Trace {
             // a mean land's colour below.
             let ground = e_sun * (max(mu, 0.0) * (1.0 - open) * 0.8 / PI) * GROUND_ALBEDO * absorb;
             let albedo = smp.albedo;
-            last_k = albedo * (e_sun * ms + ambient + ground + (night_light(x, r, up, d, fp, vx, open, dense, e_sun, smp) + cv.sun_light.w / PI) * absorb + lightning_at(x));
+            var scattered = albedo * (e_sun * ms + ambient + ground);
+            // Let skylight cool the shadowed side of a cumulus. Only shade details
+            // whose optical path to the sun we resolved, never the distant mean.
+            if la.w > 0.0 && cv.giant.x < 0.5 {
+                let fill = mix(vec3<f32>(0.57, 0.65, 0.77), vec3<f32>(1.12, 1.10, 1.08), exp(-0.41 * od_d));
+                scattered *= mix(vec3<f32>(1.0), fill, la.w * (1.0 - far_share(fp, 1.0)));
+            }
+            // The mean column reflects as the same catalog cloud seen farther out. An
+            // opaque, highly scattering deck keeps this light at its top on approach,
+            // while its underside and interior retain the volume's own self-shadow.
+            let look = cv.layer_look[li];
+            let above = -dot(normalize(d), up);
+            let deck = select(0.0, smoothstep(-0.25, 0.25, above) * smoothstep(0.0, 0.45, hf), look.x > 0.5);
+            let reflector = max(deck, column_share(fp));
+            if reflector > 0.0 && cv.giant.x < 0.5 {
+                let nl = max(mu, 0.0);
+                let hapke = mix(1.0, 1.0 / (nl + abs(above) + 0.001), look.w);
+                let cov = layer_cover_at(li, x, fp, smp.wx);
+                var reflected = albedo * (e_sun * (nl * hapke / PI)
+                    + e_top * ATM_AMBIENT_SCALE * cov * (nl * cv.layer_c[li].w + sky));
+                if look.y > 0.0 {
+                    let forward = exp2(-sqrt(max(0.0, 0.5 - 0.5 * cos_t)) * look.z - look.z);
+                    reflected += e_sun * (look.y / PI * mix(0.5 * mix(nl, 1.0, cov), 1.0, forward));
+                }
+                scattered = mix(scattered, reflected, reflector);
+            }
+            last_k = scattered + albedo * ((night_light(x, r, up, d, fp, vx, open, dense, e_sun, smp) + cv.sun_light.w / PI) * absorb + lightning_at(x));
             if cv.giant.x > 0.5 {
                 // (A collision's heat where its tile changed: the hotter of the two; without one, the giant's alone, as
                 // it always was.)
@@ -1841,7 +2060,11 @@ fn trace(in: FullscreenVertexOutput) -> Trace {
         t += dt;
         fine_end = t;
     }
-    var dist = min(0.5 * (first.x + first.y), out.dist.x);
+    // The early exit above leaves up to 0.5% of the background. In HDR that
+    // residual is enough for a sun to saturate the flare probe even through
+    // thousands of metres of opaque cloud. Finish extinction continuously.
+    trans *= smoothstep(0.005, 0.025, trans);
+    var dist = min(0.5 * (first.x + first.y), limit);
     if w_sum > 1e-4 {
         dist = t_sum / w_sum;
     }
@@ -1854,7 +2077,7 @@ fn trace(in: FullscreenVertexOutput) -> Trace {
         let v = normalize(d);
         var hd = dist;
         if cv.giant.x > 0.5 {
-            let g = sphere_hits(0.0, a, b);
+            let g = sphere_hits(0.0, a, b, d);
             if g.x <= g.y && g.x > 0.0 {
                 hd = min(hd, g.x);
             }
@@ -1881,18 +2104,19 @@ fn trace(in: FullscreenVertexOutput) -> Trace {
             light += (1.0 - trans) * ga * cv.atm_flags.y * pg.inscatter;
         }
     }
-    // Within the far cross-fade the flat shells draw the rest.
-    light *= cv.lod.x;
-    trans = mix(1.0, trans, cv.lod.x);
-    // The weather's air below the clouds is in front of them seen from under them, behind them from
-    // above.
-    if cv.cam2.y < bottom_h {
-        out.light = vec4<f32>(m.light + m.trans * light, m.trans * trans);
-    } else {
-        out.light = vec4<f32>(light + trans * m.light, trans * m.trans);
-    }
+    // Sort by the actual optical centres, not the camera crossing the cloud base.
+    // The latter changed every ray's order on the same frame.
+    let front = smoothstep(-150.0, 150.0, dist - m.dist);
+    let air_w = (1.0 - m.trans) * mix(trans, 1.0, front);
+    let cloud_w = (1.0 - trans) * mix(1.0, m.trans, front);
+    out.light = vec4<f32>(mix(light + trans * m.light, m.light + m.trans * light, front), m.trans * trans);
+    // Occlude weather with the *whole* column, then fade the completed volume over
+    // the shells. Fading cloud and air separately exposed rain through opaque Venus.
+    out.light = mix(vec4<f32>(0.0, 0.0, 0.0, 1.0), out.light, cv.lod.x);
     out.light = giant_dark(out.light, dist);
-    out.dist.x = dist;
+    if air_w + cloud_w > 0.005 {
+        out.dist.x = (air_w * m.dist + cloud_w * dist) / (air_w + cloud_w);
+    }
     return out;
 }
 
@@ -1902,7 +2126,7 @@ fn giant_dark(l: vec4<f32>, dist: f32) -> vec4<f32> {
     if cv.giant.x < 0.5 {
         return l;
     }
-    let dark = smoothstep(cv.cam2.z, cv.cam2.z - 2.0 * cv.giant.z, cv.cam2.y) * cv.giant.y * smoothstep(250.0, 400.0, dist);
+    let dark = (1.0 - smoothstep(cv.cam2.z - 2.0 * cv.giant.z, cv.cam2.z, cv.cam2.y)) * cv.giant.y * smoothstep(250.0, 400.0, dist);
     // (A hot giant's into the glow of its depths.)
     return vec4<f32>(mix(l.rgb, deck_glow(1.0e9, 0.0), dark), l.a * (1.0 - dark));
 }
@@ -1958,7 +2182,7 @@ fn resolve(in: FullscreenVertexOutput) -> Resolved {
     if cs.params.w < 1.5 && out.light.a < 0.999 {
         let dir = ray_dir(cloud_uv(lp));
         let px = length(ray_dir(cloud_uv(lp + vec2<i32>(1, 0))) - dir);
-        out.tau.x = cover_tau(dir, px, px).x;
+        out.tau.x = cover_tau(dir, px, px, textureLoad(low_depth, lp, 0).r).x;
     }
     return out;
 }
@@ -1990,7 +2214,7 @@ fn resolve_light(lp: vec2<i32>) -> vec4<f32> {
     // planet's edge).
     if cv.giant.x < 0.5 {
         let ds = (cv.sphere_from_world * vec4<f32>(dir, 0.0)).xyz;
-        let s = sphere_hits(max(cv.atm_flags.w, 8000.0) + 500.0, dot(ds, ds), dot(cv.cam.xyz, ds));
+        let s = sphere_hits(max(cv.atm_flags.w, 8000.0) + 500.0, dot(ds, ds), dot(cv.cam.xyz, ds), ds);
         if s.x > s.y || s.y <= 0.0 {
             return vec4<f32>(0.0, 0.0, 0.0, 1.0);
         }
@@ -2036,7 +2260,8 @@ fn resolve_light(lp: vec2<i32>) -> vec4<f32> {
         return cur;
     }
     // The previous frame's cloud texel under that point (the buffer covers a whole number of blocks).
-    let huv = prev_uv * cs.size.xy / (f32(divisor()) * vec2<f32>(textureDimensions(history_tex)));
+    let shift = select(0.0, 0.5, divisor() > 1);
+    let huv = (prev_uv * cs.size.xy - shift) / (f32(divisor()) * vec2<f32>(textureDimensions(history_tex)));
     if textureSampleLevel(history_tex, clamp_smp, huv, 0.0).a < 0.0 {
         return cur;
     }
@@ -2076,7 +2301,14 @@ fn history_at(uv: vec2<f32>) -> vec4<f32> {
 // layer, read with the footprint of a pixel of angle px. x the optical depth, y how far the clouds
 // there are from their noise (`layer_density`'s `far`, for pixels of angle far_px) and steep enough
 // a crossing: the composite's guide.
-fn cover_tau(dir: vec3<f32>, px: f32, far_px: f32) -> vec2<f32> {
+fn cover_tau(dir: vec3<f32>, px: f32, far_px: f32, limit: f32) -> vec2<f32> {
+    // This is a correction for a remote deck seen from above. Looking down
+    // through ground fog from inside a shell, the positive exit can lie on
+    // the opposite side of the planet. It must never sharpen the local air.
+    let above = smoothstep(0.0, 5000.0, cv.cam2.y - cv.atm_flags.w);
+    if above <= 0.0 || cv.giant.x > 0.5 || cv.lod.x <= 0.0 {
+        return vec2<f32>(0.0);
+    }
     let d = (cv.sphere_from_world * vec4<f32>(dir, 0.0)).xyz;
     let a = dot(d, d);
     let b = dot(cv.cam.xyz, d);
@@ -2088,19 +2320,19 @@ fn cover_tau(dir: vec3<f32>, px: f32, far_px: f32) -> vec2<f32> {
         if la.z <= 0.0 {
             continue;
         }
-        let s = sphere_hits(mix(la.x, la.y, 0.25 + 0.25 * (1.0 - la.w)), a, b);
-        if s.x > s.y || s.y <= 0.0 {
+        let s = sphere_hits(mix(la.x, la.y, 0.25 + 0.25 * (1.0 - la.w)), a, b, d);
+        if s.x > s.y || s.x <= 0.0 || s.x >= limit {
             continue;
         }
-        let t = select(s.y, s.x, s.x > 0.0);
+        let t = s.x;
         let x = cv.cam.xyz + d * t;
-        let wx = weather_at(x);
-        tau += -log(1.0 - 0.995 * weather_cover(cover_at(i, x, t * px), wx.x, wx.y, la.z));
+        let wx = weather_textured(x, t * px);
+        tau += -log(1.0 - 0.995 * layer_cover_at(i, x, t * px, wx));
         let steep = abs(dot(normalize(x), normalize(d)));
         guide = min(guide, far_share(t * far_px, la.w) * smoothstep(0.15, 0.35, steep));
         hit = true;
     }
-    return vec2<f32>(tau, select(0.0, guide, hit));
+    return vec2<f32>(tau, select(0.0, above * guide, hit));
 }
 
 @fragment
@@ -2109,7 +2341,7 @@ fn composite(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let uv = solid_uv(in.position.xy);
     let dist = scene_dist(uv, depth_at(p));
     let div = f32(divisor());
-    let c = in.position.xy / div - 0.5;
+    let c = (in.position.xy - select(0.0, 0.5, div > 1.0)) / div - 0.5;
     let base = vec2<i32>(floor(c));
     let f = c - floor(c);
     let last = vec2<i32>(cs.size.zw) - 1;
@@ -2132,7 +2364,12 @@ fn composite(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         ws[k] = w;
         rs[k] = r;
     }
-    var c4 = acc / max(wsum, 1e-8);
+    // No compatible neighbour (a thin silhouette or a hole in the terrain). Zero RGBA
+    // would mean opaque black, not an empty ray.
+    if wsum < 1e-8 {
+        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    }
+    var c4 = acc / wsum;
     // Far away the clouds are their cover's mean, so their opacity follows the cover where each pixel's
     // ray crosses the layers, finer than the cloud texels: the texels' optical depth per unit of the
     // cover's (`cover_tau`) and light per unit of opacity, carried to this pixel's own cover (edges and
@@ -2140,7 +2377,7 @@ fn composite(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     if cs.params.w < 1.5 && c4.a < 0.999 {
         let dir = ray_dir(uv);
         let px = length(ray_dir(solid_uv(in.position.xy + vec2<f32>(1.0, 0.0))) - dir);
-        let g = cover_tau(dir, px, px * div);
+        let g = cover_tau(dir, px, px * div, dist);
         if g.y > 0.0 {
             var kd = 0.0;
             var s = vec3<f32>(0.0);
@@ -2163,15 +2400,94 @@ fn composite(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     return vec4<f32>(c4.rgb, clamp(c4.a, 0.0, 1.0));
 }
 
-fn hash3(p: vec3<f32>) -> vec3<f32> {
-    var q = fract(p * vec3<f32>(0.1031, 0.1030, 0.0973));
-    q += dot(q, q.yxz + 33.33);
-    return fract((q.xxy + q.yxx) * q.zyx);
+// Incoming rain or snow. The same cloud, temperature and slanted shaft determine the
+// airborne particles, surface impacts and the media seen through the distance.
+fn local_precip() -> vec2<f32> {
+    let li = rain_layer();
+    if cv.fx.x < 0.5 || li < 0 || cv.giant.x > 0.5 || cv.cam2.y >= cv.cam2.z {
+        return vec2<f32>(0.0);
+    }
+    let sun = normalize((cv.sphere_from_world * vec4<f32>(cv.sun_dir.xyz, 0.0)).xyz);
+    let pr = precip_at(cv.cam.xyz, cv.cam2.y, li, sun);
+    let amount = sqrt(max(0.0, pr.x / (2.5e-3 * select(1.0, 1.6, pr.y > 0.5))));
+    return vec2<f32>(min(amount, 1.0) * cv.lod.y, pr.y);
 }
 
-// The weather near the camera, over the scene and its clouds at full resolution: lightning's light
-// on the ground around the flashes, and falling rain (streaks) or snow (flakes) in four layers 2 to
-// 16 m away when the camera is under a raining cloud.
+fn weather_light(sun: vec3<f32>) -> vec3<f32> {
+    let al = air_light(cv.cam.xyz, sun, 1.0);
+    return al.sun * 0.22 + al.sky + (cv.sun_light.rgb * cv.sun_dir.w * max(al.mu, 0.0) * 0.026
+        + vec3<f32>(cv.sun_light.w)) / PI + lightning_at(cv.cam.xyz) * 0.08;
+}
+
+// The surface is reconstructed from actual opaque depth, including uneven terrain
+// and props. Use the same 64 metre period as surface_phase. Each patch receives
+// a new hit at a jittered point. Short glints break off the crown, followed by
+// the much dimmer, widening disturbance of the water film.
+fn splash_at(pos: vec2<f32>, footprint: f32, amount: f32, water: bool) -> vec2<f32> {
+    let q = pos * 5.0;
+    let cell = vec2<u32>(floor(fract(q / 320.0) * 320.0));
+    let seed = (cell.x + 320u * cell.y) * 19001u;
+    let random = weather_rand3(seed);
+    let cycle = cv.fx2.x * (1.4 + random.y * 1.65) + random.x;
+    let age = fract(cycle) / (0.39 + 0.24 * random.y);
+    if age >= 1.0 {
+        return vec2<f32>(0.0);
+    }
+    let hit = weather_rand3(seed + u32(floor(cycle)) * 7u + 23u);
+    if hit.z > amount * 0.92 {
+        return vec2<f32>(0.0);
+    }
+    let p = (fract(q) - (0.235 + hit.xy * 0.53)) * 0.20;
+    let angle = atan2(p.y, p.x + 1e-8);
+    let theta = angle + hit.x * 6.2831853;
+    let d = length(p);
+    let width = max(0.0013, footprint);
+    let size = mix(0.55, 1.0, random.z);
+    let radius = size * (0.003 + 0.036 * sqrt(age));
+    // The water wave expands symmetrically. On rough land a drop breaks
+    // into an uneven crown and leaves a small dark patch.
+    let ripple = radius * (1.0 + select(1.0, 0.13, water) * (0.045 * sin(theta * 3.0) + 0.055 * cos(theta * 5.0)));
+    if d > ripple + 0.013 + width {
+        return vec2<f32>(0.0);
+    }
+    let fade = (1.0 - age) * min(1.0, 0.003 / width);
+    let shock = 1.0 - smoothstep(0.06, 0.43, age);
+    let crest = 1.0 - smoothstep(0.0, width * 1.8, abs(d - ripple));
+    let trough = 1.0 - smoothstep(0.0, width * 2.4, abs(d - ripple + 0.0035));
+    let lobes = max(0.0, 0.7 * sin(6.0 * theta) + 0.46 * cos(9.0 * theta + random.x * 6.28));
+    let crown = 1.0 - smoothstep(0.0, width + 0.001, abs(d - ripple - 0.009 * lobes * shock));
+    let bead = 1.0 - smoothstep(0.0005, size * 0.005 + width, length(p + vec2<f32>(0.001, -0.0015)));
+    let glint = pow(max(0.0, sin(angle + 0.6 * hit.y) + 0.18 * sin(4.0 * theta)), 3.0);
+    let splash = shock * (1.65 * lobes * lobes * crown + 1.9 * bead);
+    if water {
+        let echo = smoothstep(0.09, 0.36, age) * (1.0 - smoothstep(0.0, 1.55 * width, abs(d - 0.62 * radius)));
+        let reflected = (crest + 0.36 * echo) * (0.055 + 0.33 * glint);
+        return vec2<f32>(fade * (reflected + splash), fade * 0.14 * trough);
+    }
+    let rim = crest * (0.032 + 0.42 * glint) + splash;
+    let damp = 1.0 - smoothstep(0.0, radius + 0.008, d);
+    return vec2<f32>(fade * rim, fade * (trough * (0.06 + 0.17 * glint) + 0.38 * damp));
+}
+
+// The same depth boundary for the particles, splashes and their neighbours.
+// The stable near root retains centimetres when the observer is close to water.
+fn weather_depth(scene: f32, ray: vec3<f32>) -> f32 {
+    if cv.wind.w > 0.5 {
+        let sea = sphere_hits(0.0, dot(ray, ray), dot(cv.cam.xyz, ray), ray);
+        if sea.y >= sea.x && sea.x > 0.0 {
+            return min(sea.x, scene);
+        }
+    }
+    return scene;
+}
+
+fn sphere_step(pix: vec2<i32>, ds: vec3<f32>) -> vec3<f32> {
+    let uv = solid_uv(vec2<f32>(pix) + 0.5);
+    let v = (cv.sphere_from_world * vec4<f32>(ray_dir(uv), 0.0)).xyz;
+    return v * min(weather_depth(scene_dist(uv, depth_at(pix)), v), 100.0) - ds;
+}
+
+// Ground illumination and rain impacts, after the cloud composite.
 @fragment
 fn weather_fx(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     var light = vec3<f32>(0.0);
@@ -2203,7 +2519,7 @@ fn weather_fx(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
             }
             // The flashes of the moment, cyan.
             for (var k = 0; k < 8; k++) {
-                let f = flashes[k];
+                let f = flashes[k].source;
                 if f.w > 0.0 {
                     let fd = normalize(f.xyz);
                     let fl = vec2<f32>((atan2(-fd.z, fd.x) + PI) / (2.0 * PI), (0.5 * PI - asin(clamp(fd.y, -1.0, 1.0))) / PI);
@@ -2216,81 +2532,263 @@ fn weather_fx(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         }
     }
     let dir = ray_dir(uv);
-    let dist = scene_dist(uv, depth_at(pix));
     let o = cv.cam.xyz;
     let ds = (cv.sphere_from_world * vec4<f32>(dir, 0.0)).xyz;
+    let scene = scene_dist(uv, depth_at(pix));
+    let dist = weather_depth(scene, ds);
     let l_s = normalize((cv.sphere_from_world * vec4<f32>(normalize(cv.sun_dir.xyz), 0.0)).xyz);
     if cv.fx.y > 0.5 && dist < 1.0e7 {
         let xs = o + ds * dist;
         var e = 0.0;
         for (var k = 0; k < 8; k++) {
-            let f = flashes[k];
+            let f = flashes[k].source;
             if f.w > 0.0 {
-                let q = length(xs - f.xyz) / 4000.0;
-                e += f.w / (1.0 + q * q);
+                let tip = flashes[k].tip.xyz;
+                let q2 = channel_distance_sq(xs, flashes[k].bend.xyz, tip);
+                // Keep the distant flash from bleaching the observer's whole foreground.
+                e += f.w * (0.82 / (1.0 + q2 / 810000.0) + 0.28 / (1.0 + q2 / 36000.0));
             }
         }
         // As on a surface of albedo 0.15.
         light += FLASH_COLOR * (e * cv.fx2.z * 0.15 / PI);
     }
-    let li = rain_layer();
-    if cv.fx.x < 0.5 || li < 0 {
+    let precipitation = local_precip();
+    if precipitation.x < 0.01 || precipitation.y > 0.5 || dist > 24.0 || dist < 0.1 {
         return vec4<f32>(light, trans);
     }
-    let pr = precip_at(o, cv.cam2.y, li, l_s);
-    // Even light rain shows its drops.
-    let amount = clamp(sqrt(pr.x / (2.5e-3 * select(1.0, 1.6, pr.y > 0.5))) * 1.2, 0.0, 1.0);
-    if amount < 0.01 {
-        return vec4<f32>(light, trans);
-    }
-    let snow = pr.y > 0.5;
     let up = normalize(o);
-    let east = normalize(select(cross(vec3<f32>(0.0, 1.0, 0.0), up), vec3<f32>(1.0, 0.0, 0.0), abs(up.y) > 0.999));
-    let north = cross(up, east);
-    let v = normalize(ds);
-    let el = dot(v, up);
-    let hz = v - up * el;
-    let hl = length(hz);
-    if hl < 0.05 {
+    let point = ds * dist;
+    let du = sphere_step(pix + vec2<i32>(1, 0), point);
+    let dv = sphere_step(pix + vec2<i32>(0, 1), point);
+    let normal = cross(du, dv);
+    let slope = dot(normal * sign(-dot(normal, ds)), up) / max(length(normal), 1e-12);
+    let footprint = max(length(du), length(dv));
+    // Reject silhouettes, walls and undersides. Keep fine foliage from turning into
+    // large splashes at discontinuities in depth.
+    let wet = smoothstep(0.40, 0.82, slope) * (1.0 - smoothstep(0.013, 0.045, footprint))
+        * (1.0 - smoothstep(11.0, 24.0, dist));
+    if wet <= 0.0 {
         return vec4<f32>(light, trans);
     }
-    let az = atan2(dot(hz, north), dot(hz, east));
-    // Lit mostly by the sky: the clouds overhead hide the star.
-    let al = air_light(o, l_s, 1.0);
-    let lum = select(vec3<f32>(0.5), vec3<f32>(0.95), snow) * (al.sun * 0.3 + al.sky);
-    let px = length(ray_dir(solid_uv(in.position.xy + vec2<f32>(1.0, 0.0))) - dir);
-    let clock = cv.fx2.x;
-    let fall = select(7.0, 1.2, snow);
-    let cell = select(vec2<f32>(0.22, 1.4), vec2<f32>(0.2, 0.2), snow);
-    for (var k = 0; k < 4; k++) {
-        let rk = 2.0 * exp2(f32(k));
-        let tk = rk / hl;
-        if tk > dist {
-            continue;
-        }
-        var q = vec2<f32>(az * rk, el * tk + fall * clock);
-        if snow {
-            q.x += 0.12 * sin(clock * 1.3 + floor(q.y / cell.y) * 2.1);
-        }
-        let id = floor(q / cell);
-        let f = q / cell - id;
-        let hsh = hash3(vec3<f32>(id, f32(k) * 17.0));
-        if hsh.x > amount * select(0.5, 0.8, snow) {
-            continue;
-        }
-        let dx = abs(f.x - hsh.y) * cell.x;
-        let dy = (f.y - hsh.z) * cell.y;
-        var alpha = 0.0;
-        if snow {
-            let rad = max(0.006, px * tk * 0.7);
-            alpha = smoothstep(rad, rad * 0.4, length(vec2<f32>(dx, dy))) * 0.8;
-        } else {
-            let w = max(0.002, px * tk * 0.8);
-            alpha = smoothstep(w, 0.0, dx) * smoothstep(-0.02, 0.03, dy) * smoothstep(0.4, 0.25, dy) * 0.3;
-        }
-        alpha *= 1.0 - 0.15 * f32(k);
-        light += trans * alpha * lum;
-        trans *= 1.0 - alpha;
+    let local = point + cv.surface_phase.xyz;
+    let n = abs(up);
+    var plane = local.xz;
+    if n.x > max(n.y, n.z) {
+        plane = local.zy;
+    } else if n.z > n.y {
+        plane = local.xy;
     }
+    let water = cv.wind.w > 0.5 && (dist + 0.01 < scene || abs(cv.cam2.y + dot(point, up)) < 0.04);
+    let hit = splash_at(plane, footprint * 0.7, precipitation.x, water);
+    let grazing = pow(1.0 - clamp(-dot(normalize(ds), up), 0.0, 1.0), 4.0);
+    let sky = weather_light(l_s);
+    let film = select(wet * precipitation.x, 0.0, water);
+    light += sky * (wet * hit.x * select(1.08, 1.65, water) + film * grazing * 0.20);
+    trans *= 1.0 - wet * hit.y - film * (0.16 + grazing * 0.06);
     return vec4<f32>(light, trans);
+}
+
+// Same strip pipeline for particles and stroke segments. Geometry is projected in the
+// planet frame so the perspective, camera roll and view straight down all work.
+struct WeatherVertex {
+    @builtin(position) position: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) color: vec4<f32>,
+    // x: kind (rain, snow, lightning), y: distance, z: half-length / radius, w: seed.
+    @location(2) info: vec4<f32>,
+};
+
+fn no_weather() -> WeatherVertex {
+    var out: WeatherVertex;
+    out.position = vec4<f32>(2.0, 2.0, 0.0, 1.0);
+    return out;
+}
+
+fn quad(vertex: u32, start: vec3<f32>, end: vec3<f32>, radius: f32, kind: f32, color: vec4<f32>, seed: f32) -> WeatherVertex {
+    let a = cv.clip_from_sphere * vec4<f32>(start, 1.0);
+    let b = cv.clip_from_sphere * vec4<f32>(end, 1.0);
+    if min(a.w, b.w) < 0.035 {
+        return no_weather();
+    }
+    let line = (b.xy / b.w - a.xy / a.w) * (0.5 * cs.size.xy);
+    let len = length(line);
+    var along = line / max(len, 1e-5);
+    if len < 1e-4 {
+        along = vec2<f32>(sin(seed * 6.2831853), cos(seed * 6.2831853));
+    }
+    let side = vec2<f32>(-along.y, along.x);
+    let corner = vec2<f32>(f32(vertex & 1u), f32(vertex >> 1u)) * 2.0 - 1.0;
+    let clip = select(a, b, corner.y > 0.0);
+    let pad = (side * corner.x + along * corner.y) * radius * 2.0 / cs.size.xy;
+    var out: WeatherVertex;
+    out.position = vec4<f32>(clip.xy + pad * clip.w, clip.zw);
+    let aspect = 0.5 * len / radius;
+    out.uv = corner * vec2<f32>(1.0, aspect + 1.0);
+    out.color = color;
+    out.info = vec4<f32>(kind, select(length(start), length(end), corner.y > 0.0), aspect, seed);
+    return out;
+}
+
+@vertex
+fn weather_vertex(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32) -> WeatherVertex {
+    let clip = cv.clip_from_sphere;
+    let pixels = 0.5 * cs.size.y * length(vec3<f32>(clip[0].y, clip[1].y, clip[2].y));
+    if instance < 2048u {
+        let slot = instance / 256u;
+        let strike = flashes[slot].source;
+        if strike.w < 0.003 || cv.fx.y < 0.5 {
+            return no_weather();
+        }
+        let origin = strike.xyz - cv.cam.xyz;
+        let dist = length(origin);
+        let event = flashes[slot].event;
+        let giant = cv.giant.x > 0.5;
+        // At orbital scales the storm's light in the volume is resolved, not a
+        // one-pixel bolt. The transition uses angular size, also when zooming in.
+        let projected = pixels * select(3500.0, 32000.0, giant) / max(dist, 1.0);
+        if projected < 2.0 {
+            return no_weather();
+        }
+        let bolt = bolt_segment(instance % 256u, strike.xyz, event, cv.cam.w, cv.cam2.z, giant);
+        if bolt.power <= 0.0 {
+            return no_weather();
+        }
+        let foot = pixels * bolt.scale / max(dist, 1.0);
+        let width = clamp(0.65 + foot * 3.5, 0.62, 2.8) * mix(0.57, 1.0, bolt.power);
+        let energy = cv.fx2.z * strike.w * bolt.power * cv.lod.y * smoothstep(2.0, 14.0, projected);
+        return quad(vertex, origin + bolt.start, origin + bolt.end, width * 6.0,
+            2.0, vec4<f32>(FLASH_COLOR * energy, 0.0), event.x);
+    }
+
+    let pr = local_precip();
+    if pr.x < 0.01 {
+        return no_weather();
+    }
+    let id = instance - 2048u;
+    let seed = id * 97u + 1u;
+    let h = weather_rand3(seed + 7u);
+    let snow = pr.y > 0.5;
+    let probability = pow(pr.x, select(0.83, 0.60, snow));
+    if h.x >= probability {
+        return no_weather();
+    }
+    let group = id / 8192u;
+    let phase = cv.particle_phase[group + select(0u, 3u, snow)];
+    // One denser field close to the eye, two over a longer range. Both box
+    // sizes divide the 32 m CPU period, even across a floating-origin shift.
+    // Keep a margin for flutter so a flake always fades before it wraps.
+    let period = select(32.0, 16.0, group == 1u);
+    let range = period * 0.466;
+    var point = (fract(weather_rand3(seed) - phase.xyz / period + 0.5) - 0.5) * period;
+    let up = normalize(cv.cam.xyz);
+    let clock = cv.fx2.x;
+    let twist = h.y * 6.2831853 + clock * (1.2 + 1.7 * h.z);
+    if snow {
+        let swirl = vec3<f32>(sin(twist), cos(twist * 0.83), sin(twist * 0.77));
+        point += (swirl - up * dot(swirl, up)) * (0.08 + 0.16 * h.x);
+    }
+    let dist = length(point);
+    let centre = clip * vec4<f32>(point, 1.0);
+    if dist > range || dist < 0.24 || centre.w <= 0.09 || any(abs(centre.xy) > vec2<f32>(centre.w + 0.5)) {
+        return no_weather();
+    }
+    let wind = cv.wind.xyz - up * dot(cv.wind.xyz, up);
+    let speed = wind * min(1.0, 22.0 / max(0.01, length(wind)));
+    let windage = select(select(0.5, 0.65, group == 1u), select(0.80, 0.78, snow), group == 0u);
+    let velocity = windage * speed - up * phase.w;
+    let sun = normalize((cv.sphere_from_world * vec4<f32>(cv.sun_dir.xyz, 0.0)).xyz);
+    let al = weather_light(sun);
+    let light = al * (0.8 + 0.65 * h.z);
+    let px = pixels / centre.w;
+    let fade = smoothstep(0.24, 0.85, dist) * (1.0 - smoothstep(0.64 * range, range, dist))
+        * smoothstep(0.0, 0.075, probability - h.x);
+    if snow {
+        let size = mix(0.0026, 0.0085, h.y * h.y) * (0.86 + 0.14 * cos(twist));
+        let width = clamp(size * px, 1.65, 11.0);
+        let alpha = 0.96 * fade * min(1.0, 2.5 * size * px);
+        let tail = velocity * min(0.014, size * 1.4 / max(length(velocity), 0.1));
+        return quad(vertex, point - tail, point, width, 1.0, vec4<f32>(light * 1.7, alpha), fract(twist / 6.2831853));
+    }
+    let size = mix(0.00055, 0.00152, h.y);
+    let width = clamp(size * px, 0.94, 2.5);
+    let alpha = fade * (0.215 + 0.285 * h.z) * min(1.0, size * px * 4.3);
+    let travel = velocity * (0.007 + 0.009 * h.y);
+    return quad(vertex, point - travel * 0.5, point + travel * 0.5, width, 0.0, vec4<f32>(light * 1.7, alpha), h.y);
+}
+
+// The cloud is translucent only along the part of the ray in front of this bolt.
+// The depth and resolved buffers have different resolutions. The latter carries
+// transmittance, the former the distance of the trace used for reprojection.
+fn strike_visibility(col: texture_2d<f32>, depth: texture_2d<f32>, pos: vec2<f32>, div: f32, dist: f32) -> f32 {
+    let p = pos / div;
+    let q = vec2<i32>(p / select(1.0, 2.0, quarter()));
+    let cloud_d = textureLoad(depth, min(q, vec2<i32>(textureDimensions(depth)) - 1), 0).r;
+    let tr = textureSampleLevel(col, clamp_smp, p / vec2<f32>(textureDimensions(col)), 0.0).a;
+    let thickness = max(90.0, 0.08 * cloud_d);
+    return mix(1.0, clamp(tr, 0.0, 1.0), smoothstep(cloud_d - thickness, cloud_d + thickness, dist));
+}
+
+@fragment
+fn weather_fragment(in: WeatherVertex) -> @location(0) vec4<f32> {
+    let p = in.position.xy;
+    let dist = in.info.y;
+    let ray = (cv.sphere_from_world * vec4<f32>(ray_dir(solid_uv(p)), 0.0)).xyz;
+    let ground = weather_depth(scene_dist(solid_uv(p), depth_at(vec2<i32>(p))), ray);
+    if dist >= ground {
+        discard;
+    }
+    let axial = max(0.0, abs(in.uv.y) - in.info.z);
+    let r = length(vec2<f32>(in.uv.x, axial));
+    if r >= 1.0 {
+        discard;
+    }
+    if in.info.x > 1.5 {
+        var vis = strike_visibility(far_clouds, far_distance, p, cs.params.x, dist);
+        if cv.lod.z > 0.0 {
+            vis *= strike_visibility(near_clouds, near_distance, p, cv.lod.w, dist);
+        }
+        // The history contains everything down to the terrain. For a channel
+        // under the deck that would include kilometres of rain BEHIND the bolt.
+        // Evaluate extinction only up to the visible point, fading into the
+        // resolved volume as the channel enters the base.
+        if cv.giant.x < 0.5 && cv.cam2.y < cv.cam2.z && dist < 65000.0 {
+            let h = length(cv.cam.xyz + ray * dist) - cv.cam.w;
+            let exposed = (1.0 - smoothstep(-80.0, 340.0, h - cv.cam2.z))
+                * (1.0 - smoothstep(40000.0, 65000.0, dist));
+            if exposed > 0.0 {
+                let sun = normalize((cv.sphere_from_world * vec4<f32>(cv.sun_dir.xyz, 0.0)).xyz);
+                let li = rain_layer();
+                var extinction = 0.000037;
+                for (var j = 0; j < 3; j++) {
+                    let point = cv.cam.xyz + ray * (dist * (f32(j) + 0.5) / 3.0);
+                    let alt = length(point) - cv.cam.w;
+                    if cv.fx.x > 0.5 && li >= 0 {
+                        extinction += precip_at(point, alt, li, sun).x * (0.17 / 3.0);
+                    }
+                    let air = textureSampleLevel(fx_tex, clamp_smp, point, 0.0);
+                    let above = max(alt - cv.surface_phase.w, 0.0);
+                    extinction += (cv.fx.z * air.r * 0.0028 * exp(-above / 115.0)
+                        + cv.fx.w * air.g * 0.0005 * exp(-above / 2100.0)) / 3.0;
+                }
+                vis = mix(vis, exp(-dist * extinction), exposed);
+            }
+        }
+        let bloom = 0.65 * exp(-r * 4.6);
+        let core = 9.4 * exp(-r * r * 108.0);
+        // Short joint caps hide cracks without stacking bright dots at each bend.
+        let falloff = 1.0 - smoothstep(0.02, 0.31, axial);
+        let col = in.color.rgb * vis * falloff * (core * vec3<f32>(1.20, 1.13, 1.0) + bloom * vec3<f32>(0.73, 0.69, 1.0));
+        return vec4<f32>(col, 1.0);
+    }
+    var alpha = in.color.a * (1.0 - smoothstep(0.1, 1.0, r));
+    if in.info.x > 0.5 {
+        let a = atan2(in.uv.y, in.uv.x) + in.info.w * 6.2831853;
+        let edge = 0.85 + 0.11 * cos(6.0 * a) + 0.04 * sin(3.0 * a);
+        alpha = in.color.a * (1.0 - smoothstep(0.22, edge, r));
+    } else {
+        let along = 0.5 + 0.5 * in.uv.y / (1.0 + in.info.z);
+        alpha *= smoothstep(0.0, 0.6, along) * (1.0 - smoothstep(0.86, 1.0, along));
+    }
+    alpha *= smoothstep(0.0, 0.035, ground - dist);
+    return vec4<f32>(in.color.rgb * alpha, 1.0 - alpha);
 }

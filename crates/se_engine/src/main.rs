@@ -92,9 +92,17 @@ use bevy::render::settings::{Backends, RenderCreation, WgpuSettings};
 use bevy_egui::EguiPlugin;
 
 fn main() {
+    if let Err(failure) = std::panic::catch_unwind(run_game) {
+        log_file::report_unhandled();
+        std::panic::resume_unwind(failure);
+    }
+}
+
+fn run_game() {
     // Before anything reads or creates the user folder (version 2's first run copies version 1's).
     let user_dir = settings::prepare_user_dir();
     let mut cfg = config::EngineConfig::from_args();
+    log_file::prepare_recovery(&mut cfg);
     // The port's own files (the assets folder beside the exe in a player's copy): a message, not a black universe.
     ownership::check_assets(&cfg);
     // Friends may play it only with their own SpaceEngine from Steam: asked once, checked every start.
@@ -116,6 +124,7 @@ fn main() {
                 // The port targets Vulkan only.
                 render_creation: RenderCreation::Automatic(Box::new(WgpuSettings {
                     backends: Some(Backends::VULKAN),
+                    memory_hints: bevy::render::settings::MemoryHints::MemoryUsage,
                     ..default()
                 })),
                 ..default()
@@ -132,6 +141,10 @@ fn main() {
     .add_plugins(EguiPlugin::default())
     .add_plugins(display::DisplayPlugin(display))
     .add_plugins((sysbrowser::SysBrowserPlugin, splash::SplashPlugin))
+    // Lighting and shadows are drawn by Sandbox's own shaders. Bevy still binds
+    // two fallback shadow maps for every 3D view even with no Bevy lights.
+    .insert_resource(bevy::light::PointLightShadowMap { size: 1 })
+    .insert_resource(bevy::light::DirectionalLightShadowMap { size: 1 })
     .insert_resource(ClearColor(Color::BLACK))
     .insert_resource(cfg)
     // Core: game data, simulation clock / floating origin, observer.
