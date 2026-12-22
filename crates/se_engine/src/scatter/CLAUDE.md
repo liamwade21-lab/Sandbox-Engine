@@ -127,9 +127,11 @@ port must work without the game installed). Since 2026-11-09 the user ships that
   cells, each blurred to the pixel keeping its light; turned into the field's mean only once the pixel
   spans a good part of a cell, or towns vanish from orbit) and planet.wesl's civ block in `lit_ground`
   (generated planets only; Earth keeps its maps). The land's suitability says where towns stand (a soft
-  threshold), never how dense they are. Their lights switch by the main star's light alone (`s.city`):
-  in SE's light scale a moon's shine is ten times SE's city-light cutoff. Their brightness takes the
-  self-emission setting (`levels.z`), never `levels.y` (0 without a glow map). The culture (lights'
+  threshold), never how dense they are. Earth and generated settlements ease through twilight
+  using the local height of each sun (`ground_light.wesl`), ignoring moonlight. Generated lights take
+  `levels.z` and mapped lights take `levels.y`. Inhabited lava basins have a setback in the unused
+  lights slot. The final 16 vectors per scatter page mark blocked lots. Match the cell fade in
+  `settlement.wesl` to the CPU road field in `city_roads.rs`. The culture (lights'
   colour, towns' colour, coast) is `se_core::procgen::civilization::culture`, carried by
   `PlanetUniform::civ`, `civ_light`, `civ_urban`. The test planets orbit deep-red dwarfs, several
   tidally locked: look down on a night side with `surface LAT LON 15000 -90` (level 2's best is
@@ -174,7 +176,13 @@ port must work without the game installed). Since 2026-11-09 the user ships that
   `earth_species`, `flora_species`, by the places listed at `trees::SPECIES`: keep them in step). The
   port's own leaf cards are in `assets/textures/vegetation/` (power-of-two squares, alpha cut-out).
   The meshes' light is worked out once per instance by the compute pass `light` in scatter_draw.wesl
-  (per vertex it cost 0.9 ms on a forest floor).
+  (per vertex it cost 0.9 ms on a forest floor). The second part of the bucket table holds one row
+  per 1,024 mesh instances (`mesh_batches` in `gpu.rs`). The first row is at `body.counts.w`.
+  Keep `LIGHT_BATCH` a multiple of the lighting shader's 64 threads.
+  A generated planet replaces only its 192 local tree views. Assemble the meshes and pack the mips
+  on the worker. Upload them into the existing colour and normal arrays in small batches. Wait for
+  both arrays before enabling that flora. A new world can interrupt an upload. Keep the species key,
+  layer offset and upload progress together. See `.optimize/bench/city_arrival.sh` for the first descent.
 - Throw's changed ground (P6b; `throw/CLAUDE.md` "Standing on the changed ground"): a collision's draw maps are the
   compute layout's bindings 21 (`state`) and 22 (`look`), 1x1 stand-ins on every other body, and `BodyGpu::surface` /
   `surface_turn` (after `street`, so the cull's `Body` stays a prefix) say when they are bound (one uniform branch

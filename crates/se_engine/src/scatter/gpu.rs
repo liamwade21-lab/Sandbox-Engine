@@ -128,9 +128,9 @@ struct LibGpu {
     counters: Buffer,
     args: Buffer,
     out: Buffer,
-    /// Per drawn instance (as `out`), the meshes' light (f16), and the largest mesh bucket.
+    /// Per drawn instance (as `out`), the meshes' light (f16).
     lights: Buffer,
-    max_mesh_cap: u32,
+    light_batches: u32,
     n_buckets: u32,
     n_draws: u32,
     n_models: u32,
@@ -504,7 +504,56 @@ fn bytes<T: bytemuck::Pod>(v: &[T]) -> &[u8] {
     bytemuck::cast_slice(v)
 }
 
-/// Uploads the library when it changes (its buffers are made once per library).
+/// Write only the changed views, over several frames. The original texture handles
+/// and bind group stay valid for the rest of the library, including Earth.
+fn upload_flora(lib: &ScatterLibrary, queue: &RenderQueue, images: &RenderAssets<GpuImage>) {
+    let Some(upload) = lib.flora_upload.as_ref() else { return };
+    let batch = upload.batch();
+    if batch.is_empty() {
+        return;
+    }
+    let get = |h: &Option<Handle<Image>>| h.as_ref().and_then(|h| images.get(h));
+    let (Some(color), Some(normal)) = (get(&lib.impostor_color), get(&lib.impostor_normal)) else { return };
+    for (i, mip) in upload.mips.iter().enumerate() {
+        let side = mip.size;
+        let stride = (side * side * 4) as usize;
+        let origin = Origin3d { x: 0, y: 0, z: upload.first + batch.start };
+        let extent = Extent3d { width: side, height: side, depth_or_array_layers: batch.end - batch.start };
+        let layout = TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(side * 4), rows_per_image: Some(side) };
+        for (image, data) in [(color, &mip.color), (normal, &mip.normal)] {
+            queue.write_texture(
+                TexelCopyTextureInfo { texture: &image.texture, mip_level: i as u32, origin, aspect: TextureAspect::All },
+                &data[batch.start as usize * stride..batch.end as usize * stride],
+                layout,
+                extent,
+            );
+        }
+    }
+    upload.advance(batch.end);
+}
+
+// A street sign bucket needs far fewer threads than the 120,000 building
+// bucket. Keep the first entries for placement, then one row per batch of
+// mesh lighting. The odd buckets contain impostors, lit in their own shader.
+const LIGHT_BATCH: u32 = 1024;
+
+fn mesh_batches(caps: &[u32]) -> (Vec<[u32; 4]>, u32) {
+    let mut entries = Vec::with_capacity(caps.len() * 2);
+    let mut base = 0;
+    for &cap in caps {
+        entries.push([base, cap, 0, 0]);
+        base += cap;
+    }
+    for i in (0..caps.len()).step_by(2) {
+        let [start, cap, ..] = entries[i];
+        for first in (0..cap).step_by(LIGHT_BATCH as usize) {
+            entries.push([start, cap, i as u32, first]);
+        }
+    }
+    (entries, base)
+}
+
+/// Uploads the library when it changes. Flora changes only the mesh data and draws.
 fn upload_library(gpu: &mut ScatterGpu, lib: &ScatterLibrary, device: &RenderDevice, queue: &RenderQueue) {
     if gpu.lib.as_ref().is_some_and(|l| l.generation == lib.generation) {
         return;
@@ -513,14 +562,29 @@ fn upload_library(gpu: &mut ScatterGpu, lib: &ScatterLibrary, device: &RenderDev
     let init = |label: &'static str, contents: &[u8], usage: BufferUsages| {
         device.create_buffer_with_data(&BufferInitDescriptor { label: Some(label), contents, usage })
     };
-    // Buckets laid out one after the other in the output.
-    let mut base = 0u32;
-    let mut buckets: Vec<[u32; 4]> = Vec::new();
-    for &cap in &lib.bucket_caps {
-        buckets.push([base, cap, 0, 0]);
-        base += cap;
-    }
+    let (buckets, base) = mesh_batches(&lib.bucket_caps);
+    let light_batches = (buckets.len() - lib.bucket_caps.len()) as u32;
     let draws: Vec<[u32; 4]> = lib.draws.iter().map(|d| [d.bucket, d.index_count, d.first_index, d.base_vertex as u32]).collect();
+    // The species may use different bark or leaf materials and different numbers
+    // of vertices. They retain their slots, and the city buffers and materials can
+    // stay resident. Fall back to full allocation if the layout changes.
+    if let Some(l) = &mut gpu.lib
+        && l.n_draws == draws.len() as u32
+        && l.n_models == lib.models.len() as u32
+        && l.n_buckets == lib.bucket_caps.len() as u32
+        && l.light_batches == light_batches
+        && l.material_groups.len() == lib.materials.len()
+        && l.out.size() == base as u64 * 32
+    {
+        l.vertices = init("scatter_vertices", bytes(&lib.vertices), BufferUsages::VERTEX);
+        l.indices = init("scatter_indices", bytes(&lib.indices), BufferUsages::INDEX);
+        queue.write_buffer(&l.models, 0, bytes(&lib.models));
+        queue.write_buffer(&l.draws, 0, bytes(&draws));
+        queue.write_buffer(&l.buckets, 0, bytes(&buckets));
+        l.draw_kinds = lib.draws.iter().map(|d| d.kind).collect();
+        l.generation = lib.generation;
+        return;
+    }
     let material_params = lib
         .materials
         .iter()
@@ -541,7 +605,7 @@ fn upload_library(gpu: &mut ScatterGpu, lib: &ScatterLibrary, device: &RenderDev
         args: buffer(device, "scatter_args", lib.draws.len() as u64 * 20, storage | BufferUsages::INDIRECT),
         out: buffer(device, "scatter_out", base as u64 * 32, storage),
         lights: buffer(device, "scatter_lights", base as u64 * 32, storage),
-        max_mesh_cap: lib.bucket_caps.iter().step_by(2).copied().max().unwrap_or(0),
+        light_batches,
         n_buckets: lib.bucket_caps.len() as u32,
         n_draws: lib.draws.len() as u32,
         n_models: lib.models.len() as u32,
@@ -570,6 +634,8 @@ fn prepare(
     gpu.active = false;
     gpu.probe_frame = None;
     let (Some(frame), Some(lib)) = (frame, lib) else { return };
+    // Complete an in-flight upload even while flying out of scatter range.
+    upload_flora(&lib, &queue, &images);
     grow_residency(&mut gpu, &frame, &device, &queue);
     // The height pages first: the main world sends each once, whatever this frame draws.
     for (page, verts) in &frame.page_uploads {
@@ -905,7 +971,7 @@ fn scatter_compute(_view: ViewQuery<&ExtractedView, MainView>, gpu: Res<ScatterG
             pass.set_bind_group(0, g0, &[]);
             pass.set_bind_group(1, g1, &[]);
             pass.set_bind_group(2, g2, &[]);
-            pass.dispatch_workgroups(l.max_mesh_cap.div_ceil(64), l.n_buckets.div_ceil(2), 1);
+            pass.dispatch_workgroups(LIGHT_BATCH / 64, l.light_batches, 1);
         }
     }
     span.end(ctx.command_encoder());
@@ -1091,6 +1157,23 @@ fn scatter_draw(
 #[cfg(test)]
 mod tests {
     use crate::shader_text::{assert_same_record, rust_as_wgsl, shader, source, wgsl_fields};
+
+    #[test]
+    fn mesh_lighting_covers_every_slot_once_and_skips_impostors() {
+        let caps = [0, 777, 120_000, 0, 128, 0, 4096, 91, 1, 14];
+        let (entries, total) = super::mesh_batches(&caps);
+        assert_eq!(total, caps.iter().sum::<u32>());
+        let mut next = [0; 10];
+        for &[base, cap, bucket, first] in &entries[caps.len()..] {
+            let i = bucket as usize;
+            assert_eq!(i % 2, 0);
+            assert_eq!(base, caps[..i].iter().sum::<u32>());
+            assert_eq!(cap, caps[i]);
+            assert_eq!(first, next[i]);
+            next[i] = (first + super::LIGHT_BATCH).min(cap);
+        }
+        assert_eq!(next, [0, 0, 120_000, 0, 128, 0, 4096, 0, 1, 0]);
+    }
 
     /// The scatter's uniforms are the two shaders' structs field for field: the camera's and the material's whole, and
     /// the body's whole in the draw shader, which reads its light and atmosphere. The cull shader declares only what

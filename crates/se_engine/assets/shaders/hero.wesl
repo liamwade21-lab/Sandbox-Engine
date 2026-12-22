@@ -37,7 +37,7 @@ struct VertexOut {
     @location(2) uv: vec2<f32>,
     @location(3) tangent: vec4<f32>,
     @location(4) @interpolate(flat) l_sun: vec3<f32>,
-    @location(5) @interpolate(flat) l_sky: vec3<f32>,
+    @location(5) @interpolate(flat) l_sky: vec4<f32>,
     @location(6) @interpolate(flat) l_flat: vec3<f32>,
     @location(7) @interpolate(flat) haze_t: vec3<f32>,
     @location(8) @interpolate(flat) haze_a: vec3<f32>,
@@ -72,7 +72,7 @@ fn vertex(v: Vertex) -> VertexOut {
     o.tangent = vec4<f32>(dot(r0.xyz, v.tangent.xyz), dot(r1.xyz, v.tangent.xyz), dot(r2.xyz, v.tangent.xyz), v.tangent.w);
     o.uv = v.uv;
     o.l_sun = hero_light.sun.rgb;
-    o.l_sky = hero_light.sky.rgb;
+    o.l_sky = hero_light.sky;
     o.l_flat = hero_light.flat_e.rgb;
     o.haze_t = hero_light.haze_t.rgb;
     o.haze_a = hero_light.haze_a.rgb;
@@ -113,9 +113,9 @@ fn shade(in: VertexOut, albedo: vec3<f32>, flip: f32) -> vec4<f32> {
     let gloss = 16.0 + 48.0 * strength;
     let spec = 0.04 + 0.3 * strength;
     let sheen = 0.02 + 0.04 * strength;
-    let shine = (in.l_sun * pow(max(dot(n, h), 0.0), gloss) * max(dot(n, l), 0.0) * spec + in.l_sky * (1.0 + 2.0 * fres) * sheen) / PI;
+    let shine = (in.l_sun * pow(max(dot(n, h), 0.0), gloss) * max(dot(n, l), 0.0) * spec + in.l_sky.rgb * (1.0 + 2.0 * fres) * sheen) / PI;
     // By night the street lamps light him from above, as they do the road (its `lamp`) and the cars.
-    let night = 1.0 - smoothstep(-0.12, 0.03, dot(up, l));
+    let night = in.l_sky.w;
     let lamps = albedo * frame.town.rgb * night * (0.25 + 0.2 * max(dot(n, up), 0.0));
     return vec4<f32>(color + (shine + lamps) * in.haze_t, 1.0);
 }

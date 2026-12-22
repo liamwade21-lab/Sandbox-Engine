@@ -136,7 +136,7 @@ pub(crate) fn catalog_shape(cat: &se_core::catalog::Catalog, obj: ObjectRef) -> 
 pub const MAX_LIGHTS: usize = 4;
 const _: () = assert!(crate::atmosphere::SKY_EXTRA_LIGHTS == MAX_LIGHTS - 1);
 
-/// One of the further stars lighting a body, after its brightest one.
+/// A secondary sun, a hot body or reflected light from a nearby planet or moon.
 #[derive(Debug, Clone, Copy)]
 pub struct ExtraLight {
     /// Unit direction (universe/render frame) from the body towards the star.
@@ -145,11 +145,25 @@ pub struct ExtraLight {
     pub color: Vec3,
     /// The same on rings (0 for a star fainter than `RingsLightingFadeEndMagn`).
     pub rings_color: Vec3,
+    /// Daylight for settlements. Reflected light still illuminates the ground.
+    pub stellar_intensity: f32,
+}
+
+impl ExtraLight {
+    fn from_source(source: &Lit, intensity: f32, fade: FadeFluxes) -> Self {
+        let color = source.color * intensity;
+        Self {
+            dir: source.dir,
+            color,
+            rings_color: if source.star && fade.rings_lit(source.flux) { color } else { Vec3::ZERO },
+            stellar_intensity: if source.star { intensity } else { 0.0 },
+        }
+    }
 }
 
 impl Default for ExtraLight {
     fn default() -> Self {
-        Self { dir: Vec3::Y, color: Vec3::ZERO, rings_color: Vec3::ZERO }
+        Self { dir: Vec3::Y, color: Vec3::ZERO, rings_color: Vec3::ZERO, stellar_intensity: 0.0 }
     }
 }
 
@@ -185,6 +199,15 @@ impl BodyLighting {
         for (i, l) in self.extra.iter().take(self.n_extra).enumerate() {
             dirs[i] = l.dir.extend(1.0);
             colors[i] = if rings { l.rings_color } else { l.color }.extend(0.0);
+        }
+        (dirs, colors)
+    }
+
+    /// Ground and objects use the spare colour channel to distinguish a sun from moonlight.
+    pub fn ground_lights(&self) -> ([Vec4; MAX_LIGHTS - 1], [Vec4; MAX_LIGHTS - 1]) {
+        let (dirs, mut colors) = self.extra_uniforms(false);
+        for (color, source) in colors.iter_mut().zip(&self.extra).take(self.n_extra) {
+            color.w = source.stellar_intensity;
         }
         (dirs, colors)
     }
@@ -1751,10 +1774,8 @@ fn update_lighting(
         light.sun_intensity = shown.first().copied().unwrap_or(0.0);
         light.rings_intensity = if s.full && fade_fluxes.rings_lit(main_flux) { light.sun_intensity } else { 0.0 };
         for (l, &k) in lights.iter().zip(&shown).skip(1) {
-            let color = l.color * k;
             let n = light.n_extra;
-            // Rings take the stars only (SE adds just their host planet's light, not ported).
-            light.extra[n] = ExtraLight { dir: l.dir, color, rings_color: if l.star && fade_fluxes.rings_lit(l.flux) { color } else { Vec3::ZERO } };
+            light.extra[n] = ExtraLight::from_source(l, k, fade_fluxes);
             light.n_extra += 1;
         }
     }
@@ -2543,6 +2564,25 @@ mod tests {
         let t = crescent_shift(q, q * body, q * DVec3::new(1e12, 0.0, 0.0), r, true);
         assert!((t - q * s).length() < 1e-3, "{t:?}");
         assert_eq!(crescent_shift(DQuat::IDENTITY, body, DVec3::new(1e12, 0.0, 0.0), r, false), DVec3::ZERO);
+    }
+
+    #[test]
+    fn city_daylight_ignores_reflections_but_keeps_a_second_sun() {
+        let fade = LightingFade::default().fluxes();
+        // Same apparent brightness, both below the rings' threshold. Only one is a star.
+        let moon = Lit { flux: 1e-7, dir: Vec3::X, color: Vec3::ONE, star: false, capped: false };
+        let sun = Lit { star: true, dir: Vec3::Z, ..moon };
+        let mut light = BodyLighting { n_extra: 2, ..default() };
+        light.extra[0] = ExtraLight::from_source(&moon, 0.25, fade);
+        light.extra[1] = ExtraLight::from_source(&sun, 0.25, fade);
+        let (dirs, colors) = light.ground_lights();
+        assert_eq!(dirs, [Vec3::X.extend(1.0), Vec3::Z.extend(1.0), Vec4::ZERO]);
+        assert_eq!(colors[0], Vec3::splat(0.25).extend(0.0));
+        assert_eq!(colors[1], Vec4::splat(0.25));
+        assert_eq!(light.extra_uniforms(true).1, [Vec4::ZERO; 3]);
+        // A light falling out of range must not leave daylight in an unused slot.
+        light.n_extra = 1;
+        assert_eq!(light.ground_lights().1[1], Vec4::ZERO);
     }
 
     #[test]

@@ -12,11 +12,11 @@ import super::hero_frame::HeroLight;
 // the frame record's `light.sun_dir.xyz`, `up.xyz` and `town.rgb` (`HeroFrame`); `glow`: x light of its own, as a share of
 // full daylight on white (a muzzle flash, a beam, a screen), z the least that daylight counts as.
 fn sandbox_lit(light: HeroLight, sun_dir: vec3<f32>, up_dir: vec3<f32>, town: vec3<f32>, glow: vec4<f32>, albedo: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
-    let pl = PointLight(light.sun.rgb, light.sky.rgb, light.flat_e.rgb, light.haze_t.rgb, light.haze_a.rgb);
+    let pl = PointLight(light.sun.rgb, light.sky, light.flat_e.rgb, light.haze_t.rgb, light.haze_a.rgb);
     var c = lit_surface(pl, normalize(sun_dir), albedo, n, normalize(up_dir), 0.0, 0.0);
     // By night the street lamps light it from above, as they do the road, the cars and the hero (hero.wesl).
     let up = normalize(up_dir);
-    let night = 1.0 - smoothstep(-0.12, 0.03, dot(up, normalize(sun_dir)));
+    let night = light.sky.w;
     c += albedo * town * night * (0.25 + 0.2 * max(dot(n, up), 0.0));
     // (Its own light, in the ground's scale: the Sun's light on a white ground facing it, times the share asked for.)
     if glow.x > 0.0 {

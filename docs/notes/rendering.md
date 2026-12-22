@@ -48,6 +48,19 @@ out of it on 2026-11-29, word for word. Read it before working in this area; kee
   side in `blackholes::EnvCapture`. Using the last full capture for all six caused regular stalls
   in orbit. Quality 4 and large jumps still refresh the entire sky. The ship can request this too.
 
+## City lights
+
+* Use the local elevation of each sun for twilight in `ground_light.wesl`. The spare channel of
+  a secondary light's colour carries its stellar intensity. Moonlight and reflected light still
+  illuminate the surface. They must never switch off street lighting, windows or Earth's maps.
+  Ring and cloud shadows shade the ground without triggering a stripe of daytime city lights.
+* Generated settlements on volcanic worlds use `terrain/setback.rs`. Shared grids at levels 2
+  and 6 keep shores clear as terrain splits. Each node checks smaller pools across its borders. The R8
+  image uses the free lights slot on generated ground. Keep it separate from permanent glow maps.
+  The last 16 vectors in each scatter page mark blocked street cells. Keep the Rust and shader
+  page sizes in sync. Test a populated shore on `2MASSW J1338261+414034 4.3` at 14.89, −15.91.
+* Run `bash .optimize/bench/city_lights.sh` to repeat the night views and lava checks.
+
 ## Lava
 
 * `terrain/lava.rs` chooses a source for each solid body. A permanent lava map (including

@@ -196,7 +196,7 @@ fn beam_profile(x: f32) -> f32 {
 fn pack_light(pl: PointLight) -> LightRec {
     return LightRec(
         vec4<u32>(pack2x16float(pl.sun.xy), pack2x16float(vec2<f32>(pl.sun.z, pl.sky.x)), pack2x16float(pl.sky.yz), pack2x16float(pl.flat_e.xy)),
-        vec4<u32>(pack2x16float(vec2<f32>(pl.flat_e.z, pl.haze_t.x)), pack2x16float(pl.haze_t.yz), pack2x16float(pl.haze_a.xy), pack2x16float(vec2<f32>(pl.haze_a.z, 0.0))),
+        vec4<u32>(pack2x16float(vec2<f32>(pl.flat_e.z, pl.haze_t.x)), pack2x16float(pl.haze_t.yz), pack2x16float(pl.haze_a.xy), pack2x16float(vec2<f32>(pl.haze_a.z, pl.sky.w))),
     );
 }
 
@@ -211,22 +211,23 @@ fn unpack_light(r: LightRec) -> PointLight {
     let b3 = unpack2x16float(r.b.w);
     var o: PointLight;
     o.sun = vec3<f32>(a0, a1.x);
-    o.sky = vec3<f32>(a1.y, a2);
+    o.sky = vec4<f32>(a1.y, a2, b3.y);
     o.flat_e = vec3<f32>(a3, b0.x);
     o.haze_t = vec3<f32>(b0.y, b1);
     o.haze_a = vec3<f32>(b2, b3.x);
     return o;
 }
 
-// The meshes' light, one invocation per drawn instance of a mesh bucket (gid.y the bucket pair):
-// the ground's light at the middle of its crown (or its half height).
+// Lighting rows follow the regular bucket table. Each row describes one
+// slice of a mesh bucket: base, capacity, bucket index and first local slot.
 @compute @workgroup_size(64)
 fn light(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let b = light_buckets[gid.y * 2u];
-    if gid.x >= min(light_counts[gid.y * 2u], b.y) {
+    let b = light_buckets[body.counts.w + gid.y];
+    let slot = b.w + gid.x;
+    if slot >= min(light_counts[b.z], b.y) {
         return;
     }
-    let idx = b.x + gid.x;
+    let idx = b.x + slot;
     let inst = insts[idx];
     let md = models[inst.model & 0xffu];
     let up = oct_decode(inst.up);
@@ -255,7 +256,7 @@ struct MeshOut {
     @location(4) @interpolate(flat) up: vec3<f32>,
     @location(5) ball: vec3<f32>,
     @location(6) l_sun: vec3<f32>,
-    @location(7) l_sky: vec3<f32>,
+    @location(7) l_sky: vec4<f32>,
     @location(8) l_flat: vec3<f32>,
     @location(9) haze_t: vec3<f32>,
     @location(10) haze_a: vec3<f32>,
@@ -439,7 +440,7 @@ fn street_surface(in: MeshOut, tex: vec4<f32>, n: vec3<f32>) -> vec4<f32> {
     let kind = u32(in.fades.w + 0.5);
     let pl = PointLight(in.l_sun, in.l_sky, in.l_flat, in.haze_t, in.haze_a);
     let l = normalize(body.light.sun_dir.xyz);
-    let night = 1.0 - smoothstep(-0.12, 0.03, dot(in.up, l));
+    let night = in.l_sky.w;
     let p = in.ball;
     let s = in.season;
     var albedo = tex.rgb * material.tint.rgb;
@@ -485,10 +486,10 @@ fn street_surface(in: MeshOut, tex: vec4<f32>, n: vec3<f32>) -> vec4<f32> {
     let v = normalize(-in.world);
     let h = normalize(l + v);
     let fres = pow(1.0 - max(dot(n, v), 0.0), 5.0);
-    let shine = (in.l_sun * pow(max(dot(n, h), 0.0), gloss) * max(dot(n, l), 0.0) * spec + in.l_sky * (1.0 + 2.0 * fres) * sheen) / PI;
+    let shine = (in.l_sun * pow(max(dot(n, h), 0.0), gloss) * max(dot(n, l), 0.0) * spec + in.l_sky.rgb * (1.0 + 2.0 * fres) * sheen) / PI;
     // By night the street lamps light them from above, as they do the road (its `lamp`).
     emit += albedo * civ_light() * night * (0.25 + 0.2 * max(dot(n, in.up), 0.0));
-    return vec4<f32>(surface_color(pl, albedo, n, in.up, 0.0, 0.0) + (shine + emit) * in.haze_t, 1.0);
+    return vec4<f32>(surface_color(pl, albedo, n, in.up, 0.0, 0.0) + (shine + emit * body.light.levels.z) * in.haze_t, 1.0);
 }
 
 @if(!IMPOSTOR && !BUILDING)
@@ -555,7 +556,7 @@ struct ImpostorOut {
     @location(5) @interpolate(flat) xa: vec3<f32>,
     @location(6) world: vec3<f32>,
     @location(7) l_sun: vec3<f32>,
-    @location(8) l_sky: vec3<f32>,
+    @location(8) l_sky: vec4<f32>,
     @location(9) l_flat: vec3<f32>,
     @location(10) haze_t: vec3<f32>,
     @location(11) haze_a: vec3<f32>,
@@ -686,7 +687,7 @@ struct BuildingOut {
     @location(2) facade: vec3<f32>,
     @location(3) @interpolate(flat) up: vec3<f32>,
     @location(4) l_sun: vec3<f32>,
-    @location(5) l_sky: vec3<f32>,
+    @location(5) l_sky: vec4<f32>,
     @location(6) l_flat: vec3<f32>,
     @location(7) haze_t: vec3<f32>,
     @location(8) haze_a: vec3<f32>,
@@ -1061,9 +1062,8 @@ fn fragment_building(in_raw: BuildingOut) -> @location(0) vec4<f32> {
     let s1 = in.style.y;
     let h = in.style.w;
     let n = normalize(in.normal);
-    let l = normalize(body.light.sun_dir.xyz);
-    // By night (the star under the horizon there) a share of the windows is lit.
-    let night = 1.0 - smoothstep(-0.12, 0.03, dot(in.up, l));
+    // Use the ground's twilight for the windows, domes, beacons and flying traffic.
+    let night = in.l_sky.w;
     var albedo: vec3<f32>;
     var emit = vec3<f32>(0.0);
     if in.kind >= K_FUTURE {
@@ -1160,5 +1160,5 @@ fn fragment_building(in_raw: BuildingOut) -> @location(0) vec4<f32> {
     if dither2(in.clip.xy) >= in.style.z {
         discard;
     }
-    return vec4<f32>(surface_color(pl, albedo, n, in.up, 0.0, 0.0) + emit * in.haze_t, 1.0);
+    return vec4<f32>(surface_color(pl, albedo, n, in.up, 0.0, 0.0) + emit * body.light.levels.z * in.haze_t, 1.0);
 }

@@ -52,7 +52,7 @@ fn fragment(in: VertexOut) -> @location(0) vec4<f32> {
     let bump = textureSample(norm_tex, norm_smp, in.uv).xyz * 2.0 - 1.0;
     let n = normalize(t * bump.x + b * bump.y + n0 * max(bump.z, 0.2));
     let albedo = textureSample(diff_tex, diff_smp, in.uv).rgb * tint.rgb;
-    let pl = PointLight(hero_light.sun.rgb, hero_light.sky.rgb, hero_light.flat_e.rgb, hero_light.haze_t.rgb, hero_light.haze_a.rgb);
+    let pl = PointLight(hero_light.sun.rgb, hero_light.sky, hero_light.flat_e.rgb, hero_light.haze_t.rgb, hero_light.haze_a.rgb);
     let c = lit_surface(pl, normalize(frame.light.sun_dir.xyz), albedo, n, normalize(frame.up.xyz), 0.0, 0.0);
     return vec4<f32>(c, 1.0);
 }

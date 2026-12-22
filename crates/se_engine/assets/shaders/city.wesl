@@ -539,8 +539,8 @@ fn ct_lamps(x: f32, y: f32, half: f32, k: f32, fp: f32) -> vec2<f32> {
 
 // What `city_ground` gives: the albedo, the built share (pavement and roads: no plants there) and
 // the street lamps' share of the town's night light here: 1 from afar (where the pixel spans blocks,
-// the glow map's or the field's light as it is); near, about 0.4 of it on a block's mean, the streets
-// and sidewalks bright and the lots dim (the buildings' windows give the rest of a town's light).
+// the glow map's or the field's light as it is). Up close the streets and
+// sidewalks reflect the pools of light, while windows and headlamps emit their own.
 struct CityGround {
     col: vec3<f32>,
     built: f32,
@@ -646,7 +646,8 @@ fn city_ground(cp: CityPos, k: f32, fp_m: f32, urban: f32, roads: f32, seed: u32
         let dbl = max(ct_cover(abs(d.across - 0.2 / k), 0.12 / k, fp), ct_cover(abs(d.across + 0.2 / k), 0.12 / k, fp));
         let lanes = ct_cover(abs(abs(d.across) - 3.6 / k), 0.12 / k, fp) * ct_dash(d.along, 3.0, 16.0, fp) * streets;
         road = mix(road, paint, max(dbl, lanes) * 0.8);
-        if road_c > 0.0 && fp < 12.0 {
+        var pools = 1.0;
+        if max(road_c, walk_c) > 0.0 && fp < 12.0 {
             // Four lanes in town (two out of it), right-hand traffic, slots of 32 face m (128 a tile).
             let lane = select(1, -1, d.across > 0.0);
             let outer = abs(d.across) > 3.6 / k && streets > 0.5;
@@ -659,7 +660,7 @@ fn city_ground(cp: CityPos, k: f32, fp_m: f32, urban: f32, roads: f32, seed: u32
             emit += (head_c * car.z * 3.0 + tail_c * car.w * 1.5) * flat_k;
             let lm = ct_lamps(d.along, d.across, 0.5 * a_road, k, fp);
             emit += lamp_c * lm.y * 4.0 * streets * flat_k;
-            lamp = max(lamp, mix(lamp, 0.8 * lm.x, road_c * streets * smoothstep(0.0, 1.0, 1.0 - fp / 64.0)));
+            pools = mix(lm.x, 1.0, smoothstep(6.0, 12.0, fp));
         }
         // Far: the road's share of the district.
         let fine = 1.0 - smoothstep(0.1 * DISTRICT_M, DISTRICT_M, fp);
@@ -668,12 +669,15 @@ fn city_ground(cp: CityPos, k: f32, fp_m: f32, urban: f32, roads: f32, seed: u32
         c = mix(mix(col, asphalt, share), c, fine);
         col = mix(col, c, art_on);
         built = max(built, art_on * mix(share, max(walk_c, road_c), fine));
-        lamp = max(lamp, mix(lamp, 0.8, max(walk_c, road_c) * fine * art_on));
+        lamp = mix(lamp, 0.8 * pools, max(walk_c, road_c) * fine * streets);
     }
     var o: CityGround;
     o.col = col;
     o.built = built;
-    o.lamp = lamp;
+    // The light map represents the whole block. At street level apply the
+    // ground's reflectance so asphalt stays darker than paint and sidewalks.
+    let reflectance = clamp(dot(col, vec3<f32>(0.3, 0.6, 0.1)) * 1.25, 0.045, 0.55);
+    o.lamp = lamp * mix(reflectance, 1.0, smoothstep(2.0, 65.0, fp_m));
     o.emit = emit;
     return o;
 }

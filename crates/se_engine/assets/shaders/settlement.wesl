@@ -48,11 +48,15 @@ fn st_size(p: vec3<f32>, cell: f32, chance: f32, r_lo: f32, r_hi: f32, halo: f32
         let r = r_lo * pow(r_hi / r_lo, fract(h.w * 7.31 + h.x * 3.17));
         let dq = (q - (vec3<f32>(c) + h.xyz)) * cell;
         let d2 = dot(dq, dq);
+        // The eight neighbours change at half-cell boundaries. Fade each
+        // settlement beyond its own cell so a wide halo never ends in a square.
+        let outside = max(abs(q - (vec3<f32>(c) + 0.5)) - 0.5, vec3<f32>(0.0));
+        let weight = 1.0 - smoothstep(0.0, 0.25, dot(outside, outside));
         let re2 = r * r + s2;
-        urban += r * r / re2 * exp(-d2 / re2);
+        urban += weight * r * r / re2 * exp(-d2 / re2);
         let rh2 = r * r * halo * halo;
         let fe2 = rh2 + s2;
-        farm += rh2 / fe2 * exp(-d2 / fe2);
+        farm += weight * rh2 / fe2 * exp(-d2 / fe2);
     }
     // The field's mean: chance x E[pi r^2] / cell^2 (r log-uniform: E[r^2] = (b^2 - a^2) / 2 ln(b/a)).
     let er2 = (r_hi * r_hi - r_lo * r_lo) / (2.0 * log(r_hi / r_lo));

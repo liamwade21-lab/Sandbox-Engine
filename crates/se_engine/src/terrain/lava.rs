@@ -559,7 +559,7 @@ mod tests {
     #[test]
     fn the_lake_level_uses_all_faces_and_leaves_high_ground_untouched() {
         let tiles: [HeightTile; 6] = std::array::from_fn(|i| HeightTile {
-            w: 4, h: 4, data: vec![i as f32 * 0.125; 16], border: 1.0, span: 1.0,
+            w: 4, h: 4, data: vec![i as f32 * 0.125; 16], border: 1.0, span: 1.0, setback: default(),
         });
         let level = |order: [usize; 6]| {
             let mut source = Source::Basins { fraction: 0.4, level_m: None };

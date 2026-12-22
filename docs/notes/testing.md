@@ -15,6 +15,15 @@ Use `preset Ultra` to exercise multisampled depth. The ground and its edge walls
 `main_opaque_pass_3d`. Check `render` for mesh instances and `wgpu` for buffers and bind groups.
 Include a low turn and a flight over the city when changing terrain order or mesh layout.
 
+## First city approach
+
+Use `bash .optimize/bench/city_arrival.sh 3440x1440` from the root. This covers two natural level 4
+cities on `RS 8514-928-8-5794237-19 1` on High. It writes screenshots, frame times and the log to a fresh
+`.optimize/scratch/arrival.*` directory. Compare the worst frame and p99 during `load`, `skyline` and
+`districts` to `revisit`. The first approach should stream the local flora once. Check that the skyline
+and the next city both have towers, lights and traffic. Use the same executable and shader version
+together. A screenshot pauses the game briefly, so the script takes the pictures outside timed segments.
+
 ## Gotchas
 
 - A `perf NAME` segment runs until the next `perf`: put `perf jump` before a camera jump, or the jump

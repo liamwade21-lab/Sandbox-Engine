@@ -42,6 +42,7 @@ use crate::data::SeData;
 mod bindings;
 mod gradients;
 mod lava;
+mod setback;
 mod order;
 use crate::surface_tex::{BiomeUniform, SOIL_WRAP_M, SurfaceTextures};
 use crate::system::{BodyLighting, MAX_LIGHTS, SystemBody, SystemMember};
@@ -148,6 +149,7 @@ pub struct PlanetUniform {
     /// land).
     pub city_frame: Vec4,
     /// x the ground's lowest point (m above the radius), y its height range (m): `Terrain::ground_range_m`.
+    /// z marks domes, w marks a lava setback in the otherwise unused lights texture.
     pub city_land: Vec4,
     /// Throw's draw maps of a collision on this body (`throw::SurfaceDraw`, `GroundMaps::uniform`): x 1 while they are
     /// bound (2 on a giant: its heat only, no displacement), y, z their size (texels), w what makes their glow the
@@ -172,9 +174,9 @@ pub struct PatchLight {
     pub sun_color: Vec4,
     /// Each light's eclipse casters (`EclipseLight` in eclipse.wesl, from [`crate::eclipse::EclipseCasters`]).
     pub eclipse: [crate::eclipse::EclipseLight; MAX_LIGHTS],
-    /// The further stars ([`BodyLighting::extra_uniforms`]): xyz direction, w 1 when used.
+    /// The further lights ([`BodyLighting::ground_lights`]): xyz direction, w 1 when used.
     pub light_dir: [Vec4; MAX_LIGHTS - 1],
-    /// Their rgb light, intensity included.
+    /// Their rgb light, intensity included. Only stars have daylight in w.
     pub light_color: [Vec4; MAX_LIGHTS - 1],
     /// SE's GlowColorAtmo ([`glow_color_atmo`]), rgb in the units of `light_color`; 0 without a
     /// glowing atmosphere.
@@ -1078,6 +1080,8 @@ pub struct Terrain {
     layers: Option<Arc<TerrainLayers>>,
     /// Height grids of loaded nodes, for ground-height queries.
     node_heights: NodeMap<TileKey, Arc<Vec<f32>>>,
+    /// The blocked street cells of each drawn patch near a lava pool.
+    town_blocks: NodeMap<TileKey, setback::Blocks>,
     /// Lowest and highest ground of loaded nodes (m above the reference radius), for the LOD.
     node_hrange: NodeMap<TileKey, (f32, f32)>,
     /// Nodes drawn this frame (sorted): the ground the camera collides with.
@@ -1157,6 +1161,7 @@ pub struct Terrain {
     /// `TerrainQuality::split_scale` the materials' geomorph distance (`soil_tile.w`) was last set from.
     last_split: f64,
     last_extra: [Vec4; MAX_LIGHTS - 1],
+    last_extra_color: [Vec4; MAX_LIGHTS - 1],
     /// Current shadows from other bodies, and the value last sent to the materials.
     pub eclipse: EclipseUniform,
     /// The materials' casters ([`crate::eclipse::EclipseCasters`]) and the last uploaded ones.
@@ -1394,6 +1399,7 @@ impl Terrain {
             has_ocean,
             layers: None,
             node_heights: NodeMap::new(),
+            town_blocks: NodeMap::new(),
             node_hrange: NodeMap::new(),
             visible: Vec::new(),
             visible_rev: 0,
@@ -1429,6 +1435,7 @@ impl Terrain {
             last_water: 1.0,
             last_split: 0.0,
             last_extra: [Vec4::ZERO; MAX_LIGHTS - 1],
+            last_extra_color: [Vec4::ZERO; MAX_LIGHTS - 1],
             eclipse: EclipseUniform::default(),
             casters: Default::default(),
             last_casters: Default::default(),
@@ -1553,6 +1560,24 @@ impl Terrain {
     /// A loaded node's height grid (`GRID` x `GRID`, m above the radius, row by row along v).
     pub(crate) fn node_grid(&self, key: &TileKey) -> Option<&Arc<Vec<f32>>> {
         self.node_heights.get(key)
+    }
+
+    pub(crate) fn town_blocks(&self, key: &TileKey) -> Option<&[u32; GRID - 1]> {
+        self.town_blocks.get(key)
+    }
+
+    /// Street lighting on characters uses the same lot as the buildings.
+    pub(crate) fn town_blocked(&self, dir: DVec3, level: u8) -> bool {
+        if self.town_blocks.is_empty() {
+            return false;
+        }
+        let (face, u, v) = CubeFace::from_dir(dir);
+        let side = (GRID - 1) as u32;
+        let cells = side << level;
+        let cell = |s: f64| ((s * f64::from(cells)) as u32).min(cells - 1);
+        let (x, y) = (cell(u), cell(v));
+        let key = TileKey { face, level, col: x / side, row: y / side };
+        self.town_blocks(&key).is_some_and(|rows| rows[(y % side) as usize] & (1 << (x % side)) != 0)
     }
 
     /// The graphics quality's split factor the nodes' geomorph distance is set from.
@@ -1741,6 +1766,8 @@ struct HeightTile {
     /// Texel position of the tile's u = 0 edge, and texels across it to u = 1.
     border: f64,
     span: f64,
+    /// Shared by finer volcanic terrain workers. Empty for all ordinary tiles.
+    setback: std::sync::OnceLock<Option<setback::Mask>>,
 }
 
 impl HeightTile {
@@ -1756,6 +1783,10 @@ impl HeightTile {
         let y = (self.border + v * self.span).clamp(0.0, (self.h - 1) as f64);
         let (x0, y0) = (x.floor() as isize, y.floor() as isize);
         let (fx, fy) = (x - x0 as f64, y - y0 as f64);
+        // Normal and settlement grids usually land on an exact generated sample.
+        if fx == 0.0 && fy == 0.0 {
+            return self.data[y0 as usize * self.w + x0 as usize] as f64;
+        }
         let p = |xx: isize, yy: isize| {
             let (xx, yy) = (xx.clamp(0, self.w as isize - 1) as usize, yy.clamp(0, self.h as isize - 1) as usize);
             self.data[yy * self.w + xx] as f64
@@ -1832,6 +1863,7 @@ struct DecodedTexture {
 
 struct NodeBuild {
     hot: bool,
+    setback: Option<setback::Mask>,
     /// Ground followed by its edge walls, sharing the vertices along each edge.
     mesh: Mesh,
     /// GRID x GRID heights above the reference radius (m), for ground queries.
@@ -2065,7 +2097,7 @@ fn decode_height(bytes: &[u8]) -> Option<HeightTile> {
         image::DynamicImage::ImageLuma16(b) => b.into_raw().into_iter().map(|v| v as f32 / 65535.0).collect(),
         other => other.to_luma32f().into_raw(),
     };
-    Some(HeightTile { w, h, data, border: 1.5, span: w as f64 - 4.0 })
+    Some(HeightTile { w, h, data, border: 1.5, span: w as f64 - 4.0, setback: default() })
 }
 
 struct BuildInput {
@@ -2086,6 +2118,9 @@ struct BuildInput {
     /// SE's generator's grid for this node or its ancestor, and the height (SE's units) and
     /// metres per unit of the reference radius.
     generated: Option<(TileKey, Arc<HeightTile>, f64, f64)>,
+    /// All inhabited basins, including primitive settlements without streets.
+    settled: bool,
+    regions: Vec<(TileKey, Arc<HeightTile>)>,
     /// The towns' roads to level the ground across (a civilization that builds streets).
     roads: Option<crate::road_level::RoadCtx>,
 }
@@ -2264,6 +2299,8 @@ fn build_node(input: BuildInput) -> NodeBuild {
         lava,
         ocean,
         generated,
+        settled,
+        regions,
         roads,
     } = input;
     // Heights.
@@ -2344,6 +2381,18 @@ fn build_node(input: BuildInput) -> NodeBuild {
         }
         field.map_or((raw, 0.0), |f| f.sample(raw))
     };
+    // Measure actual molten ground before levelling any streets. A generated
+    // body has no city lights map, so use its free slot for the 1-channel mask.
+    let setback = field.filter(|_| settled).and_then(|f| {
+        let parents: Vec<_> = regions.iter().filter_map(|(k, grid)| {
+            setback::regional(grid, *k, f, gen_ref(&proc), proc.bump_m)
+        }).collect();
+        setback::Mask::build(key.uv_rect(), &parents, |u, v| {
+            let dir = if generated.is_some() { DVec3::ZERO } else { key.face.uv_to_dir(u, v) };
+            f.sample(rock_at(u, v, dir)).1 > 0.012
+        })
+    });
+    let restricted = |u: f64, v: f64| setback.as_ref().is_some_and(|m| m.sample((u - u0) / size, (v - v0) / size) < 0.5);
     let h_at = |u: f64, v: f64, dir: DVec3| ground(u, v, dir).0;
     // The towns' roads levelled into the ground (road_level.rs) on nodes fine enough to show them, in
     // the normal maps of nodes a little coarser; the parent's heights for the geomorph by the parent's
@@ -2356,7 +2405,7 @@ fn build_node(input: BuildInput) -> NodeBuild {
         .and_then(|r| key.parent().and_then(|p| r.node(p, &vfs)));
     let levelled = |r: &Option<crate::road_level::NodeRoads>, u: f64, v: f64, dir: DVec3| -> f64 {
         let (h, heat) = ground(u, v, dir);
-        if heat > 0.0 { h } else { r.as_ref().map_or(h, |r| r.level(u, v, dir, h, &h_at)) }
+        if heat > 0.0 || restricted(u, v) { h } else { r.as_ref().map_or(h, |r| r.level(u, v, dir, h, &h_at)) }
     };
     let h_node = |u: f64, v: f64, dir: DVec3| -> f64 {
         if spacing <= crate::road_level::LEVEL_SPACING_M { levelled(&node_roads, u, v, dir) } else { h_at(u, v, dir) }
@@ -2459,7 +2508,7 @@ fn build_node(input: BuildInput) -> NodeBuild {
                 let v = v0 + size * j / (n - 1) as f64;
                 let dir = key.face.uv_to_dir(u, v);
                 let (raw, heat) = ground(u, v, dir);
-                let h = if heat > 0.0 { raw } else { node_roads.as_ref().map_or(raw, |r| r.level(u, v, dir, raw, &h_at)) };
+                let h = if heat > 0.0 || restricted(u, v) { raw } else { node_roads.as_ref().map_or(raw, |r| r.level(u, v, dir, raw, &h_at)) };
                 (dir * (radius + h), h, heat)
             })
             .collect();
@@ -2603,6 +2652,7 @@ fn build_node(input: BuildInput) -> NodeBuild {
     debug!("node {key:?} built in {:.1} ms", started.elapsed().as_secs_f64() * 1e3);
     NodeBuild {
         hot,
+        setback,
         mesh,
         grid_heights,
         water,
@@ -2823,7 +2873,7 @@ pub(crate) fn node_split(level: u8, scale: f64) -> f32 {
 pub(crate) fn node_vertices(key: TileKey, radius: f64, grid: &[f32]) -> Vec<[f32; 4]> {
     let (u0, v0, size) = key.uv_rect();
     let center = key.center_dir() * radius;
-    let mut out = Vec::with_capacity(GRID * GRID);
+    let mut out = Vec::with_capacity(crate::scatter::PAGE_VERTS as usize);
     for j in 0..GRID {
         for i in 0..GRID {
             let u = u0 + size * i as f64 / (GRID - 1) as f64;
@@ -3038,7 +3088,7 @@ fn update_terrain(
             let (pcl, rcl) = layer_rect(shadow.and_then(|i| layers.clouds[i].as_ref()), key);
             let s = &terrain.surface;
             let (u0n, v0n, sizen) = key.uv_rect();
-            let (extra_dir, extra_color) = light.extra_uniforms(false);
+            let (extra_dir, extra_color) = light.ground_lights();
             let light_slot = terrain.lights.alloc(&mut shader_buffers);
             let (light_page, page_slot) = terrain.lights.page(light_slot);
             let culture = terrain.civ.map(|(level, seed)| (level, seed, se_core::procgen::civilization::culture(seed, level)));
@@ -3149,7 +3199,7 @@ fn update_terrain(
                 },
                 city_land: {
                     let (lo, span) = ground_range(&terrain.proc, &terrain.surface);
-                    Vec4::new(lo, span, if terrain.domes { 1.0 } else { 0.0 }, 0.0)
+                    Vec4::new(lo, span, if terrain.domes { 1.0 } else { 0.0 }, if build.setback.is_some() { 1.0 } else { 0.0 })
                 },
                 surface: surface_u.0,
                 surface_turn: surface_u.1,
@@ -3176,6 +3226,16 @@ fn update_terrain(
             let want_noise = vertex_noise(&biome_u, u.rect_color.w > 0.5, u.soil_tile.z, u.proc_params2.x)
                 .with_gradients(u.soil_tile.z, gradients.is_some());
             let used_noise = pipes.usable(want_noise);
+            let town_mask = build.setback.map(|mask| {
+                // Entirely molten or unbuilt nodes share one black texel.
+                if mask.closed() {
+                    terrain.town_blocks.insert(key, [u32::MAX; GRID - 1]);
+                    defaults.black.clone()
+                } else {
+                    terrain.town_blocks.insert(key, mask.blocked());
+                    images.add(mask.image())
+                }
+            });
             let ground = PlanetMaterial {
                 patch: Arc::new(PatchBindings {
                     uniform: default(),
@@ -3186,7 +3246,7 @@ fn update_terrain(
                         binding
                     }),
                     color: tex(&pc, &defaults.white),
-                    lights: tex(&pl, &defaults.black),
+                    lights: town_mask.unwrap_or_else(|| tex(&pl, &defaults.black)),
                     water: tex(&pw, &defaults.black),
                     clouds: tex(&pcl, &defaults.black),
                     inscatter: terrain.atmosphere.as_ref().map(|a| a.inscatter.clone()).unwrap_or_else(|| defaults.black3d.clone()),
@@ -3439,7 +3499,11 @@ fn update_terrain(
                 terrain.gen_jobs.remove(&k);
                 debug!("generated {k:?}: {:.4}..{:.4}", d.iter().cloned().fold(f32::INFINITY, f32::min), d.iter().cloned().fold(f32::NEG_INFINITY, f32::max));
                 let n = crate::terrain_gen::GEN_N as usize;
-                let tile = HeightTile { w: n, h: n, data: (*d).clone(), border: crate::terrain_gen::GEN_BORDER, span: crate::terrain_gen::GEN_SPAN };
+                let tile = HeightTile {
+                    w: n, h: n, data: (*d).clone(),
+                    border: crate::terrain_gen::GEN_BORDER, span: crate::terrain_gen::GEN_SPAN,
+                    setback: default(),
+                };
                 terrain.gen_tiles.insert(k, (Arc::new(tile), frame));
             }
             // A generator that cannot run (its pipeline failed): back to the port's own heights.
@@ -3476,7 +3540,8 @@ fn update_terrain(
             }
         }
         let gen_level = gen_max_level(terrain.radius);
-        for key in requests {
+        let settled = terrain.civ.is_some() && layers.color.is_none() && layers.lights.is_none() && terrain.lava.fraction() > 0.0;
+        'load: for key in requests {
             if in_flight >= MAX_IN_FLIGHT || (quality.time_budget_ms.is_none() && started >= requests_per_frame) {
                 break;
             }
@@ -3484,24 +3549,30 @@ fn update_terrain(
                 continue;
             }
             let mut generated = None;
+            let mut regions = Vec::new();
             if let Some(g) = generator {
-                let mut gk = key;
-                while gk.level > gen_level {
-                    gk = gk.parent().unwrap();
-                }
-                match terrain.gen_tiles.get_mut(&gk) {
-                    Some((tile, used)) => {
-                        *used = frame;
-                        generated = Some((gk, tile.clone(), gen_ref(&terrain.proc), terrain.proc.bump_m));
-                    }
-                    None => {
+                let own = key.ancestor_at(gen_level);
+                // A direct jump to ground level can request the children first.
+                // Ask for their volcanic neighbourhoods through the same bounded
+                // queue. A world without inhabited lava only needs its own grid.
+                let parents = setback::LEVELS.into_iter()
+                    .filter(|&level| settled && level < own.level)
+                    .map(|level| key.ancestor_at(level));
+                for gk in parents.chain(std::iter::once(own)) {
+                    let Some((tile, used)) = terrain.gen_tiles.get_mut(&gk) else {
                         if !terrain.gen_jobs.contains_key(&gk) {
                             let se = se_core::tg::uniforms(&terrain.surf_gen, terrain.tidal_lock);
                             let id = crate::terrain_gen::request(&mut tgen, &mut gen_queue, &mut shader_buffers, gen_params(gk, &se, g));
                             terrain.gen_jobs.insert(gk, (id, frame));
                             started += 1;
                         }
-                        continue;
+                        continue 'load;
+                    };
+                    *used = frame;
+                    if gk == own {
+                        generated = Some((gk, tile.clone(), gen_ref(&terrain.proc), terrain.proc.bump_m));
+                    } else {
+                        regions.push((gk, tile.clone()));
                     }
                 }
             }
@@ -3542,6 +3613,8 @@ fn update_terrain(
                 lava: terrain.lava.clone(),
                 ocean: terrain.has_ocean,
                 generated,
+                settled,
+                regions,
                 roads: road_ctx(terrain, &layers, &caches),
             };
             let task = AsyncComputeTaskPool::get().spawn(async move { build_node(input) });
@@ -3647,8 +3720,10 @@ fn update_terrain(
         let street = scatter.as_deref().map_or(0.0, |sc| sc.street_range_on(&terrain));
         let glow_atmo = terrain.glow_atmo(emission.scale()).extend(street);
         let eclipse = terrain.casters;
-        let (extra_dir, extra_color) = light.extra_uniforms(false);
-        let extra_moved = extra_dir.iter().zip(&terrain.last_extra).any(|(a, b)| (*a - *b).length() > 1e-3);
+        let (extra_dir, extra_color) = light.ground_lights();
+        // An extra sun can dim or disappear without changing direction.
+        let extra_changed = extra_dir.iter().zip(&terrain.last_extra).any(|(a, b)| (*a - *b).length_squared() > 1e-6)
+            || extra_color.iter().zip(&terrain.last_extra_color).any(|(a, b)| (*a - *b).length_squared() > 1e-6);
         // A new LandLOD, graphics preset or window height changes the split distance: the nodes
         // built before morph over the old one unless it is set again (with the lighting).
         let split_scale = quality.split_scale;
@@ -3668,7 +3743,7 @@ fn update_terrain(
             _ => Vec2::ZERO,
         };
         if (sun - terrain.last_sun).length() > 1e-3
-            || extra_moved
+            || extra_changed
             || casters_differ(&eclipse, &terrain.last_casters)
             || terrain.last_split != split_scale
             || terrain.last_veg != veg
@@ -3680,6 +3755,7 @@ fn update_terrain(
             terrain.last_heat = heat;
             terrain.last_sun = sun;
             terrain.last_extra = extra_dir;
+            terrain.last_extra_color = extra_color;
             terrain.last_casters = eclipse;
             terrain.last_split = split_scale;
             terrain.light_gen += 1;
@@ -3830,6 +3906,7 @@ const SHELL_JOBS_MAX: usize = 16;
 /// Drops a built node: its entities and its light record.
 fn drop_node(commands: &mut Commands, terrain: &mut Terrain, k: TileKey) {
     terrain.node_heights.remove(&k);
+    terrain.town_blocks.remove(&k);
     terrain.node_hrange.remove(&k);
     if let Some(slot) = terrain.nodes.remove(&k) {
         if let NodeState::Ready(e, c) = slot.state {
@@ -4473,6 +4550,21 @@ mod tests {
     }
 
     #[test]
+    fn street_lighting_checks_the_lot_under_the_character() {
+        let mut t = test_terrain(2.0e6);
+        let key = TileKey { face: CubeFace::PosX, level: 2, col: 2, row: 1 };
+        let mut rows = [0; GRID - 1];
+        rows[3] = (1 << 31) | (1 << 16);
+        t.town_blocks.insert(key, rows);
+        let dir = |x: f64, y: f64| key.face.uv_to_dir(0.5 + x / 128.0, 0.25 + y / 128.0);
+        assert!(t.town_blocked(dir(31.5, 3.5), 2));
+        assert!(t.town_blocked(dir(16.5, 3.5), 2));
+        assert!(!t.town_blocked(dir(15.5, 3.5), 2));
+        assert!(!t.town_blocked(dir(31.5, 4.5), 2));
+        assert!(!t.town_blocked(dir(32.5, 3.5), 2));
+    }
+
+    #[test]
     fn ground_draw_keeps_all_four_edge_walls_and_a_separate_height_grid() {
         let t = test_terrain(6.4e6);
         let node = build_node(BuildInput {
@@ -4488,6 +4580,8 @@ mod tests {
             lava: lava::Source::Off,
             ocean: false,
             generated: None,
+            settled: false,
+            regions: Vec::new(),
             roads: None,
         });
         let grid = GRID * GRID;

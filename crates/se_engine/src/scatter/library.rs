@@ -20,7 +20,7 @@ use bevy::tasks::{AsyncComputeTaskPool, Task, futures::check_ready};
 use se_core::dds::decode_level;
 use se_core::mr::MrInstall;
 
-use super::impostor::{self, BakeModel, BakeSub, Baked};
+use super::impostor::{self, BakeModel, BakeSub, FloraUpload};
 use super::trees::{self, Leaf, Recipe};
 use crate::mr_assets::MrAssets;
 
@@ -117,11 +117,17 @@ pub struct ScatterLibrary {
     /// The impostor atlas: colour (sRGB, alpha cut-out) and object-space normals.
     pub impostor_color: Option<Handle<Image>>,
     pub impostor_normal: Option<Handle<Image>>,
+    /// Only present during a generated planet's first approach.
+    pub(super) flora_upload: Option<Arc<FloraUpload>>,
 }
 
 impl ScatterLibrary {
     pub fn ready(&self) -> bool {
         self.generation > 0 && self.impostor_color.is_some()
+    }
+
+    pub(super) fn has_flora(&self, key: u64) -> bool {
+        self.flora_key == key && self.flora_upload.is_none()
     }
 }
 
@@ -721,6 +727,8 @@ pub struct ModelSrc {
 
 /// The main world's copy of what the library was built from (for the flora's rebuilds).
 #[derive(Resource)]
+struct BaseLibrary(Arc<LibrarySources>);
+
 struct LibrarySources {
     models: Vec<ModelSrc>,
     /// Per material: the decoded texture the bake samples.
@@ -730,17 +738,14 @@ struct LibrarySources {
     branch_mats: Vec<u32>,
     conifer_mat: u32,
     palm_mat: u32,
-    /// The whole atlas as baked (the flora's layers are replaced in it).
-    baked: Option<Arc<Baked>>,
 }
 
-/// The impostor bake running on a worker thread, with the atlas images made there too (the whole
-/// library, or a new flora's layers spliced into the stored atlas), and for a flora its key, its
-/// models and the library assembled with it.
 #[derive(Resource)]
-struct BakeTask {
-    task: Task<(Baked, Image, Image)>,
-    flora: Option<(u64, Vec<ModelSrc>, Assembled)>,
+struct BakeTask(Task<BakeResult>);
+
+enum BakeResult {
+    Initial { means: Vec<[f32; 4]>, color: Image, normal: Image },
+    Flora { key: u64, library: Assembled, upload: Arc<FloraUpload> },
 }
 
 /// The packed library.
@@ -1126,7 +1131,7 @@ fn start_library(mut commands: Commands, mut mr: ResMut<MrAssets>, mut images: R
     if bark_mats.is_empty() || branch_mats.is_empty() {
         return;
     }
-    let mut src = LibrarySources { models: Vec::new(), decoded: Vec::new(), bark_mats, branch_mats, conifer_mat, palm_mat, baked: None };
+    let mut src = LibrarySources { models: Vec::new(), decoded: Vec::new(), bark_mats, branch_mats, conifer_mat, palm_mat };
     let earth0 = models.len() as u32;
     for r in trees::earth_species() {
         models.push(species_model(&r, &src));
@@ -1238,93 +1243,96 @@ fn start_library(mut commands: Commands, mut mr: ResMut<MrAssets>, mut images: R
         draws: a.draws,
         impostor_color: None,
         impostor_normal: None,
+        flora_upload: None,
     };
     src.models = models;
     src.decoded = decoded_all;
-    commands.insert_resource(src);
+    commands.insert_resource(BaseLibrary(Arc::new(src)));
     let task = AsyncComputeTaskPool::get().spawn(async move {
         let b = impostor::bake(&bake);
-        let (c, n) = impostor::images(&b);
-        (b, c, n)
+        let (color, normal) = impostor::images(&b);
+        BakeResult::Initial { means: b.means, color, normal }
     });
-    commands.insert_resource(BakeTask { task, flora: None });
+    commands.insert_resource(BakeTask(task));
 }
 
-/// Makes the flora the scatter wants: its 8 species grown, the library assembled with them, and
-/// their impostors baked on a worker thread (the library switches to it when they are done).
+/// Regrow only the eight local species. Cloning the mesh sources, growing trees,
+/// repacking the vertex buffers and baking the views all run off the game thread.
 fn update_flora(
     mut commands: Commands,
     scatter: Res<super::Scatter>,
     lib: Res<ScatterLibrary>,
-    src: Option<Res<LibrarySources>>,
+    src: Option<Res<BaseLibrary>>,
     task: Option<Res<BakeTask>>,
 ) {
     let (Some(src), Some(want)) = (src, scatter.flora_want) else { return };
-    if task.is_some() || src.baked.is_none() || want.key == lib.flora_key {
+    if task.is_some() || !lib.ready() || want.key == lib.flora_key {
         return;
     }
-    let mut models = src.models.clone();
+    let base = Arc::clone(&src.0);
     let f0 = lib.flora0 as usize;
-    for (i, r) in trees::flora(want.seed, want.gravity, want.pressure).iter().enumerate() {
-        models[f0 + i] = species_model(r, &src);
-    }
-    let (a, mut bake) = assemble(&models, &lib.materials, &src.decoded);
-    let flora_bake: Vec<BakeModel> = bake.drain(f0..f0 + trees::SPECIES as usize).collect();
+    let materials = lib.materials.clone();
+    let means = lib.models.iter().map(|m| m.mean).collect::<Vec<_>>();
     info!("scatter: a flora for the body (gravity {:.1} m/s^2, air {:.2} atm): baking its impostors", want.gravity, want.pressure);
-    // The flora's layers and mean colours spliced into a copy of the whole atlas, and its images
-    // made, on the worker (a copy of about 150 MB).
-    let Some(old) = src.baked.clone() else { return };
     let task = AsyncComputeTaskPool::get().spawn(async move {
-        let fresh = impostor::bake(&flora_bake);
-        let mut b = Baked { layers: old.layers, color: old.color.clone(), normal: old.normal.clone(), means: old.means.clone() };
-        let l0 = f0 * impostor::VIEWS as usize;
-        for (i, (c, n)) in fresh.color.into_iter().zip(fresh.normal).enumerate() {
-            b.color[l0 + i] = c;
-            b.normal[l0 + i] = n;
+        let mut models = base.models.clone();
+        for (i, r) in trees::flora(want.seed, want.gravity, want.pressure).iter().enumerate() {
+            models[f0 + i] = species_model(r, &base);
         }
-        for (i, m) in fresh.means.into_iter().enumerate() {
-            b.means[f0 + i] = m;
+        let (mut library, bake) = assemble(&models, &materials, &base.decoded);
+        let fresh = impostor::bake(&bake[f0..f0 + trees::SPECIES as usize]);
+        for (model, mean) in library.models.iter_mut().zip(means) {
+            model.mean = mean;
         }
-        let (c, n) = impostor::images(&b);
-        (b, c, n)
+        for (model, mean) in library.models[f0..].iter_mut().zip(&fresh.means) {
+            model.mean = *mean;
+        }
+        let upload = Arc::new(FloraUpload::pack(&fresh, f0 as u32, impostor::atlas_size()));
+        BakeResult::Flora { key: want.key, library, upload }
     });
-    commands.insert_resource(BakeTask { task, flora: Some((want.key, models, a)) });
+    commands.insert_resource(BakeTask(task));
 }
 
 fn finish_bake(
     mut commands: Commands,
     task: Option<ResMut<BakeTask>>,
-    src: Option<ResMut<LibrarySources>>,
     scatter: Res<super::Scatter>,
     mut lib: ResMut<ScatterLibrary>,
     mut images: ResMut<Assets<Image>>,
 ) {
-    let (Some(mut task), Some(mut src)) = (task, src) else { return };
-    let Some((baked, color, normal)) = check_ready(&mut task.task) else { return };
-    let flora = task.flora.take();
+    if lib.flora_upload.as_ref().is_some_and(|upload| upload.done()) {
+        lib.flora_upload = None;
+        info!("scatter: local flora ready");
+    }
+    let Some(mut task) = task else { return };
+    let Some(result) = check_ready(&mut task.0) else { return };
     commands.remove_resource::<BakeTask>();
-    if let Some((key, models, a)) = flora {
-        // The camera came back to a body whose flora the library holds already: keep it.
-        if scatter.flora_want.is_some_and(|w| w.key == lib.flora_key && w.key != key) {
-            return;
+    match result {
+        BakeResult::Initial { means, color, normal } => {
+            info!("scatter: impostors baked ({} layers of {} px)", color.texture_descriptor.size.depth_or_array_layers, impostor::atlas_size());
+            for (model, mean) in lib.models.iter_mut().zip(means) {
+                model.mean = mean;
+            }
+            lib.impostor_color = Some(images.add(color));
+            lib.impostor_normal = Some(images.add(normal));
         }
-        lib.vertices = Arc::new(a.vertices);
-        lib.indices = Arc::new(a.indices);
-        lib.models = a.models;
-        lib.trunks = a.trunks;
-        lib.bucket_caps = a.caps;
-        lib.draws = a.draws;
-        lib.flora_key = key;
-        src.models = models;
+        BakeResult::Flora { key, library: a, upload } => {
+            // A fast pass may have reached another world during the bake.
+            if scatter.flora_want.is_none_or(|w| w.key != key) {
+                return;
+            }
+            lib.vertices = Arc::new(a.vertices);
+            lib.indices = Arc::new(a.indices);
+            lib.models = a.models;
+            lib.trunks = a.trunks;
+            lib.bucket_caps = a.caps;
+            lib.draws = a.draws;
+            lib.flora_key = key;
+            info!("scatter: streaming {} local flora layers at {} px", upload.layers, impostor::atlas_size());
+            lib.flora_upload = Some(upload);
+        }
     }
-    for (m, mean) in lib.models.iter_mut().zip(&baked.means) {
-        m.mean = *mean;
-    }
-    lib.impostor_color = Some(images.add(color));
-    lib.impostor_normal = Some(images.add(normal));
     lib.generation += 1;
-    info!("scatter: impostors baked ({} layers of {} px)", baked.layers, impostor::atlas_size());
-    src.baked = Some(Arc::new(baked));
 }
 
 /// Grass tuft `t`: three quads crossed at 60 degrees about the up axis, textured with atlas cell `t`

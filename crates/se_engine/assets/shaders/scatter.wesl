@@ -30,7 +30,8 @@ const S_SIGNAL: u32 = 8u;
 const S_CAR: u32 = 10u;
 const S_CARS: u32 = 14u;
 const GRID: u32 = 33u;
-const PAGE_VERTS: u32 = 1089u;
+// 33 x 33 positions and 16 vec4s with the blocked town cells (scatter.rs).
+const PAGE_VERTS: u32 = 1105u;
 const LEAF: u32 = 0x80000000u;
 const NO_PAGE: u32 = 0x7fffffffu;
 
@@ -946,6 +947,7 @@ struct Lift {
     vb: vec4<f32>,
     vc: vec4<f32>,
     page: u32,
+    quad: vec2<u32>,
     // The page's vertex step along the face's u and v there (node-local).
     du: vec3<f32>,
     dv: vec3<f32>,
@@ -1000,6 +1002,7 @@ fn lift(cell: Cell, f_in: vec2<f32>) -> Lift {
     o.vb = vb;
     o.vc = vc;
     o.page = page;
+    o.quad = vec2<u32>(x0, y0);
     let base = page * PAGE_VERTS + y0 * GRID + x0;
     o.du = page_pos[base + 1u].xyz - page_pos[base].xyz;
     o.dv = page_pos[base + GRID].xyz - page_pos[base].xyz;
@@ -1182,7 +1185,18 @@ fn cull(@builtin(global_invocation_id) gid: vec3<u32>) {
 
 // The land as the ground's town needs it (planet.wesl's civ block: not the highlands, off the
 // sea; on a map body its water mask, as the ground's: Earth's coastal towns stand a few metres up).
-fn town_land(p: vec4<f32>, info: PageInfo) -> bool {
+fn town_land(lf: Lift, info: PageInfo) -> bool {
+    let p = lf.p;
+    // The same irregular setback as the ground. The page stores two rows
+    // per vec4, each split into two exactly representable 16-bit masks.
+    if body.key.w > -1e8 {
+        let q = lf.quad;
+        let rows = page_pos[lf.page * PAGE_VERTS + GRID * GRID + q.y / 2u];
+        let blocked = u32(rows[(q.y % 2u) * 2u + q.x / 16u]);
+        if (blocked & (1u << (q.x % 16u))) != 0u {
+            return false;
+        }
+    }
     // Throw: none where a collision left no settlement by US's test (rendering-surface.md §5.12): the buildings, street
     // objects and cars go where the lights do, every cell of a block alike (the share at the point itself, past a half).
     if surf_alive(p.xyz, info).y < 0.5 {
@@ -1216,7 +1230,7 @@ fn cull_street(slot: u32, i: u32, cell: Cell, model: u32, gidx: u32) {
         return;
     }
     let info = page_info[lf.page];
-    if !town_land(lf.p, info) {
+    if !town_land(lf, info) {
         return;
     }
     let m = mat3x3<f32>(body.m0.xyz, body.m1.xyz, body.m2.xyz);
@@ -1252,7 +1266,7 @@ fn put_car(cell: Cell, tile: vec2<i32>, p: vec2<f32>, ahead: vec2<f32>, car: Slo
         return;
     }
     let info = page_info[lf.page];
-    if !town_land(lf.p, info) {
+    if !town_land(lf, info) {
         return;
     }
     let m = mat3x3<f32>(body.m0.xyz, body.m1.xyz, body.m2.xyz);
@@ -1399,7 +1413,7 @@ fn cull_building(slot: u32, i: u32, cell: Cell, kind: u32, model: u32) {
     }
     let p = lf.p;
     let info = page_info[lf.page];
-    if !town_land(p, info) {
+    if !town_land(lf, info) {
         return;
     }
     let mk = model - body.species.w;

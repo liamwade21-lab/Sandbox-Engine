@@ -3,7 +3,7 @@
 
 import bevy_pbr::render::mesh_functions::{get_world_from_local, mesh_position_local_to_world, mesh_normal_local_to_world};
 import bevy_pbr::render::view_transformations::position_world_to_clip;
-import bevy_pbr::render::mesh_view_bindings::globals;
+import bevy_pbr::render::mesh_view_bindings::{globals, view};
 import super::atmosphere_common::{AtmParams, ATM_AMBIENT_SCALE, atm_sky_radiance, atm_surface_light, atm_received, atm_apply_aerial};
 import super::eclipse::{EclipseLight, eclipse_light};
 import super::terrain_gradients::noise_tex;
@@ -14,7 +14,7 @@ import super::gas_giant::{GiantParams, gas_giant_albedo, gg_fbm, gg_hash, gg_has
 // The light record, the clouds' shadow, the terminator and the haze, shared with the objects on the
 // ground (scatter_draw.wesl). PatchLight: the node's lighting (terrain.rs), one record per node in the
 // material's light page, at `planet.slot`.
-import super::ground_light::{PatchLight, CloudShadow, cloud_shadow_at, horizon_shadow_at, ground_haze, ship_beam_at, ship_beam_texels, beam_texel, ship_shade_at};
+import super::ground_light::{PatchLight, CloudShadow, cloud_shadow_at, horizon_shadow_at, city_night, ground_haze, ship_beam_at, ship_beam_texels, beam_texel, ship_shade_at};
 // The biome weights and their noises, shared with the objects placed on the ground (the scatter's cull
 // pass). The wrappers below (`terra_noise`, `se_terra_snow`, `se_terra_weights`, `biome_weights`, ...)
 // pass them this material's values.
@@ -2235,7 +2235,7 @@ fn sea_light(s: Surf, n: vec3<f32>, v: vec3<f32>, rough: f32) -> SeaLight {
 // each light's direct light on level ground and sky irradiance, at hdrWaterSurfaceBright.
 fn water_fog_light(s: Surf) -> vec3<f32> {
     let planet = &patches[patch_slot];
-    return (vec3<f32>(lit[planet.slot].levels.x) + s.e_direct / planet.atm_flags.y + (s.e_city - s.e_direct_free) / PI) * WATER_SURFACE_BRIGHT;
+    return (vec3<f32>(lit[planet.slot].levels.x) + s.e_direct / planet.atm_flags.y + (s.e_water - s.e_direct_free) / PI) * WATER_SURFACE_BRIGHT;
 }
 
 // SE's ambSeaAccum light (planet.glsl:1026, 1132-1144, 1213): AmbientColor plus each light's day
@@ -2330,17 +2330,17 @@ struct Surf {
     // How much of SE's sea a collision leaves drawn here (1 untouched; the 3D sea fades by it: `water_fragment`).
     tile_sea: f32,
     melt: f32,
-    // The light on level ground from the stars and their sky light, shadowed (SE's
-    // cityLightingAccum), which switches the night lights.
-    e_city: vec3<f32>,
-    // Of `e_city`, the stars' direct light (SE's sunLightHorShadow x NdotLSC), for the water: with a ship's shadow in it.
+    // Direct and sky light for water fog, including moonlight.
+    e_water: vec3<f32>,
+    // Of `e_water`, the stars' direct light (SE's sunLightHorShadow x NdotLSC), with a ship's shadow in it.
     e_direct: vec3<f32>,
-    // The same without a ship's shadow (equal to `e_direct` with no ship): what the water takes out of `e_level` and `e_city`
-    // to leave their sky light, which keep the whole direct light (the town lights' cutoff).
+    // Without a ship's shadow. Subtracted from e_level and e_water to isolate sky light.
     e_direct_free: vec3<f32>,
     // The further stars' light at the ground (as `sun_at_ground`), for the sea's glint.
     sun_x: array<vec3<f32>, 3>,
-    // A generated planet's civilization: its towns' density here (their lights by night).
+    // One twilight fade for night maps, settlements and street lights.
+    night: f32,
+    // A generated planet's civilization: its towns' density here.
     city: f32,
     // The street lamps' share of a town's night light here (1 off the towns and from afar).
     lamp: f32,
@@ -2382,7 +2382,10 @@ fn lit_ground(in: VertexOut, n_se: vec3<f32>, up: vec3<f32>, l: vec3<f32>, pos_k
     let p_rel = (in.world_pos - in.centre.xyz) / max(in.centre.w, 1e-30);
     let bdir = normalize(in.body_dir);
     let clouds = cloud_shadow(bdir, (length(p_rel) - 1.0) * planet.planet.w);
-    let shadow = eclipse_light(lit[planet.slot].eclipse[0], p_rel, l) * ring_shadow(p_rel, l) * clouds;
+    // Narrow ring shadows shade the ground without switching on strips of
+    // streetlights in daylight. Keep the same eclipse factor as point_light_at.
+    let visible = eclipse_light(lit[planet.slot].eclipse[0], p_rel, l);
+    let shadow = visible * ring_shadow(p_rel, l) * clouds;
     let sun = lit[planet.slot].sun_color.rgb * lit[planet.slot].sun_dir.w * shadow;
     let e_sun = sun * planet.atm_flags.y;
 
@@ -2521,17 +2524,29 @@ fn lit_ground(in: VertexOut, n_se: vec3<f32>, up: vec3<f32>, l: vec3<f32>, pos_k
         let fert = select(1.0, mix(0.3, 1.0, fertile), biomes.flags.x > 0.5);
         land *= fert;
         let suit = land * (1.0 - smoothstep(0.04, 0.14, slope));
-        if land > 0.0 {
+        // Follow the basin's actual outline. Its unbuilt shore is part of
+        // settlement placement, including daytime lots, farms and roads.
+        var keep = 1.0;
+        if planet.city_land.w > 0.5 {
+            let res = f32(textureDimensions(lights_tex).x);
+            let uv = (in.uv * (res - 1.0) + 0.5) / res;
+            let distance = textureSampleLevel(lights_tex, lights_smp, uv, 0.0).r;
+            // Individual lots follow the same half-coverage rule as 3D streets.
+            // From orbit a pixel covers many lots, so keep a soft falloff there.
+            let lots = smoothstep(0.46, 0.54, distance);
+            keep = mix(lots, smoothstep(0.05, 0.98, distance), smoothstep(8.0, 180.0, g_footprint_m));
+        }
+        if land > 0.0 && keep > 0.0 {
             // The suitability says where settlements stand, not how dense they are: from about 0.3
             // the land takes them at full density (a people on poor land still fill its best land;
             // as a factor, towns x a world's typical 0.1-0.3 left its night side dark).
             // (Throw: none where a collision left no settlement by US's tests.)
             let k = smoothstep(0.03, 0.3, suit) * sg.alive.y;
             let st = settlements(bdir, planet.proc_params2.x, u32(planet.civ.x + 0.5), u32(planet.civ.y * 10000.0), g_footprint_m);
-            let urban = clamp(st.x * k, 0.0, 1.0);
+            let urban = clamp(st.x * k, 0.0, 1.0) * keep;
             // (No farmland on a colony without air.)
             let airless = planet.city_land.z > 0.5;
-            let farm = clamp(st.y * k, 0.0, 1.0) * fert * (1.0 - urban) * select(1.0, 0.0, airless);
+            let farm = clamp(st.y * k, 0.0, 1.0) * fert * (1.0 - urban) * select(keep, 0.0, airless);
             albedo *= mix(vec3<f32>(1.0), st_fields(bdir, planet.proc_params2.x, u32(planet.civ.y * 10000.0), g_footprint_m), farm * 0.7);
             // The towns' streets, sidewalks and lots and the roads through the farmland (city.wesl);
             // villages too small for streets take the towns' colour.
@@ -2541,9 +2556,9 @@ fn lit_ground(in: VertexOut, n_se: vec3<f32>, up: vec3<f32>, l: vec3<f32>, pos_k
             let metric = 0.5 * (planet.city_frame.x + planet.city_frame.y);
             // A colony without air: its towns under their domes alone (city.wesl `ct_dome_mask`).
             let domed = select(1.0, ct_dome_mask(cp, g_footprint_m / max(metric, 1e-3), u32(planet.civ.y * 10000.0) + 100u), airless);
-            let town = clamp(max(st.x, planet.city_frame.w) * kl, 0.0, 1.0) * domed * sg.alive.y;
+            let town = clamp(max(st.x, planet.city_frame.w) * kl, 0.0, 1.0) * domed * sg.alive.y * keep;
             albedo = mix(albedo, planet.civ_urban.rgb, urban * domed * 0.85 * (1.0 - smoothstep(0.06, 0.2, town)));
-            let rural = smoothstep(0.1, 0.3, st.y * kl) * sg.alive.y;
+            let rural = smoothstep(0.1, 0.3, st.y * kl) * sg.alive.y * keep;
             var cg: CityGround;
             if planet.civ.x < 1.5 {
                 // A primitive people's villages: dirt paths, huts, hearth fires.
@@ -2616,7 +2631,7 @@ fn lit_ground(in: VertexOut, n_se: vec3<f32>, up: vec3<f32>, l: vec3<f32>, pos_k
     // A ship's shadow (ground_light.wesl `ship_shade_at`): the share of the star's direct light that reaches the pixel past the
     // ship, as the direct term's own visibility (`atm_received`'s `sun_vis`; the airless path's direct term times
     // it), so the sky light keeps its own value; and the same share of the direct light everything after reads (the Hapke
-    // term, the water, the sheen, the glints). The level-ground light (the town lights' cutoff) keeps all of it. Only while a
+    // term, the water, the sheen, the glints). The water's sky calculation keeps all of it. Only while a
     // ship casts (one uniform branch): otherwise the old calls, untouched. The pixel's place from the camera in metres.
     let ship = cloud_sh.shade.live.x != 0u;
     var ship_vis = 1.0;
@@ -2640,13 +2655,9 @@ fn lit_ground(in: VertexOut, n_se: vec3<f32>, up: vec3<f32>, l: vec3<f32>, pos_k
     if ship {
         s.sun_at_ground *= ship_vis;
     }
-    s.e_city = s.e_level;
-    // The civilization's lights are on where the main star's light on level ground is under SE's
-    // city-light cutoff (as `city_lights_on`), not counting the further lights: in SE's light scale
-    // (`(F / F_max)^0.35`) a moon's or a close planet's shine lights the night side at about 1 % of
-    // the star, ten times the cutoff, and every night with a moon up would be dark.
-    let civ_cut = max(CITY_LIGHTS_CUTOFF * lit[planet.slot].sun_dir.w * planet.atm_flags.y, 1e-12);
-    s.city = city * (1.0 - smoothstep(civ_cut * 0.2, civ_cut, dot(s.e_level, vec3<f32>(0.3, 0.59, 0.11))));
+    s.e_water = s.e_level;
+    s.night = city_night(dot(up, l), lit[planet.slot].sun_dir.w * visible.x);
+    s.city = city;
     s.lamp = lamp;
     s.e_direct = s.sun_at_ground * (planet.atm_flags.y * max(dot(up, l), 0.0));
     s.e_direct_free = s.e_direct;
@@ -2677,7 +2688,9 @@ fn lit_ground(in: VertexOut, n_se: vec3<f32>, up: vec3<f32>, l: vec3<f32>, pos_k
             break;
         }
         let lx = normalize(lit[planet.slot].light_dir[i].xyz);
-        let sun_x = lit[planet.slot].light_color[i].rgb * eclipse_light(lit[planet.slot].eclipse[i + 1], p_rel, lx) * ring_shadow(p_rel, lx);
+        let visible_x = eclipse_light(lit[planet.slot].eclipse[i + 1], p_rel, lx);
+        let sun_x = lit[planet.slot].light_color[i].rgb * (visible_x * ring_shadow(p_rel, lx));
+        s.night = min(s.night, city_night(dot(up, lx), lit[planet.slot].light_color[i].w * visible_x.x));
         let e_x = sun_x * planet.atm_flags.y;
         let term_x = horizon_shadow(in.height, dot(up, lx));
         var ground_x = sun_x * term_x;
@@ -2692,7 +2705,7 @@ fn lit_ground(in: VertexOut, n_se: vec3<f32>, up: vec3<f32>, l: vec3<f32>, pos_k
             level_x = max(dot(up, lx), 0.0) * term_x * e_x;
         }
         s.e_level += level_x;
-        s.e_city += level_x;
+        s.e_water += level_x;
         s.e_direct += ground_x * (planet.atm_flags.y * max(dot(up, lx), 0.0));
         s.e_direct_free += ground_x * (planet.atm_flags.y * max(dot(up, lx), 0.0));
         s.sun_x[i] = ground_x;
@@ -2720,7 +2733,7 @@ fn lit_ground(in: VertexOut, n_se: vec3<f32>, up: vec3<f32>, l: vec3<f32>, pos_k
         emission = mix(emission, crust, hot);
     }
     s.col += albedo / PI * lit[planet.slot].levels.x * planet.atm_flags.y + emission;
-    s.col += city_emit * ((1.0 - smoothstep(-0.12, 0.03, dot(up, l))) * lit[planet.slot].levels.z);
+    s.col += city_emit * (s.night * lit[planet.slot].levels.z);
     s.e_level += vec3<f32>(lit[planet.slot].levels.x * planet.atm_flags.y);
     // A ship's headlights (ground_light.wesl `ship_beam_at`), on the shading normal as the star's light; only while one is lit,
     // so the ground is untouched otherwise. The pixel's place from the camera in metres.
@@ -2791,33 +2804,15 @@ const CIV_LIGHT: f32 = 0.9;
 // unevenly (as the plain share, every land glowed alike).
 const RURAL_LIGHT: f32 = 0.2;
 
-// SE's city-light cutoff, per unit of the main light's intensity (SurfParams4.x = 0.001 with HDR,
-// 0.05 without, times light 0's intensity at +0x58: FUN_1404ae4a0, FUN_1404bf5c0).
-const CITY_LIGHTS_CUTOFF: f32 = 0.001;
-
-// SE's city-light switch (planet.glsl:1336-1338): a Night glow map goes out as the light on level
-// ground `e_city` (every light, planet shine included, after eclipses and ring shadows) rises from a
-// fifth of the cutoff to it, so it lights up in eclipses, and a bright moon dims it as in SE. A
-// Permanent one (Io's lava) always shines.
-fn city_lights_on(e_city: vec3<f32>) -> f32 {
-    let planet = &patches[patch_slot];
-    let cut = max(CITY_LIGHTS_CUTOFF * lit[planet.slot].sun_dir.w * planet.atm_flags.y, 1e-12);
-    let lum = dot(e_city, vec3<f32>(0.3, 0.59, 0.11));
-    return 1.0 - smoothstep(cut * 0.2, cut, lum) * max(planet.glow.w, 0.0);
-}
-
-// City lights at night and aerial perspective, for a camera above the sea. SE's surface pass casts
-// no cloud shadows (planet.glsl's Shadow is rings x eclipse only; the clouds are their own shell
-// drawn over the ground, which also covers the city lights).
-fn finish(in: VertexOut, col_in: vec3<f32>, up: vec3<f32>, l: vec3<f32>, e_sun: vec3<f32>, e_city: vec3<f32>, city: f32, lamp: f32, coverage: f32, melt: f32) -> vec3<f32> {
+// Add city lights before aerial perspective and the cloud passes so haze and clouds
+// can still obscure the lights. Permanent maps (including Io's lava) bypass twilight.
+fn finish(in: VertexOut, col_in: vec3<f32>, up: vec3<f32>, l: vec3<f32>, e_sun: vec3<f32>, night: f32, city: f32, lamp: f32, coverage: f32, melt: f32) -> vec3<f32> {
     let planet = &patches[patch_slot];
     var col = col_in;
 
-    // A generated planet's civilization's lights (settlement.wesl): `city` is their density, already
-    // switched by the night (`lit_ground`). Times the self-emission setting (`levels.z`), not the
-    // glow map's brightness (`levels.y`: 0 on bodies without a glow map).
+    // Generated towns use the self-emission setting even without a catalog map.
     if city > 0.0 && melt < 0.012 {
-        col += planet.civ_light.rgb * (planet.civ.z * CIV_LIGHT * city * lamp * lit[planet.slot].levels.z * coverage);
+        col += planet.civ_light.rgb * (planet.civ.z * CIV_LIGHT * city * night * lamp * lit[planet.slot].levels.z * coverage);
     }
 
     // Mapped and generated lakes share one surface. A city-light map can
@@ -2826,7 +2821,16 @@ fn finish(in: VertexOut, col_in: vec3<f32>, up: vec3<f32>, l: vec3<f32>, e_sun: 
     var original = col;
     if planet.rect_lights.w > 0.5 {
         let map = textureSample(lights_tex, lights_smp, tile_uv(planet.rect_lights, in.uv)).rgb;
-        original += map * planet.glow.rgb * (city_lights_on(e_city) * lit[planet.slot].levels.y * lamp * coverage);
+        var brightness = lit[planet.slot].levels.y;
+        if planet.glow.w > 0.5 {
+            // The map averages whole towns into dark land from orbit. Recover some
+            // contrast as they shrink below a pixel. Measure at nadir to avoid a
+            // bright rim or a change when the camera rolls. Leave close streets alone.
+            let focal_px = max(0.5 * abs(view.clip_from_view[1][1]) * view.viewport.w, 1.0);
+            let distant = smoothstep(2000.0, 23000.0, in.cam_alt / focal_px);
+            brightness *= night * mix(1.0, 2.7, distant);
+        }
+        original += map * planet.glow.rgb * (brightness * lamp * coverage);
         if special_surface() && planet.lava.x == 1.0 {
             heat = max(heat, map.r);
         } else {
@@ -2990,7 +2994,7 @@ fn fragment(in: VertexOut) -> @location(0) vec4<f32> {
         return vec4<f32>(col, 1.0);
     }
     let melt = max(s.melt, basin * (1.0 - s.water));
-    return vec4<f32>(finish(in, col, up, l, s.e_sun, s.e_city, s.city, s.lamp, 1.0, melt), 1.0);
+    return vec4<f32>(finish(in, col, up, l, s.e_sun, s.night, s.city, s.lamp, 1.0, melt), 1.0);
 }
 
 // SE's 3D water (water.glsl): the sea surface near the camera, drawn over the ground pass with
@@ -3088,7 +3092,7 @@ fn water_fragment(in: VertexOut) -> @location(0) vec4<f32> {
         let alpha_a = clamp(0.02 + horizon * 0.98 * pow(1.0 - abs(dot(v, nw)), 4.0), 0.0, 1.0) * a * fade;
         let reflected = weather_reflection(in, s, up, nw, v, l, d);
         let surf = (sa.spec * planet.params.y + reflected) * (a * fade) + col * (sa.diff + water_amb_light(s, col)) * alpha_a;
-        return vec4<f32>(finish(in, surf, up, l, s.e_sun, s.e_city, 0.0, 1.0, alpha_a, 0.0), alpha_a) * s.tile_sea;
+        return vec4<f32>(finish(in, surf, up, l, s.e_sun, s.night, 0.0, 1.0, alpha_a, 0.0), alpha_a) * s.tile_sea;
     }
 
     // From under water the whole path is in the water: the surface (lit from above, so no glint

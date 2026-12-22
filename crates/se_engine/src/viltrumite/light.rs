@@ -306,7 +306,10 @@ fn town_job(p: &LightParams, b: &SystemBody, t: &Terrain, pos: UPos) -> Option<(
     }
     let local = b.from_drawn(b.orient.inverse() * pos.delta_m(b.pos));
     let dir = local.try_normalize()?;
-    let ground = t.surface_sample(dir)?.0;
+    let (ground, lod) = t.surface_sample(dir)?;
+    if t.town_blocked(dir, lod) {
+        return None;
+    }
     let height = local.length() - t.radius - ground;
     if height >= tune::TOWN_TOP_M {
         return None;

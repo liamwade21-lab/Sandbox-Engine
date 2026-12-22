@@ -31,6 +31,10 @@ environment with `python -m venv .optimize/scratch/python`, then run
 Run `bash .optimize/bench/weather.sh` for weather and `bash .optimize/bench/flight_visuals.sh` for
 gas giants, cloud transitions and Io. Run `bash .optimize/bench/lava.sh` for dry high ground,
 catalog lava, and generated planets and moons. These use game captures. Allow the shader cache to warm up.
+Run `bash .optimize/bench/city_lights.sh` for Earth with moonlight, sunset over New York,
+an alien world with and without air, a ringed colony and settlements near two lava shores.
+Run `bash .optimize/bench/city_arrival.sh 3440x1440` to time the first approach to a level 4 city,
+a second city and the flight back. Use real frame times. Keep the game visible and avoid concurrent builds.
 Run `bash .optimize/bench/flight_perf.sh` for distant Earth and four speeds toward Sagittarius A*.
 It defaults to 3440x1440. Pass another size as the first argument. Compare the same size and preset
 with no build running. This benchmark measures real frame times and checks all seven segments.

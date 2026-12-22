@@ -17,7 +17,8 @@ struct PatchLight {
     // Each light's casters: [0] the brightest star, then the extra lights in order.
     eclipse: array<EclipseLight, 4>,
     // The further stars (SE lights a body by up to 4, planet.glsl's NLights loop): xyz direction,
-    // w 1 when used; rgb their light, intensity included.
+    // w 1 when used. Colour rgb lights the surface. Colour w is stellar intensity
+    // for the city lights, zero for reflected light from planets and moons.
     light_dir: array<vec4<f32>, 3>,
     light_color: array<vec4<f32>, 3>,
     // SE's GlowColorAtmo (terrain.rs glow_color_atmo), in the units of `light_color`; 0 none. w the 3D
@@ -201,6 +202,16 @@ fn horizon_shadow_at(r: f32, height: f32, mu: f32) -> f32 {
     return clamp((sqrt(1.0 - rr * rr) + mu) * 500.0, 0.0, 1.0);
 }
 
+// Fraction of the town lights on for this sun. Use its height above the local
+// horizon, independent of terrain slopes, cloud shadows and sky colour. From
+// about 3 degrees above to 15 below, ease through dusk (or dawn in reverse).
+// Faint or eclipsed suns contribute less daylight. Take the minimum night
+// fraction over all suns. Reflected light has zero intensity here, returning 1.
+fn city_night(mu: f32, intensity: f32) -> f32 {
+    let daylight = smoothstep(-0.26, 0.05, mu);
+    return 1.0 - daylight * smoothstep(0.0, 0.15, intensity);
+}
+
 // A world direction along the body's axes (the sky shell's `to_shell`).
 fn axes_dir(ax: vec3<f32>, ay: vec3<f32>, az: vec3<f32>, d: vec3<f32>) -> vec3<f32> {
     return normalize(vec3<f32>(dot(d, ax), dot(d, ay), dot(d, az)));
@@ -251,8 +262,8 @@ struct PointLight {
     // The brightest star's direct light at the point: shadowed (eclipses, clouds), through the
     // atmosphere, in the ground's scale.
     sun: vec3<f32>,
-    // Its sky light (times 0.5 + 0.5 n.up in the pixel).
-    sky: vec3<f32>,
+    // rgb sky light (times 0.5 + 0.5 n.up in the pixel), w the town lights' night fraction.
+    sky: vec4<f32>,
     // Day ambient, the further stars (taken on level ground) and SE's AmbientLighting.
     flat_e: vec3<f32>,
     // The haze between the point and the camera: transmittance and inscattered light.
@@ -337,12 +348,13 @@ fn point_light_at(
     // frame, the ellipsoid's), not the sphere frame's: on a flattened planet they differ by up to
     // flattening x radius.
     let clouds = cloud_shadow_at(sh, cover, cover_smp, map, map_smp, weather, pattern, radius, b.key.xy, bdir, length(rel) - radius);
-    let shadow = eclipse_light(light.eclipse[0], p_rel, l) * clouds;
+    let visible = eclipse_light(light.eclipse[0], p_rel, l);
+    let shadow = visible * clouds;
     let e_sun = light.sun_color.rgb * light.sun_dir.w * shadow * b.atm_flags.y;
     var o: PointLight;
     let t0 = star_terms(atm, tex_t, tex_e, smp, radius, up, pos_km, height, l, e_sun, has_atm);
     o.sun = t0[0];
-    o.sky = t0[1];
+    o.sky = vec4<f32>(t0[1], city_night(dot(up, l), light.sun_dir.w * visible.x));
     // SE's day ambient (DayAmbient) on the day side, and its AmbientLighting.
     o.flat_e = e_sun * (ATM_PI * ATM_AMBIENT_SCALE * b.atm_flags.w * max(dot(up, l), 0.0)) + vec3<f32>(light.levels.x * b.atm_flags.y);
     // The further stars (no cloud shadow, as the ground's), on level ground.
@@ -351,7 +363,9 @@ fn point_light_at(
             break;
         }
         let lx = normalize(light.light_dir[i].xyz);
-        let e_x = light.light_color[i].rgb * eclipse_light(light.eclipse[i + 1], p_rel, lx) * b.atm_flags.y;
+        let visible_x = eclipse_light(light.eclipse[i + 1], p_rel, lx);
+        let e_x = light.light_color[i].rgb * visible_x * b.atm_flags.y;
+        o.sky.w = min(o.sky.w, city_night(dot(up, lx), light.light_color[i].w * visible_x.x));
         let tx = star_terms(atm, tex_t, tex_e, smp, radius, up, pos_km, height, lx, e_x, has_atm);
         o.flat_e += tx[0] * max(dot(up, lx), 0.0) + tx[1] + e_x * (ATM_PI * ATM_AMBIENT_SCALE * b.atm_flags.w * max(dot(up, lx), 0.0));
     }
@@ -535,6 +549,6 @@ fn ship_shade_map(s: ShipShade, k: f32) -> vec4<f32> {
 // softens its term (leaves), `trans` adds the light through them.
 fn lit_surface(pl: PointLight, l: vec3<f32>, albedo: vec3<f32>, n: vec3<f32>, up: vec3<f32>, wrap: f32, trans: f32) -> vec3<f32> {
     let direct = max((dot(n, l) + wrap) / (1.0 + wrap), 0.0) + trans;
-    let e = pl.sun * direct + pl.sky * (0.5 + 0.5 * dot(n, up)) + pl.flat_e;
+    let e = pl.sun * direct + pl.sky.rgb * (0.5 + 0.5 * dot(n, up)) + pl.flat_e;
     return albedo / ATM_PI * e * pl.haze_t + pl.haze_a;
 }

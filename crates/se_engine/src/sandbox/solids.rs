@@ -281,7 +281,9 @@ mod tests {
 
     fn library() -> ScatterLibrary {
         // Model 0: a trunk 0.3 m round, a tree 10 m tall.
-        ScatterLibrary { trunks: vec![[0.3, 10.0]], ..Default::default() }
+        let mut library = ScatterLibrary::default();
+        library.trunks.push([0.3, 10.0]);
+        library
     }
 
     /// A box building (model 0) with its foot `x`, `y` metres east and north of the frame's anchor.

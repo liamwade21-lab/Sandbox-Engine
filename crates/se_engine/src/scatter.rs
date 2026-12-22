@@ -56,8 +56,9 @@ pub const SLOTS: u32 = 1024;
 pub const SLOT_CAP: u32 = 8192;
 /// Pages of the height atlas (drawn nodes under resident cells).
 pub const PAGES: u32 = 2048;
-/// Vertices of a page.
-pub const PAGE_VERTS: u32 = (GRID * GRID) as u32;
+/// Positions plus the street exclusions per page. Each row of 32 cells
+/// becomes two 16-bit halves so conversion to f32 stays exact.
+pub const PAGE_VERTS: u32 = (GRID * GRID + (GRID - 1) / 2) as u32;
 /// Entries of all cells' node trees.
 pub const TREE_MAX: u32 = 65_536;
 /// Placement jobs per frame at most (each one cell, `SLOT_CAP` threads).
@@ -330,7 +331,12 @@ impl Scatter {
                 self.pages.remove(&old).map(|p| p.page)?
             }
         };
-        uploads.push((page, Arc::new(terrain::node_vertices(key, terrain.radius, grid))));
+        let mut vertices = terrain::node_vertices(key, terrain.radius, grid);
+        for rows in terrain.town_blocks(&key).unwrap_or(&[0; GRID - 1]).chunks_exact(2) {
+            vertices.push([(rows[0] & 65535) as f32, (rows[0] >> 16) as f32, (rows[1] & 65535) as f32, (rows[1] >> 16) as f32]);
+        }
+        debug_assert_eq!(vertices.len(), PAGE_VERTS as usize);
+        uploads.push((page, Arc::new(vertices)));
         self.pages.insert(key, PageSlot { page, used: frame });
         Some(page)
     }
@@ -738,7 +744,7 @@ pub(crate) fn update_scatter(
     out.traffic = time.elapsed_secs_wrapped();
     out.streets = false;
     sc.ready = lib.ready();
-    sc.flora_ready = sc.flora_want.is_none_or(|w| w.key == lib.flora_key);
+    sc.flora_ready = sc.flora_want.is_none_or(|w| lib.has_flora(w.key));
     if sc.free_slots.is_empty() && sc.cells.is_empty() && sc.bcells.is_empty() {
         sc.reset();
     }
@@ -1079,7 +1085,7 @@ pub(crate) fn update_scatter(
         forest: terrain.biome.as_ref().map_or(Vec4::ZERO, |b| b.color[11]),
         grass: terrain.biome.as_ref().map_or(Vec4::ZERO, |b| b.color[10]).truncate().extend(lv.grass_range),
         grass_models: UVec2::new(lib.trees, lib.grass),
-        species: UVec4::new(lib.earth0, lib.flora0, sc.flora_want.is_some_and(|w| w.key == lib.flora_key) as u32, lib.building),
+        species: UVec4::new(lib.earth0, lib.flora0, sc.flora_want.is_some_and(|w| lib.has_flora(w.key)) as u32, lib.building),
         relief_m: terrain.proc.relief_m as f32,
         // Matched to the ground with the trees off (2026-11-04, pixel means 0.7-3 km away): the
         // crowns' ball shading is about 1.5 times darker than level ground; Earth's ground also

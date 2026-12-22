@@ -1,6 +1,22 @@
 # Progress
 
-## Now (2026-12-22) Sandbox Engine 1.7.0
+## Now (2026-12-22) Sandbox Engine 1.7.1
+
+* Moonlight no longer switches off Earth's cities. All civilizations and colonies fade through
+  dawn and dusk. Towns leave clear ground between lava and the nearest roads and buildings.
+* Local trees now load in batches. The GPU reuses buffers and sizes lighting work to each model's capacity.
+  On High at 3440 × 1440, the median worst frame on the first approach to a level 4 city
+  dropped from 75.30 ms to 15.68 ms across five runs per version. Average FPS over the approach
+  was 81.4 in 1.7.0 and 82.8 in 1.7.1. The same view still draws 61,538 buildings. Another project
+  was compiling during some runs. Results after loading varied. See the city flight in AGENTS.md.
+* The Windows release passed 2,105 tests (199 ignored), five startup checks, the city, lava,
+  cloud and weather checks, and flights between two large cities on a level 4 world.
+* Checked 2,279 files in the Windows ZIP, 961,321,950 bytes.
+  SHA256 `07186d10d734c2cda7fbfae2d8dc4ad2cc5dde51291bdae7b7de27e5027581c2`.
+* No known blocker. Next, repeat the approach on physical 2 and 4 GB cards. The local memory
+  checks used limits on an RTX 5080.
+
+## Earlier (2026-12-22) Sandbox Engine 1.7.0
 
 * G and Shift+G keep orbital motion but stop turning the camera outside eight body radii.
   Turning resumes inside six. Explicit bindings and older saves keep their chosen mode.

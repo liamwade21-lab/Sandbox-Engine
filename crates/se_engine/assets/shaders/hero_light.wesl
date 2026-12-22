@@ -76,7 +76,7 @@ fn light() {
     let direct = cloud_shadow_at(sh, cloud_cover, cloud_cover_smp, cloud_map, cloud_map_smp, cloud_weather, cloud_pattern, b.centre.w, b.key.xy, normalize(local), length(rel) - b.centre.w)
         * dot(eclipse_light(frame.light.eclipse[0], rel / b.centre.w, normalize(frame.light.sun_dir.xyz)), vec3<f32>(1.0 / 3.0));
     let down = frame.point.w;
-    let plain = HeroLight(vec4<f32>(pl.sun * down, direct), vec4<f32>(pl.sky * down, 0.0), vec4<f32>(pl.flat_e * down, 0.0), vec4<f32>(pl.haze_t, 0.0), vec4<f32>(pl.haze_a, 0.0));
+    let plain = HeroLight(vec4<f32>(pl.sun * down, direct), vec4<f32>(pl.sky.rgb * down, pl.sky.w * frame.light.levels.z), vec4<f32>(pl.flat_e * down, 0.0), vec4<f32>(pl.haze_t, 0.0), vec4<f32>(pl.haze_a, 0.0));
     out_plain = plain;
     var lit = plain;
     // (The star's direct light and its share, which his own shadow fades by: in the ship's shadow he casts none.)

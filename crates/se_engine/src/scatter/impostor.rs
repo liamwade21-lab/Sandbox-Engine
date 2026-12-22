@@ -6,6 +6,7 @@
 //! far tree keeps the cover its leaves have up close.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use bevy::asset::RenderAssetUsages;
 use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
@@ -355,6 +356,57 @@ pub(super) fn atlas_size() -> u32 {
     }
 }
 
+/// A replacement for the eight generated species, in the existing array textures.
+/// Pack each mip contiguously on the worker: one queue write per channel and mip
+/// covers every layer in a batch. No other species' images have to move.
+pub(super) struct FloraUpload {
+    pub first: u32,
+    pub layers: u32,
+    pub mips: Vec<FloraMip>,
+    sent: AtomicU32,
+}
+
+pub(super) struct FloraMip {
+    pub size: u32,
+    pub color: Vec<u8>,
+    pub normal: Vec<u8>,
+}
+
+impl FloraUpload {
+    pub fn pack(baked: &Baked, first_model: u32, size: u32) -> Self {
+        let skip = (SIZE / size).trailing_zeros() as usize;
+        let mips = (skip..baked.color[0].len()).map(|i| {
+            let side = SIZE >> i;
+            let pack = |source: &[Vec<Vec<u8>>]| {
+                let mut bytes = Vec::with_capacity((side * side * 4 * baked.layers) as usize);
+                for layer in source {
+                    bytes.extend_from_slice(&layer[i]);
+                }
+                bytes
+            };
+            FloraMip { size: side, color: pack(&baked.color), normal: pack(&baked.normal) }
+        }).collect();
+        Self { first: first_model * VIEWS, layers: baked.layers, mips, sent: AtomicU32::new(0) }
+    }
+
+    // Only the render thread advances this. The main world drops the payload and
+    // enables the matching trees after both textures and all mips are queued.
+    pub fn batch(&self) -> std::ops::Range<u32> {
+        let start = self.sent.load(Ordering::Acquire);
+        // At 128 px, 16 views with both mip chains are under 2.7 MiB.
+        let scale = SIZE / self.mips[0].size;
+        start..(start + 16 * scale * scale).min(self.layers)
+    }
+
+    pub fn advance(&self, end: u32) {
+        self.sent.store(end, Ordering::Release);
+    }
+
+    pub fn done(&self) -> bool {
+        self.sent.load(Ordering::Acquire) == self.layers
+    }
+}
+
 /// The baked atlas as two Bevy array images (colour sRGB, normals linear).
 pub fn images(b: &Baked) -> (Image, Image) {
     let make = |layers: &Vec<Vec<Vec<u8>>>, format: TextureFormat| {
@@ -393,6 +445,45 @@ pub fn images(b: &Baked) -> (Image, Image) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn streaming_writes_only_the_local_species_in_complete_mip_batches() {
+        let layers = VIEWS * 3;
+        let channel = |seed: u8| -> Vec<Vec<Vec<u8>>> {
+            (0..layers).map(|layer| (0..=SIZE.ilog2()).map(|m| {
+                let side = SIZE >> m;
+                vec![seed + layer as u8 + m as u8; (4 * side * side) as usize]
+            }).collect()).collect()
+        };
+        let baked = Baked { layers, color: channel(0), normal: channel(100), means: Vec::new() };
+        for size in [SIZE, SIZE / 2, SIZE / 4] {
+            let upload = FloraUpload::pack(&baked, 24, size);
+            assert_eq!(upload.first, 24 * VIEWS);
+            assert_eq!(upload.mips.len(), 1 + size.ilog2() as usize);
+            let mut sent = 0;
+            while !upload.done() {
+                let batch = upload.batch();
+                assert_eq!(batch.start, sent);
+                assert!(!batch.is_empty() && batch.end <= layers);
+                let mut bytes = 0;
+                for mip in &upload.mips {
+                    let stride = (4 * mip.size * mip.size) as usize;
+                    let i = (SIZE / mip.size).ilog2() as usize;
+                    for layer in batch.clone() {
+                        let start = layer as usize * stride;
+                        assert_eq!(mip.color[start..start + stride], baked.color[layer as usize][i]);
+                        assert_eq!(mip.normal[start..start + stride], baked.normal[layer as usize][i]);
+                        bytes += stride * 2;
+                    }
+                }
+                assert!(bytes < 3 * 1024 * 1024);
+                sent = batch.end;
+                upload.advance(sent);
+            }
+            assert!(upload.batch().is_empty());
+            assert_eq!(sent, layers);
+        }
+    }
 
     /// A square card facing +z, textured opaque green: seen from the front it covers its share of
     /// the view, and the mips keep that coverage.

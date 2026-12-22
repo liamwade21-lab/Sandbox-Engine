@@ -260,6 +260,17 @@ pub fn levelled(h: f64, spots: &[(RoadSpot, f64)]) -> f64 {
     if sum <= 0.0 { h } else { h + wmax * (hs / sum - h) }
 }
 
+/// Match settlement.wesl: the contribution reaches zero continuously
+/// before the cell leaves the eight-neighbour search.
+fn cell_weight(q: [f32; 3], c: [i32; 3]) -> f32 {
+    let mut d2 = 0.0;
+    for i in 0..3 {
+        let outside = ((q[i] - (c[i] as f32 + 0.5)).abs() - 0.5).max(0.0);
+        d2 += outside * outside;
+    }
+    1.0 - smoothstep(0.0, 0.25, d2)
+}
+
 /// One settlement of settlement.wesl's field near a node.
 #[derive(Clone, Copy, Debug)]
 struct Blob {
@@ -356,8 +367,9 @@ impl NodeField {
                     (q[2] - (b.cell[2] as f32 + b.hash[2])) * s.cell_km,
                 ];
                 let d2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
-                urban += (-d2 / b.r2).exp();
-                farm += (-d2 / b.halo2).exp();
+                let weight = cell_weight(q, b.cell);
+                urban += weight * (-d2 / b.r2).exp();
+                farm += weight * (-d2 / b.halo2).exp();
             }
         }
         ((urban * self.urban_k).min(1.0), farm.min(1.0))
@@ -421,8 +433,9 @@ mod tests {
             let r = r_lo * (r_hi / r_lo).powf((h[3] * 7.31 + h[0] * 3.17).fract());
             let d = [(q[0] - (c[0] as f32 + h[0])) * cell, (q[1] - (c[1] as f32 + h[1])) * cell, (q[2] - (c[2] as f32 + h[2])) * cell];
             let d2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
-            urban += (-d2 / (r * r)).exp();
-            farm += (-d2 / (r * r * halo * halo)).exp();
+            let weight = cell_weight(q, c);
+            urban += weight * (-d2 / (r * r)).exp();
+            farm += weight * (-d2 / (r * r * halo * halo)).exp();
         }
         (urban, farm)
     }
@@ -471,6 +484,18 @@ mod tests {
             }
         }
         assert!(empty < 400, "some nodes have settlements");
+    }
+
+    #[test]
+    fn settlement_halos_fade_before_the_cell_leaves_the_search() {
+        let c = [0, -1, 3];
+        let weight = |x| cell_weight([x, -0.4, 3.8], c);
+        assert_eq!(weight(0.0), 1.0);
+        assert_eq!(weight(1.0), 1.0);
+        assert!(weight(1.2) > weight(1.4));
+        assert!(weight(1.4999) < 0.00001);
+        assert_eq!(weight(-0.5), 0.0);
+        assert_eq!(weight(1.5), 0.0);
     }
 
     #[test]

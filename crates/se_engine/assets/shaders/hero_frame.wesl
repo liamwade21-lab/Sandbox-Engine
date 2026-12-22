@@ -37,7 +37,7 @@ struct HeroFrame {
 }
 
 // `point_light_at`'s result at `point`, written by hero_light.wesl before the main pass. sun.w: the share of the star's direct light
-// clouds and an eclipse let through (his shadow's strength).
+// clouds and an eclipse let through (his shadow's strength). sky.w is the town lights' night fraction times self-emission.
 struct HeroLight {
     sun: vec4<f32>,
     sky: vec4<f32>,
