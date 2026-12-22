@@ -2,10 +2,13 @@
 
 ## Now (2026-12-21) Sandbox Engine 1.6.0
 
-* Verified the release ZIP against the tested Windows build and assets, including all 2,278 entries.
-  The archive is `release/Sandbox-Engine-1.6.0-windows.zip` (961,214,533 bytes).
-* This version includes the cloud, weather, Io, rendering, memory and startup changes below.
-  Publishing and live download checks are pending. See `docs/notes/assets-and-mods.md` for the steps.
+* Published GitHub release `v1.6.0` from `3c4aea1` and updated Wadeball's Mod Collection
+  in `adde450`. GitHub Pages deployed successfully. The public game page and both download
+  buttons point to `Sandbox-Engine-1.6.0-windows.zip` (961,214,533 bytes).
+* Checked all 2,278 ZIP entries and verified the public download and GitHub digest.
+  SHA256 `999fc65e6cdd9946a7fca33cc2c68af1c200fe97b057a7f9a22e06062cbf3d84`.
+* No known release blocker. Confirm the reported memory failures on the affected PCs
+  when player logs are available. For future releases see `docs/notes/assets-and-mods.md`.
 
 ## Earlier (2026-12-21) Flight, clouds, Io and startup
 
