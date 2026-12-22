@@ -15,8 +15,6 @@ use bevy::render::renderer::{RenderDevice, RenderQueue};
 use bevy::render::texture::GpuImage;
 use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
 
-use super::VertexNoise;
-
 // A repeated border lets the shader fetch the far corner without wrapping each load.
 const SIDE: u32 = 70;
 const FORMAT: TextureFormat = TextureFormat::Rgba32Float;
@@ -44,11 +42,6 @@ impl Gradients {
 
     pub(super) fn ready_texture(&self) -> Option<&Handle<Image>> {
         self.ready.load(Ordering::Acquire).then_some(&self.image)
-    }
-
-    pub(super) fn texture(&self, noise: VertexNoise) -> Option<&Handle<Image>> {
-        let terra = matches!(noise, VertexNoise::Terra | VertexNoise::TerraPartial | VertexNoise::TerraClimate);
-        if terra { self.ready_texture() } else { None }
     }
 }
 
@@ -110,17 +103,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_ready_terra_materials_may_replace_the_cellular_texture() {
+    fn wait_for_the_gradient_dispatch_before_binding_the_table() {
         let t = Gradients { image: Handle::default(), ready: default() };
-        for noise in VertexNoise::ALL {
-            assert!(t.texture(noise).is_none());
-        }
+        assert!(t.ready_texture().is_none());
         t.ready.store(true, Ordering::Release);
-        assert!(t.texture(VertexNoise::None).is_none());
-        assert!(t.texture(VertexNoise::Selena).is_none());
-        for noise in [VertexNoise::Terra, VertexNoise::TerraPartial, VertexNoise::TerraClimate] {
-            assert_eq!(t.texture(noise), Some(&t.image));
-        }
+        assert_eq!(t.ready_texture(), Some(&t.image));
     }
 
     #[test]

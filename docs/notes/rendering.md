@@ -24,6 +24,10 @@ out of it on 2026-11-29, word for word. Read it before working in this area; kee
   Below a 2 GiB budget, or before the table is ready, use the original calculation. Keep
   binding 25 unfiltered. Airless worlds still need the 64 × 64 × 64 cellular noise there.
   Flat cloud shells can read the same gradient table. Volumetric cover still uses the original hash.
+  `TerraClimate` and `TerraFine` enable `TERRA_GRADIENTS`. The latter uses the regular
+  `Terra` vertex layout on tiles under 6 km across. Select the shader once per tile.
+  Warm both fine variants last and use the ready `Terra` pipelines in the meantime.
+  On larger tiles and `TerraPartial` the scattered texture reads cost more than the hash.
 * `terrain/bindings.rs` packs 16 immutable patch uniforms per page at binding 0. Binding 15 picks the
   ground slot. Flat clouds use a separate page per 16 records with the index at binding 11.
   Ground and edge walls share a slot. Water has its own. Binding 37 holds biome tables shared

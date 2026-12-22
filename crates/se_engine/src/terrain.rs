@@ -783,6 +783,8 @@ pub enum VertexNoise {
     Selena,
     /// The terra worlds' planet-wide ones (`terra_noise`, 26 a pixel, 34 with plants).
     Terra,
+    /// Same vertex work as Terra. Fine tiles reuse enough lattice corners to benefit from the texture.
+    TerraFine,
     /// Those and the flatland climate distortion (`terra_climate_noise`, 28 more), whose ridges
     /// by SE's hillsFreq are finer: only the nodes nearest the camera.
     TerraClimate,
@@ -794,8 +796,18 @@ pub enum VertexNoise {
 }
 
 impl VertexNoise {
-    pub(crate) const ALL: [VertexNoise; 5] =
-        [VertexNoise::None, VertexNoise::Selena, VertexNoise::Terra, VertexNoise::TerraClimate, VertexNoise::TerraPartial];
+    pub(crate) const ALL: [VertexNoise; 6] =
+        [Self::None, Self::Selena, Self::Terra, Self::TerraClimate, Self::TerraPartial, Self::TerraFine];
+
+    // Wide patches access unrelated corners. Select the arithmetic pipeline
+    // once per tile instead of adding a branch to every octave in the shader.
+    fn with_gradients(self, edge_m: f32, ready: bool) -> Self {
+        if self == Self::Terra && ready && edge_m < 6000.0 { Self::TerraFine } else { self }
+    }
+
+    fn uses_gradients(self) -> bool {
+        matches!(self, Self::TerraFine | Self::TerraClimate)
+    }
 
     pub(crate) fn index(self) -> usize {
         Self::ALL.iter().position(|&v| v == self).unwrap_or(0)
@@ -812,7 +824,8 @@ impl VertexNoise {
             VertexNoise::None => &[],
             VertexNoise::Selena => &["SELENA_AT_VERTICES"],
             VertexNoise::Terra => &["TERRA_AT_VERTICES"],
-            VertexNoise::TerraClimate => &["TERRA_AT_VERTICES", "TERRA_CLIMATE_AT_VERTICES"],
+            VertexNoise::TerraFine => &["TERRA_AT_VERTICES", "TERRA_GRADIENTS"],
+            VertexNoise::TerraClimate => &["TERRA_AT_VERTICES", "TERRA_CLIMATE_AT_VERTICES", "TERRA_GRADIENTS"],
             VertexNoise::TerraPartial => &["TERRA_AT_VERTICES", "TERRA_PARTIAL"],
         }
     }
@@ -1804,6 +1817,12 @@ pub struct DefaultTextures {
     gradients: Option<gradients::Gradients>,
     /// A 1x1 array of one black layer: [`PlanetMaterial::surface_look`] on bodies without a collision's maps.
     pub black_array: Handle<Image>,
+}
+
+impl DefaultTextures {
+    pub(crate) fn has_gradients(&self) -> bool {
+        self.gradients.is_some()
+    }
 }
 
 struct DecodedTexture {
@@ -2903,6 +2922,8 @@ fn update_terrain(
     ),
 ) {
     let (Some(defaults), Some(surface_tex), Some(cloud_assets)) = (defaults, surface_tex, cloud_assets) else { return };
+    let gradients = defaults.gradients.as_ref().and_then(|g| g.ready_texture());
+    let cloud_noise = gradients.unwrap_or(&defaults.noise3d);
     let mut in_flight: usize = bodies.iter().map(|(_, _, _, t, _)| t.loading.len()).sum();
     // Tiles started this frame, over all bodies (SE's `MaxTilesPerFrame`).
     // The first scene is hidden by the loading screen. Fill the existing
@@ -3152,7 +3173,8 @@ fn update_terrain(
             terrain.body_uniform = Some(u);
             let water_u = PlanetUniform { water: u.water.truncate().extend(1.0), ..u };
             // Its own noise variant once that pipeline is built, until then the per-pixel one (`NodeNoise`).
-            let want_noise = vertex_noise(&biome_u, u.rect_color.w > 0.5, u.soil_tile.z, u.proc_params2.x);
+            let want_noise = vertex_noise(&biome_u, u.rect_color.w > 0.5, u.soil_tile.z, u.proc_params2.x)
+                .with_gradients(u.soil_tile.z, gradients.is_some());
             let used_noise = pipes.usable(want_noise);
             let ground = PlanetMaterial {
                 patch: Arc::new(PatchBindings {
@@ -3177,7 +3199,7 @@ fn update_terrain(
                     soil_norm: surface_tex.soil_norm.clone(),
                     soil_rhao: surface_tex.soil_rhao.clone(),
                     sample_relief: surface_tex.sample_relief.clone(),
-                    noise: defaults.gradients.as_ref().and_then(|g| g.texture(want_noise)).unwrap_or(&defaults.noise3d).clone(),
+                    noise: gradients.filter(|_| want_noise.uses_gradients()).unwrap_or(&defaults.noise3d).clone(),
                     light_page: light_page.clone(),
                     cloud_cover: cloud_assets.cover.clone(),
                     cloud_shadow: cloud_assets.shadow.clone(),
@@ -3204,7 +3226,7 @@ fn update_terrain(
                 irradiance: ground.irradiance.clone(),
                 light_page: light_page.clone(),
                 page_slot,
-                noise: defaults.gradients.as_ref().and_then(|g| g.ready_texture()).unwrap_or(&defaults.noise3d),
+                noise: cloud_noise,
                 cloud_weather: cloud_assets.weather.clone(),
                 cloud_shadow: cloud_assets.shadow.clone(),
             };
@@ -3308,7 +3330,7 @@ fn update_terrain(
                 irradiance: terrain.atmosphere.as_ref().map(|a| a.irradiance.clone()).unwrap_or_else(|| defaults.black.clone()),
                 light_page,
                 page_slot,
-                noise: defaults.gradients.as_ref().and_then(|g| g.ready_texture()).unwrap_or(&defaults.noise3d),
+                noise: cloud_noise,
                 cloud_weather: cloud_assets.weather.clone(),
                 cloud_shadow: cloud_assets.shadow.clone(),
             };
@@ -4289,6 +4311,17 @@ mod tests {
         // The colour follows the surface temperature.
         let w = glow_color_atmo(2500.0, 6000.0, 1.0);
         assert!(w.z / w.x > g.z / g.x);
+    }
+
+    #[test]
+    fn only_fine_terra_tiles_opt_in_to_the_extra_gradient_pipeline() {
+        use VertexNoise as V;
+        assert_eq!(V::Terra.with_gradients(5999.0, true), V::TerraFine);
+        for v in V::ALL {
+            assert_eq!(v.with_gradients(6000.0, true), v);
+            assert_eq!(v.with_gradients(400.0, false), v);
+            assert_eq!(v.shader_defs().contains(&"TERRA_GRADIENTS"), v.uses_gradients());
+        }
     }
 
     #[test]

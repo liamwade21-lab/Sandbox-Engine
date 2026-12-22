@@ -104,6 +104,8 @@ impl GroundPipelines {
     pub fn usable(&self, want: VertexNoise) -> VertexNoise {
         if want == VertexNoise::None || self.ground_ready(want) {
             want
+        } else if want == VertexNoise::TerraFine && self.ground_ready(VertexNoise::Terra) {
+            VertexNoise::Terra
         } else {
             VertexNoise::None
         }
@@ -340,8 +342,9 @@ fn merge(a: u8, b: u8) -> u8 {
 }
 
 /// The ground's variants in the order they are built ahead of need: the per-pixel ones every body
-/// draws first, then the terra worlds' (most bodies), then the airless ones'.
-const WARM_ORDER: [(VertexNoise, GroundKind); 11] = [
+/// draws first, then terra and airless. Warm the optional gradient variant last
+/// so a cold start can draw those same tiles using Terra while it compiles.
+const WARM_ORDER: [(VertexNoise, GroundKind); 13] = [
     (VertexNoise::None, GroundKind::Standard),
     (VertexNoise::None, GroundKind::Ground),
     (VertexNoise::None, GroundKind::Sea),
@@ -353,6 +356,8 @@ const WARM_ORDER: [(VertexNoise, GroundKind); 11] = [
     (VertexNoise::TerraClimate, GroundKind::Ground),
     (VertexNoise::Selena, GroundKind::Standard),
     (VertexNoise::Selena, GroundKind::Ground),
+    (VertexNoise::TerraFine, GroundKind::Standard),
+    (VertexNoise::TerraFine, GroundKind::Ground),
 ];
 /// Variants built ahead at once: each holds a thread of the background pool (which also builds the
 /// terrain) for seconds.
@@ -411,6 +416,9 @@ fn warm_ground(
     while warm.dummies.len() < WARM_AT_ONCE && warm.next < WARM_ORDER.len() {
         let (noise, kind) = WARM_ORDER[warm.next];
         warm.next += 1;
+        if noise == VertexNoise::TerraFine && !d.has_gradients() {
+            continue;
+        }
         if pipes.state(noise, kind) != UNKNOWN {
             continue;
         }
@@ -462,8 +470,8 @@ mod tests {
 
     #[test]
     fn both_ground_variants_must_be_ready_before_switching() {
-        let pipes = GroundPipelines::default();
         for noise in VertexNoise::ALL {
+            let pipes = GroundPipelines::default();
             for kind in [GroundKind::Standard, GroundKind::Ground] {
                 assert_eq!(WARM_ORDER.iter().filter(|&&pair| pair == (noise, kind)).count(), 1);
             }
@@ -474,6 +482,20 @@ mod tests {
             assert!(pipes.ground_ready(noise));
             assert_eq!(pipes.usable(noise), noise);
         }
+    }
+
+    #[test]
+    fn fine_terra_reuses_ready_terra_while_its_pipeline_builds() {
+        use VertexNoise::{Terra, TerraFine};
+        let pipes = GroundPipelines::default();
+        for k in [GroundKind::Standard, GroundKind::Ground] {
+            pipes.0.slots[slot(Terra, k)].store(READY, Ordering::Relaxed);
+        }
+        assert_eq!(pipes.usable(TerraFine), Terra);
+        pipes.0.slots[slot(TerraFine, GroundKind::Standard)].store(READY, Ordering::Relaxed);
+        assert_eq!(pipes.usable(TerraFine), Terra);
+        pipes.0.slots[slot(TerraFine, GroundKind::Ground)].store(READY, Ordering::Relaxed);
+        assert_eq!(pipes.usable(TerraFine), TerraFine);
     }
 
     #[test]

@@ -29,10 +29,10 @@ import super::gas_giant::{gg_noise};
 import super::terrain_gradients::cached_noise;
 
 fn terrain_noise(p: vec3<f32>) -> f32 {
-    @if(TERRA_AT_VERTICES) {
+    @if(TERRA_GRADIENTS) {
         return cached_noise(p);
     }
-    @if(!TERRA_AT_VERTICES) {
+    @if(!TERRA_GRADIENTS) {
         return gg_noise(p);
     }
 }
