@@ -1,6 +1,21 @@
 # Progress
 
-## Now (2026-12-22) Sandbox Engine 1.6.1
+## Now (2026-12-22) Local camera and rendering update
+
+* G and Shift+G keep orbital motion but stop turning the camera outside eight body radii.
+  Turning resumes inside six. Explicit bindings and older saves keep their chosen mode.
+* Ground and flat clouds share GPU buffers. Nearby terrain reuses noise samples. Cities hide
+  the ground behind them. Hot craters no longer show a water grid.
+* Large nebulae and disks honor Volumetric quality. Use 1 for full gas detail. The black hole
+  shadow stays at scene resolution. Sky updates skip faces that are still current.
+* The local Windows release passed 2,096 tests (199 ignored), 39 visual checks, five startup
+  checks, ten scene checks and seven star flight segments. Against 1.6.1 on High at 3440 × 1440
+  with Volumetric quality at 0.5, FPS rose from 77 to 126 over New York, 54 to 195 in Tarantula
+  and 20 to 65 orbiting Sagittarius A*. At full gas detail those space routes ran at 54 and 31 FPS.
+* Next, check a physical low memory card. The 1 and 2 GiB tests used budget limits on a 5080.
+  This build is local. The published package was left alone.
+
+## Earlier (2026-12-22) Sandbox Engine 1.6.1
 
 * Lava lakes now work on catalog and generated planets and moons. Io keeps its mapped pits.
   Impact melt cools with the ground. See `docs/notes/rendering.md` for the terrain and shader details.

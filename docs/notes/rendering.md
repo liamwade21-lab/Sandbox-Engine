@@ -117,10 +117,11 @@ out of it on 2026-11-29, word for word. Read it before working in this area; kee
   fail with its shader changed alone (a one-sided edit, the built test exe run, the file put back).
 - GPU pipelines (`pipeline_watch.rs`): Bevy builds each one the first time something draws with it,
   and nothing using it is drawn until then; the NVIDIA driver takes 5-6 s for each planet.wesl
-  variant. The two versions of each of the five noise variants and one sea shader are built ahead at
-  start (`WARM_ORDER`: add any new variant there), and a node draws with `VertexNoise::None` until
-  its own is built (`NodeNoise`, `upgrade_node_noise`): without that the planet was see-through for
-  seconds after loading and on landing. The loading screen (splash.rs) waits until the first view is
+  variant on a cold start. `WARM_ORDER` prepares ordinary and special ground for each of five noise
+  variants, the sea shader and two optional `TerraFine` variants. Add new variants there. Nodes use
+  `VertexNoise::None` or a ready `Terra` pipeline while waiting for their own (`NodeNoise`,
+  `upgrade_node_noise`). This keeps the planet visible during loading and landing.
+  The loading screen (splash.rs) waits until the first view is
   loaded. se.log lists each pipeline that took over 0.5 s. A settings change that changes the view's
   pipelines (MSAA) still builds them on demand: the ground can be missing for seconds after it.
 - Slowdowns over a session (the user plays for hours; test runs start fresh): measure with
