@@ -7,13 +7,14 @@ out of it on 2026-11-29, word for word. Read it before working in this area; kee
 
 * The city and vegetation pass writes color and depth before opaque terrain. It must use the same
   attachments, samples and viewport as the main pass, including reduced solids. Nearby ground
-  patches draw first. The walls under their edges still draw after all the ground.
-  For a main view with 128 or more mask bins, `terrain/skirt_pass.rs` records the masks in
-  a second pass so Bevy can finish both encoders in parallel. Restore the phase before leaving
-  the view. Captures, skyboxes and small batches keep Bevy's normal pass.
+  patches draw first. The edge walls share the mesh and draw after its grid. Keep the ordering
+  in `terrain/order.rs` so a nearer patch can hide the next patch's walls before they are shaded.
 * `scatter::CellSearch` shares the same cell cone across vegetation and city searches. Each change
   in camera direction, altitude or radius invalidates the distances. Retain the order of the walk
   because it also sets which cells are populated first.
+* Scatter reuses height trees only with the same terrain revision, slots, cells and jobs. Incomplete
+  trees retry. Keep active atlas pages marked as used, update the eye and surface orientation every
+  frame and send placement jobs in current distance order even when reusing the trees.
 * `terrain/bindings.rs` packs 16 immutable patch uniforms per page at binding 0. Binding 15 picks the
   slot. Ground and edge walls share a slot. Water has its own. Binding 37 holds biome tables shared
   across the body. When collision maps change, replace the shared patch and start with an empty
@@ -66,14 +67,10 @@ out of it on 2026-11-29, word for word. Read it before working in this area; kee
   pixels add the finer ones (`ter_fbm_from`, the same points and amplitudes as `ter_fbm`), and a pixel
   that keeps fewer octaves than the vertices works the whole sum out itself. `from` is a reserved
   word in WGSL (a shader using it fails to compile and the ground vanishes).
-- Ground node skirts (the walls hung under each node's edges that close the cracks to coarser
-  neighbours) are a mesh of their own, a child entity of the node, with the node's material cloned
-  with `skirt: true`: `PlanetMaterial::alpha_mode` puts it in Bevy's alpha-mask phase, drawn after all
-  the opaque ground in the same pass, so hidden skirt pixels fail the depth test before they are
-  shaded. Bevy orders opaque draws by pipeline and material, not by distance: drawn with their node,
-  the skirts were shaded wherever they came before the neighbour hiding them, a third of the ground's
-  GPU time near the surface (2026-11-04). Keep them apart, and never `discard` in the ground's
-  `fragment` (it would turn the early depth test off).
+- The ground grid and its edge walls now use one opaque draw and one material. The walls cover
+  gaps next to coarser neighbours. An older combined mesh shaded many hidden walls because tiles
+  arrived in arbitrary order. Keep the grid indices first, draw nearer neighbours first and keep
+  `discard` out of the ground fragment so early depth rejection works.
 - What the ground costs (2026-11-04, Ultra 3440x1440, `main_opaque_pass_3d`): found by switching one
   part of planet.wesl off at a time in a copy of the exe with its own `assets/shaders` beside it (the
   exe reads those first; run the benches with `PORT_BIN=` that copy, so the repo's shaders stay as
@@ -103,7 +100,7 @@ out of it on 2026-11-29, word for word. Read it before working in this area; kee
   fail with its shader changed alone (a one-sided edit, the built test exe run, the file put back).
 - GPU pipelines (`pipeline_watch.rs`): Bevy builds each one the first time something draws with it,
   and nothing using it is drawn until then; the NVIDIA driver takes 5-6 s for each planet.wesl
-  variant. The ground's variants (terrain.rs `VertexNoise` x ground / skirt / sea) are built ahead at
+  variant. The ground's variants (five ground noise variants and one sea shader) are built ahead at
   start (`WARM_ORDER`: add any new variant there), and a node draws with `VertexNoise::None` until
   its own is built (`NodeNoise`, `upgrade_node_noise`): without that the planet was see-through for
   seconds after loading and on landing. The loading screen (splash.rs) waits until the first view is
@@ -136,8 +133,8 @@ out of it on 2026-11-29, word for word. Read it before working in this area; kee
   was, and a pixel whose weight is 0 is SE's own bit for bit. Anything else that places the ground's vertices must add the
   same dent, through `usim/surface/dent.wesl` (the scatter's `drawn_vertex` does, P6b: the maps are its bindings 21-22,
   1x1 stand-ins elsewhere; `terrain::node_vertices` stays undented, the shaders add it). The CPU heights add it too
-  (`Terrain::set_dent`, `throw/surface/walk.rs`). Bevy culls a node by its undented mesh's box: a target's node and skirt
-  boxes are padded by the tile's largest dent (`pad_dented_bounds`), or the sky showed through holes near the view's
+  (`Terrain::set_dent`, `throw/surface/walk.rs`). Bevy uses the undented mesh bounds for culling. Grow the box
+  shared by a node and its edge walls by the largest dent (`pad_dented_bounds`) to avoid holes near the view's
   edges. SE's sea under a changed ground fades by the tile's liquid water (`Surf::tile_sea`; the 3D sea is not cut at
   half; molten rock is not water, P8d). The crater's glow (P8d) is in the star's surface radiance (`surface.w` undoes the
   draw maps' storage scale): the ground turns it into its light's units exactly as SE's `thermal_emission` does

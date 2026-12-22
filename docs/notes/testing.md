@@ -11,10 +11,9 @@ Use `PORT_BIN` for an older executable with its own matching `assets/shaders`. U
 keep the window visible, let the shader cache warm up, and compare repeat runs without a build running.
 Read `results.perf` for mean and slow frame times. Use `timing frame` only for matched pictures.
 For a separate quality test, `volres 0.5` and `volres 1` change the volume resolution during a scripted run.
-Use `preset Ultra` to exercise multisampled depth. On dense terrain add the GPU times for
-`main_opaque_pass_3d` and `terrain_skirts` when comparing to the old opaque pass. To isolate the
-draw order or separate mask pass, start with `SE_GROUND_UNSORTED=1` or `SE_TERRAIN_SINGLE_PASS=1`
-respectively. Unset both variables for normal measurements.
+Use `preset Ultra` to exercise multisampled depth. The ground and its edge walls are included in
+`main_opaque_pass_3d`. Check `render` for mesh instances and `wgpu` for buffers and bind groups.
+Include a low turn and a flight over the city when changing terrain order or mesh layout.
 
 ## Gotchas
 

@@ -42,7 +42,6 @@ use crate::data::SeData;
 mod bindings;
 mod lava;
 mod order;
-mod skirt_pass;
 use crate::surface_tex::{BiomeUniform, SOIL_WRAP_M, SurfaceTextures};
 use crate::system::{BodyLighting, MAX_LIGHTS, SystemBody, SystemMember};
 use crate::universe::{MeterScale, ScaleAnchor, UOrientation, UPosition, UniverseSet};
@@ -516,8 +515,8 @@ const FINEST_FEATURE_M: f64 = 20.0;
 /// (centimetres), coarse beyond a few tens of metres. Same constant in `planet.wesl`.
 const SHORE_CODE_M: f64 = 8.0;
 
-/// The two render phases of a patch use exactly the same textures and uniform.
-/// Share both across material handles and their render-world clones.
+/// Share the immutable bindings between the material and its render world
+/// clones. The sea has a separate record for its own uniform.
 #[derive(AsBindGroup, Debug, Clone)]
 pub struct PatchBindings {
     pub u: PlanetUniform,
@@ -604,9 +603,6 @@ pub struct PatchBindings {
 pub struct PlanetMaterial {
     #[deref]
     pub patch: Arc<PatchBindings>,
-    /// A node's skirts (the walls hung under its edges that close the cracks to coarser
-    /// neighbours), drawn after every node's ground ([`Material::alpha_mode`]). Not a binding.
-    pub skirt: bool,
     /// The noises the node's pipeline works out at its vertices ([`VertexNoise`]; not a binding):
     /// [`vertex_noise`]'s choice once that variant's pipelines are built, until then `None`, which
     /// draws the same ground with every pixel working them out ([`NodeNoise`]).
@@ -628,31 +624,25 @@ impl From<&PlanetMaterial> for PlanetMaterialKey {
     }
 }
 
-/// A ground node's [`VertexNoise`]: the one it should use (`want`) and the one its ground and skirt
-/// materials use (`used`). The driver builds each variant's pipeline in seconds (5-6 s for
-/// planet.wesl on the user's RTX 5080), and a node whose pipeline is not built is not drawn: landing
-/// once hid the ground for 10 s while the finer nodes' variants were built (the user's 2026-11-04
-/// video). A node uses `None` until its own variant is ready (`pipeline_watch::GroundPipelines`),
-/// then [`upgrade_node_noise`] switches it.
+/// Use the per-pixel shader until the driver finishes building the desired
+/// vertex noise variant. A slow first compile can otherwise leave a hole
+/// for several seconds after landing. See [`upgrade_node_noise`].
 #[derive(Component)]
 pub(crate) struct NodeNoise {
     want: VertexNoise,
     pub(crate) used: VertexNoise,
     pub(crate) sea: bool,
     ground: Handle<PlanetMaterial>,
-    skirt: Handle<PlanetMaterial>,
     /// The node's sea surface material, if it has one (it takes the draw maps with the ground).
     water: Option<Handle<PlanetMaterial>>,
     /// The `throw::GroundMaps::id` its materials are bound to (0: the stand-ins).
     surface: u64,
-    /// How far its and its skirt's culling bounds are padded for a collision's dent (m, node units; `pad_dented_bounds`).
+    /// How far the mesh bounds are padded for a collision's dent (m, node units; `pad_dented_bounds`).
     pad: f32,
 }
 
-/// Nodes switched to their variant a frame at most: each switch re-prepares two materials (a new
-/// uniform buffer and bind group each, the old ones freed a few frames later). All at once, a landing's
-/// thousands of nodes held twice their materials for a moment, a peak of GPU objects that slowed every
-/// frame after it (wgpu sizes each pass's tracking by the most buffers ever alive at once).
+/// Limit the number of material upgrades per frame. Otherwise a landing
+/// temporarily doubles the number of live bind groups.
 const NOISE_UPGRADES_PER_FRAME: usize = 128;
 
 /// Switches the ground nodes waiting for their [`VertexNoise`] variant to it once its pipelines are
@@ -679,19 +669,16 @@ fn upgrade_node_noise(
             }
             budget -= 1;
             let want = n.want;
-            for h in [n.ground.clone(), n.skirt.clone()] {
-                if let Some(mut m) = materials.get_mut(&h) {
-                    m.variant = want;
-                }
+            if let Some(mut m) = materials.get_mut(&n.ground) {
+                m.variant = want;
             }
             n.used = want;
         }
     }
 }
 
-/// Nodes whose materials take or give back a collision's draw maps a frame at most (each rewrites up to three
-/// materials: ground, skirt, sea). As [`NOISE_UPGRADES_PER_FRAME`]: all at once, thousands of nodes would hold twice
-/// their materials for a moment, a new peak of GPU objects that slows every later frame.
+/// Switching the collision maps on a node replaces the ground and any
+/// water material. Limit the peak as for [`NOISE_UPGRADES_PER_FRAME`].
 const SURFACE_REBINDS_PER_FRAME: usize = 64;
 
 /// Binds a collision's draw maps (`throw::SurfaceDraw`) on its target's built nodes when the collision's entry comes,
@@ -728,17 +715,15 @@ fn apply_surface_draw(
         let (flags, turn) = maps.map_or((Vec4::ZERO, [Vec4::ZERO; 3]), |g| g.uniform(giant));
         // New maps change two fields of the uniform too. Replace the shared
         // snapshot so old render frames retain their own matching buffer.
-        let mut land = None;
-        for h in [Some(&n.ground), Some(&n.skirt), n.water.as_ref()].into_iter().flatten() {
+        for h in std::iter::once(&n.ground).chain(n.water.as_ref()) {
             if let Some(mut m) = materials.get_mut(h) {
-                let updated = || Arc::new(PatchBindings {
+                let patch = Arc::new(PatchBindings {
                     u: PlanetUniform { surface: flags, surface_turn: turn, ..m.u },
                     uniform: default(),
                     surface_state: state.clone(),
                     surface_look: look.clone(),
                     ..(*m.patch).clone()
                 });
-                let patch = if m.u.water.w > 0.5 { updated() } else { land.get_or_insert_with(updated).clone() };
                 m.patch = patch;
             }
         }
@@ -747,7 +732,7 @@ fn apply_surface_draw(
 }
 
 /// A collision's dent moves its target's ground by up to kilometres along the radial up (planet.wesl's vertex stage),
-/// but Bevy culls each node, and its skirt, by the box of its undented mesh: near the view's edges (and in the shadows'
+/// but Bevy culls each node by the box of its undented mesh: near the view's edges (and in the shadows'
 /// views) nodes whose dented ground shows were dropped and the sky showed through. So the boxes of a target's nodes are
 /// padded by the largest dent its tile holds, up or down (the CPU copy's `GroundDent::reach_m`; until the first copy,
 /// the tile's elevation range), with a tenth and 10 m to spare: grown when the dent outgrows them, put back when the
@@ -755,8 +740,7 @@ fn apply_surface_draw(
 fn pad_dented_bounds(
     draw: Res<crate::throw::SurfaceDraw>,
     bodies: Query<(Entity, &SystemBody, &Terrain)>,
-    mut nodes: Query<(&mut NodeNoise, &BodyAttached, &Children, Option<&mut bevy::camera::primitives::Aabb>), Allow<Disabled>>,
-    mut parts: Query<(Option<&mut bevy::camera::primitives::Aabb>, Has<SeaPatch>, Has<bevy::camera::visibility::NoFrustumCulling>), (Without<NodeNoise>, Allow<Disabled>)>,
+    mut nodes: Query<(&mut NodeNoise, &BodyAttached, Option<&mut bevy::camera::primitives::Aabb>), Allow<Disabled>>,
     mut padded: Local<bool>,
 ) {
     if draw.is_empty() && !*padded {
@@ -772,24 +756,15 @@ fn pad_dented_bounds(
         })
         .collect();
     *padded = false;
-    for (mut n, attached, children, aabb) in &mut nodes {
+    for (mut n, attached, aabb) in &mut nodes {
         let want = wants.iter().find(|w| w.0 == attached.body).map_or(0.0, |w| w.1);
         // (Grown when outgrown, shrunk only when far too big: each change touches every node of the body.)
         let pad = if want == 0.0 || want > n.pad || want < n.pad * 0.5 { want } else { n.pad };
         *padded |= n.pad != 0.0 || pad != 0.0;
         let Some(mut aabb) = aabb.filter(|_| pad != n.pad) else { continue };
-        // (Bevy gives the node and its skirt their boxes once their meshes are in: until both have one, next frame.)
-        let ready = children.iter().all(|c| parts.get(c).is_ok_and(|(a, sea, uncullable)| sea || uncullable || a.is_some()));
-        if !ready {
-            continue;
-        }
-        let grow = bevy::math::Vec3A::splat(pad - n.pad);
-        aabb.half_extents += grow;
-        for c in children.iter() {
-            if let Ok((Some(mut a), false, false)) = parts.get_mut(c) {
-                a.half_extents += grow;
-            }
-        }
+        // The edge walls share this box. The sea stays at sea level and
+        // the independently animated lava vents already skip frustum culling.
+        aabb.half_extents += bevy::math::Vec3A::splat(pad - n.pad);
         n.pad = pad;
     }
 }
@@ -894,18 +869,7 @@ impl Material for PlanetMaterial {
     }
     fn alpha_mode(&self) -> AlphaMode {
         // The sea surface lets the seabed (drawn by the ground pass) show through from above.
-        // The alpha-mask phase runs after opaque ground, in its own pass on dense terrain
-        // (see skirt_pass). Nothing is discarded. Behind the neighbours' ground, the skirts'
-        // pixels fail the depth test before shading. Drawn with their node they were shaded in full
-        // wherever they came before the neighbour that hides them: a third of the ground's GPU time
-        // near the surface (2026-11-04, the user's planet at Ultra 3440x1440: 9 of 25 ms).
-        if self.u.water.w > 0.5 {
-            AlphaMode::Premultiplied
-        } else if self.skirt {
-            AlphaMode::Mask(0.5)
-        } else {
-            AlphaMode::Opaque
-        }
+        if self.u.water.w > 0.5 { AlphaMode::Premultiplied } else { AlphaMode::Opaque }
     }
     fn depth_bias(&self) -> f32 {
         // The sea surface after the sky shells, as the clouds: from under water the sky shows through
@@ -1844,9 +1808,8 @@ struct DecodedTexture {
 
 struct NodeBuild {
     hot: bool,
-    /// The ground's grid, and its skirts apart (drawn after all the ground, [`PlanetMaterial::skirt`]).
+    /// Ground followed by its edge walls, sharing the vertices along each edge.
     mesh: Mesh,
-    skirt: Mesh,
     /// GRID x GRID heights above the reference radius (m), for ground queries.
     grid_heights: Vec<f32>,
     /// Sea surface patch (same centre as `mesh`), where the node reaches below sea level.
@@ -1864,7 +1827,6 @@ pub struct TerrainPlugin;
 impl Plugin for TerrainPlugin {
     fn build(&self, app: &mut App) {
         order::build(app);
-        skirt_pass::build(app);
         app.add_plugins(MaterialPlugin::<PlanetMaterial>::default())
             .add_plugins(MaterialPlugin::<CloudMaterial>::default())
             .add_plugins(crate::brown_dwarf::BrownDwarfPlugin)
@@ -2509,7 +2471,7 @@ fn build_node(input: BuildInput) -> NodeBuild {
         });
         image
     };
-    let mut indices: Vec<u32> = Vec::with_capacity((GRID - 1) * (GRID - 1) * 6 + (GRID - 1) * 24);
+    let mut indices: Vec<u32> = Vec::with_capacity((GRID - 1) * (GRID - 1) * 6 + (GRID - 1) * 48);
     let idx = |i: usize, j: usize| (j * GRID + i) as u32;
     for j in 0..GRID - 1 {
         for i in 0..GRID - 1 {
@@ -2595,40 +2557,8 @@ fn build_node(input: BuildInput) -> NodeBuild {
             .with_inserted_attribute(ATTRIBUTE_BODY_DIR, wd)
             .with_inserted_indices(Indices::U32(wi))
     });
-    // The skirts in a mesh of their own: their triangles and the vertices they use (the grid's edge
-    // rows and the copies pushed down), renumbered; the grid keeps the rest.
-    let n_tri = (GRID - 1) * (GRID - 1) * 6;
-    let mut remap = vec![u32::MAX; positions.len()];
-    let mut keep: Vec<usize> = Vec::with_capacity(8 * GRID);
-    let skirt_indices: Vec<u32> = indices[n_tri..]
-        .iter()
-        .map(|&v| {
-            let r = &mut remap[v as usize];
-            if *r == u32::MAX {
-                *r = keep.len() as u32;
-                keep.push(v as usize);
-            }
-            *r
-        })
-        .collect();
-    fn pick<T: Copy>(a: &[T], keep: &[usize]) -> Vec<T> {
-        keep.iter().map(|&k| a[k]).collect()
-    }
-    let skirt = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, pick(&positions, &keep))
-        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, pick(&normals, &keep))
-        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, pick(&uvs, &keep))
-        .with_inserted_attribute(ATTRIBUTE_HEIGHT, pick(&heights, &keep))
-        .with_inserted_attribute(ATTRIBUTE_BODY_DIR, pick(&dirs, &keep))
-        .with_inserted_attribute(ATTRIBUTE_MORPH, pick(&morph, &keep))
-        .with_inserted_indices(Indices::U32(skirt_indices));
-    positions.truncate(GRID * GRID);
-    normals.truncate(GRID * GRID);
-    uvs.truncate(GRID * GRID);
-    heights.truncate(GRID * GRID);
-    dirs.truncate(GRID * GRID);
-    morph.truncate(GRID * GRID);
-    indices.truncate(n_tri);
+    // Draw the walls after their own grid. terrain/order.rs also puts any
+    // nearer neighbour first so it can hide the walls before they are shaded.
     let mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
         .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
         .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
@@ -2643,7 +2573,6 @@ fn build_node(input: BuildInput) -> NodeBuild {
     NodeBuild {
         hot,
         mesh,
-        skirt,
         grid_heights,
         water,
         cloud,
@@ -3247,10 +3176,8 @@ fn update_terrain(
                     surface_state: surface_maps.map_or_else(|| defaults.black.clone(), |g| g.state.clone()),
                     surface_look: surface_maps.map_or_else(|| defaults.black_array.clone(), |g| g.look.clone()),
                 }),
-                skirt: false,
                 variant: used_noise,
             };
-            let skirt_mat = materials.add(PlanetMaterial { skirt: true, ..ground.clone() });
             let water_mat = build.water.as_ref().map(|_| {
                 let patch = Arc::new(PatchBindings { u: water_u, uniform: default(), ..(*ground.patch).clone() });
                 materials.add(PlanetMaterial { patch, ..ground.clone() })
@@ -3291,7 +3218,6 @@ fn update_terrain(
                 used: used_noise,
                 sea: build.water.is_some(),
                 ground: material.clone(),
-                skirt: skirt_mat.clone(),
                 water: water_mat.clone(),
                 surface: surface_maps.map_or(0, |g| g.id),
                 pad: 0.0,
@@ -3323,8 +3249,6 @@ fn update_terrain(
                 let extent_m = terrain.radius * node_angle(key.level);
                 node.with_child((SeaPatch { extent_m }, Mesh3d(meshes.add(wm)), MeshMaterial3d(wmat), Transform::IDENTITY, Visibility::Inherited, Disabled));
             }
-            // Its skirts, drawn after all the ground (`PlanetMaterial::skirt`), go with it as the sea does.
-            node.with_child((Mesh3d(meshes.add(build.skirt)), MeshMaterial3d(skirt_mat), Transform::IDENTITY, Visibility::Inherited, Disabled));
             let e = node.id();
             let range = build.grid_heights.iter().fold((f32::MAX, f32::MIN), |(lo, hi), &h| (lo.min(h), hi.max(h)));
             terrain.node_hrange.insert(key, range);
@@ -4490,6 +4414,45 @@ mod tests {
         use se_core::surface_gen as sg;
         let surf_gen = sg::SurfaceGen { p: [sg::UNSET; sg::N_PARAMS], color: None, classes: Default::default() };
         Terrain::new(radius, &rec, 288.0, surf_gen, None, 5.0)
+    }
+
+    #[test]
+    fn ground_draw_keeps_all_four_edge_walls_and_a_separate_height_grid() {
+        let t = test_terrain(6.4e6);
+        let node = build_node(BuildInput {
+            key: TileKey { face: CubeFace::PosZ, level: 13, row: 3100, col: 4010 },
+            radius: t.radius,
+            surface: t.surface.clone(),
+            layers: Arc::new(TerrainLayers { color: None, water: None, bump: None, lights: None, clouds: Vec::new() }),
+            vfs: Arc::new(Vfs::new()),
+            caches: default(),
+            textures: Vec::new(),
+            cloud_radii: Vec::new(),
+            proc: t.proc.clone(),
+            lava: lava::Source::Off,
+            ocean: false,
+            generated: None,
+            roads: None,
+        });
+        let grid = GRID * GRID;
+        assert_eq!(node.grid_heights.len(), grid);
+        assert_eq!(node.mesh.count_vertices(), grid + 4 * GRID);
+        let indices: Vec<_> = node.mesh.indices().unwrap().iter().collect();
+        let (surface, walls) = indices.split_at((GRID - 1) * (GRID - 1) * 6);
+        assert!(surface.iter().all(|&i| i < grid));
+        assert_eq!(walls.len(), 4 * (GRID - 1) * 12);
+        let mut seen = [false; 4 * GRID];
+        for tri in walls.chunks_exact(3) {
+            assert!(tri.iter().any(|&i| i < grid) && tri.iter().any(|&i| i >= grid));
+            for &i in tri {
+                if i >= grid {
+                    seen[i - grid] = true;
+                } else {
+                    assert!(i < GRID || i >= grid - GRID || i % GRID == 0 || i % GRID == GRID - 1);
+                }
+            }
+        }
+        assert!(seen.into_iter().all(|used| used));
     }
 
     #[test]

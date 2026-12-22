@@ -1,7 +1,6 @@
-//! Give the terrain's nearest patches first use of the depth buffer. Bevy's
-//! opaque bins otherwise follow mesh arrival order, so a mountain can be
-//! shaded in full and then painted over by the next ridge. No geometry is
-//! removed. Skirts still run after every opaque patch.
+//! Nearer terrain gets first use of the depth buffer. A single mesh holds
+//! each grid and then its edge walls. Keeping closer neighbours in front
+//! saves shading the walls and terrain behind them. All triangles remain.
 
 use bevy::asset::UntypedAssetId;
 use bevy::camera::primitives::Aabb;

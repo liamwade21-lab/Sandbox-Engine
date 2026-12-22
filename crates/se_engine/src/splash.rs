@@ -66,7 +66,7 @@ fn check_loaded(
     }
     use crate::pipeline_watch::GroundKind as K;
     let ground = nodes.iter().all(|n| {
-        pipes.ready(n.used, K::Ground) && pipes.ready(n.used, K::Skirt) && (!n.sea || pipes.ready(crate::terrain::VertexNoise::None, K::Sea))
+        pipes.ready(n.used, K::Ground) && (!n.sea || pipes.ready(crate::terrain::VertexNoise::None, K::Sea))
     });
     let loaded = pending.is_none() && terrains.iter().all(|t| t.loading_nodes() == 0) && ground && pipes.others_building() == 0;
     splash.waited += time.delta_secs();

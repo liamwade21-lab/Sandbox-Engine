@@ -246,8 +246,8 @@ fn apply_floating_origin(
             None => space.map(delta),
         };
         // A turn in place can leave thousands of surface patches stationary.
-        // Rewriting an identical transform makes Bevy propagate it to every
-        // skirt, sea and vent, then extract the same meshes again.
+        // Rewriting an identical transform also makes Bevy update each
+        // water surface and vent, then extract the same meshes again.
         let rotation = rot.map_or(tf.rotation, |r| r.0.as_quat());
         let scale = (scale.map_or(DVec3::ONE, |s| s.0) * k).as_vec3();
         tf.set_if_neq(Transform { translation, rotation, scale });

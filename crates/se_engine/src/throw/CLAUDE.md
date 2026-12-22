@@ -657,8 +657,8 @@ first part). This file: what is here, who must honour it, and the gotchas.
   him down itself; the hold ends when he takes over or the body is gone or out of range). The window follows the camera by itself.
 - The sandbox remakes its ground field at once when the dent under it moved by over `DENT_NOW_M` (0.1 m), keeping
   everyone's height over the ground (`replace_ground`); smaller changes by the 3 cm check every 40 ticks.
-- Culling: Bevy culls nodes by their undented mesh box, so `terrain.rs` `pad_dented_bounds` pads a target's node and
-  skirt boxes by the tile's largest dent (`extent`: an `atomicMax` in the draw pass where the ground moved, read back
+- Culling: Bevy culls nodes by their undented mesh box, so `terrain.rs` `pad_dented_bounds` grows the box shared
+  by each target node and its skirt by the tile's largest dent (`extent`: an `atomicMax` in the draw pass where the ground moved, read back
   with the copy; the elevation range until the first copy). Every other body untouched.
 - What stands (`look` layer 3, the draw pass): x vegetation by US's §5.8 (temperature, pressure, not under liquid), y a
   settlement by §5.12 (the city lights' ranges), each faded in from 1 by the weight, both taken where the ground moved

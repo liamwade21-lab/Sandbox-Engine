@@ -1,8 +1,7 @@
-//! The ground and its skirt have different render phases but identical
-//! bindings. One immutable record covers both, with a separate one for water.
-//! Share the larger biome tables across the body and pack patch records in
-//! small uniform buffers. wgpu sizes every pass's tracker to the session's
-//! peak buffer count, even long after the camera has left the surface.
+//! Each terrain patch uses one record for the ground and its edge walls.
+//! Water has a separate record. Share biome tables across the body and pack
+//! patch records in small uniform buffers. wgpu sizes every pass's tracker to
+//! the peak buffer count, even after the camera leaves the surface.
 
 use bevy::ecs::system::SystemParamItem;
 use bevy::prelude::{Local, Res};

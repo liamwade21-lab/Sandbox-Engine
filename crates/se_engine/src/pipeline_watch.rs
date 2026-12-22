@@ -35,15 +35,14 @@ impl Plugin for PipelineWatchPlugin {
     }
 }
 
-/// What a ground pipeline draws: the ground, its skirts (the alpha-mask phase), the sea surface.
+/// The opaque terrain and the separate water surface.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum GroundKind {
     Ground,
-    Skirt,
     Sea,
 }
 
-const KINDS: usize = 3;
+const KINDS: usize = 2;
 const SLOTS: usize = VertexNoise::ALL.len() * KINDS;
 
 const UNKNOWN: u8 = 0;
@@ -95,10 +94,10 @@ impl GroundPipelines {
         self.state(noise, kind) == READY
     }
 
-    /// The variant a ground node can draw with now: `want` once its ground's and skirts' pipelines
-    /// are built, else the per-pixel `None` (the same picture, slower).
+    /// The variant a ground node can draw with now: `want` once its pipeline
+    /// is built, else the per-pixel `None` (the same picture, slower).
     pub fn usable(&self, want: VertexNoise) -> VertexNoise {
-        if want == VertexNoise::None || (self.ready(want, GroundKind::Ground) && self.ready(want, GroundKind::Skirt)) {
+        if want == VertexNoise::None || self.ready(want, GroundKind::Ground) {
             want
         } else {
             VertexNoise::None
@@ -156,8 +155,6 @@ fn ground_slot(d: &PipelineDescriptor) -> Option<usize> {
     let has = |name: &str| r.vertex.shader_defs.iter().any(|d| matches!(d, bevy::shader::ShaderDefVal::Bool(n, true) if n == name));
     let kind = if has("PREMULTIPLY_ALPHA") || has("BLEND_PREMULTIPLIED_ALPHA") {
         GroundKind::Sea
-    } else if has("MAY_DISCARD") {
-        GroundKind::Skirt
     } else {
         GroundKind::Ground
     };
@@ -337,18 +334,13 @@ fn merge(a: u8, b: u8) -> u8 {
 
 /// The ground's variants in the order they are built ahead of need: the per-pixel ones every body
 /// draws first, then the terra worlds' (most bodies), then the airless ones'.
-const WARM_ORDER: [(VertexNoise, GroundKind); 11] = [
+const WARM_ORDER: [(VertexNoise, GroundKind); 6] = [
     (VertexNoise::None, GroundKind::Ground),
-    (VertexNoise::None, GroundKind::Skirt),
     (VertexNoise::None, GroundKind::Sea),
     (VertexNoise::Terra, GroundKind::Ground),
-    (VertexNoise::Terra, GroundKind::Skirt),
     (VertexNoise::TerraPartial, GroundKind::Ground),
-    (VertexNoise::TerraPartial, GroundKind::Skirt),
     (VertexNoise::TerraClimate, GroundKind::Ground),
-    (VertexNoise::TerraClimate, GroundKind::Skirt),
     (VertexNoise::Selena, GroundKind::Ground),
-    (VertexNoise::Selena, GroundKind::Skirt),
 ];
 /// Variants built ahead at once: each holds a thread of the background pool (which also builds the
 /// terrain) for seconds.
@@ -443,7 +435,6 @@ fn warm_ground(
                 surface_state: d.black.clone(),
                 surface_look: d.black_array.clone(),
             }),
-            skirt: kind == GroundKind::Skirt,
             variant: noise,
         });
         let e = commands.spawn((Mesh3d(mesh), MeshMaterial3d(material), Transform::IDENTITY, Visibility::Visible, NoFrustumCulling)).id();

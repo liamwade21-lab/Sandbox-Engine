@@ -197,6 +197,14 @@ struct PageSlot {
     used: u64,
 }
 
+/// The layout in the previous active ScatterFrame. Keep the exact jobs in
+/// slot traversal order so a recycled slot or a change of class invalidates it.
+#[derive(Default)]
+struct CellLayout {
+    resident: Vec<(TileKey, u32, PlaceJob)>,
+    frame: Option<u64>,
+}
+
 /// The main-world state: which cells and pages are resident.
 #[derive(Resource, Default)]
 pub struct Scatter {
@@ -244,6 +252,7 @@ pub struct Scatter {
     /// `visible_rev` it was made for.
     split: HashSet<TileKey>,
     split_rev: Option<u64>,
+    layout: CellLayout,
     pub lod: LodDistances,
     /// The Vegetation and Cities settings' distances (`None` until the first frame reads them).
     pub levels: Option<Levels>,
@@ -281,6 +290,17 @@ impl Scatter {
         self.reset();
     }
 
+    fn residents(&self) -> impl Iterator<Item = (TileKey, u32, PlaceJob)> + '_ {
+        self.cells.iter().map(|(k, c)| (*k, c.slot, c.job))
+            .chain(self.bcells.iter().map(|(k, c)| (k.0, c.slot, c.job)))
+    }
+
+    fn cached_layout(&self, rev: u64) -> Option<u64> {
+        let frame = self.layout.frame?;
+        (self.split_rev == Some(rev) && self.layout.resident.len() == self.cells.len() + self.bcells.len()
+            && self.residents().eq(self.layout.resident.iter().copied())).then_some(frame)
+    }
+
     fn reset(&mut self) {
         self.cells.clear();
         self.bcells.clear();
@@ -289,6 +309,7 @@ impl Scatter {
         self.free_pages = (0..PAGES).rev().collect();
         self.body = None;
         self.split_rev = None;
+        self.layout = default();
         self.earth = default();
     }
 
@@ -362,7 +383,7 @@ pub struct PageGpu {
 }
 
 /// A placement job (`scatter.wesl` `Job`).
-#[derive(Clone, Copy, Default, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+#[derive(Clone, Copy, Default, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 #[repr(C)]
 pub struct PlaceJob {
     pub slot: u32,
@@ -821,7 +842,7 @@ pub(crate) fn update_scatter(
         search.find(range * 1.15, CELL_EDGE_M, &mut keep);
     }
     // The grass's finer cells near the camera (not in the test).
-    let mut grass_cells = HashSet::new();
+    let mut grass_cells = bevy::platform::collections::HashSet::new();
     if plants && sc.veg != VegKind::Test && lib.grass > 0 && lv.grass_range > 0.0 {
         let mut g = Vec::new();
         search.find(lv.grass_range as f64 + 10.0, GRASS_EDGE_M, &mut g);
@@ -831,7 +852,7 @@ pub(crate) fn update_scatter(
         search.find((lv.grass_range as f64 + 10.0) * 1.15, GRASS_EDGE_M, &mut gk);
         keep.extend(gk);
     }
-    let keep: std::collections::HashSet<TileKey> = keep.into_iter().map(|c| c.0).collect();
+    let keep: bevy::platform::collections::HashSet<TileKey> = keep.into_iter().map(|c| c.0).collect();
     sc.cells.retain(|k, _| keep.contains(k));
     // The buildings' cells (a civilization's generated planet; not in the test).
     let mut bwanted: Vec<(TileKey, f64, u32)> = Vec::new();
@@ -853,7 +874,7 @@ pub(crate) fn update_scatter(
             out.streets = !st.is_empty();
             bwanted.extend(st.into_iter().map(|(k, d)| (k, d, 3)));
         }
-        let bk: HashSet<(TileKey, u32)> = nk.into_iter().map(|c| (c.0, 1)).chain(fk.into_iter().map(|c| (c.0, 2))).chain(sk.into_iter().map(|c| (c.0, 3))).collect();
+        let bk: bevy::platform::collections::HashSet<(TileKey, u32)> = nk.into_iter().map(|c| (c.0, 1)).chain(fk.into_iter().map(|c| (c.0, 2))).chain(sk.into_iter().map(|c| (c.0, 3))).collect();
         sc.bcells.retain(|k, _| bk.contains(k));
     } else {
         sc.bcells.clear();
@@ -936,62 +957,82 @@ pub(crate) fn update_scatter(
             out.jobs.push(c.job);
         }
     }
-    // The cells' trees of drawn nodes and their pages.
     let drawn = terrain.drawn_nodes();
-    if sc.split_rev != Some(terrain.visible_rev) {
-        sc.split.clear();
-        for k in drawn {
-            let mut a = *k;
-            while let Some(p) = a.parent() {
-                if !sc.split.insert(p) {
-                    break;
-                }
-                a = p;
-            }
+    // Cell membership and terrain LOD determine every tree and page index.
+    // Reuse them while looking around. Page transforms, placement priority,
+    // wind and the orientation of each cell still follow the camera and time.
+    let used = if let Some(previous) = sc.cached_layout(terrain.visible_rev) {
+        let cells = Arc::make_mut(&mut out.cells);
+        for &(key, slot, _) in &sc.layout.resident {
+            cells[slot as usize].up = (body.orient * (key.center_dir() / body.shape).normalize()).as_vec3().to_array();
         }
-        sc.split_rev = Some(terrain.visible_rev);
-    }
-    let split = std::mem::take(&mut sc.split);
-    let mut tree: Vec<u32> = Vec::with_capacity(4096);
-    let mut cells = vec![CellGpu::default(); SLOTS as usize];
-    let mut uploads = Vec::new();
-    let resident: Vec<(TileKey, u32, PlaceJob)> = sc.cells.iter().map(|(k, c)| (*k, c.slot, c.job)).chain(sc.bcells.iter().map(|(k, c)| (k.0, c.slot, c.job))).collect();
-    let mut max_slot = 0;
-    let mut full = false;
-    for (key, slot, job) in resident {
-        let sc_ref = &mut *sc;
-        let mut page = |n: TileKey| {
-            let p = sc_ref.page(n, terrain, &mut uploads);
-            full |= p.is_none();
-            p
-        };
-        // A cell whose tree no longer fits is left out this frame.
-        let fits = tree.len() < TREE_MAX as usize;
-        let (root, off, shift) = if fits { build_cell_tree(key, drawn, &split, &mut tree, &mut page) } else { (0, [0; 2], 0) };
-        let live = if fits && tree.len() <= TREE_MAX as usize { CellGpu::LIVE } else { 0 };
-        let c = key.center_dir();
-        let up = (body.orient * (c / body.shape).normalize()).as_vec3();
-        let k = crate::road_level::node_metric(key);
-        cells[slot as usize] =
-            CellGpu { up: up.to_array(), root, off, shift_live: shift | live, seed: job.seed, tile: job.tile, local: job.local, edge: job.edge, k, face: key.face as u32 as f32, pad: 0.0 };
-        max_slot = max_slot.max(slot + 1);
-    }
-    sc.split = split;
-    if full && !sc.warned_pages {
-        warn!("scatter: the height atlas is full ({PAGES} pages): some trees are left out");
-        sc.warned_pages = true;
-    }
-    cells.truncate(max_slot as usize);
+        sc.layout.frame = Some(frame);
+        previous
+    } else {
+        let mut uploads = Vec::new();
+        if sc.split_rev != Some(terrain.visible_rev) {
+            sc.split.clear();
+            for k in drawn {
+                let mut a = *k;
+                while let Some(p) = a.parent() {
+                    if !sc.split.insert(p) {
+                        break;
+                    }
+                    a = p;
+                }
+            }
+            sc.split_rev = Some(terrain.visible_rev);
+        }
+        let split = std::mem::take(&mut sc.split);
+        let mut tree: Vec<u32> = Vec::with_capacity(4096);
+        let mut cells = vec![CellGpu::default(); SLOTS as usize];
+        let resident: Vec<_> = sc.residents().collect();
+        let mut max_slot = 0;
+        let mut full = false;
+        for &(key, slot, job) in &resident {
+            let sc_ref = &mut *sc;
+            let mut page = |n: TileKey| {
+                let p = sc_ref.page(n, terrain, &mut uploads);
+                full |= p.is_none();
+                p
+            };
+            // A cell whose tree no longer fits is left out this frame.
+            let fits = tree.len() < TREE_MAX as usize;
+            let (root, off, shift) = if fits { build_cell_tree(key, drawn, &split, &mut tree, &mut page) } else { (0, [0; 2], 0) };
+            let live = if fits && tree.len() <= TREE_MAX as usize { CellGpu::LIVE } else { 0 };
+            let c = key.center_dir();
+            let up = (body.orient * (c / body.shape).normalize()).as_vec3();
+            let k = crate::road_level::node_metric(key);
+            cells[slot as usize] =
+                CellGpu { up: up.to_array(), root, off, shift_live: shift | live, seed: job.seed, tile: job.tile, local: job.local, edge: job.edge, k, face: key.face as u32 as f32, pad: 0.0 };
+            max_slot = max_slot.max(slot + 1);
+        }
+        sc.split = split;
+        if full && !sc.warned_pages {
+            warn!("scatter: the height atlas is full ({PAGES} pages): some trees are left out");
+            sc.warned_pages = true;
+        }
+        cells.truncate(max_slot as usize);
+        out.cells = Arc::new(cells);
+        out.tree = Arc::new(tree);
+        out.page_uploads = uploads;
+        sc.layout.resident = resident;
+        sc.layout.frame = (!full).then_some(frame);
+        frame
+    };
     // The pages' frames this frame.
     let split_scale = terrain.split_scale();
     let mut pages = vec![PageGpu::default(); sc.pages.values().map(|p| p.page + 1).max().unwrap_or(0) as usize];
     let orient = body.orient;
     let inv = orient.inverse();
-    for (key, p) in &sc.pages {
-        if p.used != frame {
+    for (key, p) in &mut sc.pages {
+        if p.used != used {
             continue;
         }
-        let center = key.center_dir() * r;
+        // Keep cached pages resident until the next tree rebuild can evict them.
+        p.used = frame;
+        let direction = key.center_dir();
+        let center = direction * r;
         let node_pos = body.pos.offset_m(orient * body.to_drawn(center));
         let t = node_pos.delta_m(cam.pos);
         let cam_local = body.from_drawn(inv * (-t));
@@ -1001,7 +1042,7 @@ pub(crate) fn update_scatter(
             split_m: (edge as f32) * terrain::node_split(key.level, split_scale),
             cam: cam_local.as_vec3().to_array(),
             _pad: 0.0,
-            dir: key.center_dir().as_vec3().to_array(),
+            dir: direction.as_vec3().to_array(),
             _pad2: 0.0,
         };
     }
@@ -1012,17 +1053,14 @@ pub(crate) fn update_scatter(
             sc.cells.len(),
             out.jobs.len(),
             sc.pages.values().filter(|p| p.used == frame).count(),
-            tree.len(),
+            out.tree.len(),
             drawn.len(),
             drawn.iter().map(|k| k.level).min().unwrap_or(0),
             drawn.iter().map(|k| k.level).max().unwrap_or(0)
         );
     }
     out.active = true;
-    out.page_uploads = uploads;
     out.pages = Arc::new(pages);
-    out.cells = Arc::new(cells);
-    out.tree = Arc::new(tree);
     out.lod = lod;
     out.sink = SINK_M;
     out.body = BodyFrame {
@@ -1165,6 +1203,33 @@ impl DMat3Ext {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cached_height_trees_require_same_drawn_nodes_cells_and_placement() {
+        let mut sc = Scatter::default();
+        let key = TileKey::root(CubeFace::PosY);
+        let job = PlaceJob { seed: 12, slot: 7, ..default() };
+        sc.cells.insert(key, CellSlot { slot: 7, used: 1, job });
+        sc.split_rev = Some(21);
+        sc.layout.resident = sc.residents().collect();
+        assert_eq!(sc.cached_layout(21), None); // incomplete trees retry
+        sc.layout.frame = Some(2);
+        sc.cells.get_mut(&key).unwrap().used = 4;
+        assert_eq!(sc.cached_layout(21), Some(2));
+        assert_eq!(sc.cached_layout(22), None);
+        sc.cells.get_mut(&key).unwrap().job.seed += 1;
+        assert_eq!(sc.cached_layout(21), None);
+        sc.cells.clear();
+        sc.bcells.insert((key, 1), CellSlot { slot: 7, used: 4, job: PlaceJob { kind: 1, ..job } });
+        assert_eq!(sc.cached_layout(21), None);
+        sc.layout.resident = sc.residents().collect();
+        assert_eq!(sc.cached_layout(21), Some(2));
+        sc.bcells.get_mut(&(key, 1)).unwrap().slot = 3;
+        assert_eq!(sc.cached_layout(21), None);
+        sc.reset();
+        assert_eq!(sc.cached_layout(21), None);
+        assert!(sc.layout.resident.is_empty());
+    }
 
     #[test]
     fn cached_cell_walk_keeps_membership_distance_and_order() {
