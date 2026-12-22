@@ -592,7 +592,7 @@ pub struct PatchBindings {
     pub ship_shade: Handle<Image>,
     /// Throw's draw maps (`throw::GroundMaps`, read with `textureLoad` only while `u.surface.x` is set): the
     /// displacement and glow, and the look's three layers. On every other body [`DefaultTextures`]' black stand-ins,
-    /// so the layout (and the pipeline) is always the same: no pipeline is built when a collision starts.
+    /// so the layout stays the same. Both pipelines are warmed before a collision can switch them.
     #[texture(35)]
     pub surface_state: Handle<Image>,
     #[texture(36, dimension = "2d_array")]
@@ -611,16 +611,18 @@ pub struct PlanetMaterial {
 
 /// Pipeline key: the water surface is drawn from both sides with its own entry points; ground nodes
 /// fine enough for it carry the colour generator's kilometre-scale noises at their vertices.
+/// Standard ground omits the collision, lava and gas giant code from both stages.
 #[derive(Clone, Copy, Hash, PartialEq, Eq)]
 pub struct PlanetMaterialKey {
     water: bool,
+    standard: bool,
     noise: VertexNoise,
 }
 
 impl From<&PlanetMaterial> for PlanetMaterialKey {
     fn from(m: &PlanetMaterial) -> Self {
         let water = m.u.water.w > 0.5;
-        Self { water, noise: if water { VertexNoise::None } else { m.variant } }
+        Self { water, standard: m.biomes.standard_ground(&m.u), noise: if water { VertexNoise::None } else { m.variant } }
     }
 }
 
@@ -884,10 +886,11 @@ impl Material for PlanetMaterial {
         key: MaterialPipelineKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
         let water = key.bind_group_data.water;
-        for def in key.bind_group_data.noise.shader_defs() {
-            descriptor.vertex.shader_defs.push((*def).into());
+        let standard = key.bind_group_data.standard.then_some("STANDARD_GROUND");
+        for def in key.bind_group_data.noise.shader_defs().iter().copied().chain(standard) {
+            descriptor.vertex.shader_defs.push(def.into());
             if let Some(f) = descriptor.fragment.as_mut() {
-                f.shader_defs.push((*def).into());
+                f.shader_defs.push(def.into());
             }
         }
         if water {

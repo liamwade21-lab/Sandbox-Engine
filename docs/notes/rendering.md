@@ -5,6 +5,10 @@ out of it on 2026-11-29, word for word. Read it before working in this area; kee
 
 ## Terrain and volume rendering
 
+* Use `STANDARD_GROUND` only when the patch has no lava, collision maps or giant bands and is
+  not the water surface. Derive it from the material snapshot so the same change that binds
+  or clears an impact also selects the matching shader. The full and standard variants must
+  both be warm before a vertex noise upgrade. Hide any vents still waiting for their maps.
 * The city and vegetation pass writes color and depth before opaque terrain. It must use the same
   attachments, samples and viewport as the main pass, including reduced solids. Nearby ground
   patches draw first. The edge walls share the mesh and draw after its grid. Keep the ordering
@@ -103,7 +107,7 @@ out of it on 2026-11-29, word for word. Read it before working in this area; kee
   fail with its shader changed alone (a one-sided edit, the built test exe run, the file put back).
 - GPU pipelines (`pipeline_watch.rs`): Bevy builds each one the first time something draws with it,
   and nothing using it is drawn until then; the NVIDIA driver takes 5-6 s for each planet.wesl
-  variant. The ground's variants (five ground noise variants and one sea shader) are built ahead at
+  variant. The two versions of each of the five noise variants and one sea shader are built ahead at
   start (`WARM_ORDER`: add any new variant there), and a node draws with `VertexNoise::None` until
   its own is built (`NodeNoise`, `upgrade_node_noise`): without that the planet was see-through for
   seconds after loading and on landing. The loading screen (splash.rs) waits until the first view is

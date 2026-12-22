@@ -27,6 +27,12 @@ impl Biomes {
         Self { values, buffer: Default::default() }
     }
 
+    /// Only omit effects known to be inactive for this particular uniform
+    /// snapshot. Installing an impact map changes the key along with the maps.
+    pub(super) fn standard_ground(&self, u: &PlanetUniform) -> bool {
+        u.water.w <= 0.5 && u.surface.x == 0.0 && u.lava.x == 0.0 && self.values.giant[1].y <= 0.5
+    }
+
     fn get(&self, device: &RenderDevice) -> Buffer {
         self.buffer.get_or_init(|| {
             let mut bytes = encase::UniformBuffer::new(Vec::new());
@@ -145,6 +151,29 @@ impl AsBindGroup for PlanetMaterial {
 mod tests {
     use super::*;
     use crate::shader_text::shader;
+
+    #[test]
+    fn only_ordinary_ground_can_skip_impacts_eruptions_and_gas_bands() {
+        let mut b = Biomes::default();
+        let mut u = PlanetUniform::default();
+        assert!(b.standard_ground(&u));
+        for kind in [1.0, 2.0, 3.0] {
+            u.lava.x = kind;
+            assert!(!b.standard_ground(&u));
+        }
+        u.lava.x = 0.0;
+        for kind in [1.0, 2.0] {
+            u.surface.x = kind;
+            assert!(!b.standard_ground(&u));
+        }
+        u.surface.x = 0.0;
+        assert!(b.standard_ground(&u));
+        u.water.w = 1.0;
+        assert!(!b.standard_ground(&u));
+        u.water.w = 0.0;
+        b.values.giant[1].y = 1.0;
+        assert!(!b.standard_ground(&u));
+    }
 
     #[test]
     fn pages_fit_uniform_limits_and_match_shader_slots() {

@@ -35,14 +35,15 @@ impl Plugin for PipelineWatchPlugin {
     }
 }
 
-/// The opaque terrain and the separate water surface.
+/// Ordinary ground, terrain with impact maps, lava or gas bands, and water.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum GroundKind {
+    Standard,
     Ground,
     Sea,
 }
 
-const KINDS: usize = 2;
+const KINDS: usize = 3;
 const SLOTS: usize = VertexNoise::ALL.len() * KINDS;
 
 const UNKNOWN: u8 = 0;
@@ -94,10 +95,14 @@ impl GroundPipelines {
         self.state(noise, kind) == READY
     }
 
-    /// The variant a ground node can draw with now: `want` once its pipeline
-    /// is built, else the per-pixel `None` (the same picture, slower).
+    /// A collision or reset can change a material's pipeline without warning.
+    /// Keep the per-pixel fallback until both variants are ready to draw.
+    pub fn ground_ready(&self, noise: VertexNoise) -> bool {
+        self.ready(noise, GroundKind::Standard) && self.ready(noise, GroundKind::Ground)
+    }
+
     pub fn usable(&self, want: VertexNoise) -> VertexNoise {
-        if want == VertexNoise::None || self.ready(want, GroundKind::Ground) {
+        if want == VertexNoise::None || self.ground_ready(want) {
             want
         } else {
             VertexNoise::None
@@ -155,6 +160,8 @@ fn ground_slot(d: &PipelineDescriptor) -> Option<usize> {
     let has = |name: &str| r.vertex.shader_defs.iter().any(|d| matches!(d, bevy::shader::ShaderDefVal::Bool(n, true) if n == name));
     let kind = if has("PREMULTIPLY_ALPHA") || has("BLEND_PREMULTIPLIED_ALPHA") {
         GroundKind::Sea
+    } else if has("STANDARD_GROUND") {
+        GroundKind::Standard
     } else {
         GroundKind::Ground
     };
@@ -334,12 +341,17 @@ fn merge(a: u8, b: u8) -> u8 {
 
 /// The ground's variants in the order they are built ahead of need: the per-pixel ones every body
 /// draws first, then the terra worlds' (most bodies), then the airless ones'.
-const WARM_ORDER: [(VertexNoise, GroundKind); 6] = [
+const WARM_ORDER: [(VertexNoise, GroundKind); 11] = [
+    (VertexNoise::None, GroundKind::Standard),
     (VertexNoise::None, GroundKind::Ground),
     (VertexNoise::None, GroundKind::Sea),
+    (VertexNoise::Terra, GroundKind::Standard),
     (VertexNoise::Terra, GroundKind::Ground),
+    (VertexNoise::TerraPartial, GroundKind::Standard),
     (VertexNoise::TerraPartial, GroundKind::Ground),
+    (VertexNoise::TerraClimate, GroundKind::Standard),
     (VertexNoise::TerraClimate, GroundKind::Ground),
+    (VertexNoise::Selena, GroundKind::Standard),
     (VertexNoise::Selena, GroundKind::Ground),
 ];
 /// Variants built ahead at once: each holds a thread of the background pool (which also builds the
@@ -405,11 +417,13 @@ fn warm_ground(
         let mesh = warm.mesh.get_or_insert_with(|| meshes.add(degenerate_mesh())).clone();
         let light = warm.light.get_or_insert_with(|| buffers.add(crate::terrain::light_buffer(&[PatchLight::default()]))).clone();
         let sea = if kind == GroundKind::Sea { 1.0 } else { 0.0 };
+        // A lava flag on the invisible triangle selects the full ground shader.
+        let lava = if kind == GroundKind::Ground { Vec4::X } else { Vec4::ZERO };
         let material = materials.add(PlanetMaterial {
             patch: std::sync::Arc::new(crate::terrain::PatchBindings {
                 uniform: default(),
                 biomes: default(),
-                u: PlanetUniform { water: Vec4::new(1.0, 0.0, 0.0, sea), ..default() },
+                u: PlanetUniform { water: Vec4::new(1.0, 0.0, 0.0, sea), lava, ..default() },
                 color: d.white.clone(),
                 lights: d.black.clone(),
                 water: d.black.clone(),
@@ -445,6 +459,22 @@ fn warm_ground(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn both_ground_variants_must_be_ready_before_switching() {
+        let pipes = GroundPipelines::default();
+        for noise in VertexNoise::ALL {
+            for kind in [GroundKind::Standard, GroundKind::Ground] {
+                assert_eq!(WARM_ORDER.iter().filter(|&&pair| pair == (noise, kind)).count(), 1);
+            }
+            pipes.0.slots[slot(noise, GroundKind::Standard)].store(READY, Ordering::Relaxed);
+            assert!(!pipes.ground_ready(noise));
+            assert_eq!(pipes.usable(noise), VertexNoise::None);
+            pipes.0.slots[slot(noise, GroundKind::Ground)].store(READY, Ordering::Relaxed);
+            assert!(pipes.ground_ready(noise));
+            assert_eq!(pipes.usable(noise), noise);
+        }
+    }
 
     #[test]
     fn variants_from_defines() {

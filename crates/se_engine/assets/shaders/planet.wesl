@@ -215,11 +215,22 @@ fn surf_coord(b: vec3<f32>) -> vec2<f32> {
     return dent_coord(t[0].xyz, t[1].xyz, t[2].xyz, planet.surface.yz, b);
 }
 
+// Matched to Biomes::standard_ground. The material key changes together
+// with the patch's draw maps, so impacts and resets switch both stages.
+fn special_surface() -> bool {
+    @if(STANDARD_GROUND) {
+        return false;
+    }
+    @if(!STANDARD_GROUND) {
+        return true;
+    }
+}
+
 // A vertex's dent (m along the radial up) at its node-local place `local`: 0 on every body without a collision's
 // maps, on a giant and on the sea surface.
 fn surf_vertex_dent(local: vec3<f32>) -> f32 {
     let planet = &patches[patch_slot];
-    if planet.surface.x < 0.5 || planet.surface.x > 1.5 || planet.water.w > 0.5 {
+    if !special_surface() || planet.surface.x < 0.5 || planet.surface.x > 1.5 || planet.water.w > 0.5 {
         return 0.0;
     }
     return dent_displacement(surf_state, planet.surface.yz, surf_coord(normalize(local - planet.planet.xyz))).x;
@@ -249,7 +260,7 @@ fn surf_ground(in: VertexOut, n: vec3<f32>) -> SurfGround {
     o.weight = 0.0;
     o.alive = vec2<f32>(1.0);
     o.sea = 1.0;
-    if planet.surface.x < 0.5 {
+    if !special_surface() || planet.surface.x < 0.5 {
         return o;
     }
     let bdir = normalize(in.body_dir);
@@ -429,7 +440,13 @@ fn vertex(v: Vertex) -> VertexOut {
     let planet = &patches[patch_slot];
     let world_from_local = get_world_from_local(v.instance_index);
     if v.uv.x < -1.0 {
-        return lava_vertex(v, world_from_local);
+        // A vent can briefly share a patch still waiting for its impact maps.
+        if special_surface() {
+            return lava_vertex(v, world_from_local);
+        }
+        var hidden: VertexOut;
+        hidden.clip = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+        return hidden;
     }
     // The same low frequencies feed vertex displacement and surface colour.
     // These variants guarantee their full octaves fit the vertex spacing.
@@ -456,7 +473,7 @@ fn vertex(v: Vertex) -> VertexOut {
     var local = v.position + v.morph.xyz * (1.0 - morph);
     var height = v.height + v.morph.w * (1.0 - morph);
     var liquid = 0.0;
-    if (planet.lava.x > 0.5 || planet.surface.x == 1.0) && planet.water.w < 0.5 && planet.soil_tile.z < 2000.0 {
+    if special_surface() && (planet.lava.x > 0.5 || planet.surface.x == 1.0) && planet.water.w < 0.5 && planet.soil_tile.z < 2000.0 {
         let heat = lava_at_vertex(v.uv, normalize(v.body_dir));
         liquid = smoothstep(0.045, 0.116, heat);
         if liquid > 0.0 {
@@ -538,7 +555,7 @@ fn vertex(v: Vertex) -> VertexOut {
     o.cam_alt = camera_altitude(world_from_local);
     // Throw: a camera under the sea's level in a place a collision dried (the tile's liquid: SE's sea is not drawn there)
     // is not under the sea (none of SE's underwater fog in a dry crater).
-    if o.cam_alt < 0.0 && planet.surface.x > 0.5 {
+    if special_surface() && o.cam_alt < 0.0 && planet.surface.x > 0.5 {
         let cam_dir = normalize(camera_local(world_from_local) - planet.planet.xyz);
         if dent_alive(surf_look, planet.surface.yz, surf_coord(cam_dir)).z < 0.5 {
             o.cam_alt = 0.0;
@@ -2423,7 +2440,7 @@ fn lit_ground(in: VertexOut, n_se: vec3<f32>, up: vec3<f32>, l: vec3<f32>, pos_k
         // The colour map carries the hue; the biome textures add relief in brightness.
         albedo *= clamp(luma(biome), 0.0, 3.0);
     } else if planet.proc_params2.z > 0.5 {
-        if biomes.giant[1].y > 0.5 {
+        if special_surface() && biomes.giant[1].y > 0.5 {
             albedo = gas_giant_albedo(bdir, GiantParams(biomes.giant_palette, biomes.giant));
         } else if biomes.flags.x > 0.5 && planet.proc_params.x < 5.5 {
             albedo = biome;
@@ -2692,7 +2709,7 @@ fn lit_ground(in: VertexOut, n_se: vec3<f32>, up: vec3<f32>, l: vec3<f32>, pos_k
         s.e_level += day_x;
     }
     // SE's AmbientLighting (the AmbientColor its light sums start from), in the light's units.
-    if planet.lava.x == 3.0 {
+    if special_surface() && planet.lava.x == 3.0 {
         // The simulator supplies one bulk temperature for a projectile.
         // Keep its solid high ground darker than its pools, with the rock's
         // texture visible. Liquid and ejecta supply their own emission.
@@ -2809,13 +2826,13 @@ fn finish(in: VertexOut, col_in: vec3<f32>, up: vec3<f32>, l: vec3<f32>, e_sun: 
     if planet.rect_lights.w > 0.5 {
         let map = textureSample(lights_tex, lights_smp, tile_uv(planet.rect_lights, in.uv)).rgb;
         original += map * planet.glow.rgb * (city_lights_on(e_city) * lit[planet.slot].levels.y * lamp * coverage);
-        if planet.lava.x == 1.0 {
+        if special_surface() && planet.lava.x == 1.0 {
             heat = max(heat, map.r);
         } else {
             col = original;
         }
     }
-    if heat > 0.012 && planet.water.w < 0.5 {
+    if special_surface() && heat > 0.012 && planet.water.w < 0.5 {
         let xy = planet.soil_tile.xy + in.uv * planet.soil_tile.z;
         let facing = abs(dot(normalize(-in.world_pos), up));
         let power = lava_brightness();
@@ -2935,7 +2952,7 @@ fn water_depth(in: VertexOut) -> f32 {
 @fragment
 fn fragment(in: VertexOut) -> @location(0) vec4<f32> {
     let planet = &patches[patch_slot];
-    if in.uv.x < -1.0 {
+    if special_surface() && in.uv.x < -1.0 {
         let facing = abs(dot(normalize(in.world_normal), normalize(-in.world_pos)));
         return vec4<f32>(lava_globule(normalize(in.body_dir), facing, in.height, -2.0 - in.uv.x, in.uv.y, lava_brightness()), 1.0);
     }
@@ -2958,7 +2975,7 @@ fn fragment(in: VertexOut) -> @location(0) vec4<f32> {
     // With the water hidden (SE's ShowWater filter, faded by `ice.w`) the seabed is dry ground.
     let under = planet.ocean_sea.w > 0.5 && in.cam_alt < 0.0 && lit[planet.slot].levels.w > 0.5;
     var basin = 0.0;
-    if planet.lava.x >= 2.0 {
+    if special_surface() && planet.lava.x >= 2.0 {
         basin = basin_heat(normal_sample.a);
     }
     let s = lit_ground(in, n, up, l, table_pos(up, max(in.height, 0.0)), basin);
