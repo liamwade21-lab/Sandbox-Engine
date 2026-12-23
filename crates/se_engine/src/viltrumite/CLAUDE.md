@@ -11,6 +11,11 @@ git, and `re/` must be kept).
 
 ## Gotchas
 
+- `ground/snow.rs` reads the final sole positions and the walk cycle after posing. Use the last
+  planted soles for takeoff. Exclude roofs and carried poses. The hero's crunches follow local
+  air pressure and work even when the first person sandbox is disabled. The existing impact
+  effect handles the larger spray from a strike into snowy ground.
+
 - Viltrumite's files (`assets/mods/viltrumite`, 52 MB) are written only by `python -I re/viltrumite/tools/convert.py` (out of
   git, its Blender and Mixamo routes too; `--check-guards` shows what it refuses to open, `sheet.py DIR OUT.png` draws him posed from the files alone:
   look at it after any change). Never edit them by hand; re-running replaces everything (Ogg files differ byte for byte each run, the rest doesn't).

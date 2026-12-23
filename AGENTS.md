@@ -35,8 +35,15 @@ gas giants, cloud transitions and Io. Run `bash .optimize/bench/lava.sh` for dry
 catalog lava, and generated planets and moons. These use game captures. Allow the shader cache to warm up.
 Run `bash .optimize/bench/weather_audio.sh` for the live lightning, precipitation, dust and sound check.
 Run `bash .optimize/bench/snow.sh` for walking, jumping, sprinting, icy moons, a generated planet and dry controls.
-It checks the actual sound voices, so use an enabled audio device. For a silent test use
+Run `bash .optimize/bench/snow_mods.sh` for prop contacts, Viltrumite, Skate 3 and Sidewinder.
+Both scripts check actual sound playback, so use an enabled audio device. For a silent test use
 `cargo test --release --locked -p se_engine --bin spaceengine-rs snow`.
+The shipped modding guide is `crates/se_engine/assets/mods/README.md`. Ground contact with snow
+is recommended for mods. Keep normal controls and flight rules intact.
+For Skate 3, compare all 1,000 ticks with `cargo test --release --locked -p skate-sim --lib oracle_trace -- --ignored`.
+Set `SKATE3_ASSET_ROOT` to the absolute path of `crates/se_engine/assets/mods/skate3`,
+`SKATE3_TRACE_EXPECT` to `crates/skate-sim/src/tests/fixtures/oracle_trace_upstream.txt` (absolute path)
+and `SKATE3_TRACE_OUT` to a new file in your own scratch folder.
 Set `SE_SNOW_TRACE=1` with `RUST_LOG=warn,spaceengine_rs=info` to log cover at `sbx where`, contacts,
 mesh sizes, playback speed and fresh snow. Add `SE_SANDBOX_SOUNDS=1` to log voices that started.
 For sliders use `uiclick X Y down; wait 5; uiclick X Y up` in a scripted run with `SE_UI_OPEN=settings`.

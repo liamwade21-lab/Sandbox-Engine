@@ -12,11 +12,23 @@ mod mesh;
 mod tests;
 mod tracks;
 pub(super) use mesh::{Patch, sync};
-pub(crate) use tracks::{Foot, Tracks};
+pub(crate) use tracks::{Foot, SnowSurface, Tracks, Trail};
 
 const SIDE: usize = GRID - 1;
 const COUNT: usize = GRID * GRID;
 const MAX_EDGE_M: f64 = 48.0;
+
+#[cfg(test)]
+pub(crate) fn test_patch(cover: f32) -> (Terrain, DVec3) {
+    let mut t = super::tests::test_terrain(6_371_000.0);
+    let key = TileKey { face: CubeFace::PosZ, level: 18, col: 131072, row: 131072 };
+    t.has_ocean = false;
+    t.node_heights.insert(key, Arc::new(vec![0.0; COUNT]));
+    t.snow.insert(key, Grid::new(vec![cover; COUNT], 38.2));
+    t.visible.push(key);
+    let centre = key.center_dir() * t.radius;
+    (t, centre)
+}
 
 /// Four bytes travel with the vegetation page. Only interactive patches
 /// keep the detailed CPU grid as well, for walking and tessellation.
@@ -253,6 +265,10 @@ impl Climate {
 }
 
 impl Terrain {
+    pub(crate) fn has_snow(&self) -> bool {
+        !self.snow.is_empty()
+    }
+
     pub(crate) fn snow_corners(&self, key: &TileKey) -> u32 {
         self.snow.get(key).map_or(0, |grid| grid.corners)
     }

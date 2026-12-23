@@ -518,6 +518,7 @@ pub(super) fn aftermath_light(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn update_hero(
     mut control: ResMut<ModControl>,
+    mut sandbox: ResMut<crate::sandbox::Sandbox>,
     time: Res<Time<Real>>,
     cam: Res<FlyCamera>,
     assets: Res<HeroAssets>,
@@ -571,7 +572,7 @@ pub(crate) fn update_hero(
         let hero = &mut *hero;
         hero.sampler.advance(&assets.clips, dt);
         hero.sampler.sample(&assets.model, &assets.clips);
-        let lift = ground::post_pose(hero, &assets.clips, body.as_ref(), solids, dt as f64);
+        let lift = ground::post_pose(hero, &assets.clips, body.as_ref(), solids, dt as f64, &mut sandbox);
         let lifted = rel + up_there.unwrap_or(DVec3::Y) * lift;
         let place = Affine3A { matrix3: Mat3A::from_quat(rot.as_quat()) * model_to_port(), translation: lifted.as_vec3().into() };
         hero.sampler.write_palette(place, &mut f.joints);

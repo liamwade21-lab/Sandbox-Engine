@@ -2,7 +2,8 @@
 //! changes the support. A crunch and a depression are the same contact.
 
 use super::*;
-use crate::terrain::snow::Foot;
+use crate::terrain::snow::{Foot, SnowSurface};
+pub(crate) mod spray;
 
 #[derive(Clone, Copy)]
 pub(super) enum Action {
@@ -11,7 +12,7 @@ pub(super) enum Action {
     Land(f32),
 }
 
-fn sole_point(world: &SandboxWorld, sole: Vec3) -> Option<Vec3> {
+pub(crate) fn sole_point(world: &SandboxWorld, sole: Vec3) -> Option<Vec3> {
     let origin = sole + Vec3::Z * 0.16;
     let cast = |p| world.ray(p, Vec3::NEG_Z, 0.61, None);
     // A vertical ray exactly on a height field edge can miss both
@@ -43,16 +44,17 @@ pub(super) fn contact(sb: &mut Sandbox, world: &SandboxWorld, b: &SystemBody, t:
         let width = if both || player.ducked { 0.136 } else { 0.104 };
         let sole = origin * UNIT_M + side * (sign * width);
         let Some(point) = sole_point(world, sole) else { continue };
-        let dir = (world.frame.to_body(point.as_dvec3()) / b.drawn_shape()).normalize();
-        let amount = t.powder(dir);
-        if amount < 0.16 {
-            continue;
-        }
+        let surface = SnowSurface { body: b.obj, shape: b.drawn_shape(), terrain: t };
+        let Some(spot) = surface.at(world.frame.to_body(point.as_dvec3())) else { continue };
         let toe = (yaw + sign * 0.105) as f64;
         let forward = world.frame.axes * DVec3::new(toe.cos(), toe.sin(), 0.0);
-        let foot = Foot { dir, forward, left, force: (load * gravity).min(1.35) };
+        let foot = Foot { dir: spot.dir, forward, left, force: (load * gravity).min(1.35) };
         sb.tracks.press(b.obj, t.proc.seed, foot);
-        snow = snow.max(amount);
+        if both {
+            let strength = if load > 1.0 { 0.71 } else { 0.43 };
+            sb.spray.kick(surface, world.frame.to_body(point.as_dvec3()), 0.075, strength * spot.amount, sb.gravity);
+        }
+        snow = snow.max(spot.amount);
     }
     snow
 }
@@ -67,6 +69,19 @@ pub(super) const STEPS: [&str; 8] = [
     "weather/step7.ogg",
     "weather/step8.ogg",
 ];
+
+impl Sandbox {
+    /// Send snow through the same bounded, pitched effects mixer as
+    /// boots. Contacts heard from outside the player use spatial sound.
+    pub(crate) fn crunch(&mut self, left: bool, cover: f32, gain: f32, pitch: f32, at: Option<Vec3>) {
+        if gain <= 0.0 {
+            return;
+        }
+        let mut cue = self.snow_sound.step(left, cover, gain, pitch);
+        cue.at = at;
+        self.cues.push(cue);
+    }
+}
 
 /// Each boot gets four recordings, shuffled without a back to back
 /// repeat. This random stream doesn't affect weapon spread or prop sounds.

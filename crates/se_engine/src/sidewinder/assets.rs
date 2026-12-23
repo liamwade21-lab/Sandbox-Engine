@@ -383,6 +383,9 @@ pub struct ShipShape {
     pub hi: Vec3,
     /// Each landing gear leg's ground contact point (its lowest point; y 0 at rest), in the gear's order.
     pub feet: Vec<Vec3>,
+    /// Half width and length of each gear sole, from the same vertices
+    /// as the contact point. Used by both the parked and flown ship.
+    pub pad_sizes: Vec<Vec2>,
     /// Each leg's foot on its own node, in the gear's order: the node holding the leg's lowest drawn point, and the foot
     /// (`feet`) in that node's frame at rest, so the node's matrix in any pose carries it (`parts::Parts::feet`).
     pub foot_nodes: Vec<(usize, Vec3)>,
@@ -636,6 +639,11 @@ fn shape(rig: &mut ShipRig, decoded: &[Vec<Decoded>]) -> Result<ShipShape, Fault
             Vec3::new(mid.x, low, mid.z)
         })
         .collect();
+    let pad_sizes = feet.iter().zip(&legs).map(|(foot, points)| {
+        points.iter().filter(|p| p.y < foot.y + FOOT_BAND_M)
+            .map(|p| Vec2::new(p.x - foot.x, p.z - foot.z).abs())
+            .fold(Vec2::splat(0.025), Vec2::max)
+    }).collect();
     let foot_nodes = feet
         .iter()
         .zip(&lowest_node)
@@ -656,7 +664,7 @@ fn shape(rig: &mut ShipRig, decoded: &[Vec<Decoded>]) -> Result<ShipShape, Fault
     }
     // (The drag: the hull rig's and the closed cargo hatch's vertices with the gear up, its doors closed.)
     let drag_hull = convex_shell(&hull_up).ok_or_else(|| (SHIP_FILE.to_string(), "the hull has no volume to meet the air with".to_string()))?;
-    Ok(ShipShape { hulls, lo, hi, feet, foot_nodes, belly: cells.into_iter().flatten().collect(), drag_hull })
+    Ok(ShipShape { hulls, lo, hi, feet, pad_sizes, foot_nodes, belly: cells.into_iter().flatten().collect(), drag_hull })
 }
 
 /// The triangles of the convex hull round `points` (None when they have no volume).

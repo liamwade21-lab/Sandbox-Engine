@@ -660,6 +660,24 @@ impl Sim {
         (vec3(rates.position), vec3(rates.linear_velocity))
     }
 
+    /// The four wheel contact points reported by the solver this tick.
+    /// A wheel can be touching a surface with no audio material, or its
+    /// ground probe can see a surface while the wheel is lifted.
+    pub fn wheel_contacts(&self) -> [Option<[f32; 3]>; 4] {
+        std::array::from_fn(|i| {
+            let part = self.physics.riding.ground.parts[i];
+            (part.in_contact && part.normal.y > 0.42).then(|| vec3(part.point))
+        })
+    }
+
+    /// One animated point in the native world, without copying either
+    /// skeleton just to find a shoe planted beside the board.
+    pub fn bone_position(&self, index: usize) -> Option<[f32; 3]> {
+        let f = &self.history.as_ref()?.1;
+        let at = f.snapshot.bones.get(index)?.w_axis;
+        Some((Mat4::from_cols_array_2d(&f.root) * at).truncate().to_array())
+    }
+
     /// The contact material `set_world` gives the host's triangles (for `prepare_world` off this thread).
     pub fn floor_material(&self) -> SurfaceMaterial { sim_bridge::floor_material(&self.physics) }
 

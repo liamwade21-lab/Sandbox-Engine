@@ -14,6 +14,8 @@ use rapier3d::parry::utils::Array2;
 use rapier3d::prelude::*;
 use se_core::catalog::ObjectRef;
 
+mod powder;
+
 /// The ground, the props, the player's box, and a prop the gravity gun holds (which passes through the player).
 const G_TERRAIN: Group = Group::GROUP_1;
 const G_PROP: Group = Group::GROUP_2;
@@ -398,11 +400,18 @@ pub struct Prop {
     quiet: f32,
     /// Its radius round its centre of mass, metres.
     pub radius: f32,
+    pub(super) snow: powder::Support,
     /// Where it is kept on the field as made while the body changes size (`SandboxWorld::resize`).
     carried: Option<Carried>,
 }
 
 impl Prop {
+    /// Visual settlement into the compressed surface, in metres. The
+    /// collision solver continues to use the full frozen ground field.
+    pub(crate) fn snow_sink(&self) -> f32 {
+        self.snow.sink
+    }
+
     /// Where it is drawn `t` (0..1, `Sandbox::tick_fraction`) of the way from its last tick's pose to this tick's.
     pub fn between(&self, t: f32) -> Pose {
         // (At rest exactly where it rests: between two equal poses a lerp or a slerp comes out a few bits off them, by `t`.)
@@ -420,6 +429,7 @@ pub struct Impact {
     pub at: Vec3,
     /// How fast its velocity changed in the tick, m/s.
     pub speed: f32,
+    pub snow: f32,
 }
 
 /// What a ray or a hull trace met.
@@ -904,7 +914,7 @@ impl SandboxWorld {
         let id = self.next_id;
         self.next_id += 1;
         let pose = Pose { pos, rot };
-        self.props.insert(id, Prop { id, handle, mass: mass.max(0.1), surface, material: None, prev: pose, now: pose, frozen: false, out_of_range: false, held: false, last_vel: Vec3::ZERO, quiet: 0.3, radius, carried: None });
+        self.props.insert(id, Prop { id, handle, mass: mass.max(0.1), surface, material: None, prev: pose, now: pose, frozen: false, out_of_range: false, held: false, last_vel: Vec3::ZERO, quiet: 0.3, radius, carried: None, snow: Default::default() });
         self.by_collider.insert(ch, id);
         self.refresh();
         Some(id)
@@ -1029,6 +1039,9 @@ impl SandboxWorld {
         if let Some(b) = self.world.bodies.get_mut(handle) {
             b.set_gravity_scale(if held { 0.0 } else { 1.0 }, true);
             b.set_angular_damping(if held { 6.0 } else { 0.08 });
+            // Switching gravity alone leaves the sleep timer expired on
+            // a prop held still. Give it a full tick to start falling.
+            b.wake_up(true);
         }
         let g = if held { groups(G_HELD, G_TERRAIN | G_SOLID | G_PROP | G_HELD) } else { groups(G_PROP, G_TERRAIN | G_SOLID | G_PROP | G_PLAYER | G_HELD) };
         let colliders: Vec<ColliderHandle> = self.by_collider.iter().filter(|(_, v)| **v == id).map(|(c, _)| *c).collect();
@@ -1133,7 +1146,7 @@ impl SandboxWorld {
                 // What changed its velocity beyond gravity: a hit (Source: nothing under 70 units/s is heard).
                 let dv = (v - p.last_vel - g).length();
                 if dv > 1.3 && p.quiet == 0.0 {
-                    impacts.push(Impact { id: p.id, at: b.center_of_mass(), speed: dv });
+                    impacts.push(Impact { id: p.id, at: b.center_of_mass(), speed: dv, snow: 0.0 });
                     p.quiet = 0.12;
                 }
             }

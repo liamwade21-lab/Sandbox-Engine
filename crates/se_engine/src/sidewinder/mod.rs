@@ -247,7 +247,10 @@ fn add_prop(world: &mut SandboxWorld, p: &mut Parked, shape: &ShipShape, mass_kg
     let (at, rot) = local_pose(world, p);
     p.prop = world.spawn(&PropShape::Hulls(shape.hulls.clone()), at, rot, mass_kg, Surface::Metal).map(|id| (world.id, id));
     match p.prop {
-        Some((_, id)) => info!("sidewinder: a prop of the sandbox's world (prop {id}, {mass_kg:.0} kg) at {:.2} {:.2} {:.2} m", at.x, at.y, at.z),
+        Some((_, id)) => {
+            world.landing_pads(id, &shape.feet, &shape.pad_sizes);
+            info!("sidewinder: a prop of the sandbox's world (prop {id}, {mass_kg:.0} kg) at {:.2} {:.2} {:.2} m", at.x, at.y, at.z);
+        }
         None => warn!("sidewinder: its pieces make no prop"),
     }
 }

@@ -923,6 +923,7 @@ fn warm_speck() -> Transform {
 #[allow(clippy::too_many_arguments)]
 pub(super) fn update_impacts(
     time: Res<Time<Real>>,
+    mut sb: ResMut<crate::sandbox::Sandbox>,
     (mut control, cam, broken): (ResMut<ModControl>, Res<FlyCamera>, Res<super::breakable::BrokenSet>),
     mut hero: ResMut<Hero>,
     mut impacts: ResMut<Impacts>,
@@ -964,6 +965,11 @@ pub(super) fn update_impacts(
         let here = world(&b, at);
         let from_cam = here.delta_m(cam.pos).length();
         let airy = b.terrain.is_some_and(|t| t.atmosphere.is_some());
+        let snow = b.terrain.filter(|_| (blast.local.length() - radial).abs() < tune::STAND_M + 0.6)
+            .and_then(|t| {
+                let surface = crate::terrain::snow::SnowSurface { body: b.obj, shape: b.shape * (b.radius / t.radius), terrain: t };
+                Some((surface, surface.at(at)?))
+            });
         let gravity = (hero.readout.gravity_g * 9.806_65).max(0.05);
         let pressure = hero.flow.air.pressure_pa;
         let dust = |im: &mut Impacts, size: f64, style: Style, drift: DVec3| {
@@ -979,6 +985,7 @@ pub(super) fn update_impacts(
             };
             let colour = match style {
                 Style::Spray => tune::DUST_SPRAY,
+                _ if snow.is_some() => [0.81, 0.88, 0.98],
                 _ if airy => tune::DUST_LAND,
                 _ => tune::DUST_AIRLESS,
             };
@@ -991,6 +998,13 @@ pub(super) fn update_impacts(
         };
         match blast.kind {
             BlastKind::Crater(radius) => {
+                if let Some((surface, spot)) = snow {
+                    let half = Vec2::splat((radius as f32 * 0.52).clamp(0.4, 2.25));
+                    surface.pad(&mut sb.tracks, spot, normal.any_orthonormal_vector(), half, half.x, 1.78);
+                    if crate::terrain::snow::trace() {
+                        info!("snow: Viltrumite crater radius {:.2} m", half.x);
+                    }
+                }
                 // Over a crater already there (ground punches where he stands): that one, grown if this is bigger. Each crater
                 // multiplies the scene, so two in one place would darken it twice, and their rims would pile up.
                 if let Some(i) = crater_under(&im.craters, b.obj, dir * radial, radius) {

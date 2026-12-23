@@ -16,6 +16,7 @@
 
 pub mod draw;
 pub mod input;
+mod snow;
 pub mod sound;
 
 #[cfg(test)]
@@ -99,6 +100,7 @@ pub struct Caption {
 /// The skater while the mod is on (held by the sandbox: `Sandbox::skate`).
 pub struct Skater {
     sim: Sim,
+    pub(crate) snow: snow::Contacts,
     /// The simulation's ground: east, north, up where he got on. Its native axes are x east, y up, z south (`native`).
     origin: LocalFrame,
     /// How far the sandbox's ground has moved up under him since (finer terrain arriving moves it by up to metres): the
@@ -176,8 +178,10 @@ impl Skater {
         let heading = yaw.cos().atan2(-yaw.sin());
         sim.spawn([0.0, 0.0, 0.0], heading)?;
         info!("skate: on the board ({} triangles round him, loaded in {} ms)", t.len(), started.elapsed().as_millis());
+        let snow = snow::Contacts::new(&sim);
         Ok(Skater {
             sim,
+            snow,
             origin,
             lift: 0.0,
             next_lift: 0.0,
@@ -239,7 +243,8 @@ impl Skater {
     }
 
     /// The frame's share of the simulation: its collision brought up to the sandbox's, then its ticks with the controls.
-    pub fn frame(&mut self, world: &SandboxWorld, dt: f32) {
+    pub(crate) fn frame(&mut self, world: &SandboxWorld, dt: f32, surface: crate::terrain::snow::SnowSurface,
+        tracks: &mut crate::terrain::snow::Tracks, spray: &mut crate::sandbox::snow::spray::Spray) {
         if self.failed.is_some() {
             return;
         }
@@ -324,6 +329,7 @@ impl Skater {
                 return;
             }
             self.take_events();
+            snow::tick(self, world, surface, tracks, spray);
         }
         // (Only while a body is changed: what a change of its size next frame is measured against.)
         self.seen = if self.watch { self.over_field(world).map(|o| (o, self.next_lift)) } else { None };

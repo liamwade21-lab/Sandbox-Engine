@@ -175,6 +175,11 @@ and the ridge of snow around each print. Running makes deeper prints and a loude
 leaves a pair where you push off and another where you land. Fresh snowfall slowly fills the trail.
 The game keeps the last 192 impressions for this session. The crunches also work without the prop pack.
 
+Try dropping a chair on the snow, then lift it with the physics gun. Each leg leaves a separate mark.
+Rolling and sliding props slow down and leave grooves. A crowbar or a shot into the snow kicks up powder.
+The same snow catches the Viltrumite's steps and landings, the Sidewinder's feet and hull, and the skater's
+wheels and shoes. Jump the board over a patch to see the gap between takeoff and landing.
+
 | Input | Action |
 |---|---|
 | W/A/S/D, mouse | walk (200 units/s), look |

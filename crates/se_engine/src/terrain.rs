@@ -4566,7 +4566,7 @@ mod tests {
         assert_eq!(all[19], 200);
     }
 
-    fn test_terrain(radius: f64) -> Terrain {
+    pub(super) fn test_terrain(radius: f64) -> Terrain {
         let rec = BodyRecord {
             tag: se_core::catalog::BodyTag::Planet,
             names: vec!["Test".into()],

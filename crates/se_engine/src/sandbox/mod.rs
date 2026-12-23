@@ -19,7 +19,7 @@ pub mod main_menu;
 pub mod menu;
 pub mod movement;
 pub mod props;
-mod snow;
+pub(crate) mod snow;
 pub mod solids;
 pub mod soundscript;
 pub mod viewmodel;
@@ -277,6 +277,7 @@ pub struct Sandbox {
     step_dist: f32,
     step_left: bool,
     pub(crate) tracks: crate::terrain::snow::Tracks,
+    pub(crate) spray: snow::spray::Spray,
     snow_sound: snow::Sounds,
     /// What the last frame's ticks did.
     pub events: Vec<Event>,
@@ -353,6 +354,7 @@ impl Default for Sandbox {
             step_left: true,
             tracks: default(),
             snow_sound: default(),
+            spray: default(),
             events: Vec::new(),
             ticks: 0,
             eye: Vec3::ZERO,
@@ -411,6 +413,12 @@ impl Plugin for SandboxPlugin {
         app.add_systems(Startup, audio::spawn_ears);
         if !enabled() {
             app.add_systems(PostUpdate, ears_follow_view.after(UniverseSet::Camera));
+            // The hero can play without first person. Only run the cue
+            // mixer then if he actually made a sound on the snow.
+            app.add_systems(PostUpdate, audio::play_cues
+                .after(crate::viltrumite::draw::update_hero)
+                .after(ears_follow_view)
+                .run_if(|sb: Res<Sandbox>| !sb.cues.is_empty()));
             return;
         }
         light::build(app);
@@ -419,13 +427,14 @@ impl Plugin for SandboxPlugin {
         app.add_systems(Startup, find_gmod)
             .add_systems(Update, (gmod_found.run_if(resource_exists::<GmodSearch>), props::handle_requests))
             .add_systems(bevy_egui::EguiPrimaryContextPass, (weapons::draw_hud, menu::draw_menu).chain().in_set(crate::skin::UiSet::Draw))
-            .add_systems(PostUpdate, (weapons::weapon_frame, audio::play_cues).chain().after(sandbox_step))
+            .add_systems(PostUpdate, weapons::weapon_frame.after(sandbox_step))
+            .add_systems(PostUpdate, audio::play_cues.after(weapons::weapon_frame).after(crate::viltrumite::draw::update_hero))
             .add_systems(Update, audio::log_voices)
             .add_systems(
                 PostUpdate,
                 // Where things are drawn this frame: after the camera is where the frame draws from, placed from it as the
                 // floating origin places what it moves.
-                (props::place_props, weapons::place_weapon)
+                (props::place_props, weapons::place_weapon, snow::spray::render)
                     .after(UniverseSet::Camera)
                     .after(weapons::weapon_frame)
                     .after(crate::terrain::update_node_transforms)
@@ -1307,8 +1316,12 @@ fn step_world(sb: &mut Sandbox, world: &mut SandboxWorld, b: &SystemBody, terrai
     // props meet him.
     if walking && sb.placed && sb.skate.is_some() {
         let sk = sb.skate.as_mut().unwrap();
-        sk.frame(world, dt);
+        let surface = crate::terrain::snow::SnowSurface { body: b.obj, shape: b.drawn_shape(), terrain };
+        sk.frame(world, dt, surface, &mut sb.tracks, &mut sb.spray);
         let (pos, vel) = sk.rider(world);
+        if let Some((left, amount, gain, pitch)) = sk.snow.sound.take() {
+            sb.crunch(left, amount, gain, pitch, None);
+        }
         sb.prev_origin = sb.player.origin;
         sb.player.origin = pos / UNIT_M;
         sb.player.velocity = vel / UNIT_M;
@@ -1352,7 +1365,12 @@ fn step_world(sb: &mut Sandbox, world: &mut SandboxWorld, b: &SystemBody, terrai
             let h = if sb.player.ducked { HULL_HEIGHT_DUCK } else { HULL_HEIGHT };
             world.set_player(sb.player.origin * UNIT_M, HULL_HALF * UNIT_M, h * UNIT_M);
         }
+        let first = impacts.len();
         world.step(&mut impacts);
+        if world.prop_count() > 0 && terrain.has_snow() {
+            let surface = crate::terrain::snow::SnowSurface { body: b.obj, shape: b.drawn_shape(), terrain };
+            world.snow_step(surface, sb, &mut impacts[first..]);
+        }
     }
     if ran == 8 {
         sb.accumulator = 0.0;

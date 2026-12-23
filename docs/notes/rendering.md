@@ -61,9 +61,15 @@ out of it on 2026-11-29, word for word. Read it before working in this area; kee
 * The terrain material reuses the ground direction attribute for coverage and compression
   when its third component is 2. The shader recovers the direction from the local position.
   This happens after making the water mesh. Lava vents have their own vertex path.
-* `sandbox/snow.rs` records the contact in body coordinates. The last 192 impressions live
-  in the current session. A tile uses up to 48 nearby soles. The asynchronous local weather
-  sample fills nearby depressions in 16 stages and still works with the sound muted.
+* `terrain/snow/tracks.rs` keeps the last 192 impressions in body coordinates. A tile uses
+  up to 48 nearby soles, pads or grooves. Each sliding contact owns its own trail. A straight
+  section grows in place until the path turns or reaches 1.6 m. Break it when contact ends.
+  The asynchronous local weather sample fills depressions in 16 stages even with sound muted.
+* The mesh worker groups repeated changes to a moving track. The first mark and changes of
+  detail go through immediately. An active trail can move again before the worker finishes.
+  Show its completed section at the same detail while the newer version is being built.
+  This keeps the track visible behind fast wheels. A pressure mark changes the drawn crust.
+  Loose props also lose speed on powder. Signs of a landing never change the flight solver.
 
 ## City lights
 

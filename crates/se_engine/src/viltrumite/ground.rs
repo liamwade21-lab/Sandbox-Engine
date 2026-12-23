@@ -18,6 +18,9 @@ use super::frames::{Frame, Ground, Scene, find};
 use super::solid::{Contact, SlideOpts, Solids};
 use super::tune;
 
+mod snow;
+pub(super) use snow::SnowGait;
+
 /// What he'd come down on at a point of the body's frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Footing {
@@ -426,7 +429,7 @@ pub fn feet_on(s: &Soles, world: impl Fn(usize) -> Affine3A, to_local: Mat3A, mi
 /// After the pose is sampled, before the palette: how far along his up his drawn root goes from the capsule's middle (m).
 /// The clip's soles on the ground under him, a finer node's change eased out, and (F6) the root down to the lower foot's
 /// ground, at most `ROOT_DROP_MAX_M`, smoothed. Two-bone IK would go here: it has the pose and the ground.
-pub fn post_pose(hero: &mut Hero, clips: &ClipSet, body: Option<&(BodyInfo, DVec3)>, solids: Option<&Solids>, dt: f64) -> f64 {
+pub fn post_pose(hero: &mut Hero, clips: &ClipSet, body: Option<&(BodyInfo, DVec3)>, solids: Option<&Solids>, dt: f64, sandbox: &mut crate::sandbox::Sandbox) -> f64 {
     let on_foot = hero.state.on_foot();
     // (A full-body action over the base, the ground punch or the clap, puts its own soles on the ground: `impact.rs`.)
     let action = hero.sampler.layers[super::impact::ACTION_LAYER];
@@ -493,6 +496,7 @@ pub fn post_pose(hero: &mut Hero, clips: &ClipSet, body: Option<&(BodyInfo, DVec
             slide_r,
         ));
     }
+    snow::contacts(hero, body, solids, feet, sandbox);
     lift
 }
 

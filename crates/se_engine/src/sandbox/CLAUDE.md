@@ -32,6 +32,15 @@ one pack in the assets folder since 2026-11-12 (see the rules below).
 
 ## Gotchas
 
+- `world/powder.rs` reads the height field contact points after each physics tick. Rapier can merge
+  the solver contacts on flat ground. The original points and their subshape transforms keep
+  individual supports distinct. A prop resting on another prop or a roof has no contact here.
+  Loose props lose speed in powder. A held prop stays under gun control. Reset the sleep timer
+  when releasing a held prop so it falls even after being held still for a long time.
+- `snow/spray.rs` shares a bounded set of grains across contacts. The motion uses body coordinates
+  and local gravity. Reuse the prop light and one material. Check `.optimize/bench/snow_mods.sh`
+  with and without the prop pack. The optional integration guide ships as `assets/mods/README.md`.
+
 - Walking in snow uses the same tick for the boot and the sound (`snow.rs`). Only a walkable hit
   on snow qualifies. A prop, a roof or a water surface keeps the normal step. On flattened worlds
   `vertical_sample` follows the local up axis so the ground is under the boots even on high slopes.

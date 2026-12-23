@@ -248,7 +248,7 @@ pub(super) fn place(
     bodies: Query<&SystemBody>,
     mut pieces: Query<(&ShipPiece, &mut Transform, &mut Visibility), Without<Beam>>,
     mut beams: Query<(&Beam, &mut Transform, &mut Visibility), Without<ShipPiece>>,
-    (frame, screens): (Res<bevy::diagnostic::FrameCount>, Option<Res<super::ui::screens::UiScreens>>),
+    (frame, screens, sandbox): (Res<bevy::diagnostic::FrameCount>, Option<Res<super::ui::screens::UiScreens>>, Res<crate::sandbox::Sandbox>),
     lights: Option<Res<ShipLights>>,
     glass: Option<ResMut<ShipGlass>>,
     scene: Option<ResMut<ShipScene>>,
@@ -276,7 +276,14 @@ pub(super) fn place(
         let p = ship.parked.as_ref()?;
         let b = bodies.iter().find(|b| b.obj == p.obj)?;
         let cam_body = b.orient.inverse() * cam.pos.delta_m(b.pos);
-        let rel = p.pos - cam_body;
+        // The parked ship uses its own renderer. Let its feet settle
+        // into their impressions without moving the pilot's pose or
+        // applying the offset to the physics body at each boarding.
+        let sink = sandbox.world.as_ref().and_then(|world| {
+            let prop = world.prop(p.prop_in(world)?)?;
+            Some(world.frame.axes.z_axis * f64::from(prop.snow_sink()))
+        }).unwrap_or_default();
+        let rel = p.pos - cam_body - sink;
         (rel.length() < DRAW_M).then(|| {
             let k = space.factor(b.pos.delta_m(cam.pos).length());
             Transform { translation: (b.orient * rel * k).as_vec3(), rotation: (b.orient * p.rot).normalize().as_quat(), scale: Vec3::splat(k as f32) }

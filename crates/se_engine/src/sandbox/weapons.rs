@@ -24,6 +24,7 @@ use super::light::{PropLight, PropMaterial};
 use super::movement::UNIT_M;
 use super::viewmodel::{self, Sway, ViewMaterial, ViewModel, ViewModelPart};
 use super::world::{Met, SandboxWorld};
+use crate::terrain::{Terrain, snow::SnowSurface};
 use super::{Sandbox, WalkInput};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -378,7 +379,7 @@ fn cannon_target(world: &SandboxWorld, eye: Vec3, forward: Vec3) -> Option<u32> 
 }
 
 /// One frame of the weapon in hand: the keys, the shots, what is held.
-pub fn weapon_frame(time: Res<Time<Real>>, input: Res<WalkInput>, assets: Res<GmodAssets>, mut sb: ResMut<Sandbox>, mut ar: ResMut<Arsenal>) {
+pub fn weapon_frame(time: Res<Time<Real>>, input: Res<WalkInput>, assets: Res<GmodAssets>, bodies: Query<(&SystemBody, &Terrain)>, mut sb: ResMut<Sandbox>, mut ar: ResMut<Arsenal>) {
     let sb = &mut *sb;
     let ar = &mut *ar;
     let dt = time.delta_secs().min(0.1);
@@ -510,7 +511,13 @@ pub fn weapon_frame(time: Res<Time<Real>>, input: Res<WalkInput>, assets: Res<Gm
     ar.fire_time = if input.attack { ar.fire_time + dt } else { 0.0 };
 
     // Each weapon's own rules: a function a weapon.
-    let f = FrameIn { input: &input, assets: &assets, eye, forward, ground, now, dt, attack_pressed };
+    let snow = if (input.attack || input.attack2 || ar.delayed.contains(&true)) && !matches!(def.kind, Kind::GravityGun | Kind::PhysGun) {
+        bodies.iter().find(|(b, t)| b.obj == world.frame.obj && t.has_snow())
+            .map(|(b, terrain)| SnowSurface { body: b.obj, shape: b.drawn_shape(), terrain })
+    } else {
+        None
+    };
+    let f = FrameIn { input: &input, assets: &assets, eye, forward, ground, snow, now, dt, attack_pressed };
     match def.kind {
         Kind::Crowbar => crowbar_frame(sb, ar, &f),
         Kind::Pistol | Kind::Smg => pistol_smg_frame(sb, ar, &f),
@@ -530,6 +537,7 @@ struct FrameIn<'a> {
     forward: Vec3,
     /// What the ground is made of where he stands.
     ground: &'static str,
+    snow: Option<SnowSurface<'a>>,
     /// The weapons' clock, and this frame's seconds.
     now: f32,
     dt: f32,
@@ -538,38 +546,55 @@ struct FrameIn<'a> {
 }
 
 /// A shot along a direction: what it meets takes its push, sounds as what it is made of, and throws dust or a spark.
-#[allow(clippy::too_many_arguments)]
-fn shot(f: &FrameIn, world: &mut SandboxWorld, cues: &mut Vec<Cue>, fx: &mut Vec<Fx>, dir: Vec3, reach: f32, impulse: f32, heard: bool) -> Option<super::world::RayHit> {
-    let FrameIn { assets, eye, ground, .. } = *f;
-    let Some(hit) = world.ray(eye, dir, reach * UNIT_M, None) else { return None };
+fn shot(f: &FrameIn, sb: &mut Sandbox, ar: &mut Arsenal, dir: Vec3, reach: f32, impulse: f32, heard: bool) -> Option<super::world::RayHit> {
+    let world = sb.world.as_mut()?;
+    let hit = world.ray(f.eye, dir, reach * UNIT_M, None)?;
     if let Met::Prop(id) = hit.met {
         world.impulse(id, dir * (impulse * 0.0254), hit.point);
     }
-    if heard {
-        cues.push(bullet_impact(&assets, &met_surface(Some(&*world), ground, hit.met), hit.point));
+    // Use the material at the hit, even when the player is standing on rock.
+    let snow = f.snow.filter(|_| hit.met == Met::Ground && hit.normal.z > 0.42)
+        .and_then(|surface| Some((surface, surface.at(world.frame.to_body(hit.point.as_dvec3()))?)));
+    let melee = ar.def().kind == Kind::Crowbar;
+    if let Some((surface, spot)) = snow {
+        let half = if melee { Vec2::new(0.033, 0.085) } else { Vec2::splat(0.024) };
+        let forward = world.frame.axes * dir.as_dvec3();
+        surface.pad(&mut sb.tracks, spot, forward, half, half.x, if melee { 1.16 } else { 0.85 });
+        let strength = if melee { 1.45 } else if ar.def().kind == Kind::Shotgun { 0.59 } else { 1.12 };
+        sb.spray.kick(surface, world.frame.to_body(hit.point.as_dvec3()), half.x, strength * spot.amount, world.gravity);
+        if heard {
+            sb.crunch(false, spot.amount, if melee { 0.51 } else { 0.20 }, 1.27, Some(hit.point));
+        }
+        if crate::terrain::snow::trace() {
+            info!("snow: ground hit {:?} at {:.3}", ar.def().kind, hit.point);
+        }
+        return Some(hit);
     }
-    // (A prop sparks; the ground, a wall and a trunk throw dust.)
-    let spark = matches!(hit.met, Met::Prop(_));
-    fx.push(Fx { kind: if spark { FxKind::Spark } else { FxKind::Dust }, at: hit.point + hit.normal * 0.02, age: 0.0, life: if spark { 0.12 } else { 0.4 } });
+    if heard {
+        sb.cues.push(bullet_impact(f.assets, &met_surface(Some(world), f.ground, hit.met), hit.point));
+    }
+    if melee {
+        sb.cues.push(Cue::named("Weapon_Crowbar.Melee_HitWorld").at(hit.point));
+    }
+    let kind = if matches!(hit.met, Met::Prop(_)) { FxKind::Spark } else { FxKind::Dust };
+    ar.fx.push(Fx { kind, at: hit.point + hit.normal * 0.02, age: 0.0, life: if kind == FxKind::Spark { 0.12 } else { 0.4 } });
     Some(hit)
 }
 
 /// The crowbar's frame.
 fn crowbar_frame(sb: &mut Sandbox, ar: &mut Arsenal, f: &FrameIn) {
     let FrameIn { input, forward, now, .. } = *f;
-    let Some(world) = sb.world.as_mut() else { return };
-    let rng = &mut sb.rng;
-    let shoot = |world: &mut SandboxWorld, cues: &mut Vec<Cue>, fx: &mut Vec<Fx>, dir: Vec3, reach: f32, impulse: f32, heard: bool| shot(f, world, cues, fx, dir, reach, impulse, heard);
     // `CBaseHLBludgeonWeapon::Swing`.
     if input.attack && now >= ar.next_fire {
         ar.next_fire = now + num::CROWBAR_REFIRE;
         ar.swing = 1.0;
         sb.cues.push(Cue::named("Weapon_Crowbar.Single"));
-        match shoot(world, &mut sb.cues, &mut ar.fx, forward, num::CROWBAR_REACH, num::CROWBAR_IMPULSE, true) {
-            Some(hit) => {
+        let hit = shot(f, sb, ar, forward, num::CROWBAR_REACH, num::CROWBAR_IMPULSE, true);
+        let rng = &mut sb.rng;
+        match hit {
+            Some(_) => {
                 // (`AddViewKick` in `Hit`: pitch 1..2 down, yaw 1..2 to the right.)
                 sb.punch.kick(Vec3::new(rng.range(1.0, 2.0), rng.range(-2.0, -1.0), 0.0));
-                sb.cues.push(Cue::named("Weapon_Crowbar.Melee_HitWorld").at(hit.point));
                 let n = ["hitcenter1", "hitcenter2", "hitcenter3"][rng.pick(3)];
                 ar.anim(&[n, "hitcenter1"], 0.5);
             }
@@ -585,9 +610,6 @@ fn crowbar_frame(sb: &mut Sandbox, ar: &mut Arsenal, f: &FrameIn) {
 fn pistol_smg_frame(sb: &mut Sandbox, ar: &mut Arsenal, f: &FrameIn) {
     let FrameIn { input, forward, now, dt, attack_pressed, .. } = *f;
     let (def, w) = (ar.def(), ar.current);
-    let Some(world) = sb.world.as_mut() else { return };
-    let rng = &mut sb.rng;
-    let shoot = |world: &mut SandboxWorld, cues: &mut Vec<Cue>, fx: &mut Vec<Fx>, dir: Vec3, reach: f32, impulse: f32, heard: bool| shot(f, world, cues, fx, dir, reach, impulse, heard);
     let smg = def.kind == Kind::Smg;
     // `FinishReload`.
     if let Some(t) = ar.reload_until {
@@ -671,8 +693,9 @@ fn pistol_smg_frame(sb: &mut Sandbox, ar: &mut Arsenal, f: &FrameIn) {
             };
             ar.anim(names, 0.4);
             sb.cues.push(Cue::named(if smg { "Weapon_SMG1.Single" } else { "Weapon_Pistol.Single" }));
-            let dir = spread(rng, forward, cone);
-            shoot(world, &mut sb.cues, &mut ar.fx, dir, num::BULLET_REACH, num::BULLET_IMPULSE, true);
+            let dir = spread(&mut sb.rng, forward, cone);
+            shot(f, sb, ar, dir, num::BULLET_REACH, num::BULLET_IMPULSE, true);
+            let rng = &mut sb.rng;
             ar.fx.push(Fx { kind: FxKind::Flash, at: Vec3::ZERO, age: 0.0, life: 0.05 });
             if smg {
                 // `DoMachineGunKick( 0.5, 1.0, m_fFireDuration, 2.0 )`: grows over two seconds of fire.
@@ -700,9 +723,6 @@ fn pistol_smg_frame(sb: &mut Sandbox, ar: &mut Arsenal, f: &FrameIn) {
 fn shotgun_frame(sb: &mut Sandbox, ar: &mut Arsenal, f: &FrameIn) {
     let FrameIn { input, forward, now, .. } = *f;
     let (def, w) = (ar.def(), ar.current);
-    let Some(world) = sb.world.as_mut() else { return };
-    let rng = &mut sb.rng;
-    let shoot = |world: &mut SandboxWorld, cues: &mut Vec<Cue>, fx: &mut Vec<Fx>, dir: Vec3, reach: f32, impulse: f32, heard: bool| shot(f, world, cues, fx, dir, reach, impulse, heard);
     // `CWeaponShotgun::ItemPostFrame`.
     let dry = |ar: &mut Arsenal, cues: &mut Vec<Cue>| {
         cues.push(Cue::named("Weapon_Shotgun.Empty"));
@@ -752,17 +772,18 @@ fn shotgun_frame(sb: &mut Sandbox, ar: &mut Arsenal, f: &FrameIn) {
         done = true;
     }
     if !done && !ar.in_reload {
-        let fire = |ar: &mut Arsenal, world: &mut SandboxWorld, cues: &mut Vec<Cue>, punch: &mut super::movement::Punch, rng: &mut super::audio::Rng, both: bool| {
-            cues.push(Cue::named(if both { "Weapon_Shotgun.Double" } else { "Weapon_Shotgun.Single" }));
+        let fire = |ar: &mut Arsenal, sb: &mut Sandbox, both: bool| {
+            sb.cues.push(Cue::named(if both { "Weapon_Shotgun.Double" } else { "Weapon_Shotgun.Single" }));
             ar.next_fire = now + if both { ar.anim(&["altfire"], num::SHOTGUN_DOUBLE) } else { ar.anim(&["fire01"], num::SHOTGUN_FIRE) };
             ar.clips[w] -= if both { 2 } else { 1 };
             ar.kick = if both { 1.8 } else { 1.2 };
             // (7 pellets a barrel, `sk_plr_num_shotgun_pellets`; 12 for both. Only the first few are heard.)
             for i in 0..if both { 12 } else { 7 } {
-                let dir = spread(rng, forward, num::CONE_10);
-                shoot(world, cues, &mut ar.fx, dir, num::BULLET_REACH, num::PELLET_IMPULSE, i < 2);
+                let dir = spread(&mut sb.rng, forward, num::CONE_10);
+                shot(f, sb, ar, dir, num::BULLET_REACH, num::PELLET_IMPULSE, i < 2);
             }
             ar.fx.push(Fx { kind: FxKind::Flash, at: Vec3::ZERO, age: 0.0, life: 0.07 });
+            let (punch, rng) = (&mut sb.punch, &mut sb.rng);
             if both {
                 punch.kick(Vec3::new(rng.range(-5.0, 5.0), 0.0, 0.0));
             } else {
@@ -776,14 +797,14 @@ fn shotgun_frame(sb: &mut Sandbox, ar: &mut Arsenal, f: &FrameIn) {
             ar.delayed[1] = false;
             if ar.clips[w] <= 1 {
                 if ar.clips[w] == 1 {
-                    fire(ar, world, &mut sb.cues, &mut sb.punch, rng, false);
+                    fire(ar, sb, false);
                 } else if ar.reserve[w] == 0 {
                     dry(ar, &mut sb.cues);
                 } else {
                     start_reload(ar);
                 }
             } else {
-                fire(ar, world, &mut sb.cues, &mut sb.punch, rng, true);
+                fire(ar, sb, true);
             }
         } else if (ar.delayed[0] || input.attack) && now >= ar.next_fire {
             ar.delayed[0] = false;
@@ -794,7 +815,7 @@ fn shotgun_frame(sb: &mut Sandbox, ar: &mut Arsenal, f: &FrameIn) {
                     start_reload(ar);
                 }
             } else {
-                fire(ar, world, &mut sb.cues, &mut sb.punch, rng, false);
+                fire(ar, sb, false);
             }
         }
         if input.reload && !ar.in_reload {

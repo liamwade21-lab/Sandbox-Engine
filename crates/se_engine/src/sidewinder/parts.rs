@@ -200,14 +200,20 @@ impl Parts {
     /// (`elite_rig::gear_has_body`: gear state 1 to 4): the point of the leg's foot that `shape.feet` holds at rest, carried
     /// by its node's matrix this frame (`ShipShape::foot_nodes`). With every leg down (2) these are `shape.feet`.
     pub fn feet(&self, shape: &ShipShape) -> Vec<Vec3> {
-        let Some(run) = self.run.as_ref() else { return Vec::new() };
-        run.leg_gear
-            .iter()
+        self.foot_contacts(shape).map(|(_, p)| p).collect()
+    }
+
+    /// Preserve each pad's identity while legs extend and retract at
+    /// different times. The second active leg may be the third pad.
+    pub(super) fn foot_contacts<'a>(&'a self, shape: &'a ShipShape) -> impl Iterator<Item = (usize, Vec3)> + 'a {
+        self.run.iter().flat_map(|run| run.leg_gear.iter())
             .zip(&self.gear.legs)
             .filter(|(_, state)| elite_rig::gear_has_body(**state))
-            .filter_map(|(g, _)| shape.foot_nodes.get((*g)?))
-            .map(|&(node, local)| self.matrix(node).transform_point3(local))
-            .collect()
+            .filter_map(|(g, _)| {
+                let i = (*g)?;
+                let &(node, local) = shape.foot_nodes.get(i)?;
+                Some((i, self.matrix(node).transform_point3(local)))
+            })
     }
 
     /// Is the node shown (a `KModelState` may hide it)?

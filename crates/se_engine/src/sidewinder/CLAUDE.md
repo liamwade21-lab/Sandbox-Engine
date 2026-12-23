@@ -28,6 +28,12 @@ files, the community's numbers) is in `re/elite/`, out of git. Elite's install (
 
 ## Gotchas
 
+- For snow use `Parts::foot_contacts` and keep the pad indices during gear animation. Take the
+  contact before levelling the ship on touchdown. Levelling can lift two legs off a slope.
+  Parked pads use the sandbox prop's own contact points. Apply `Prop::snow_sink` in `draw::place`
+  only. Moving `Parked` would lower the pilot and the collision shape. During flight `pilot::Skids` follows
+  the same feet and belly checks that stop the ship. Leave the landing rules and damage intact.
+
 - The Sidewinder mod (`sidewinder/` in the engine: its `mod.rs` says what each file is; `crates/elite-sim` the flight's
   rules; in `se_core`: `elite.rs` the reader of Elite's open files, `elite_asset.rs` the mod's `.edm` model format and the
   `.binds` reader, `elite_rig.rs` Elite's rigs and state machines, `elite_chair.rs` the pilot chair's motion graph,

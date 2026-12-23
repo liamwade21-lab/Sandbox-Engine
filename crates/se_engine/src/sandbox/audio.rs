@@ -246,7 +246,7 @@ fn event_cues(sb: &mut Sandbox, assets: &GmodAssets) {
                 // volume by the speed squared over 320 units/s squared.
                 let s = assets.scripts.surface(&surface_name(sb, Met::Prop(hit.id)));
                 let units = hit.speed / UNIT_M;
-                let volume = (units * units / (320.0 * 320.0)).clamp(0.0, 1.0);
+                let volume = (units * units / (320.0 * 320.0)).clamp(0.0, 1.0) * (1.0 - 0.75 * hit.snow);
                 (volume > 0.02).then(|| Cue { volume, ..Cue::named(if units > 150.0 { s.impact_hard } else { s.impact_soft }).at(hit.at) })
             }
         };

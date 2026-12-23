@@ -409,6 +409,7 @@ pub enum Switch {
 #[derive(Resource)]
 pub struct Pilot {
     pub motion: Motion,
+    snow: Skids,
     pub throttle: f64,
     pub flight_assist: bool,
     /// The power distributor: pips and capacitors (step 2.1).
@@ -517,6 +518,7 @@ impl Default for Pilot {
     fn default() -> Self {
         Pilot {
             motion: Motion::default(),
+            snow: Skids::default(),
             throttle: 0.0,
             flight_assist: true,
             dist: Distributor::new(&elite_sim::data::DISTRIBUTOR_1E),
@@ -1046,7 +1048,7 @@ fn rehomed_velocity(v: DVec3, at: UPos, from: &FrameNow, to: &FrameNow) -> DVec3
 pub fn fly(
     time: Res<Time<Real>>,
     data: Res<SeData>,
-    sb: Res<Sandbox>,
+    mut sb: ResMut<Sandbox>,
     seat: Res<Seat>,
     control: Res<ModControl>,
     keys: Res<PilotKeys>,
@@ -1456,7 +1458,7 @@ pub fn fly(
         if !gliding && !ctx.town.is_empty() {
             town_hits(pilot, p, &ctx);
         }
-        if ground_tick(pilot, p, &ctx, &mut msg) {
+        if ground_tick(pilot, p, &ctx, &mut msg, &mut sb) {
             break;
         }
     }
@@ -1924,7 +1926,7 @@ fn town_hits(pilot: &mut Pilot, p: &mut super::Parked, ctx: &Tick) {
 
 /// The ground under the ship after a tick's move: a giant's floor stops it, solid ground takes a touchdown or stops it and
 /// damages it. Gives true on a touchdown: no more ticks this frame.
-fn ground_tick(pilot: &mut Pilot, p: &mut super::Parked, ctx: &Tick, msg: &mut crate::messages::Messages) -> bool {
+fn ground_tick(pilot: &mut Pilot, p: &mut super::Parked, ctx: &Tick, msg: &mut crate::messages::Messages, sb: &mut Sandbox) -> bool {
     let (b, solid, floor_m, giant, gear_out, parts, assets) = (ctx.b, ctx.solid, ctx.floor_m, ctx.giant, ctx.gear_out, ctx.parts, ctx.assets);
     // The ground under the ship: its contact points' heights over the loaded ground (each leg's foot while the leg has its
     // body, the belly's always), each straight down the radial. Elite gives a leg its physics body from gear state 1 on
@@ -1932,9 +1934,12 @@ fn ground_tick(pilot: &mut Pilot, p: &mut super::Parked, ctx: &Tick, msg: &mut c
     // down on moving legs stands on them and rises as they extend. Touching down needs every leg deployed (the leg's own
     // test, state 2 or 4: 0x1430c94e0).
     let height = |p: &super::Parked, pt: Vec3| over_ground(b, solid, floor_m, p.pos, p.rot, pt);
-    let contact = parts.feet(&assets.shape);
-    let feet: Vec<f64> = contact.iter().map(|f| height(p, *f)).collect();
+    let contact: Vec<_> = parts.foot_contacts(&assets.shape).collect();
+    let feet: Vec<f64> = contact.iter().map(|&(_, f)| height(p, f)).collect();
     let lowest = assets.shape.belly.iter().map(|q| height(p, *q)).chain(feet.iter().copied()).fold(f64::MAX, f64::min);
+    if lowest >= 0.0 || giant {
+        pilot.snow.clear();
+    }
     if lowest < 0.0 {
         if pilot.glide.take().is_some() {
             msg.show("Glide ended: the ground".to_string());
@@ -1967,12 +1972,15 @@ fn ground_tick(pilot: &mut Pilot, p: &mut super::Parked, ctx: &Tick, msg: &mut c
                 info!("sidewinder: on the ground, no touchdown: {why}");
             }
         } else {
+            // Record the actual contacts before levelling the ship. On
+            // sloping ground the level pose can lift two of the feet.
+            pilot.snow.contact(sb, ctx, p, &contact, down_speed, true);
             // Touchdown: level with the radial, the heading kept, standing on the highest ground under its feet.
             let fwd = p.rot * DVec3::NEG_Z;
             let flat = (fwd - up * fwd.dot(up)).normalize_or(up.any_orthonormal_vector());
             let right = flat.cross(up);
             p.rot = DQuat::from_mat3(&bevy::math::DMat3::from_cols(right, up, -flat)).normalize();
-            let low = contact.iter().map(|f| height(p, *f)).fold(f64::MAX, f64::min);
+            let low = contact.iter().map(|&(_, f)| height(p, f)).fold(f64::MAX, f64::min);
             p.pos -= up * low;
             pilot.motion = Motion { rot: to_sim_q(p.rot), ..Motion::default() };
             pilot.landed = true;
@@ -1991,11 +1999,84 @@ fn ground_tick(pilot: &mut Pilot, p: &mut super::Parked, ctx: &Tick, msg: &mut c
             info!("sidewinder: hit the ground at {:.1} m/s: {:.1} MJ, shields {:.0} %, hull {:.0} %", down_speed, dmg, pilot.shields.percent(), pilot.hull.percent());
         }
         p.pos -= up * lowest;
+        pilot.snow.contact(sb, ctx, p, &contact, down_speed, false);
         if down_speed > 0.0 {
             pilot.motion.vel = to_sim_v(vel + up * down_speed);
         }
     }
     false
+}
+
+/// Each moving leg and each of the nine hull probes has its own track.
+/// Read the flight's contact decision only, keeping Elite's landing limits,
+/// damage, speed and handling intact.
+#[derive(Default)]
+struct Skids {
+    trails: [Option<crate::terrain::snow::Trail>; 12],
+    heard: Option<u64>,
+}
+
+impl Skids {
+    fn clear(&mut self) {
+        self.trails.fill(None);
+    }
+
+    fn contact(&mut self, sb: &mut Sandbox, ctx: &Tick, p: &super::Parked, feet: &[(usize, Vec3)], speed: f64, landed: bool) {
+        let Some(t) = ctx.solid.filter(|t| t.has_snow()) else {
+            self.clear();
+            return;
+        };
+        let surface = crate::terrain::snow::SnowSurface { body: ctx.b.obj, shape: ctx.b.drawn_shape(), terrain: t };
+        let shape = &ctx.assets.shape;
+        let force = (1.35 + speed.max(0.0) as f32 * 0.045).min(1.8);
+        let mut snow = 0.0_f32;
+        for (i, trail) in self.trails.iter_mut().enumerate() {
+            let gear = i < 3;
+            let contact = if gear {
+                feet.iter().find(|(id, _)| *id == i).map(|(_, pt)| pt).zip(shape.pad_sizes.get(i).copied())
+            } else {
+                shape.belly.get(i - 3).filter(|_| !landed).map(|pt| (pt, Vec2::new(0.32, 0.47)))
+            };
+            let mark = contact.and_then(|(&pt, half)| {
+                // A leg still off the ground on a slope has no weight.
+                let height = over_ground(ctx.b, Some(t), ctx.floor_m, p.pos, p.rot, pt);
+                if height > 0.055 {
+                    return None;
+                }
+                let at = p.pos + p.rot * pt.as_dvec3();
+                let ground = at - at.normalize_or(DVec3::Y) * height;
+                Some((surface.at(ground)?, half, ground))
+            });
+            let Some((spot, half, ground)) = mark else {
+                *trail = None;
+                continue;
+            };
+            let first = trail.is_none();
+            let moved = trail.get_or_insert_default().drag(&mut sb.tracks, surface, spot, half.x, force);
+            if first || landed {
+                surface.pad(&mut sb.tracks, spot, p.rot * DVec3::NEG_Z, half, half.min_element() * 0.18, force);
+            }
+            if landed || (first && speed > 1.0) || (moved && sb.ticks % 10 == 0) {
+                let strength = if landed || first { (0.7 + 0.19 * speed as f32).clamp(0.6, 2.5) } else { 0.62 };
+                let gravity = (ctx.gm / p.pos.length_squared()) as f32;
+                sb.spray.kick(surface, ground, half.max_element(), spot.amount * strength, gravity);
+            }
+            if first || landed || moved {
+                snow = snow.max(spot.amount);
+                if crate::terrain::snow::trace() {
+                    let kind = if gear { "leg" } else { "belly" };
+                    info!("snow: Sidewinder {kind} {i} half {half:.3} force {force:.2} landed {landed}");
+                }
+            }
+        }
+        if snow > 0.0 && (landed || self.heard.is_none_or(|last| sb.ticks > last + 16)) {
+            sb.crunch(false, snow, if landed { 0.56 } else { 0.32 }, 0.58, None);
+            self.heard = Some(sb.ticks);
+        }
+        if landed {
+            self.clear();
+        }
+    }
 }
 
 /// What the side panels asked for (as the keys would) and this frame's switches: the gear, flight assist, the throttle's

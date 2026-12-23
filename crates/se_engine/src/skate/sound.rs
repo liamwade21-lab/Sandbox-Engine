@@ -91,13 +91,14 @@ pub fn play(
     };
     let events: Vec<SkateEvent> = sk.events.drain(..).collect();
     let bank = &assets.sounds;
+    let packed = 1.0 - 0.76 * sk.snow.cover;
     for ev in events {
         let (role, volume) = match ev {
             SkateEvent::Pop => ("pop", 0.9),
             SkateEvent::Flip => ("flip", 0.9),
-            SkateEvent::Land(down) if down > 4.5 => ("land_hard", (0.7 + down * 0.04).min(1.0)),
-            SkateEvent::Land(down) => ("land", (0.55 + down * 0.1).min(1.0)),
-            SkateEvent::Push => ("push", 0.8),
+            SkateEvent::Land(down) if down > 4.5 => ("land_hard", (0.7 + down * 0.04).min(1.0) * packed),
+            SkateEvent::Land(down) => ("land", (0.55 + down * 0.1).min(1.0) * packed),
+            SkateEvent::Push => ("push", 0.8 * packed),
             SkateEvent::Bail => ("bail", 1.0),
         };
         if sk.log {
@@ -109,6 +110,7 @@ pub fn play(
         }
     }
     // The loops wanted now: (role, which sound, volume, speed).
+    let master = master * packed;
     let mut want: Vec<(&'static str, usize, f32, f32)> = Vec::new();
     if let Some(v) = sk.rolling {
         // Skate 3's grain is one recording from slow to fast rolling; its bands play by speed (to 8.5 m/s, pushing speed).

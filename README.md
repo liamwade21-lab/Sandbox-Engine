@@ -23,11 +23,12 @@ You need a Windows PC that can run SpaceEngine.
 - **A sandbox on Earth.** Walk on Earth's real ground, spawn thousands of props with real physics, and use the
   crowbar, gravity gun, physics gun, pistol, SMG and shotgun.
 - **The whole universe.** Fly from a planet's surface out past moons, stars and nebulae to other galaxies.
-- **Volumetric clouds.** Real 3D clouds and nebulae you can fly into, through and above.
+- **Clouds and weather.** Fly through 3D clouds and nebulae. Hear distant thunder arrive after the flash and echo off the terrain.
+- **Snow.** Boots, props, skate wheels and landing gear leave marks that fill in as fresh snow falls.
 - **Alien civilizations.** Inhabited worlds with city lights from orbit and megacities on the ground.
 - **Universe Sandbox's collisions.** In free flight, the Universe Sandbox button lets you throw rocks, stars and black
   holes at any planet, moon or star, run by Universe Sandbox's own physics.
-- **Mods.** Three come with the game, and you can add your own.
+- **Mods.** Three come with the game. The [modding guide](crates/se_engine/assets/mods/README.md) explains how to add your own.
 
 <p>
   <img src="docs/media/sandbox.jpg" width="49%" alt="The sandbox: a gravity gun and props on Earth's ground">

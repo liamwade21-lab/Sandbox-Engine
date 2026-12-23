@@ -130,6 +130,29 @@ Each of these was learned from a bug. The notes named in brackets have the story
   most that were ever alive at once (`docs/notes/rendering.md`, "Slowdowns over a session").
 - **Keep each file's line endings** when you edit existing source (the project is a mix of both kinds).
 
+### Snow physics for ground contact (recommended)
+
+We recommend integrating your mod with snow physics if it adds a character, prop, vehicle or ground impact.
+This is optional. Mods that never touch the ground can skip it.
+
+1. Use the contact from the physics tick or the planted foot in the final pose. Check what it hit first.
+   A roof, a ledge, a prop or a wheel in the air should leave the snow below it alone.
+2. Use the current body's `terrain::snow::SnowSurface` and call `at` with the contact point in body coordinates.
+   If it returns `None`, keep the normal ground response. This works on generated worlds too.
+3. If `sb` is your mutable `Sandbox` resource, keep marks in `sb.tracks`. Use `Tracks::press` for a boot,
+   `SnowSurface::pad` for a support and a separate `Trail` for each wheel or skid. Call `Trail::drag` while
+   it moves and `Trail::end` when it lifts. A parked object should leave one impression per support.
+   The terrain handles the level of detail and fills marks as fresh snow falls.
+4. Match the depth and sound to the load, speed and snow cover. Use `sb.crunch(...)` for a step or impact
+   and space out repeated sounds. For a hard landing or a slide, use `sb.spray.kick(...)` to throw up
+   powder with local gravity. Apply resistance only when your mod owns the motion.
+
+See `sandbox/world/powder.rs` for props, `viltrumite/ground/snow.rs` for feet, `skate/snow.rs` for wheels
+and shoes, and `sidewinder/pilot.rs` for landing gear. Try the same action on snow, bare ground and a solid
+above snow. Lift off and land again to check for a clean gap in the tracks. In a source checkout,
+`bash .optimize/bench/snow_mods.sh` exercises the included mods. The platform check is in the
+`sandbox::world::powder` unit tests.
+
 ## Step 4: testing
 
 - `cargo test -p se_core` and `cargo test -p se_engine --release`. Parsers get tests on small made-up bytes that run

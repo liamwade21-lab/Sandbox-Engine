@@ -26,6 +26,28 @@ pub(in crate::terrain) struct Tile {
     original: Handle<Mesh>,
     shown: Option<Detail>,
     task: Option<(Detail, Task<Mesh>)>,
+    started: f64,
+}
+
+impl Tile {
+    fn ready_for(&self, want: Detail, now: f64) -> bool {
+        let Some(shown) = self.shown else { return true };
+        if want == shown {
+            return false;
+        }
+        // A moving axle can change the same tile four times per tick.
+        // Batch successive edits on an already marked tile. Never delay
+        // its first print, a detail change or the return to clean snow.
+        if shown.band != want.band || shown.revision == 0 || want.revision == 0 {
+            return true;
+        }
+        let interval = match want.band {
+            3 => 1.0 / 32.0,
+            2 => 1.0 / 20.0,
+            _ => 1.0 / 12.0,
+        };
+        now - self.started >= interval
+    }
 }
 
 struct Job {
@@ -55,6 +77,7 @@ fn distance_band(distance: f32, prev: Option<Detail>) -> u8 {
 /// returns on exit, including on cached entities that were just disabled.
 pub(in crate::terrain) fn sync(
     cam: Res<FlyCamera>,
+    time: Res<Time<Real>>,
     sb: Res<crate::sandbox::Sandbox>,
     bodies: Query<(&SystemBody, &Terrain)>,
     patches: Query<(Entity, &BodyAttached, &Patch)>,
@@ -63,6 +86,7 @@ pub(in crate::terrain) fn sync(
     mut live: Local<NodeMap<Entity, Tile>>,
 ) {
     let mut targets = Vec::new();
+    let now = time.elapsed_secs_f64();
     if cam.depth_m <= 0.0 {
         for (e, a, p) in &patches {
             let Ok((body, t)) = bodies.get(a.body) else { continue };
@@ -104,7 +128,7 @@ pub(in crate::terrain) fn sync(
     let mut uploaded = 0;
     for (_, e, job) in targets {
         let Ok(mut mesh) = drawn.get_mut(e) else { continue };
-        let tile = live.entry(e).or_insert_with(|| Tile { original: mesh.0.clone(), shown: None, task: None });
+        let tile = live.entry(e).or_insert_with(|| Tile { original: mesh.0.clone(), shown: None, task: None, started: now });
         if let Some((detail, task)) = &mut tile.task {
             if uploaded >= MAX_UPLOADS {
                 continue;
@@ -113,7 +137,9 @@ pub(in crate::terrain) fn sync(
             let detail = *detail;
             tile.task = None;
             running -= 1;
-            if detail == job.detail {
+            // A wheeled or sliding object can move again while the job
+            // runs. Show the finished trail while its next section builds.
+            if detail == job.detail || (detail.revision != 0 && job.detail.revision != 0 && detail.band == job.detail.band) {
                 if trace() && detail.revision != 0 {
                     info!(
                         "snow: mesh band {} marks {} vertices {} triangles {} edge {:.3} m",
@@ -129,7 +155,8 @@ pub(in crate::terrain) fn sync(
                 uploaded += 1;
             }
         }
-        if tile.shown != Some(job.detail) && running < MAX_JOBS {
+        if running < MAX_JOBS && tile.ready_for(job.detail, now) {
+            tile.started = now;
             tile.task = Some((job.detail, AsyncComputeTaskPool::get().spawn(async move { job.build() })));
             running += 1;
         }
@@ -190,7 +217,8 @@ impl Cut<'_> {
             while bits != 0 {
                 let i = bits.trailing_zeros() as usize;
                 bits &= bits - 1;
-                let xy = self.job.prints[i].coords(mid).abs() - Vec2::new(0.103, 0.194);
+                let print = &self.job.prints[i];
+                let xy = print.coords(mid).abs() - print.bounds;
                 if xy.max_element() > edge * 1.65 {
                     nearby &= !(1 << i);
                 }
@@ -198,12 +226,21 @@ impl Cut<'_> {
         }
         // Keep individual treads stable as more prints enter the same tile.
         // In a heavily trampled patch, retain the outlines of older steps.
-        let target = match nearby.trailing_zeros() {
-            0..=7 => self.boot_spacing,
-            8..=19 => self.boot_spacing * 2.0,
-            20..=47 => self.boot_spacing * 3.8,
-            _ => self.normal_spacing,
-        };
+        let mut target = self.normal_spacing;
+        let mut bits = nearby;
+        while bits != 0 {
+            let i = bits.trailing_zeros() as usize;
+            let age = match i {
+                0..=7 => 1.0,
+                8..=19 => 2.0,
+                _ => 3.8,
+            };
+            target = target.min(self.boot_spacing * self.job.prints[i].spacing.max(age));
+            if target == self.boot_spacing {
+                break;
+            }
+            bits &= bits - 1;
+        }
         if edge > target {
             let m = self.add(b, c);
             let shorter = edge * std::f32::consts::FRAC_1_SQRT_2;
@@ -237,7 +274,7 @@ impl Job {
         let mut pressure = 0.0f32;
         for stamp in &self.prints {
             let xy = stamp.coords(v.pos);
-            if xy.x.abs() > 0.105 || xy.y.abs() > 0.20 {
+            if xy.abs().cmpgt(stamp.bounds).any() {
                 continue;
             }
             let mark = stamp.imprint(xy);
@@ -396,6 +433,23 @@ mod tests {
 
     fn patch(band: u8, stamped: bool) -> Mesh {
         job(band, stamped).build()
+    }
+
+    #[test]
+    fn frequent_track_edits_batch_but_first_contact_and_clean_ground_are_immediate() {
+        let clean = Detail { band: 3, revision: 0 };
+        let first = Detail { band: 3, revision: 1 };
+        let second = Detail { band: 3, revision: 2 };
+        let mut tile = Tile { original: Handle::default(), shown: None, task: None, started: 1.0 };
+        assert!(tile.ready_for(first, 1.0));
+        tile.shown = Some(clean);
+        assert!(tile.ready_for(first, 1.0));
+        tile.shown = Some(first);
+        assert!(!tile.ready_for(second, 1.005));
+        assert!(tile.ready_for(second, 1.04));
+        assert!(tile.ready_for(clean, 1.005));
+        assert!(tile.ready_for(Detail { band: 2, ..first }, 1.005));
+        assert!(!tile.ready_for(first, 2.0));
     }
 
     #[test]

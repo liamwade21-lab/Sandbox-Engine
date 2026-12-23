@@ -27,6 +27,25 @@ const MAX_PROPS: usize = 200;
 /// Beyond this a prop is a speck or less: not drawn.
 const DRAW_M: f64 = 4000.0;
 
+/// On a triangle edge the height field can miss a ray. Never put the
+/// fallback point underground, where even CCD can't rescue a new prop.
+fn spawn_target(world: &super::world::SandboxWorld, eye: Vec3, forward: Vec3) -> (Vec3, Vec3) {
+    if let Some(hit) = world.ray(eye, forward, SPAWN_REACH, None) {
+        return (hit.point, hit.normal);
+    }
+    let mut at = eye + forward * SPAWN_AHEAD;
+    if let Some(grid) = world.terrain() {
+        if let Some(z) = grid.height(at.x, at.y).filter(|z| *z >= at.z) {
+            let offset = Vec3::new(0.001, 0.0005, 0.0);
+            if let Some(hit) = world.ray(eye + offset, forward, SPAWN_REACH, None) {
+                return (hit.point, hit.normal);
+            }
+            at.z = z;
+        }
+    }
+    (at, Vec3::Z)
+}
+
 /// One mesh of a prop in the scene.
 #[derive(Component)]
 pub struct PropPart;
@@ -107,8 +126,7 @@ pub fn handle_requests(
                     continue;
                 };
                 // Where he looks: on what the trace meets, else a little ahead in the air.
-                let hit = world.ray(sb.eye, sb.forward, SPAWN_REACH, None);
-                let (at, normal) = hit.map_or((sb.eye + sb.forward * SPAWN_AHEAD, Vec3::Z), |h| (h.point, h.normal));
+                let (at, normal) = spawn_target(world, sb.eye, sb.forward);
                 // Facing him (`eyeYaw + 180`), level, its box's lowest corner along the surface's normal on the spot.
                 let rot = Quat::from_rotation_z(sb.yaw + std::f32::consts::PI);
                 let lowest = (0..8)
@@ -199,7 +217,7 @@ pub fn place_props(
     for prop in world.props() {
         let Some(entities) = props.entities.get(&prop.id) else { continue };
         let pose = prop.between(t);
-        let rel = world.frame.to_body(pose.pos.as_dvec3()) - cam_body;
+        let rel = world.frame.to_body((pose.pos - Vec3::Z * prop.snow_sink()).as_dvec3()) - cam_body;
         let show = rel.length() < DRAW_M;
         let tf = Transform { translation: (b.orient * rel * k).as_vec3(), rotation: (to_world * pose.rot.as_dquat()).normalize().as_quat(), scale: Vec3::splat(k as f32) };
         for e in entities {

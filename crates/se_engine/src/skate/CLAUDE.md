@@ -40,6 +40,12 @@ once and shipped (the user's: "Ship them with the game", credited to EA).
 
 ## Gotchas
 
+- `snow.rs` reads the completed tick. The wheel line can miss a real contact, keep an old distance
+  or reach snow under a lifted truck. Use the four physical wheel reports and check for other
+  solids above the terrain. A shoe comes from the ankle and toe in the same pose. The footstep
+  curve alone can stay high while standing still. Require movement as well. Keep the upstream
+  simulation and replay inputs unchanged.
+
 - The Skate 3 mod (`skate/`). It plays INSIDE the sandbox's `Mode::Walk`: `Sandbox::skate` (a `skate::Skater`, which owns a
   `skate_sim::Sim`) is set by `skate::sync` once `ModControl::skate` is on, the sandbox stands on ground and `SkateAssets` are
   read (`mods.rs` `apply_request`, code `skate3`; the simulation's files are read from the folder holding `private/game.json`).

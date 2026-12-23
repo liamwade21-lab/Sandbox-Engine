@@ -6,6 +6,71 @@ use super::*;
 use std::collections::VecDeque;
 
 const MAX_TRACKS: usize = 192;
+const MIN_COVER: f32 = 0.16;
+
+/// The shape and radii here are the ones used for drawing the surface.
+/// A contact on a roof, a vehicle, or another prop must be ruled out by
+/// the caller's own collision test before looking up the powder.
+#[derive(Clone, Copy)]
+pub(crate) struct SnowSurface<'a> {
+    pub body: ObjectRef,
+    pub shape: DVec3,
+    pub terrain: &'a Terrain,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Spot {
+    pub dir: DVec3,
+    pub amount: f32,
+}
+
+impl SnowSurface<'_> {
+    pub fn at(self, point: DVec3) -> Option<Spot> {
+        let dir = (point / self.shape).try_normalize()?;
+        let amount = self.terrain.powder(dir);
+        (amount >= MIN_COVER).then_some(Spot { dir, amount })
+    }
+
+    /// Size in metres from the contact centre to the edge across and
+    /// along the object. A small bevel cuts a box, a full one a ball.
+    pub fn pad(self, tracks: &mut Tracks, spot: Spot, forward: DVec3, half: Vec2, bevel: f32, force: f32) {
+        let half = half.clamp(Vec2::splat(0.014), Vec2::splat(2.5));
+        let profile = Profile::Pad { half, bevel: bevel.clamp(0.0, half.min_element()) };
+        tracks.insert(self.body, self.terrain.proc.seed, Stamp { dir: spot.dir, forward, profile, force });
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Profile {
+    Boot { left: bool },
+    Pad { half: Vec2, bevel: f32 },
+}
+
+impl Profile {
+    fn bounds(self) -> Vec2 {
+        match self {
+            Self::Boot { .. } => Vec2::new(0.105, 0.2),
+            Self::Pad { half, .. } => half + Vec2::splat(0.055),
+        }
+    }
+
+    // A broad, flat plate needs far fewer triangles per square metre
+    // than a boot or an individual wheel.
+    fn spacing(self) -> f32 {
+        match self {
+            Self::Boot { .. } => 1.0,
+            Self::Pad { half, .. } => (half.min_element() * 12.0).clamp(1.0, 6.0),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Stamp {
+    dir: DVec3,
+    forward: DVec3,
+    profile: Profile,
+    force: f32,
+}
 
 #[derive(Clone, Copy)]
 pub(crate) struct Foot {
@@ -17,10 +82,11 @@ pub(crate) struct Foot {
 
 #[derive(Clone, Copy)]
 struct Mark {
-    foot: Foot,
+    stamp: Stamp,
     body: ObjectRef,
     seed: u64,
     id: u64,
+    revision: u64,
     filled: f32,
 }
 
@@ -38,11 +104,8 @@ pub(crate) struct Tracks {
 
 impl Tracks {
     pub(crate) fn press(&mut self, body: ObjectRef, seed: u64, foot: Foot) {
-        if self.marks.len() >= MAX_TRACKS {
-            self.marks.pop_front();
-        }
-        self.next = self.next.wrapping_add(1);
-        self.marks.push_back(Mark { foot, body, seed, id: self.next, filled: 0.0 });
+        let Foot { dir, forward, left, force } = foot;
+        self.insert(body, seed, Stamp { dir, forward, profile: Profile::Boot { left }, force });
         if trace() {
             info!(
                 "snow: step {} {} force {:.2} dir {:.9} {:.9} {:.9}",
@@ -56,8 +119,22 @@ impl Tracks {
         }
     }
 
+    fn insert(&mut self, body: ObjectRef, seed: u64, stamp: Stamp) -> u64 {
+        if self.marks.len() >= MAX_TRACKS {
+            self.marks.pop_front();
+        }
+        self.next = self.next.wrapping_add(1);
+        self.marks.push_back(Mark { stamp, body, seed, id: self.next, revision: self.next, filled: 0.0 });
+        self.next
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
         self.marks.is_empty()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.marks.len()
     }
 
     /// The GPU weather probe measures the snow shaft *here*. Never apply
@@ -69,11 +146,11 @@ impl Tracks {
         }
         let range2 = (120.0 / radius).powi(2);
         self.marks.retain_mut(|m| {
-            if m.body != body || m.seed != seed || m.foot.dir.distance_squared(at) > range2 {
+            if m.body != body || m.seed != seed || m.stamp.dir.distance_squared(at) > range2 {
                 return true;
             }
             let old = m.layer();
-            m.filled += mm / (43.0 * m.foot.force.max(0.35));
+            m.filled += mm / (43.0 * m.stamp.force.max(0.35));
             if trace() && old != m.layer() {
                 info!("snow: fresh powder on step {} layer {}/16", m.id, m.layer().min(16));
             }
@@ -86,17 +163,22 @@ impl Tracks {
     pub(super) fn nearby(&self, body: ObjectRef, seed: u64, key: TileKey, radius: f64, shape: DVec3) -> (u64, Vec<Print>) {
         let center = key.center_dir();
         let (u, v, side) = key.uv_rect();
-        let reach = (side * 1.52 * radius + 0.30 / shape.min_element().max(0.01)).powi(2);
+        let inv_scale = 1.0 / shape.min_element().max(0.01);
         let mut prints = Vec::new();
         let mut axes = None;
         let mut revision: u64 = 0;
         for m in self.marks.iter().rev() {
-            if m.body != body || m.seed != seed || (m.foot.dir - center).length_squared() * radius * radius > reach {
+            if m.body != body || m.seed != seed {
                 continue;
             }
-            let at = m.foot.dir;
+            let bounds = m.stamp.profile.bounds();
+            let reach = side * 1.52 * radius + ((bounds.x + bounds.y) as f64 + 0.02) * inv_scale;
+            let at = m.stamp.dir;
+            if (at - center).length_squared() * radius * radius > reach * reach {
+                continue;
+            }
             let up = (at / shape).normalize();
-            let f = m.foot.forward;
+            let f = m.stamp.forward;
             let along = (f - up * up.dot(f)).normalize_or(up.any_orthonormal_vector());
             let across = up.cross(along);
             let origin = ((at - center) * radius).as_vec3();
@@ -112,13 +194,13 @@ impl Tracks {
             let lateral = (across / shape).as_vec3();
             let limit = |edge: Vec3, other: Vec3| {
                 let n = other.cross(center.as_vec3()).normalize_or_zero();
-                let reach = 0.207 * n.dot(longitudinal).abs() + 0.116 * n.dot(lateral).abs();
+                let reach = (bounds.y + 0.009) * n.dot(longitudinal).abs() + (bounds.x + 0.011) * n.dot(lateral).abs();
                 origin.dot(n).abs() > 0.5 * edge.dot(n).abs() + reach
             };
             if limit(du, dv) || limit(dv, du) {
                 continue;
             }
-            let sign = if m.foot.left { 1.0 } else { -1.0 };
+            let sign = if matches!(m.stamp.profile, Profile::Boot { left: false }) { -1.0 } else { 1.0 };
             // Remove radial displacement before projecting. On a flattened
             // world the ellipsoid normal and the radius can differ enough to
             // slide a print many metres on a high mountain.
@@ -127,15 +209,93 @@ impl Tracks {
                 origin,
                 along: tangent(along),
                 outside: tangent(across) * sign,
-                force: m.foot.force * (1.0 - m.layer() as f32 / 16.0),
+                profile: m.stamp.profile,
+                bounds,
+                spacing: m.stamp.profile.spacing(),
+                force: m.stamp.force * (1.0 - m.layer() as f32 / 16.0),
                 scatter: (m.id % 257) as f32 * 2.39996,
             });
-            revision = revision.wrapping_mul(0x100000001b3) ^ (m.id << 4 | m.layer());
+            revision = revision.wrapping_mul(0x100000001b3) ^ (m.revision << 4 | m.layer());
             if prints.len() == 48 {
                 break;
             }
         }
         (if prints.is_empty() { 0 } else { revision.max(1) }, prints)
+    }
+}
+
+/// A wheel or a sliding edge. Extend a straight rut in place so one metre
+/// costs one mark, independent of frame rate. Break at lift off or a turn.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Trail {
+    segment: Option<Segment>,
+}
+
+#[derive(Clone, Copy)]
+struct Segment {
+    body: ObjectRef,
+    seed: u64,
+    start: DVec3,
+    last: DVec3,
+    id: Option<u64>,
+}
+
+impl Trail {
+    pub fn end(&mut self) {
+        self.segment = None;
+    }
+
+    pub fn drag(&mut self, tracks: &mut Tracks, surface: SnowSurface, spot: Spot, width: f32, force: f32) -> bool {
+        self.extend(tracks, surface.body, surface.terrain.proc.seed, surface.shape * surface.terrain.radius, spot.dir, width, force)
+    }
+
+    fn extend(&mut self, tracks: &mut Tracks, body: ObjectRef, seed: u64, scale: DVec3, at: DVec3, width: f32, force: f32) -> bool {
+        let start = Segment { body, seed, start: at, last: at, id: None };
+        let s = self.segment.get_or_insert(start);
+        let delta = (at - s.last) * scale;
+        let moved = delta.length();
+        if s.body != body || s.seed != seed || moved > 2.5 {
+            // A reset can land at the same coordinates on another world.
+            *s = start;
+            return false;
+        }
+        let width = width.clamp(0.014, 1.5);
+        if moved < (width as f64 * 1.6).clamp(0.038, 0.16) {
+            return false;
+        }
+        let old = (s.last - s.start) * scale;
+        let chord = old + delta;
+        let tolerance = (width as f64 * 0.42).clamp(0.008, 0.075);
+        let join = old.dot(delta) > 0.0 && chord.length_squared() <= 1.6 * 1.6
+            && old.cross(chord).length_squared() < tolerance * tolerance * chord.length_squared();
+        let previous = s.id.filter(|_| join).and_then(|id| {
+            tracks.marks.iter_mut().rev().find(|m| {
+                m.id == id && m.body == body && m.seed == seed && m.layer() == 0
+                    && matches!(m.stamp.profile, Profile::Pad { half, .. } if (half.x - width).abs() < width * 0.25)
+            })
+        });
+        if previous.is_none() {
+            s.start = s.last;
+        }
+        let forward = (at - s.start) * scale;
+        let half = Vec2::new(width, width + forward.length() as f32 * 0.5);
+        let stamp = Stamp {
+            dir: (at + s.start).normalize_or(at),
+            forward,
+            force,
+            profile: Profile::Pad { half, bevel: width },
+        };
+        s.id = Some(if let Some(m) = previous {
+            tracks.next = tracks.next.wrapping_add(1);
+            // Keep the random grain at the lip fixed while extending it.
+            m.revision = tracks.next;
+            m.stamp = stamp;
+            m.id
+        } else {
+            tracks.insert(body, seed, stamp)
+        });
+        s.last = at;
+        true
     }
 }
 
@@ -145,6 +305,9 @@ pub(super) struct Print {
     pub along: Vec3,
     pub outside: Vec3,
     pub force: f32,
+    profile: Profile,
+    pub bounds: Vec2,
+    pub spacing: f32,
     scatter: f32,
 }
 
@@ -165,6 +328,15 @@ impl Print {
     /// A soft outer lip displaces powder without leaving a cookie cutter rim.
     pub fn imprint(&self, p: Vec2) -> Vec2 {
         let (x, y) = (p.x, p.y);
+        if let Profile::Pad { half, bevel } = self.profile {
+            let d = Self::pad(x, y, half.x, half.y, bevel);
+            let edge = half.min_element().clamp(0.018, 0.072);
+            let crumb = (x * 152.0 + self.scatter).sin() * (y * 106.0).cos();
+            let ridge = 1.0 - ramp(0.0, 0.39 * edge, (d - edge * 0.26 + 0.002 * crumb).abs());
+            let packed = (1.0 - ramp(-0.48 * edge, 0.16 * edge, d)) * self.force;
+            let lip = ridge * self.force * (0.008 + 0.003 * crumb);
+            return Vec2::new(lip - 0.043 * packed, (packed * 0.83).clamp(0.0, 1.0));
+        }
         let waist = 1.0 - ramp(0.0, 0.06, (y + 0.036).abs());
         let toe = ramp(0.085, 0.157, y);
         let width = 0.056 + 0.009 * ramp(-0.06, 0.06, y) - 0.014 * waist - 0.008 * toe;
@@ -216,7 +388,11 @@ mod tests {
 
     #[test]
     fn sole_has_a_heel_a_raised_arch_and_a_lip_of_loose_snow() {
-        let boot = Print { origin: Vec3::ZERO, along: Vec3::Y, outside: Vec3::X, force: 1.0, scatter: 0.0 };
+        let profile = Profile::Boot { left: true };
+        let boot = Print {
+            origin: Vec3::ZERO, along: Vec3::Y, outside: Vec3::X, force: 1.0, scatter: 0.0,
+            profile, bounds: profile.bounds(), spacing: profile.spacing(),
+        };
         let mark = |x, y| boot.imprint(Vec2::new(x, y));
         assert!(mark(0.0, -0.095).x < -0.032);
         assert!(mark(0.0, 0.068).x < -0.030);
@@ -260,5 +436,79 @@ mod tests {
         assert_eq!(tracks.marks.len(), MAX_TRACKS);
         let (_, marks) = tracks.nearby(world, 0, key, 6.0e6, DVec3::ONE);
         assert_eq!(marks.len(), 48);
+    }
+
+    #[test]
+    fn a_wheel_extends_one_groove_but_cannot_join_across_an_ollie_or_teleport() {
+        let world = ObjectRef::Body(4);
+        let key = TileKey { face: CubeFace::PosZ, level: 20, row: 524288, col: 524288 };
+        let r = 6_378_137.0;
+        let d = key.center_dir();
+        let mut trail = Trail::default();
+        let mut tracks = Tracks::default();
+        let at = |x: f64| (d * r + DVec3::X * x).normalize();
+        let roll = |trail: &mut Trail, t: &mut Tracks, x| trail.extend(t, world, 7, DVec3::splat(r), at(x), 0.017, 0.7);
+        let sample = |t: &Tracks, x| {
+            let (revision, marks) = t.nearby(world, 7, key, r, DVec3::ONE);
+            let packed = marks.iter().any(|p| p.imprint(p.coords(((at(x) - d) * r).as_vec3())).x < -0.015);
+            (revision, packed)
+        };
+        assert!(!roll(&mut trail, &mut tracks, 0.0));
+        assert!(roll(&mut trail, &mut tracks, 0.05));
+        let first = sample(&tracks, 0.03);
+        for i in 2..=20 {
+            assert!(roll(&mut trail, &mut tracks, i as f64 * 0.05));
+        }
+        assert_eq!(tracks.len(), 1);
+        assert_ne!(first.0, sample(&tracks, 0.99).0);
+        for i in 0..=100 {
+            assert!(sample(&tracks, i as f64 / 100.0).1);
+        }
+        trail.end();
+        roll(&mut trail, &mut tracks, 1.95);
+        roll(&mut trail, &mut tracks, 2.05);
+        assert!(!sample(&tracks, 1.50).1);
+        assert!(sample(&tracks, 2.0).1);
+        assert!(!roll(&mut trail, &mut tracks, -2.0));
+        assert_eq!(tracks.len(), 2);
+    }
+
+    #[test]
+    fn a_trail_resets_even_at_matching_coordinates_on_a_new_world() {
+        let mut tracks = Tracks::default();
+        let mut trail = Trail::default();
+        let mut roll = |body, seed, metres: f64| {
+            let at = DVec3::new(metres, 0.0, 1000.0).normalize();
+            trail.extend(&mut tracks, ObjectRef::Body(body), seed, DVec3::splat(1000.0), at, 0.02, 0.7)
+        };
+        assert!(!roll(4, 7, 0.0));
+        assert!(roll(4, 7, 0.1));
+        assert!(!roll(5, 7, 0.2));
+        assert!(roll(5, 7, 0.3));
+        assert!(!roll(5, 8, 0.4));
+        assert_eq!(tracks.len(), 2);
+    }
+
+    #[test]
+    fn pads_turn_with_the_object_cross_tile_edges_and_fill_with_fresh_snow() {
+        let (t, _) = test_patch(1.0);
+        let key = TileKey { face: CubeFace::PosZ, level: 18, col: 131072, row: 131072 };
+        let (u, v, side) = key.uv_rect();
+        let d = key.face.uv_to_dir(u + side - side * 0.01, v + side * 0.5);
+        let surface = SnowSurface { body: ObjectRef::Body(6), terrain: &t, shape: DVec3::ONE };
+        let mut tracks = Tracks::default();
+        let at = surface.at(d * t.radius).unwrap();
+        surface.pad(&mut tracks, at, DVec3::X, Vec2::new(0.21, 1.2), 0.07, 1.5);
+        for k in [key, TileKey { col: key.col + 1, ..key }] {
+            let (_, marks) = tracks.nearby(surface.body, t.proc.seed, k, t.radius, surface.shape);
+            assert_eq!(marks.len(), 1);
+            let p = marks[0];
+            assert!(p.imprint(p.coords(p.origin + Vec3::X * 0.9)).x < -0.05);
+            assert_eq!(p.imprint(p.coords(p.origin + Vec3::Y * 0.5)), Vec2::ZERO);
+        }
+        tracks.snowfall(surface.body, t.proc.seed, d, t.radius, 50.0);
+        assert!(!tracks.is_empty());
+        tracks.snowfall(surface.body, t.proc.seed, d, t.radius, 20.0);
+        assert!(tracks.is_empty());
     }
 }

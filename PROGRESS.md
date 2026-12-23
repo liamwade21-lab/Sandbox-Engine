@@ -1,6 +1,16 @@
 # Progress
 
-## Now (2026-12-23) Snow and boot prints
+## Now (2026-12-23) Sandbox Engine 1.8.0
+
+* A prop presses the snow at its supports. Loose props slow down. Lifting one with the
+  physics gun breaks the trail and releasing it wakes it up. Ground hits throw up powder.
+* Viltrumite steps, landings and strikes, Skate 3 wheels and shoes, and Sidewinder pads
+  and hull share the same tracks and sounds. The fine marks stay visual. Flight and board
+  controls are unchanged. The Skate 3 replay matched all 1,000 reference ticks.
+* Snow contact is recommended in `assets/mods/README.md`. Run `bash .optimize/bench/snow_mods.sh`
+  for a new ground interaction. It checks props and the three bundled mods on snow and dry ground.
+
+## Earlier (2026-12-23) Snow and boot prints
 
 * Cold ground on catalog and generated worlds has snowbanks. The game adds triangles close
   to your boots. Walk, run, crouch or jump in first person to hear and see each contact.
@@ -17,7 +27,7 @@
 * At 3440 x 1440 the four final walks averaged 80 to 148 FPS. Other builds were running
   at different CPU loads. These runs cannot isolate the cost of snow.
 * Run `bash .optimize/bench/snow.sh` for the trail, the sprint, the return trip, cold and dry
-  ground and the generated planet. This build is local. Publish only when asked.
+  ground and the generated planet. Included in 1.8.0.
 
 ## Earlier (2026-12-22) Local weather sound
 
@@ -31,7 +41,7 @@
   was a drop of 0.7%. Background builds affected four pairs. The final two averaged 110 FPS
   in 1.7.1 and 113 FPS with sound. In 12 pairs in one session, the median change in frame time
   with sound enabled was under 0.01 ms. Treat small differences here as noise.
-* The playable build is local. The public release is still 1.7.1. Publish only when asked.
+* Included in 1.8.0.
 
 ## Earlier (2026-12-22) Sandbox Engine 1.7.1
 

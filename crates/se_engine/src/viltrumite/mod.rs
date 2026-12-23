@@ -338,6 +338,7 @@ pub struct Hero {
     pub upright: f64,
     /// The dust behind his feet (`hero::run_dust`): the walk's phase last frame, and his clock at the last burst.
     pub dust_phase: f32,
+    snow_gait: ground::SnowGait,
     pub dust_t: f64,
     /// Bursts so far (which is a plume).
     pub dust_n: u32,
@@ -432,6 +433,7 @@ impl Default for Hero {
             take_off_level: false,
             upright: 0.0,
             dust_phase: 0.0,
+            snow_gait: default(),
             dust_t: f64::NEG_INFINITY,
             dust_n: 0,
             shake: 0.0,
@@ -480,6 +482,7 @@ fn hand_back(
     (mut probe, mut probe_dev): (ResMut<crate::scatter::probe::BuildingProbe>, ResMut<breakable::ProbeDev>),
 ) {
     hero.placed = false;
+    hero.snow_gait = default();
     breakable::probe_off(&mut probe, &mut probe_dev);
     *soil = default();
     if let Some(im) = impacts {
