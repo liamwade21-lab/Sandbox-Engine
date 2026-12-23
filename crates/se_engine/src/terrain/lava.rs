@@ -319,6 +319,10 @@ impl Pools {
         s
     }
 
+    pub(super) fn heat(&self, face: CubeFace, u: f64, v: f64) -> f32 {
+        self.sample(face, u, v).heat
+    }
+
     pub(super) fn hot_patch(&self, key: TileKey) -> bool {
         let (u, v, size) = key.uv_rect();
         // Vents only resolve at the finest levels, finer than a map texel.

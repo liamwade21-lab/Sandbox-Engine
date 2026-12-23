@@ -32,6 +32,14 @@ one pack in the assets folder since 2026-11-12 (see the rules below).
 
 ## Gotchas
 
+- Walking in snow uses the same tick for the boot and the sound (`snow.rs`). Only a walkable hit
+  on snow qualifies. A prop, a roof or a water surface keeps the normal step. On flattened worlds
+  `vertical_sample` follows the local up axis so the ground is under the boots even on high slopes.
+  `Tracer::gentle_ground` checks both sides of a terrain seam when a box sweep reports a steep
+  hit. Without it a sprint can launch the player into the air on almost flat ground.
+  The left and right sounds in `assets/weather` are independent of the Garry's Mod pack.
+  `sbx where` with `SE_SNOW_TRACE=1` reports the ground sample. See `.optimize/bench/snow.sh`.
+
 - The sandbox (`sandbox/`; `docs/manual.md`'s "The sandbox" has the keys). Three modes (`sandbox::Mode`): `Walk` (the player owns the
   camera and the keys: `ModControl::walker`, set every frame, gates the free camera's mouse, wheel and steering keys in
   `input_controls`, skips `travel_and_move`, hides the panels and the selection pointer), `Fly` (the port's free flight,

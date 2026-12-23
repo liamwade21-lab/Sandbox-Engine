@@ -48,6 +48,23 @@ out of it on 2026-11-29, word for word. Read it before working in this area; kee
   side in `blackholes::EnvCapture`. Using the last full capture for all six caused regular stalls
   in orbit. Quality 4 and large jumps still refresh the entire sky. The ship can request this too.
 
+## Snow
+
+* `terrain/snow.rs` adds the banks to the same height samples as collision. The coverage uses
+  the body's ice, water, climate, relief and maps. Hot ground, water and cliffs shed the snow.
+  The broader coverage blends by pixel distance in `snow.wesl`. A hard switch by tile level
+  shows a sawtooth from above. The plant pages carry four cover samples in their former padding.
+* `terrain/snow/mesh.rs` bisects triangles on workers. It swaps the drawn mesh only when ready
+  and restores the ordinary patch on exit. The two sides of each shared edge use the same
+  midpoint. The finest cuts follow the soles. The banks affect movement, the last few
+  centimetres of crust, tread and displaced powder affect the drawing.
+* The terrain material reuses the ground direction attribute for coverage and compression
+  when its third component is 2. The shader recovers the direction from the local position.
+  This happens after making the water mesh. Lava vents have their own vertex path.
+* `sandbox/snow.rs` records the contact in body coordinates. The last 192 impressions live
+  in the current session. A tile uses up to 48 nearby soles. The asynchronous local weather
+  sample fills nearby depressions in 16 stages and still works with the sound muted.
+
 ## City lights
 
 * Use the local elevation of each sun for twilight in `ground_light.wesl`. The spare channel of

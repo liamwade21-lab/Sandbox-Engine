@@ -207,7 +207,12 @@ fn event_cues(sb: &mut Sandbox, assets: &GmodAssets) {
         // `PlayStepSound`: the surface's own waves, at the volume the code gives (the script's is not used).
         let step = |left: bool, volume: f32| Cue { volume, ..Cue::named(if left { surface.step_left.clone() } else { surface.step_right.clone() }) };
         let cue = match sb.events[i] {
-            Event::Step { left, speed, ducked } => {
+            Event::Step { left, speed, ducked, snow } if snow > 0.0 => {
+                let run = (speed / 400.0).min(1.0);
+                let gain = if ducked { 0.17 } else { 0.19 + run * 0.30 };
+                Some(sb.snow_sound.step(left, snow, gain, 0.94 + run * 0.27))
+            }
+            Event::Step { left, speed, ducked, .. } => {
                 // `UpdateStepSound`: walking or running by 220 units/s (80 ducked); dirt and grass 0.25 and 0.55, a vent
                 // 0.4 and 0.7, the rest 0.2 and 0.5; 65 % of it ducked.
                 let running = speed >= if ducked { 80.0 } else { 220.0 };
@@ -222,14 +227,19 @@ fn event_cues(sb: &mut Sandbox, assets: &GmodAssets) {
                 Some(step(left, v * if ducked { 0.65 } else { 1.0 }))
             }
             // `CheckJumpButton`: a step at full volume.
-            Event::Jump => Some(step(true, 1.0)),
-            Event::Land(speed) => {
+            Event::Jump { snow } if snow > 0.0 => Some(sb.snow_sound.step(true, snow, 0.44, 1.14)),
+            Event::Jump { .. } => Some(step(true, 1.0)),
+            Event::Land { speed, snow } => {
                 if speed > movement::SAFE_FALL_SPEED {
                     sb.cues.push(Cue::named("Player.FallDamage"));
                 }
                 // `CheckFalling`: a landing under `PLAYER_FALL_PUNCH_THRESHOLD` (a jump's on level ground) makes no sound;
                 // from there a step at 0.85, at full volume when it hurts.
-                (speed >= movement::FALL_PUNCH_SPEED).then(|| step(false, if speed > movement::SAFE_FALL_SPEED { 1.0 } else { 0.85 }))
+                if snow > 0.0 {
+                    Some(sb.snow_sound.step(false, snow, 0.29 + 0.48 * (speed / 450.0).min(1.0), 0.87))
+                } else {
+                    (speed >= movement::FALL_PUNCH_SPEED).then(|| step(false, if speed > movement::SAFE_FALL_SPEED { 1.0 } else { 0.85 }))
+                }
             }
             Event::PropImpact(hit) => {
                 // `PhysicsImpactSound`: the surface's hard sound from 150 units/s of change, its soft one under; the

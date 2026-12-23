@@ -205,15 +205,19 @@ fn listen(
     views: Query<&CloudView, With<MainCamera>>,
     buildings: Res<BuildingProbe>,
     mut probe: ResMut<Probe>,
+    mut sandbox: ResMut<crate::sandbox::Sandbox>,
     mut output: ResMut<Output>,
     mut local: Local<LocalAir>,
 ) {
     probe.request = None;
     let state = &mut *local;
+    let audible = sound.volume > 0.0 && (sound.weather > 0.0 || sound.thunder > 0.0);
+    // Share the existing asynchronous precipitation readback. Footprints
+    // still fill in when the player has muted weather or has no speakers.
+    let tracks = switches.rain && !sandbox.tracks.is_empty();
     if cam.depth_m > 0.0
         || cam.nearest_surface > 500_000.0
-        || sound.volume <= 0.0
-        || (sound.weather <= 0.0 && sound.thunder <= 0.0)
+        || (!audible && !tracks)
         || weather_sim::neutral_on()
     {
         return state.stop(&output);
@@ -249,7 +253,9 @@ fn listen(
     if pressure == 0.0 || !(here.sound_speed > 0.0 && here.sound_speed.is_finite()) {
         return state.stop(&output);
     }
-    output.start(&mut commands, &mut assets);
+    if audible {
+        output.start(&mut commands, &mut assets);
+    }
     if state.body != Some(key) || state.last_pos.distance(pos) > 3200.0 {
         *state = LocalAir { body: Some(key), generation: state.generation + 1, air: model, ..default() };
         if trace() {
@@ -266,7 +272,7 @@ fn listen(
     let now = real.elapsed_secs_f64();
     let clock = view.map_or(0.0, |v| v.fx2.x as f64);
     let held = sim.paused || sim.rate == 0.0 || menu.up || splash.covering();
-    let lightning = switches.lightning && sound.thunder > 0.0 && view.is_some();
+    let lightning = audible && switches.lightning && sound.thunder > 0.0 && view.is_some();
     if !lightning {
         state.storm.pending.clear();
     }
@@ -276,15 +282,31 @@ fn listen(
         && sample.local.is_finite()
     {
         state.conditions = sample.local.clamp(Vec4::ZERO, Vec4::ONE);
+        let dt = now - state.last_sample;
+        if tracks && !held && sim.rate > 0.0 && dt > 0.0 && dt < 0.65 && view.is_some()
+            && state.conditions.x > 0.01 && state.conditions.y > 0.5 && !t.proc.kind.is_giant()
+        {
+            let dir = sphere.normalize_or(DVec3::Y);
+            if t.ground_height(dir).is_some_and(|ground| (altitude - ground).abs() < 25.0) {
+                // Up to 72 mm/hour of loose powder in the strongest shaft.
+                // Ignore discontinuous date jumps and stale readbacks.
+                let mm = 0.020 * state.conditions.x * (dt * sim.rate.min(3600.0)) as f32;
+                sandbox.tracks.snowfall(b.obj, t.proc.seed, dir, t.radius, mm);
+            }
+        }
         state.last_sample = now;
         if lightning && !held {
             state.storm.observe(sample, stamp.clock, b.drawn_shape(), pos, t.proc.kind.is_giant());
         }
     }
-    let needs_sample = lightning || (sound.weather > 0.0 && (switches.rain || switches.dust));
+    let needs_sample = tracks || lightning || (sound.weather > 0.0 && (switches.rain || switches.dust));
     if !held && view.is_some() && needs_sample && now >= state.next_sample {
         probe.request = Some(Stamp { generation: state.generation, clock });
         state.next_sample = now + 0.075;
+    }
+    if !audible {
+        output.bus.send(Mix { generation: state.generation, held: true, ..default() }, &[]);
+        return;
     }
     if !held && now >= state.next_ground {
         state.next_ground = now + 0.25;

@@ -2691,11 +2691,12 @@ fn weather_vertex(@builtin(vertex_index) vertex: u32, @builtin(instance_index) i
     }
     let group = id / 8192u;
     let phase = cv.particle_phase[group + select(0u, 3u, snow)];
-    // One denser field close to the eye, two over a longer range. Both box
-    // sizes divide the 32 m CPU period, even across a floating-origin shift.
-    // Keep a margin for flutter so a flake always fades before it wraps.
-    let period = select(32.0, 16.0, group == 1u);
-    let range = period * 0.466;
+    // The three snow fields span 32, 16 and 8 metres. The smallest keeps
+    // flakes between the eye and the snow underfoot. All divide the CPU
+    // period. Leave room for flutter before wrapping at a box boundary.
+    let close_snow = snow && group == 2u;
+    let period = select(select(32.0, 16.0, group == 1u), 8.0, close_snow);
+    let range = period * select(0.466, 0.438, close_snow);
     var point = (fract(weather_rand3(seed) - phase.xyz / period + 0.5) - 0.5) * period;
     let up = normalize(cv.cam.xyz);
     let clock = cv.fx2.x;
@@ -2720,11 +2721,19 @@ fn weather_vertex(@builtin(vertex_index) vertex: u32, @builtin(instance_index) i
     let fade = smoothstep(0.24, 0.85, dist) * (1.0 - smoothstep(0.64 * range, range, dist))
         * smoothstep(0.0, 0.075, probability - h.x);
     if snow {
-        let size = mix(0.0026, 0.0085, h.y * h.y) * (0.86 + 0.14 * cos(twist));
-        let width = clamp(size * px, 1.65, 11.0);
+        // A tumbling flake alternates between its shaded edge and its broad,
+        // scattering face. Some catch the sky above the darker snowpack.
+        // Scale the incident light, so they still go dark at night.
+        let face = 0.5 + 0.5 * cos(2.0 * twist + 6.2831853 * h.z);
+        let glint = smoothstep(0.62, 0.98, face);
+        let backlit = max(0.0, dot(point / dist, sun));
+        let scatter = 0.68 + 0.54 * h.z + 1.32 * face + 2.55 * glint;
+        let flake = al * scatter * (1.0 + 0.58 * pow(backlit, 6.0));
+        let size = mix(0.0026, 0.0092, h.y * h.y) * (0.72 + 0.28 * face) * select(1.0, 0.67, close_snow);
+        let width = clamp(size * px, 1.9, 12.0);
         let alpha = 0.96 * fade * min(1.0, 2.5 * size * px);
         let tail = velocity * min(0.014, size * 1.4 / max(length(velocity), 0.1));
-        return quad(vertex, point - tail, point, width, 1.0, vec4<f32>(light * 1.7, alpha), fract(twist / 6.2831853));
+        return quad(vertex, point - tail, point, width, 1.0, vec4<f32>(flake, alpha), fract(twist / 6.2831853));
     }
     let size = mix(0.00055, 0.00152, h.y);
     let width = clamp(size * px, 0.94, 2.5);
@@ -2801,7 +2810,7 @@ fn weather_fragment(in: WeatherVertex) -> @location(0) vec4<f32> {
     if in.info.x > 0.5 {
         let a = atan2(in.uv.y, in.uv.x) + in.info.w * 6.2831853;
         let edge = 0.85 + 0.11 * cos(6.0 * a) + 0.04 * sin(3.0 * a);
-        alpha = in.color.a * (1.0 - smoothstep(0.22, edge, r));
+        alpha = in.color.a * (1.0 - smoothstep(0.32, edge, r));
     } else {
         let along = 0.5 + 0.5 * in.uv.y / (1.0 + in.info.z);
         alpha *= smoothstep(0.0, 0.6, along) * (1.0 - smoothstep(0.86, 1.0, along));

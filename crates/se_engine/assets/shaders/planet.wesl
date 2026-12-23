@@ -8,6 +8,7 @@ import super::atmosphere_common::{AtmParams, ATM_AMBIENT_SCALE, atm_sky_radiance
 import super::eclipse::{EclipseLight, eclipse_light};
 import super::terrain_gradients::noise_tex;
 import super::lava::{lava_swell, lava_lake, lava_eruption, lava_globule};
+import super::snow::{snow_surface, powder_fade};
 import super::usim::blackbody::{knee_glow};
 import super::cloud_cover::{weather_cover, weather_shaped, climb_dist};
 import super::gas_giant::{GiantParams, gas_giant_albedo, gg_fbm, gg_hash, gg_hash1, gg_isf, gg_noise, gg_rotate};
@@ -324,10 +325,11 @@ struct Vertex {
 struct VertexOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) world_pos: vec3<f32>,
-    @location(1) world_normal: vec3<f32>,
+    // Snow uses the displaced mesh normal. w is its local coverage.
+    @location(1) world_normal: vec4<f32>,
     @location(2) uv: vec2<f32>,
     // Direction from planet centre (world), for smooth terminator lighting.
-    @location(3) up: vec3<f32>,
+    @location(3) up: vec4<f32>, // w is boot compression
     @location(4) height: f32,
     // xyz planet centre (render space), w planet radius (render units).
     @location(5) @interpolate(flat) centre: vec4<f32>,
@@ -429,7 +431,7 @@ fn lava_vertex(v: Vertex, world_from_local: mat4x4<f32>) -> VertexOut {
     let world = mesh_position_local_to_world(world_from_local, vec4<f32>(local, 1.0));
     o.clip = select(vec4<f32>(2.0, 2.0, 2.0, 1.0), position_world_to_clip(world.xyz), blob.w > 0.0);
     o.world_pos = world.xyz;
-    o.world_normal = mesh_normal_local_to_world(axes * v.normal, v.instance_index);
+    o.world_normal = vec4<f32>(mesh_normal_local_to_world(axes * v.normal, v.instance_index), 0.0);
     o.uv = v.uv;
     o.height = blob.w;
     o.body_dir = v.normal;
@@ -449,18 +451,26 @@ fn vertex(v: Vertex) -> VertexOut {
         hidden.clip = vec4<f32>(2.0, 2.0, 2.0, 1.0);
         return hidden;
     }
+    // Node-local position is authoritative on a snow tile. Only those
+    // tiles reuse the direction attribute (terrain/snow.rs vertex_data).
+    var dir = v.body_dir;
+    var powder = vec2<f32>(0.0);
+    if v.body_dir.z > 1.5 {
+        powder = v.body_dir.xy;
+        dir = normalize(v.position - planet.planet.xyz);
+    }
     // The same low frequencies feed vertex displacement and surface colour.
     // These variants guarantee their full octaves fit the vertex spacing.
     @if(SELENA_AT_VERTICES) {
-        g_selena = selena_noise(normalize(v.body_dir), 0.0);
+        g_selena = selena_noise(normalize(dir), 0.0);
     }
     @if(TERRA_AT_VERTICES) {
         @if(!TERRA_PARTIAL) {
-            g_terra = vec4<f32>(terra_noise(normalize(v.body_dir), 0.0), 0.0);
+            g_terra = vec4<f32>(terra_noise(normalize(dir), 0.0), 0.0);
         }
         @if(TERRA_CLIMATE_AT_VERTICES) {
             // Preserve the value for interpolation into adjoining shallow pixels.
-            g_terra.w = terra_climate_noise(normalize(v.body_dir), 0.0, 0.0);
+            g_terra.w = terra_climate_noise(normalize(dir), 0.0, 0.0);
         }
     }
     // Geomorph: on the parent's shape where the node has just split from it (twice the split
@@ -475,7 +485,7 @@ fn vertex(v: Vertex) -> VertexOut {
     var height = v.height + v.morph.w * (1.0 - morph);
     var liquid = 0.0;
     if special_surface() && (planet.lava.x > 0.5 || planet.surface.x == 1.0) && planet.water.w < 0.5 && planet.soil_tile.z < 2000.0 {
-        let heat = lava_at_vertex(v.uv, normalize(v.body_dir));
+        let heat = lava_at_vertex(v.uv, normalize(dir));
         liquid = smoothstep(0.045, 0.116, heat);
         if liquid > 0.0 {
             let xy = planet.soil_tile.xy + v.uv * planet.soil_tile.z;
@@ -491,6 +501,10 @@ fn vertex(v: Vertex) -> VertexOut {
         let scale = length(world_from_local[0].xyz);
         let w0 = (world_from_local * vec4<f32>(local, 1.0)).xyz;
         var fade = clamp(2.0 - length(w0) / max(scale, 1e-30) / 1000.0, 0.0, 1.0);
+        if powder.x > 0.0 {
+            let depth = powder.x * powder_fade(length(w0) / max(scale, 1e-30), lit[planet.slot].flags.y);
+            fade *= 1.0 - smoothstep(0.0, 0.8, depth);
+        }
         // The Viltrumite mod's hero: his feet and his shadow's plane go by the ground's heights, which don't hold the stones, so they
         // hold still round his soles' place on the ground and along his shadow from there (the normal maps keep them), as much as
         // `hero.w` says. With the mod off, nothing.
@@ -509,7 +523,7 @@ fn vertex(v: Vertex) -> VertexOut {
                 dot(normalize(world_from_local[1].xyz), l),
                 dot(normalize(world_from_local[2].xyz), l)) + vec3<f32>(1e-12));
             let spacing = planet.soil_tile.z / 32.0;
-            let ground = soil_ground_v(v.uv, normalize(v.body_dir), height, slope, spacing);
+            let ground = soil_ground_v(v.uv, normalize(dir), height, slope, spacing);
             let xy = planet.soil_tile.xy + v.uv * planet.soil_tile.z;
             // Read at the vertex spacing, the parent's where the node is still on its shape.
             let d = soil_disp_v(xy, spacing, 1.0 - morph, ground, slope) * fade * (1.0 - liquid);
@@ -527,17 +541,17 @@ fn vertex(v: Vertex) -> VertexOut {
     var o: VertexOut;
     o.clip = position_world_to_clip(world.xyz);
     o.world_pos = world.xyz;
-    o.world_normal = mesh_normal_local_to_world(v.normal, v.instance_index);
+    o.world_normal = vec4<f32>(mesh_normal_local_to_world(v.normal, v.instance_index), powder.x);
     o.uv = v.uv;
     let centre = (world_from_local * vec4<f32>(planet.planet.xyz, 1.0)).xyz;
-    o.up = normalize(world.xyz - centre);
+    o.up = vec4<f32>(normalize(world.xyz - centre), powder.y);
     o.height = height;
     o.axis_x = normalize(world_from_local[0].xyz);
     o.axis_y = normalize(world_from_local[1].xyz);
     o.axis_z = normalize(world_from_local[2].xyz);
     o.axis_len = vec3<f32>(length(world_from_local[0].xyz), length(world_from_local[1].xyz), length(world_from_local[2].xyz));
     o.centre = vec4<f32>(centre, planet.planet.w * length(world_from_local[0].xyz));
-    o.body_dir = v.body_dir;
+    o.body_dir = dir;
     // All octaves: on these nodes every pixel keeps them.
     @if(SELENA_AT_VERTICES) {
         o.selena = g_selena;
@@ -547,7 +561,7 @@ fn vertex(v: Vertex) -> VertexOut {
             o.terra = g_terra;
         }
         @if(TERRA_PARTIAL) {
-            let tp = terra_noise_coarse(normalize(v.body_dir));
+            let tp = terra_noise_coarse(normalize(dir));
             o.terra = vec4<f32>(tp.sums, 0.0);
             o.terra_avd = tp.avd;
             o.terra_k = tp.k;
@@ -2462,16 +2476,31 @@ fn lit_ground(in: VertexOut, n_se: vec3<f32>, up: vec3<f32>, l: vec3<f32>, pos_k
     var ns = nb;
     var rough = sample_rough;
     var fade = 0.0;
+    let range_m = length(in.world_pos) * planet.planet.w / max(in.centre.w, 1e-30);
+    // A continuous blanket hides the soil before it reaches full depth.
+    // Keep its texture lookups for exposed ground and the distant blend.
+    let cover = smoothstep(0.0, 0.8, in.world_normal.w) * powder_fade(range_m, lit[planet.slot].flags.y) * (1.0 - sg.weight);
     if biomes.flags.y > 0.5 {
         let sc = soil_coords(in);
-        fade = clamp(2.0 - length(in.world_pos) * planet.planet.w / max(in.centre.w, 1e-30) / 1000.0, 0.0, 1.0);
+        fade = clamp(2.0 - range_m / 1000.0, 0.0, 1.0);
         // Only where they show: past 2 km they would cost the most and add nothing.
-        if fade > 0.0 {
+        if fade > 0.0 && cover < 0.998 {
             let so = soil_detail(sc, nb, slope, select(albedo, soil_ground, textured), albedo);
             albedo = mix(albedo, so.col.rgb, fade) * mix(1.0, so.col.a, fade);
             ns = normalize(mix(nb, so.n.xyz, fade));
             rough = mix(rough, so.n.w, fade);
         }
+    }
+    var glints = 0.0;
+    if cover > 0.0 {
+        let xy = planet.soil_tile.xy + in.uv * planet.soil_tile.z;
+        let pack = snow_surface(xy, g_footprint_m, normalize(in.world_normal.xyz), in.tangent_u,
+            normalize(-in.world_pos), l, in.up.w);
+        albedo = mix(albedo, pack.diffuse, cover);
+        ns = normalize(mix(ns, pack.normal, cover));
+        rough = mix(rough, 0.69 - 0.22 * in.up.w, cover);
+        glints = pack.glints * cover;
+        ice *= 1.0 - cover;
     }
     // The vegetation (scatter.rs; light record flags z the kind, w the trees' range): the forest
     // floor darkens under the trees, and from where they end the ground draws the forest's crowns
@@ -2747,6 +2776,7 @@ fn lit_ground(in: VertexOut, n_se: vec3<f32>, up: vec3<f32>, l: vec3<f32>, pos_k
     // mesh's own surface faces the star.
     // Beyond the soils' 2 km, the sample layers' roughness where they show.
     let sheen = mix(sample_k, 1.0, fade);
+    s.col += glints * s.sun_at_ground * planet.atm_flags.y;
     if sheen > 0.0 {
         let v = normalize(-in.world_pos);
         s.col += s.sun_at_ground * planet.atm_flags.y * ground_spec(ns, v, l, rough * rough) * smoothstep(0.0, 0.1, dot(n, l)) * sheen;
@@ -2958,7 +2988,7 @@ fn water_depth(in: VertexOut) -> f32 {
 fn fragment(in: VertexOut) -> @location(0) vec4<f32> {
     let planet = &patches[patch_slot];
     if special_surface() && in.uv.x < -1.0 {
-        let facing = abs(dot(normalize(in.world_normal), normalize(-in.world_pos)));
+        let facing = abs(dot(normalize(in.world_normal.xyz), normalize(-in.world_pos)));
         return vec4<f32>(lava_globule(normalize(in.body_dir), facing, in.height, -2.0 - in.uv.x, in.uv.y, lava_brightness()), 1.0);
     }
     @if(SELENA_AT_VERTICES) {
@@ -2973,7 +3003,7 @@ fn fragment(in: VertexOut) -> @location(0) vec4<f32> {
     }
     let normal_sample = textureSample(normal_tex, normal_smp, node_map_uv(in));
     let n = ground_normal(in, normal_sample.xyz);
-    let up = normalize(in.up);
+    let up = normalize(in.up.xyz);
     let l = normalize(lit[planet.slot].sun_dir.xyz);
     let v = normalize(-in.world_pos);
     g_footprint_m = length(fwidth(in.world_pos)) * planet.planet.w / max(in.centre.w, 1e-30);
@@ -3049,7 +3079,7 @@ fn weather_reflection(in: VertexOut, s: Surf, up: vec3<f32>, n: vec3<f32>, v: ve
 @fragment
 fn water_fragment(in: VertexOut) -> @location(0) vec4<f32> {
     let planet = &patches[patch_slot];
-    let up = normalize(in.up);
+    let up = normalize(in.up.xyz);
     let l = normalize(lit[planet.slot].sun_dir.xyz);
     // Within a centimetre or so of the surface, distant nodes can place the camera on the other
     // side of it than near ones do (f32 node offsets); mirror the view into the side each branch

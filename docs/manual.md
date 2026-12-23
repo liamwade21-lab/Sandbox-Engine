@@ -169,6 +169,12 @@ ticks a second, and the props, textures and sounds are Garry's Mod's own, **ship
 `assets\gmod` beside the exe: Garry's Mod doesn't need to be installed, and only SpaceEngine is read from outside the
 game's folder). Without the pack (or with `SE_GMOD=0`) it still works, with plain props and plain sounds.
 
+Fly close to snowy ground, for example in Antarctica at 79 degrees south and 0 degrees longitude.
+Press **V** to go on foot. Hold **Ctrl** and walk a few steps, then turn around and look down. You can see the tread
+and the ridge of snow around each print. Running makes deeper prints and a louder crunch. Jumping
+leaves a pair where you push off and another where you land. Fresh snowfall slowly fills the trail.
+The game keeps the last 192 impressions for this session. The crunches also work without the prop pack.
+
 | Input | Action |
 |---|---|
 | W/A/S/D, mouse | walk (200 units/s), look |

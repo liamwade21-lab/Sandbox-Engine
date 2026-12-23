@@ -10,6 +10,7 @@
 
 import super::surface_class::{terra_noise_at, terra_climate_noise_at, snow_vary_at, se_terra_snow_at, se_terra_climate_at, plants_ptf_at, se_terra_weights_at};
 import super::vegetation::{map_noise, map_forest, veg_classes, lin_to_srgb255};
+import super::snow::powder_fade;
 import super::settlement::settlements;
 // Throw's dent in the ground and what still stands on it: the ground's own functions (planet.wesl reads the same).
 import super::usim::surface::dent::{dent_coord, dent_displacement, dent_alive};
@@ -135,10 +136,10 @@ struct PageInfo {
     t: vec3<f32>,
     split_m: f32,
     cam: vec3<f32>,
-    pad: f32,
+    snow: u32,
     // the node's centre direction (body frame)
     dir: vec3<f32>,
-    pad2: f32,
+    split: f32,
 }
 
 struct Model {
@@ -942,6 +943,7 @@ fn append(bucket: u32, inst: Inst) {
 // there (its corners `va`, `vb`, `vc`, node-local), the point `p` (height in w), the node's page.
 struct Lift {
     ok: bool,
+    powder: f32,
     p: vec4<f32>,
     va: vec4<f32>,
     vb: vec4<f32>,
@@ -998,6 +1000,12 @@ fn lift(cell: Cell, f_in: vec2<f32>) -> Lift {
         w = vec3<f32>(t.x + t.y - 1.0, 1.0 - t.x, 1.0 - t.y);
     }
     o.p = va * w.x + vb * w.y + vc * w.z;
+    if info.snow != 0u {
+        let corners = unpack4x8unorm(info.snow);
+        let st = g / 32.0;
+        let rows = mix(corners.xz, corners.yw, st.x);
+        o.powder = mix(rows.x, rows.y, st.y) * powder_fade(length(o.p.xyz - info.cam), info.split);
+    }
     o.va = va;
     o.vb = vb;
     o.vc = vc;
@@ -1102,6 +1110,11 @@ fn cull(@builtin(global_invocation_id) gid: vec3<u32>) {
         if grass && p.w < body.lod2.w + 8.0 {
             return;
         }
+        // Snow sits on upper branches. Small plants are buried first.
+        snow = max(snow, lf.powder * 0.88);
+        if grass {
+            share *= 1.0 - 0.78 * lf.powder;
+        }
         // A second number of the candidate against the share, with a soft edge: trees near it
         // stand smaller (a dithered fade showed as hatching), so they grow and shrink rather than
         // switch where the ground's detail changes the share a little.
@@ -1115,7 +1128,8 @@ fn cull(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let m = mat3x3<f32>(body.m0.xyz, body.m1.xyz, body.m2.xyz);
     let up = cell.up;
-    let pos = m * p.xyz + info.t - up * body.lod2.y;
+    let buried = select(0.0, 0.145 * lf.powder, grass);
+    let pos = m * p.xyz + info.t - up * (body.lod2.y + buried);
     let md = models[model];
     let rnd = f32((attr >> 24u) & 0xffu) / 255.0;
     var scale = 0.8 + 0.4 * f32((attr >> 16u) & 0xffu) / 255.0;

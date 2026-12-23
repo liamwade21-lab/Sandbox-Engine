@@ -176,6 +176,19 @@ impl<'a> TileLook<'a> {
     }
 }
 
+/// Snow shares the ground tile cache with roads. Read the colour in linear
+/// light, but the water mask as stored, just as the shader does.
+pub(crate) fn ground_masks(
+    layers: &crate::terrain::TerrainLayers, cache: &LumCache, vfs: &Vfs, face: CubeFace, u: f64, v: f64,
+) -> ([f32; 3], f32) {
+    let sample = |layer: &Option<TileLayer>| TileLook::new(layer.as_ref()?).at(face, u, v, cache, vfs);
+    let rgb = sample(&layers.color).map_or([0.0; 3], |(tile, t)| {
+        let lut = srgb_lut();
+        std::array::from_fn(|ch| tile.sample(t, |c| lut[c[ch] as usize]))
+    });
+    (rgb, sample(&layers.water).map_or(0.0, |(tile, t)| tile.red(t)))
+}
+
 /// How a node finds its towns: the settlements that reach it, or its lights tiles.
 enum NodeTowns<'a> {
     Field(NodeField),

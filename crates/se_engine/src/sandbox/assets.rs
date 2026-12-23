@@ -433,13 +433,18 @@ impl GmodAssets {
         if let Some(h) = self.sounds.get(path) {
             return h.clone();
         }
-        let wav = match self.install.as_ref().map(|i| i.sound(path)) {
-            Some(Ok(pcm)) => Some(pcm.to_wav()),
-            Some(Err(e)) => {
-                warn!("sandbox: the sound {path} can't be read: {e}");
-                placeholder_sound(path)
+        let wav = if super::snow::STEPS.contains(&path) {
+            crate::config::asset_file(path.as_ref()).and_then(|p| std::fs::read(p).ok())
+                .or_else(|| placeholder_sound("player/footsteps/snow"))
+        } else {
+            match self.install.as_ref().map(|i| i.sound(path)) {
+                Some(Ok(pcm)) => Some(pcm.to_wav()),
+                Some(Err(e)) => {
+                    warn!("sandbox: the sound {path} can't be read: {e}");
+                    placeholder_sound(path)
+                }
+                None => placeholder_sound(path),
             }
-            None => placeholder_sound(path),
         };
         let h = wav.map(|bytes| sources.add(AudioSource { bytes: Arc::from(bytes) }));
         self.sounds.insert(path.to_string(), h.clone());

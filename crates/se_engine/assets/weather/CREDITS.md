@@ -1,6 +1,6 @@
 # Weather recordings
 
-Joseph Sardin and Axeline T. recorded the source sounds. BigSoundBank makes
+Joseph Sardin and Axeline T. recorded the weather sounds. BigSoundBank makes
 these recordings available under [CC0](https://creativecommons.org/publicdomain/zero/1.0/).
 The game works offline. Each file here is a trimmed, filtered, levelled mono
 excerpt in Ogg Vorbis at 48 kHz. The six ambient tracks have crossfaded seams.
@@ -19,3 +19,10 @@ Only the steady rain at the start of Rain and Thunder 1 is used.
 | peal.ogg | [Thunder 6](https://bigsoundbank.com/thunder-6-s3179.html) | Joseph Sardin and Axeline T. |
 | roll.ogg | [Thunder 1](https://bigsoundbank.com/thunder-s2718.html) | Joseph Sardin |
 | rumble.ogg | [Thunder 7](https://bigsoundbank.com/thunder-7-s3180.html) | Joseph Sardin and Axeline T. |
+
+## Walking in snow
+
+The eight boot sounds (`step1.ogg` through `step8.ogg`) come from xkeril's
+[Footsteps on snow (clean)](https://freesound.org/people/xkeril/sounds/611277/)
+on Freesound, released under [CC0](https://creativecommons.org/publicdomain/zero/1.0/).
+Each is a separate step, trimmed, filtered and levelled for playback at 48 kHz.

@@ -1,0 +1,97 @@
+use super::*;
+
+fn climate() -> Climate {
+    Climate {
+        seed: 454,
+        radius: 6_378_137.0,
+        mean: 289.0,
+        ocean: true,
+        moist: true,
+        icy: false,
+        mapped: true,
+        polar_frost: false,
+        locked: false,
+        sun: Vec3::X,
+        cap: 0.99,
+        snow_m: f32::INFINITY,
+        pole: 0.9375,
+        spacing: 0.26,
+        gravity: 9.81,
+    }
+}
+
+#[test]
+fn mapped_ice_is_not_the_same_thing_as_white_sand_or_a_cloud_deck() {
+    let c = climate();
+    assert!(c.cover(Vec3::Y, 1932.0, 0.02, Vec2::X) > 0.99);
+    assert_eq!(c.cover(Vec3::X, 100.0, 0.0, Vec2::X), 0.0);
+    assert_eq!(c.cover(Vec3::Y, -0.01, 0.0, Vec2::X), 0.0);
+    assert_eq!(c.cover(Vec3::Y, 400.0, 0.0, Vec2::ONE), 0.0);
+    assert_eq!(c.cover(Vec3::Y, 400.0, 0.6, Vec2::X), 0.0);
+    assert!(c.cover(Vec3::X, 6500.0, 0.03, Vec2::ZERO) > 0.95);
+    let barren = Climate { mean: 214.0, ocean: false, moist: false, ..c };
+    assert_eq!(barren.cover(Vec3::Y, 350.0, 0.05, Vec2::ZERO), 0.0);
+    assert_eq!(barren.cover(Vec3::Y, 350.0, 0.05, Vec2::X), 1.0);
+    let dry_cap = Climate { polar_frost: true, ..barren };
+    assert!(dry_cap.cover(Vec3::Y, -3000.0, 0.01, Vec2::ZERO) > 0.99);
+    assert_eq!(dry_cap.cover(Vec3::X, 1300.0, 0.01, Vec2::ZERO), 0.0);
+}
+
+#[test]
+fn procedural_caps_peaks_icy_moons_and_locked_nightsides() {
+    let c = Climate { mapped: false, snow_m: 1840.0, ..climate() };
+    assert!(c.cover(Vec3::X, 1960.0, 0.01, Vec2::ZERO) > 0.95);
+    assert_eq!(c.cover(Vec3::X, 1500.0, 0.01, Vec2::ZERO), 0.0);
+    let locked = Climate { locked: true, ..c };
+    assert!(locked.cover(Vec3::NEG_X, 50.0, 0.0, Vec2::ZERO) > 0.9);
+    assert_eq!(locked.cover(Vec3::X, 50.0, 0.0, Vec2::ZERO), 0.0);
+    let icy = Climate { icy: true, mean: 103.0, moist: false, ocean: false, ..c };
+    assert!(icy.cover(Vec3::X, -343.0, 0.0, Vec2::ZERO) > 0.6);
+}
+
+#[test]
+fn deposited_height_is_in_the_collision_grid_and_tapers_off_hot_ground() {
+    let key = TileKey { face: CubeFace::PosY, level: 20, col: 524288, row: 524288 };
+    let c = climate();
+    let mut heights = vec![810.0; COUNT];
+    let mut pos: Vec<_> = node_vertices(key, c.radius, &heights).iter().map(|v| [v[0], v[1], v[2]]).collect();
+    let mut normals = vec![Vec3::Y.to_array(); COUNT];
+    let original = pos[COUNT / 2];
+    let center = key.center_dir();
+    let map = Maps { corners: [Vec2::X; 4] };
+    let snow = c.settle(key, &map, &mut pos, &mut normals, &mut heights, |_, _, dir| if dir.x < 0.5 * center.x { 0.95 } else { 0.0 }).unwrap();
+    assert_eq!(heights[0], 810.0);
+    assert_eq!(snow[0], 0.0);
+    let depth = heights[COUNT / 2] - 810.0;
+    assert!((0.08..0.30).contains(&depth));
+    assert!((pos[COUNT / 2][1] - original[1] - depth).abs() < 0.001);
+    assert!(normals.iter().all(|v| v[1] > 0.6));
+}
+
+#[test]
+fn coarse_ground_keeps_the_same_cover_without_retaining_a_walking_grid() {
+    let fine = climate();
+    let coarse = Climate { spacing: 22.0, ..fine };
+    let amount = |c: Climate| c.cover(Vec3::Y, 810.0, 0.1, Vec2::ZERO);
+    assert_eq!(amount(coarse), amount(fine));
+    assert_eq!(coarse.depth(DVec3::Y, amount(coarse)), 0.0);
+    let mut cover = vec![0.0; COUNT];
+    cover[SIDE] = 0.5;
+    cover[SIDE * GRID] = 1.0;
+    cover[COUNT - 1] = 0.25;
+    let near = Grid::new(cover.clone(), 8.0);
+    let far = Grid::new(cover, 1000.0);
+    assert!(near.samples.is_some() && far.samples.is_none());
+    assert_eq!(near.corners, far.corners);
+    assert_eq!(near.corners.to_le_bytes(), [0, 128, 255, 64]);
+}
+
+#[test]
+fn snow_vertices_have_a_distinct_tag_and_both_shader_channels() {
+    let v = vertex_data(0.91, 0.7);
+    assert_eq!(v, [0.91, 0.7, 2.0]);
+    let shader = crate::shader_text::shader("planet.wesl");
+    for s in ["v.body_dir.z > 1.5", "powder = v.body_dir.xy", "dir = normalize(v.position - planet.planet.xyz)", "snow_surface(", "in.up.w"] {
+        assert!(shader.contains(s), "missing {s}");
+    }
+}

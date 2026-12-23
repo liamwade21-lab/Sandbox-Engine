@@ -19,6 +19,7 @@ pub mod main_menu;
 pub mod menu;
 pub mod movement;
 pub mod props;
+mod snow;
 pub mod solids;
 pub mod soundscript;
 pub mod viewmodel;
@@ -193,10 +194,10 @@ struct Build {
 /// What a tick did that is heard or seen (`audio.rs`, the view).
 #[derive(Clone, Copy, Debug)]
 pub enum Event {
-    Step { left: bool, speed: f32, ducked: bool },
-    Jump,
-    /// Landed at this speed down, units/s.
-    Land(f32),
+    Step { left: bool, speed: f32, ducked: bool, snow: f32 },
+    Jump { snow: f32 },
+    /// Landed at this speed down, units/s. Snow is sampled at the tick of contact.
+    Land { speed: f32, snow: f32 },
     PropImpact(Impact),
 }
 
@@ -272,9 +273,11 @@ pub struct Sandbox {
     build_now: bool,
     /// The Q menu is held open.
     pub menu: bool,
-    /// Units walked since the last footstep, and which foot is next.
+    /// Milliseconds moving on the ground since the last step and which foot is next.
     step_dist: f32,
     step_left: bool,
+    pub(crate) tracks: crate::terrain::snow::Tracks,
+    snow_sound: snow::Sounds,
     /// What the last frame's ticks did.
     pub events: Vec<Event>,
     /// The ticks ever run (the tests' clock).
@@ -348,6 +351,8 @@ impl Default for Sandbox {
             menu: false,
             step_dist: 0.0,
             step_left: true,
+            tracks: default(),
+            snow_sound: default(),
             events: Vec::new(),
             ticks: 0,
             eye: Vec3::ZERO,
@@ -760,6 +765,20 @@ impl Tracer<'_> {
         let h = if ducked { HULL_HEIGHT_DUCK } else { HULL_HEIGHT };
         Vec3::new(HULL_HALF, HULL_HALF, h * 0.5) * UNIT_M
     }
+
+    // A box swept over a height field can catch an internal triangle edge.
+    // A wall normal there can turn a sprint into a jump. Only substitute
+    // the surface slope where both sides of each axis are gentle.
+    fn gentle_ground(grid: &TerrainGrid, p: Vec3) -> Option<Vec3> {
+        let d = grid.cell * 0.05;
+        let z = grid.height(p.x, p.y)?;
+        let east = grid.height(p.x + d, p.y)? - z;
+        let west = z - grid.height(p.x - d, p.y)?;
+        let north = grid.height(p.x, p.y + d)? - z;
+        let south = z - grid.height(p.x, p.y - d)?;
+        let steepest = east.abs().max(west.abs()).hypot(north.abs().max(south.abs()));
+        (steepest < 0.31 * d).then(|| Vec3::new(-east - west, -north - south, 2.0 * d).normalize())
+    }
 }
 
 impl movement::MoveWorld for Tracer<'_> {
@@ -770,8 +789,13 @@ impl movement::MoveWorld for Tracer<'_> {
             let blocked = self.world.box_blocked(centre(start), half - Vec3::splat(0.0005));
             return movement::Trace { fraction: if blocked { 0.0 } else { 1.0 }, end: start, normal: Vec3::ZERO, start_solid: blocked, hit: None };
         }
-        let Some(hit) = self.world.sweep_box(centre(start), centre(end), half) else { return movement::Trace::clear(end) };
+        let Some(mut hit) = self.world.sweep_box(centre(start), centre(end), half) else { return movement::Trace::clear(end) };
         let way = end - start;
+        if hit.met == Met::Ground && hit.normal.z < 0.94 && (way.x != 0.0 || way.y != 0.0) {
+            if let Some(n) = self.world.terrain().and_then(|grid| Self::gentle_ground(grid, hit.point)) {
+                hit.normal = n;
+            }
+        }
         let len = way.length();
         // Stop a hair short of it, so the next move along it starts clear.
         let into = (-(way / len).dot(hit.normal)).max(0.05);
@@ -817,10 +841,29 @@ fn walkable_near<'a>(bodies: &'a Query<(&SystemBody, Option<&Terrain>)>, pos: se
 /// The ground's height in a frame at a point of it (metres over the frame's anchor's level), the body drawn at `size`;
 /// `None` where no ground is loaded.
 fn ground_z(frame: &LocalFrame, size: Size, t: &Terrain, x: f64, y: f64) -> Option<f32> {
-    let q = frame.to_body(DVec3::new(x, y, 0.0));
-    let (r, level) = ground_on(size.radius_m, size.shape, Some(t), q);
-    level?;
-    Some(frame.from_body(q.normalize() * r).z as f32)
+    vertical_sample(frame, x, y, |point| {
+        let (radius, level) = ground_on(size.radius_m, size.shape, Some(t), point);
+        level.map(|_| radius)
+    })
+}
+
+// Up on an oblate moon isn't radial. Projecting the ground towards the
+// centre can sample a different hill several metres from a player's feet.
+// Follow the local vertical, repeating only if the lateral error matters.
+fn vertical_sample(frame: &LocalFrame, x: f64, y: f64, radius: impl Fn(DVec3) -> Option<f64>) -> Option<f32> {
+    let origin = frame.to_body(DVec3::new(x, y, 0.0));
+    let up = frame.axes.z_axis;
+    let mut z = 0.0;
+    for _ in 0..4 {
+        let point = origin + up * z;
+        let radial = point.try_normalize()?;
+        let step = (radius(point)? - point.length()) / radial.dot(up).max(0.5);
+        z += step;
+        if step.abs() < 0.002 || radial.cross(up).length_squared() * step * step < 0.0001 {
+            break;
+        }
+    }
+    Some(z as f32)
 }
 
 /// The body's size as drawn now.
@@ -1006,6 +1049,9 @@ fn world_frame(
             sb.build = None;
             let feet = if p.eyes { (eyes_up as f32 / UNIT_M - movement::VIEW_Z).max(0.0) } else { 0.0 };
             sb.player = Player::at(Vec3::new(0.0, 0.0, feet + 1.0));
+            sb.step_dist = 0.0;
+            sb.step_left = true;
+            sb.last_ground = None;
             sb.prev_origin = sb.player.origin;
             sb.prev_view_z = movement::VIEW_Z;
             match p.heading {
@@ -1284,20 +1330,25 @@ fn step_world(sb: &mut Sandbox, world: &mut SandboxWorld, b: &SystemBody, terrai
             sb.prev_origin = sb.player.origin;
             sb.prev_view_z = sb.player.view_z() - sb.player.step_smooth;
             let was_ground = sb.player.on_ground();
+            let takeoff = matches!(sb.player.ground, Some(movement::Hit::World));
             let ev = movement::player_move(&mut sb.player, &cmd, &sb.vars, &mut Tracer { world: &mut *world }, TICK);
             sb.player.velocity = sb.player.velocity.clamp(Vec3::splat(-MAX_VELOCITY), Vec3::splat(MAX_VELOCITY));
             sb.punch.decay(TICK);
             if ev.jumped {
-                sb.events.push(Event::Jump);
+                let snow = if takeoff { snow::contact(sb, world, b, terrain, snow::Action::PushOff) } else { 0.0 };
+                sb.events.push(Event::Jump { snow });
             }
             if let Some(speed) = ev.landed {
-                sb.events.push(Event::Land(speed));
+                let snow = if speed > 45.0 && matches!(sb.player.ground, Some(movement::Hit::World)) {
+                    snow::contact(sb, world, b, terrain, snow::Action::Land(speed))
+                } else { 0.0 };
+                sb.events.push(Event::Land { speed, snow });
                 if speed > movement::FALL_PUNCH_SPEED {
                     // `PlayerRoughLandingEffects`: the view rolls.
                     sb.punch.angle.z = (speed * 0.013).min(8.0);
                 }
             }
-            footsteps(sb, was_ground);
+            footsteps(sb, world, b, terrain, was_ground);
             let h = if sb.player.ducked { HULL_HEIGHT_DUCK } else { HULL_HEIGHT };
             world.set_player(sb.player.origin * UNIT_M, HULL_HALF * UNIT_M, h * UNIT_M);
         }
@@ -1416,7 +1467,7 @@ fn terrain_change(world: &SandboxWorld, b: &SystemBody, t: &Terrain) -> f32 {
 
 /// `UpdateStepSound` as Garry's Mod times it (`GM:PlayerStepSoundTime`): a step every so many milliseconds by the speed asked
 /// for, only on the ground and moving.
-fn footsteps(sb: &mut Sandbox, was_ground: bool) {
+fn footsteps(sb: &mut Sandbox, world: &SandboxWorld, b: &SystemBody, terrain: &Terrain, was_ground: bool) {
     let p = &sb.player;
     let speed = p.velocity.truncate().length();
     if !p.on_ground() || !was_ground {
@@ -1424,7 +1475,7 @@ fn footsteps(sb: &mut Sandbox, was_ground: bool) {
         return;
     }
     let (walk, _run) = if p.ducked { (60.0, 80.0) } else { (90.0, 220.0) };
-    if speed < walk {
+    if speed + 0.001 < walk {
         sb.step_dist = 0.0;
         return;
     }
@@ -1433,7 +1484,11 @@ fn footsteps(sb: &mut Sandbox, was_ground: bool) {
     sb.step_dist += TICK * 1000.0;
     if sb.step_dist >= ms {
         sb.step_dist = 0.0;
-        sb.events.push(Event::Step { left: sb.step_left, speed, ducked: p.ducked });
+        let ducked = p.ducked;
+        let snow = if matches!(p.ground, Some(movement::Hit::World)) {
+            snow::contact(sb, world, b, terrain, snow::Action::Step)
+        } else { 0.0 };
+        sb.events.push(Event::Step { left: sb.step_left, speed, ducked, snow });
         sb.step_left = !sb.step_left;
     }
 }
@@ -1508,6 +1563,9 @@ fn log_where(sb: &Sandbox, world: &SandboxWorld, data: &SeData, b: &SystemBody, 
     // The terrain's own answer there (the ground as drawn: a collision's dent in it, `Terrain::set_dent`).
     let (r, _) = ground_on(b.radius_m, b.shape, Some(terrain), feet);
     let dir = b.from_shape(feet).normalize();
+    if crate::terrain::snow::trace() {
+        terrain.log_snow(dir);
+    }
     let dent = terrain.dent().and_then(|d| d.dent_m(dir)).map_or("none".to_string(), |d| format!("{d:.2} m"));
     info!(
         "sandbox: where: on {} at {lat:.9} {lon:.9}, {over:.4} m over the field's ground, {:.4} m over the terrain's (a collision's dent there {dent}), {:.3} m from the frame's anchor (origin {:.4} {:.4} {:.4} m); drawn {:.6} times its catalog size; gravity {:.4} m/s2; tick {}",
@@ -1656,6 +1714,64 @@ mod tests {
             let right = (rot * DVec3::X * 100.0).as_vec3();
             assert!((t.rotation.inverse() * right - Vec3::X * 100.0).length() < 1e-3, "{rot:?}");
         }
+    }
+
+    #[test]
+    fn sprint_over_shallow_snow_drifts_does_not_launch_the_player() {
+        let frame = LocalFrame::at(ObjectRef::Body(3), DVec3::ONE, DVec3::Y * 6378137.0);
+        let mut world = SandboxWorld::new(frame, TICK);
+        let heights = (0..GRID_N * GRID_N).map(|i| {
+            let x = (i % GRID_N) as f32 * GRID_CELL;
+            let y = (i / GRID_N) as f32 * GRID_CELL;
+            0.04 * x + 0.055 * (1.7 * x + 0.8 * y).sin() + 0.025 * (x - y).cos()
+        }).collect();
+        let grid = TerrainGrid { n: GRID_N, cell: GRID_CELL, heights };
+        world.set_terrain(grid);
+        let vars = Vars::default();
+        let run = Cmd { forward: 1.0, sprint: true, ..default() };
+        for north in [0.0, 0.08, 0.21, 0.46] {
+            let z = world.terrain().unwrap().height(-38.0, north).unwrap();
+            let mut p = Player::at(Vec3::new(-38.0, north, z + 0.12) / UNIT_M);
+            for _ in 0..28 {
+                movement::player_move(&mut p, &Cmd::default(), &vars, &mut Tracer { world: &mut world }, TICK);
+            }
+            assert!(p.on_ground());
+            for _ in 0..660 {
+                unstick(&mut p, &world);
+                let event = movement::player_move(&mut p, &run, &vars, &mut Tracer { world: &mut world }, TICK);
+                assert!(!event.jumped && event.landed.is_none() && p.on_ground(), "lost contact at {:?}, velocity {:?}", p.origin * UNIT_M, p.velocity);
+            }
+            assert!(p.origin.x * UNIT_M > 36.0);
+            let jump = Cmd { jump: true, ..default() };
+            let event = movement::player_move(&mut p, &jump, &vars, &mut Tracer { world: &mut world }, TICK);
+            assert!(event.jumped && !p.on_ground() && p.velocity.z > 150.0);
+        }
+    }
+
+    #[test]
+    fn snow_drift_seam_correction_leaves_real_ledge_normals_alone() {
+        // Flat to the west, a steep obstacle to the east. Sampling just
+        // the average would also miss a narrow ridge with equal slopes.
+        for heights in [[0.0, 0.0, 1.0], [0.0, 1.0, 0.0]] {
+            let grid = TerrainGrid { n: 3, cell: GRID_CELL, heights: heights.repeat(3) };
+            assert!(Tracer::gentle_ground(&grid, Vec3::ZERO).is_none());
+            assert!(Tracer::gentle_ground(&grid, Vec3::X * GRID_CELL).is_none());
+        }
+    }
+
+    #[test]
+    fn snow_contact_on_an_oblate_moon_samples_the_slope_under_the_boot() {
+        let shape = DVec3::new(1.02, 0.98, 1.0);
+        let base = sphere_dir(34.0, -29.0) * 252000.0 * shape;
+        let frame = LocalFrame::at(ObjectRef::Body(16), shape, base);
+        let target = frame.to_body(DVec3::new(3.0, 1.5, 388.0));
+        // A tilted plane through the sole. Its radial intersection at a
+        // different latitude is several metres below the boot.
+        let n = frame.axes * DVec3::new(0.1, 0.3, 1.0);
+        let radius = |p: DVec3| Some(target.dot(n) / p.normalize().dot(n));
+        let z = vertical_sample(&frame, 3.0, 1.5, radius).unwrap();
+        assert!((z - 388.0).abs() < 0.002, "{z}");
+        assert!(vertical_sample(&frame, 0.0, 0.0, |_| None).is_none());
     }
 
     #[test]

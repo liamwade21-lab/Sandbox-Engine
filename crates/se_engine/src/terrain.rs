@@ -42,6 +42,7 @@ use crate::data::SeData;
 mod bindings;
 mod gradients;
 mod lava;
+pub(crate) mod snow;
 mod setback;
 mod order;
 use crate::surface_tex::{BiomeUniform, SOIL_WRAP_M, SurfaceTextures};
@@ -1080,6 +1081,10 @@ pub struct Terrain {
     layers: Option<Arc<TerrainLayers>>,
     /// Height grids of loaded nodes, for ground-height queries.
     node_heights: NodeMap<TileKey, Arc<Vec<f32>>>,
+    /// Only tiles with loose snow. The walking and drawing code use the same samples.
+    snow: NodeMap<TileKey, snow::Grid>,
+    /// A small icy moon can use asteroid relief while retaining an icy crust.
+    ice_rich: bool,
     /// The blocked street cells of each drawn patch near a lava pool.
     town_blocks: NodeMap<TileKey, setback::Blocks>,
     /// Lowest and highest ground of loaded nodes (m above the reference radius), for the LOD.
@@ -1361,6 +1366,9 @@ impl Terrain {
             radius,
             proc,
             lava,
+            ice_rich: surface.diff_map_alpha_ice
+                || surf_gen.classes.bulk == se_core::surface_gen::bulk::AQUARIA
+                || body.class.as_deref().is_some_and(|s| se_core::surface_gen::bulk_of(s) == se_core::surface_gen::bulk::AQUARIA),
             gravity: if gravity.is_finite() && gravity > 0.0 { gravity } else { 1.796 },
             water_spec,
             // SE's defaults (FUN_140166410) until the preset is chosen.
@@ -1399,6 +1407,7 @@ impl Terrain {
             has_ocean,
             layers: None,
             node_heights: NodeMap::new(),
+            snow: NodeMap::new(),
             town_blocks: NodeMap::new(),
             node_hrange: NodeMap::new(),
             visible: Vec::new(),
@@ -1863,6 +1872,7 @@ struct DecodedTexture {
 
 struct NodeBuild {
     hot: bool,
+    snow: Option<snow::Grid>,
     setback: Option<setback::Mask>,
     /// Ground followed by its edge walls, sharing the vertices along each edge.
     mesh: Mesh,
@@ -1906,7 +1916,7 @@ impl Plugin for TerrainPlugin {
                 // the near plane in to the ground, and `sync_camera_transform` sets it each frame from
                 // the reference sphere, kilometres below high ground (11 km on Eris, so the near
                 // plane sat 11 m out and cut away the ground in front of a camera 1.5 m up).
-                (update_eclipses, update_terrain, lava::sync_vents, cull_sea_patches, keep_camera_above_ground, update_node_transforms)
+                (update_eclipses, update_terrain, lava::sync_vents, snow::sync, cull_sea_patches, keep_camera_above_ground, update_node_transforms)
                     .chain()
                     .after(UniverseSet::Camera)
                     .before(UniverseSet::FloatingOrigin)
@@ -2102,6 +2112,7 @@ fn decode_height(bytes: &[u8]) -> Option<HeightTile> {
 
 struct BuildInput {
     key: TileKey,
+    snow: Option<snow::Climate>,
     radius: f64,
     surface: SurfaceParams,
     layers: Arc<TerrainLayers>,
@@ -2288,6 +2299,7 @@ fn build_node(input: BuildInput) -> NodeBuild {
     let started = std::time::Instant::now();
     let BuildInput {
         key,
+        snow,
         radius,
         surface,
         layers,
@@ -2452,6 +2464,17 @@ fn build_node(input: BuildInput) -> NodeBuild {
             dirs.push(p.normalize().as_vec3().to_array());
         }
     }
+    // Deposit on the actual height grid so collision, plants, props and shadows
+    // see the same snowbank. Skirts and the ocean still use the unmodified radial.
+    let snow = snow.and_then(|climate| {
+        if ocean && heights.iter().all(|h| *h <= 0.0) { return None; }
+        let mask = snow::Maps::read(key, &layers, &caches, &vfs);
+        climate.settle(key, &mask, &mut positions, &mut normals, &mut heights, |u, v, dir| {
+            if let Some(p) = pools { p.heat(key.face, u, v) }
+            else if field.is_some() { ground(u, v, dir).1 }
+            else { 0.0 }
+        })
+    });
     // The parent's surface at each vertex: its own vertices (every other one of ours)
     // coarser detail) and, between them, the midpoints of its straight edges and diagonals.
     let nc = (GRID - 1) / 2 + 3;
@@ -2569,7 +2592,7 @@ fn build_node(input: BuildInput) -> NodeBuild {
     for edge in &edges {
         let base = positions.len() as u32;
         for &(i, j) in edge {
-            let p = at(i, j);
+            let p = center + Vec3::from_array(positions[j * GRID + i]).as_dvec3();
             let down = p - p.normalize() * skirt;
             positions.push((down - center).as_vec3().to_array());
             normals.push(normals[(j * GRID + i) as usize]);
@@ -2637,6 +2660,13 @@ fn build_node(input: BuildInput) -> NodeBuild {
             .with_inserted_attribute(ATTRIBUTE_BODY_DIR, wd)
             .with_inserted_indices(Indices::U32(wi))
     });
+    if let Some(cover) = snow.as_ref() {
+        // On the ground only. Sea vertices above still need unit directions.
+        for (d, uv) in dirs.iter_mut().zip(&uvs) {
+            let index = |v: f32| (v * (GRID - 1) as f32).round() as usize;
+            *d = snow::vertex_data(cover[index(uv[1]) * GRID + index(uv[0])], 0.0);
+        }
+    }
     // Draw the walls after their own grid. terrain/order.rs also puts any
     // nearer neighbour first so it can hide the walls before they are shaded.
     let mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
@@ -2652,6 +2682,7 @@ fn build_node(input: BuildInput) -> NodeBuild {
     debug!("node {key:?} built in {:.1} ms", started.elapsed().as_secs_f64() * 1e3);
     NodeBuild {
         hot,
+        snow: snow.map(|v| snow::Grid::new(v, radius * size * std::f64::consts::FRAC_PI_2)),
         setback,
         mesh,
         grid_heights,
@@ -3339,6 +3370,12 @@ fn update_terrain(
             if u.soil_tile.z <= 1024.0 && !terrain.giant() {
                 node.insert(lava::VentPatch { key, hot: build.hot });
             }
+            if let Some(grid) = build.snow {
+                if grid.samples.is_some() {
+                    node.insert(snow::Patch { key });
+                }
+                terrain.snow.insert(key, grid);
+            }
             // The sea surface shares the node's centre, transform, visibility and `Disabled`.
             if let (Some(wm), Some(wmat)) = (build.water, water_mat) {
                 let extent_m = terrain.radius * node_angle(key.level);
@@ -3602,6 +3639,7 @@ fn update_terrain(
             drop(tex_cache);
             let input = BuildInput {
                 key,
+                snow: snow::Climate::for_tile(terrain, key, body, light),
                 radius: terrain.radius,
                 surface: terrain.surface.clone(),
                 layers: layers.clone(),
@@ -3906,6 +3944,7 @@ const SHELL_JOBS_MAX: usize = 16;
 /// Drops a built node: its entities and its light record.
 fn drop_node(commands: &mut Commands, terrain: &mut Terrain, k: TileKey) {
     terrain.node_heights.remove(&k);
+    terrain.snow.remove(&k);
     terrain.town_blocks.remove(&k);
     terrain.node_hrange.remove(&k);
     if let Some(slot) = terrain.nodes.remove(&k) {
@@ -4568,6 +4607,7 @@ mod tests {
     fn ground_draw_keeps_all_four_edge_walls_and_a_separate_height_grid() {
         let t = test_terrain(6.4e6);
         let node = build_node(BuildInput {
+            snow: None,
             key: TileKey { face: CubeFace::PosZ, level: 13, row: 3100, col: 4010 },
             radius: t.radius,
             surface: t.surface.clone(),

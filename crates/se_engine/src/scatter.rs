@@ -196,6 +196,7 @@ struct CellSlot {
 struct PageSlot {
     page: u32,
     used: u64,
+    snow: u32,
 }
 
 /// The layout in the previous active ScatterFrame. Keep the exact jobs in
@@ -337,7 +338,7 @@ impl Scatter {
         }
         debug_assert_eq!(vertices.len(), PAGE_VERTS as usize);
         uploads.push((page, Arc::new(vertices)));
-        self.pages.insert(key, PageSlot { page, used: frame });
+        self.pages.insert(key, PageSlot { page, used: frame, snow: terrain.snow_corners(&key) });
         Some(page)
     }
 }
@@ -382,10 +383,11 @@ pub struct PageGpu {
     pub split_m: f32,
     /// The camera in the node's frame (body frame on the sphere, m from the node's centre).
     pub cam: [f32; 3],
-    pub _pad: f32,
+    /// Local snow at the four corners in UV order, packed as four unorm8.
+    pub snow: u32,
     /// The node's centre direction (body frame, the sphere's).
     pub dir: [f32; 3],
-    pub _pad2: f32,
+    pub split: f32,
 }
 
 /// A placement job (`scatter.wesl` `Job`).
@@ -1047,9 +1049,9 @@ pub(crate) fn update_scatter(
             t: t.as_vec3().to_array(),
             split_m: (edge as f32) * terrain::node_split(key.level, split_scale),
             cam: cam_local.as_vec3().to_array(),
-            _pad: 0.0,
+            snow: p.snow,
             dir: direction.as_vec3().to_array(),
-            _pad2: 0.0,
+            split: terrain::node_split(key.level, split_scale),
         };
     }
     let m = DMat3Ext::from_quat_scale(orient, body.drawn_shape() * k);

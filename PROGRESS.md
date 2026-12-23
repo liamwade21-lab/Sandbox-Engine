@@ -1,6 +1,25 @@
 # Progress
 
-## Now (2026-12-22) Local weather sound
+## Now (2026-12-23) Snow and boot prints
+
+* Cold ground on catalog and generated worlds has snowbanks. The game adds triangles close
+  to your boots. Walk, run, crouch or jump in first person to hear and see each contact.
+  The pack affects ground height. The finer grooves and the rim are visual.
+* The current session keeps 192 impressions, with up to 48 per terrain tile. They stay in place
+  when you fly away and come back. Local snowfall gradually fills them while time runs.
+* Fixed unwanted hops when sprinting over terrain seams. If the check under a boot misses
+  both faces of a seam, it samples just inside the next face and keeps the print centred.
+* 2,137 release tests passed and 199 were skipped. All five startup checks and nine snow
+  scenes passed. A 462 m sprint left 239 alternating prints with 239 crunches. All six
+  test prints filled in during a snowstorm. Pausing or turning off precipitation stopped it.
+* At maximum Landscape LOD both builds can leave out trees when the 2,048 vegetation pages
+  fill up. Changing Landscape LOD kept the same prints from the lowest setting to the highest.
+* At 3440 x 1440 the four final walks averaged 80 to 148 FPS. Other builds were running
+  at different CPU loads. These runs cannot isolate the cost of snow.
+* Run `bash .optimize/bench/snow.sh` for the trail, the sprint, the return trip, cold and dry
+  ground and the generated planet. This build is local. Publish only when asked.
+
+## Earlier (2026-12-22) Local weather sound
 
 * Wind follows the air around the camera. High and Ultra add rain on land and water, snow, dust
   and thunder from the visible lightning. Settings > Sound has separate weather and thunder levels.

@@ -14,6 +14,8 @@ Run these from the workspace root.
 * Launch `target\release\spaceengine-rs.exe` or use `cargo run --release -p se_engine`.
 * Launch the separate demo with `cargo run --release -p se_engine --bin atmo_demo`.
 * Test with `cargo test --release --locked -p se_core -p se_engine -p skate-sim --lib --bins --no-fail-fast`.
+  Use a temporary directory outside the checkout for `TEMP` and `TMP` during the suite.
+  The standalone download test checks that it cannot find project assets in a parent folder.
 
 ## Paths and tests
 
@@ -32,6 +34,11 @@ Run `bash .optimize/bench/weather.sh` for weather and `bash .optimize/bench/flig
 gas giants, cloud transitions and Io. Run `bash .optimize/bench/lava.sh` for dry high ground,
 catalog lava, and generated planets and moons. These use game captures. Allow the shader cache to warm up.
 Run `bash .optimize/bench/weather_audio.sh` for the live lightning, precipitation, dust and sound check.
+Run `bash .optimize/bench/snow.sh` for walking, jumping, sprinting, icy moons, a generated planet and dry controls.
+It checks the actual sound voices, so use an enabled audio device. For a silent test use
+`cargo test --release --locked -p se_engine --bin spaceengine-rs snow`.
+Set `SE_SNOW_TRACE=1` with `RUST_LOG=warn,spaceengine_rs=info` to log cover at `sbx where`, contacts,
+mesh sizes, playback speed and fresh snow. Add `SE_SANDBOX_SOUNDS=1` to log voices that started.
 For sliders use `uiclick X Y down; wait 5; uiclick X Y up` in a scripted run with `SE_UI_OPEN=settings`.
 Use `cargo test --release --locked -p se_engine --bin spaceengine-rs volumetric_clouds::audio`
 for the mixer and echo tests without a sound device. Set `SE_WEATHER_MIX_F32` to a new file in

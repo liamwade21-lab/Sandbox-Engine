@@ -394,7 +394,7 @@ pub fn weapon_frame(time: Res<Time<Real>>, input: Res<WalkInput>, assets: Res<Gm
     sb.rotating = false;
     // A fall too hard hurts: Garry's Mod's sandbox takes a flat 10 (`mp_falldamage 0`).
     for ev in &sb.events {
-        if let super::Event::Land(speed) = ev {
+        if let super::Event::Land { speed, .. } = ev {
             if *speed > super::movement::SAFE_FALL_SPEED {
                 ar.health -= 10;
                 if ar.health <= 0 {
