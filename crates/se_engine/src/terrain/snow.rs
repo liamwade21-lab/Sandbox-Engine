@@ -17,6 +17,9 @@ pub(crate) use tracks::{Foot, SnowSurface, Tracks, Trail};
 const SIDE: usize = GRID - 1;
 const COUNT: usize = GRID * GRID;
 const MAX_EDGE_M: f64 = 48.0;
+// Beyond this spacing only the material is needed. No fine map requests,
+// collision samples, tracks or snow meshes for distant terrain.
+const GRID_SPACING_M: f32 = 64.0;
 
 #[cfg(test)]
 pub(crate) fn test_patch(cover: f32) -> (Terrain, DVec3) {
@@ -109,13 +112,9 @@ pub(super) struct Climate {
 }
 
 impl Climate {
-    pub(super) fn for_tile(t: &Terrain, key: TileKey, body: &SystemBody, light: &BodyLighting) -> Option<Self> {
-        let spacing = (t.radius * std::f64::consts::FRAC_PI_2 * key.uv_rect().2 / SIDE as f64) as f32;
+    pub(super) fn for_body(t: &Terrain, body: &SystemBody, light: &BodyLighting) -> Option<Self> {
         let mean = t.proc.temperature_k as f32;
-        // Cover must extend well beyond the material's last visible pixel
-        // even at low LandLOD. Physical banks use a much smaller radius.
-        if spacing >= 64.0
-            || t.giant()
+        if t.giant()
             || !mean.is_finite()
             || mean <= 0.0
             || mean > 365.0
@@ -154,9 +153,26 @@ impl Climate {
             cap: g.v(sg::ICECAP_LATITUDE),
             pole: g.v(sg::CLIMATE_POLE),
             snow_m,
-            spacing,
+            spacing: 0.0,
             gravity: t.gravity,
         })
+    }
+
+    pub(super) fn for_tile(self, key: TileKey) -> Option<Self> {
+        let edge = self.radius * std::f64::consts::FRAC_PI_2 * key.uv_rect().2;
+        let spacing = (edge / SIDE as f64) as f32;
+        (spacing < GRID_SPACING_M).then_some(Self { spacing, ..self })
+    }
+
+    /// The last shared climate vector feeds snow.wesl on every level,
+    /// including the first coarse mesh visible during a fast approach.
+    /// Zero is reserved for a body on which snow cannot settle.
+    pub(super) fn material(self) -> Vec4 {
+        let flags = 1 | (self.moist as u32) << 1 | (self.icy as u32) << 2
+            | (self.polar_frost as u32) << 3 | (self.locked as u32) << 4
+            | (self.ocean as u32) << 5 | (self.mapped as u32) << 6;
+        let generated = if self.mapped { 0.0 } else { ramp(0.89, 0.93, self.pole) };
+        Vec4::new(flags as f32, self.cap, self.snow_m.min(1.0e20), generated)
     }
 
     fn cover(&self, dir: Vec3, height: f32, grade: f32, map: Vec2) -> f32 {
@@ -180,7 +196,11 @@ impl Climate {
             0.0
         };
         if self.moist {
-            loose = loose.max(frost);
+            // On mapped, rotating worlds, leave lowlands exposed where
+            // the pack thaws in summer. The map supplies permanent ice
+            // below that line. Cold worlds stay frozen all year.
+            let thaw = if self.mapped && !self.locked { 15.0 * b * ramp(255.0, 280.0, self.mean) } else { 0.0 };
+            loose = loose.max(1.0 - ramp(261.0, 268.0, temp + thaw));
         }
         if self.polar_frost {
             // Cold, dry atmospheres leave powder around the poles even

@@ -35,8 +35,11 @@ gas giants, cloud transitions and Io. Run `bash .optimize/bench/lava.sh` for dry
 catalog lava, and generated planets and moons. These use game captures. Allow the shader cache to warm up.
 Run `bash .optimize/bench/weather_audio.sh` for the live lightning, precipitation, dust and sound check.
 Run `bash .optimize/bench/snow.sh` for walking, jumping, sprinting, icy moons, a generated planet and dry controls.
+Run `bash .optimize/bench/snow_distance.sh` to check the same snow from 15 m to 6 km,
+with and without a storm, in fast flight and after landing. It also checks low detail terrain,
+temperate lowlands and an icy moon. Keep `SE_SANDBOX` unset for this flight.
 Run `bash .optimize/bench/snow_mods.sh` for prop contacts, Viltrumite, Skate 3 and Sidewinder.
-Both scripts check actual sound playback, so use an enabled audio device. For a silent test use
+All three scripts check actual sound playback, so use an enabled audio device. For a silent test use
 `cargo test --release --locked -p se_engine --bin spaceengine-rs snow`.
 The shipped modding guide is `crates/se_engine/assets/mods/README.md`. Ground contact with snow
 is recommended for mods. Keep normal controls and flight rules intact.

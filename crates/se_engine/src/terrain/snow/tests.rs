@@ -87,6 +87,52 @@ fn coarse_ground_keeps_the_same_cover_without_retaining_a_walking_grid() {
 }
 
 #[test]
+fn distant_snow_outlives_the_interactive_grid_on_a_cold_generated_world() {
+    let c = Climate { radius: 4_282_000.0, mapped: false, mean: 206.3, ..climate() };
+    let key = |level| TileKey { face: CubeFace::PosX, level, col: 0, row: 0 };
+    let near = c.for_tile(key(18)).unwrap();
+    assert!(c.for_tile(key(10)).is_none());
+    assert!(c.for_tile(key(0)).is_none());
+    assert_eq!(near.material(), c.material());
+    let m = c.material();
+    assert!(m.is_finite() && m.x as u32 & 2 != 0);
+    assert_eq!(m.w, 1.0);
+    assert_eq!(near.cover(Vec3::X, 3550.0, 0.02, Vec2::ZERO), 1.0);
+    assert_eq!(near.cover(Vec3::X, -10.0, 0.02, Vec2::ZERO), 0.0);
+    let ground = crate::shader_text::shader("planet.wesl");
+    assert!(ground.contains("settled_snow(climate,"));
+    assert!(ground.contains(&format!("planet.soil_tile.z >= {:.1}", GRID_SPACING_M * SIDE as f32)));
+    assert!(!ground.contains("powder_fade"));
+}
+
+#[test]
+fn mapped_lowlands_thaw_while_high_ground_and_permanent_ice_keep_snow() {
+    let earth = Climate { mean: 281.6, ..climate() };
+    let at = |lat: f32| Vec3::new(lat.to_radians().cos(), lat.to_radians().sin(), 0.0);
+    assert_eq!(earth.cover(at(53.0), 150.0, 0.02, Vec2::ZERO), 0.0);
+    assert_eq!(earth.cover(at(53.0), 150.0, 0.02, Vec2::X), 1.0);
+    assert_eq!(earth.cover(at(53.0), 3000.0, 0.02, Vec2::ZERO), 1.0);
+    assert_eq!(earth.cover(at(68.4), 535.0, 0.02, Vec2::ZERO), 1.0);
+    let frozen = Climate { mean: 231.0, ..earth };
+    assert_eq!(frozen.cover(at(53.0), 150.0, 0.02, Vec2::ZERO), 1.0);
+}
+
+#[test]
+fn distant_material_distinguishes_mapped_caps_ice_and_synchronous_nights() {
+    let mapped = climate().material();
+    assert_eq!(mapped.w, 0.0);
+    assert_eq!(mapped.y, climate().cap);
+    assert!(mapped.z.is_finite() && mapped.z > 1.0e6);
+    let locked = Climate { locked: true, snow_m: 2500.0, mapped: false, ..climate() }.material();
+    assert_ne!(locked.x as u32 & 16, 0);
+    assert_eq!(locked.z, 2500.0);
+    let dry = Climate { moist: false, ocean: false, polar_frost: true, ..climate() };
+    assert_eq!(dry.material().x as u32 & (2 | 4 | 8 | 32), 8);
+    let icy = Climate { icy: true, polar_frost: false, ..dry };
+    assert_eq!(icy.material().x as u32 & (2 | 4 | 8 | 32), 4);
+}
+
+#[test]
 fn snow_vertices_have_a_distinct_tag_and_both_shader_channels() {
     let v = vertex_data(0.91, 0.7);
     assert_eq!(v, [0.91, 0.7, 2.0]);

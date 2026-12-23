@@ -1,6 +1,17 @@
 # Progress
 
-## Now (2026-12-23) Sandbox Engine 1.8.0
+## Now (2026-12-23) Sandbox Engine 1.8.1
+
+* Settled snow stays on the terrain through climbs, descents and changes in terrain detail.
+  Only nearby patches build banks and footprints. Distant ground uses the same snow line.
+  Mapped ice keeps its markings. Temperate lowlands can thaw while peaks stay snowy.
+* Run `bash .optimize/bench/snow_distance.sh` after changes to either snow calculation.
+  It reproduces the storm on RS 8514-1792-4-961-139 3 and also checks Earth and Ganymede.
+* The Windows ZIP passed all 23 views, all five startup checks and the snow and mod runs.
+  The first Mars walk ended short. The rerun and three more walks each made six prints and sounds.
+  2,152 release tests passed and 199 were skipped. No known blocker.
+
+## Earlier (2026-12-23) Sandbox Engine 1.8.0
 
 * A prop presses the snow at its supports. Loose props slow down. Lifting one with the
   physics gun breaks the trail and releasing it wakes it up. Ground hits throw up powder.

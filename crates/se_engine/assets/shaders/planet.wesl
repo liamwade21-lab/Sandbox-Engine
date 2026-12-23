@@ -8,7 +8,7 @@ import super::atmosphere_common::{AtmParams, ATM_AMBIENT_SCALE, atm_sky_radiance
 import super::eclipse::{EclipseLight, eclipse_light};
 import super::terrain_gradients::noise_tex;
 import super::lava::{lava_swell, lava_lake, lava_eruption, lava_globule};
-import super::snow::{snow_surface, powder_fade};
+import super::snow::{snow_surface, settled_snow, FRESH_SNOW};
 import super::usim::blackbody::{knee_glow};
 import super::cloud_cover::{weather_cover, weather_shaped, climb_dist};
 import super::gas_giant::{GiantParams, gas_giant_albedo, gg_fbm, gg_hash, gg_hash1, gg_isf, gg_noise, gg_rotate};
@@ -501,10 +501,7 @@ fn vertex(v: Vertex) -> VertexOut {
         let scale = length(world_from_local[0].xyz);
         let w0 = (world_from_local * vec4<f32>(local, 1.0)).xyz;
         var fade = clamp(2.0 - length(w0) / max(scale, 1e-30) / 1000.0, 0.0, 1.0);
-        if powder.x > 0.0 {
-            let depth = powder.x * powder_fade(length(w0) / max(scale, 1e-30), lit[planet.slot].flags.y);
-            fade *= 1.0 - smoothstep(0.0, 0.8, depth);
-        }
+        fade *= 1.0 - smoothstep(0.0, 0.8, powder.x);
         // The Viltrumite mod's hero: his feet and his shadow's plane go by the ground's heights, which don't hold the stones, so they
         // hold still round his soles' place on the ground and along his shadow from there (the normal maps keep them), as much as
         // `hero.w` says. With the mod off, nothing.
@@ -2477,9 +2474,21 @@ fn lit_ground(in: VertexOut, n_se: vec3<f32>, up: vec3<f32>, l: vec3<f32>, pos_k
     var rough = sample_rough;
     var fade = 0.0;
     let range_m = length(in.world_pos) * planet.planet.w / max(in.centre.w, 1e-30);
-    // A continuous blanket hides the soil before it reaches full depth.
-    // Keep its texture lookups for exposed ground and the distant blend.
-    let cover = smoothstep(0.0, 0.8, in.world_normal.w) * powder_fade(range_m, lit[planet.slot].flags.y) * (1.0 - sg.weight);
+    var mapped_water = 0.0;
+    if planet.rect_water.w > 0.5 {
+        mapped_water = textureSample(water_tex, water_smp, tile_uv(planet.rect_water, in.uv)).r;
+    }
+    // Only the source of the mask changes. Trade the walking grid for the
+    // same snow line on the planet, never for bare soil. A coarse parent can
+    // be the first visible patch underfoot after a jump or a fast descent.
+    let climate = biomes.climate[11];
+    let broad = select(smoothstep(160.0, 840.0, range_m), 1.0, planet.soil_tile.z >= 2048.0);
+    var amount = in.world_normal.w;
+    if broad > 0.0 && climate.x > 0.0 && planet.water.w < 0.5 {
+        let distant = settled_snow(climate, planet.proc_params.z, bdir, g_sun_body, in.height, slope, map_rgb, mapped_water);
+        amount = mix(amount, distant, broad);
+    }
+    let cover = smoothstep(0.0, 0.8, amount) * (1.0 - sg.weight) * (1.0 - smoothstep(0.0, 0.012, basin));
     if biomes.flags.y > 0.5 {
         let sc = soil_coords(in);
         fade = clamp(2.0 - range_m / 1000.0, 0.0, 1.0);
@@ -2494,13 +2503,42 @@ fn lit_ground(in: VertexOut, n_se: vec3<f32>, up: vec3<f32>, l: vec3<f32>, pos_k
     var glints = 0.0;
     if cover > 0.0 {
         let xy = planet.soil_tile.xy + in.uv * planet.soil_tile.z;
-        let pack = snow_surface(xy, g_footprint_m, normalize(in.world_normal.xyz), in.tangent_u,
+        // At distance the normal tile resolves hills and ridges much better
+        // than the mesh. Keep their light and shade as the grains get smaller.
+        let base = normalize(mix(in.world_normal.xyz, n, broad));
+        let pack = snow_surface(xy, g_footprint_m, base, in.tangent_u,
             normalize(-in.world_pos), l, in.up.w);
-        albedo = mix(albedo, pack.diffuse, cover);
+        // Retain large scale variation in the planet's terrain without
+        // allowing the exposed rock's colour to bleed through deep snow.
+        let relief = mix(1.0, 0.83 + 0.20 * sqrt(clamp(luma(albedo), 0.0, 1.0)), broad);
+        var diffuse = pack.diffuse * relief;
+        // The colour map of an icy moon already shows the surface ice,
+        // including dark fractures and impact ejecta. Give that ice the
+        // same grains and footprints without painting over its markings.
+        let mapped_ice = textured && (u32(climate.x) & 4u) != 0u;
+        if mapped_ice {
+            diffuse = mix(albedo, FRESH_SNOW, 0.02) * (pack.diffuse / FRESH_SNOW);
+        } else if g_footprint_m < 160.0 {
+            // Broad patches of wind packed snow remain visible after the
+            // grains fall below a pixel. Work in body space so the texture
+            // crosses tile boundaries and stays put during flight.
+            let p = bdir * planet.proc_params2.x;
+            let bed = vnoise(p / 320.0);
+            var drift = 0.085 * bed * (1.0 - smoothstep(52.0, 160.0, g_footprint_m));
+            if g_footprint_m < 18.0 {
+                let streak = vnoise(p * vec3<f32>(0.012, 0.031, 0.019) + vec3<f32>(bed * 2.0));
+                drift += 0.075 * streak * (1.0 - smoothstep(5.0, 18.0, g_footprint_m));
+            }
+            diffuse *= 1.0 + drift;
+        }
+        albedo = mix(albedo, diffuse, cover);
         ns = normalize(mix(ns, pack.normal, cover));
         rough = mix(rough, 0.69 - 0.22 * in.up.w, cover);
         glints = pack.glints * cover;
-        ice *= 1.0 - cover;
+        // Keep the mapped ice glint where the grains are unresolved.
+        if !mapped_ice {
+            ice *= 1.0 - cover;
+        }
     }
     // The vegetation (scatter.rs; light record flags z the kind, w the trees' range): the forest
     // floor darkens under the trees, and from where they end the ground draws the forest's crowns
@@ -2610,7 +2648,7 @@ fn lit_ground(in: VertexOut, n_se: vec3<f32>, up: vec3<f32>, l: vec3<f32>, pos_k
         // Not on the water (its mask; the lights bleed over rivers and bays).
         var dry = 1.0;
         if planet.rect_water.w > 0.5 {
-            dry = 1.0 - smoothstep(0.2, 0.6, textureSample(water_tex, water_smp, tile_uv(planet.rect_water, in.uv)).r);
+            dry = 1.0 - smoothstep(0.2, 0.6, mapped_water);
         }
         let lum = max(lt.r, max(lt.g, lt.b));
         // (Throw: none where a collision left no settlement by US's tests.)
@@ -2812,7 +2850,7 @@ fn lit_ground(in: VertexOut, n_se: vec3<f32>, up: vec3<f32>, l: vec3<f32>, pos_k
         let c = shore_code(in);
         s.water = clamp(0.5 - c / max(fwidth(c), 1e-4), 0.0, 1.0);
         if planet.rect_water.w > 0.5 {
-            s.water = textureSample(water_tex, water_smp, tile_uv(planet.rect_water, in.uv)).r;
+            s.water = mapped_water;
         }
     }
     // Throw: where the collision changed the ground, its tile decides where SE's sea is (shown where the simulation's

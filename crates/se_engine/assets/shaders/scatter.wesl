@@ -10,7 +10,6 @@
 
 import super::surface_class::{terra_noise_at, terra_climate_noise_at, snow_vary_at, se_terra_snow_at, se_terra_climate_at, plants_ptf_at, se_terra_weights_at};
 import super::vegetation::{map_noise, map_forest, veg_classes, lin_to_srgb255};
-import super::snow::powder_fade;
 import super::settlement::settlements;
 // Throw's dent in the ground and what still stands on it: the ground's own functions (planet.wesl reads the same).
 import super::usim::surface::dent::{dent_coord, dent_displacement, dent_alive};
@@ -1004,7 +1003,9 @@ fn lift(cell: Cell, f_in: vec2<f32>) -> Lift {
         let corners = unpack4x8unorm(info.snow);
         let st = g / 32.0;
         let rows = mix(corners.xz, corners.yw, st.x);
-        o.powder = mix(rows.x, rows.y, st.y) * powder_fade(length(o.p.xyz - info.cam), info.split);
+        // Keep the branches and the buried grass tied to their patch of
+        // ground while the camera moves. The plants have their own LOD.
+        o.powder = mix(rows.x, rows.y, st.y);
     }
     o.va = va;
     o.vb = vb;

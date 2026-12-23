@@ -116,7 +116,8 @@ pub const CLIMATE_VECS: usize = 12;
 /// 6 (Randomize, 1 tidally locked / -1), 7 (hillsFreq, hillsMagn, generator, craterSqrtDensity),
 /// 8 (drivenDarkening, venusMagn), and for the airless colour (tg_selena_color, tg_asteroid_color):
 /// 9 (craterFreq, craterOctaves, craterRayedFactor, cracksFreq), 10 (cracksOctaves, and the
-/// generator's hillsFraction and hills2Fraction thresholds, mainFreq).
+/// generator's hillsFraction and hills2Fraction thresholds, mainFreq). The ground binding
+/// fills 11 with the snow climate (see terrain/snow.rs), even without a biome preset.
 pub fn climate_uniform(g: &se_core::surface_gen::SurfaceGen, bump_m: f64, ocean: bool, tidal_lock: bool) -> [Vec4; CLIMATE_VECS] {
     use se_core::surface_gen as sg;
     let v = |i: usize| g.v(i);

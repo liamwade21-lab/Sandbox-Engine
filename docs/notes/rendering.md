@@ -52,8 +52,13 @@ out of it on 2026-11-29, word for word. Read it before working in this area; kee
 
 * `terrain/snow.rs` adds the banks to the same height samples as collision. The coverage uses
   the body's ice, water, climate, relief and maps. Hot ground, water and cliffs shed the snow.
-  The broader coverage blends by pixel distance in `snow.wesl`. A hard switch by tile level
-  shows a sawtooth from above. The plant pages carry four cover samples in their former padding.
+  Keep `Climate::cover` and `settled_snow` in `snow.wesl` together. The same climate travels in
+  `biomes.climate[11]` for every patch. The ground shader blends from the walking grid to the
+  snow line on the underlying terrain. Coarse parents use that snow line even during a rapid descent.
+  Only small surface details should disappear with distance. Keep the colour of mapped ice on
+  icy moons. On temperate mapped worlds, lowlands can thaw while peaks stay white. The plant
+  pages carry four cover samples.
+  Run `bash .optimize/bench/snow_distance.sh` after changing either snow calculation.
 * `terrain/snow/mesh.rs` bisects triangles on workers. It swaps the drawn mesh only when ready
   and restores the ordinary patch on exit. The two sides of each shared edge use the same
   midpoint. The finest cuts follow the soles. The banks affect movement, the last few

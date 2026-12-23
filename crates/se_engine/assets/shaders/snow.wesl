@@ -8,11 +8,40 @@ struct Powder {
     glints: f32,
 };
 
-// Blend by the distance to the pixel, not by the discrete level of a
-// quadtree patch. Leave a guard band for the lowest terrain quality.
-fn powder_fade(metres: f32, split: f32) -> f32 {
-    let far = 720.0 * clamp(split, 0.25, 2.2);
-    return 1.0 - smoothstep(0.03, 1.0, metres / far);
+// Same deposits as terrain/snow.rs Climate::cover. Distant patches use
+// the maps already sampled for this pixel instead of loading full resolution
+// land and water tiles for their four corners. Nothing here depends on the eye.
+fn settled_snow(climate: vec4<f32>, mean: f32, dir: vec3<f32>, sun: vec3<f32>,
+                height: f32, slope: f32, rgb: vec3<f32>, water: f32) -> f32 {
+    let flags = u32(climate.x);
+    let ocean = (flags & 32u) != 0u;
+    if flags == 0u || water >= 0.55 || slope >= 0.46 || (ocean && height <= 0.0) {
+        return 0.0;
+    }
+    let lat = select(abs(dir.y), 1.0 - dot(dir, sun), (flags & 16u) != 0u);
+    let b = min(lat, 1.0);
+    let temp = mean + 40.0 * (0.35 - b * b) - 50.0 * max(0.0, b - 0.7) - 0.0065 * max(0.0, height);
+    let thaw = select(0.0, 15.0 * b * smoothstep(255.0, 280.0, mean), (flags & 64u) != 0u && (flags & 16u) == 0u);
+    var amount = select(0.0, 1.0 - smoothstep(261.0, 268.0, temp + thaw), (flags & 2u) != 0u);
+    if (flags & 8u) != 0u {
+        let frost = 1.0 - smoothstep(261.0, 268.0, temp);
+        amount = max(amount, smoothstep(0.978, 0.997, b) * frost);
+    }
+    if climate.w > 0.0 {
+        let cap = smoothstep(-0.004, 0.012, lat - climate.y);
+        let peak = smoothstep(0.0, 100.0, height - climate.z);
+        amount = max(amount, max(cap, peak) * climate.w);
+    }
+    let ice = min(rgb.r, min(rgb.g, rgb.b));
+    let white = smoothstep(0.22, 0.55, ice) * (1.0 - smoothstep(0.10, 0.25, max(rgb.r, max(rgb.g, rgb.b)) - ice));
+    if (flags & 4u) != 0u {
+        amount = max(amount, (0.79 + 0.21 * white) * (1.0 - smoothstep(263.0, 279.0, temp)));
+    }
+    if mean < 320.0 {
+        amount = max(amount, white * (1.0 - smoothstep(277.0, 291.0, temp)));
+    }
+    let shore = select(1.0, smoothstep(0.05, 0.7, height), ocean);
+    return amount * (1.0 - smoothstep(0.10, 0.55, water)) * shore * (1.0 - smoothstep(0.12, 0.46, slope));
 }
 
 fn ice_hash(ij: vec2<f32>) -> f32 {
@@ -39,11 +68,16 @@ fn ice_field(p: vec2<f32>) -> vec3<f32> {
     return vec3<f32>(mix(ab, cd, t.y) - 0.5, dt * vec2<f32>(mix(b - a, d - c, t.y), cd - ab));
 }
 
+const FRESH_SNOW: vec3<f32> = vec3<f32>(0.835, 0.900, 0.965) * 0.925;
+
 fn snow_surface(xy: vec2<f32>, footprint: f32, base: vec3<f32>, east: vec3<f32>,
                 view: vec3<f32>, light: vec3<f32>, pressure: f32) -> Powder {
+    if footprint >= 2.4 {
+        return Powder(FRESH_SNOW, base, 0.0);
+    }
     let dune = ice_field(xy * vec2<f32>(0.18, 0.51));
     let drift = 1.0 - smoothstep(0.45, 2.4, footprint);
-    let reflectance = vec3<f32>(0.835, 0.900, 0.965) * (0.925 + 0.145 * dune.x * drift);
+    let reflectance = FRESH_SNOW * (1.0 + (0.145 / 0.925) * dune.x * drift);
     if footprint >= 0.4 {
         return Powder(reflectance, base, 0.0);
     }

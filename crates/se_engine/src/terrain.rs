@@ -3082,6 +3082,7 @@ fn update_terrain(
         // Poll finished builds.
         let shadow = terrain.layers.as_ref().and_then(|l| terrain.shadow_clouds(l));
         let thermal = thermal_uniform(terrain, light);
+        let snow_climate = snow::Climate::for_body(terrain, body, light);
         let keys = terrain.loading.clone();
         let glow_atmo_u = terrain.glow_atmo(emission.scale()).extend(terrain.last_street);
         let setup_start = std::time::Instant::now();
@@ -3272,6 +3273,8 @@ fn update_terrain(
                     uniform: default(),
                     u,
                     biomes: terrain.biome_binding.upgrade().unwrap_or_else(|| {
+                        let mut biome_u = biome_u;
+                        biome_u.climate[11] = snow_climate.map_or(Vec4::ZERO, snow::Climate::material);
                         let binding = Arc::new(bindings::Biomes::new(biome_u));
                         terrain.biome_binding = Arc::downgrade(&binding);
                         binding
@@ -3639,7 +3642,7 @@ fn update_terrain(
             drop(tex_cache);
             let input = BuildInput {
                 key,
-                snow: snow::Climate::for_tile(terrain, key, body, light),
+                snow: snow_climate.and_then(|c| c.for_tile(key)),
                 radius: terrain.radius,
                 surface: terrain.surface.clone(),
                 layers: layers.clone(),
