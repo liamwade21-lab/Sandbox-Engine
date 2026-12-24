@@ -45,13 +45,17 @@ paired_shot rings
 cmd+="; surface 0 -180 12000 -89.999 0; wait 580"
 paired_shot colony
 
-# A level 3 civilization sharing its home moon with lava and ordinary oceans.
+# A level 3 civilization on a moon where extra lava used to erase towns.
 cmd+="; date 2026-12-22 17:03:38; select 2MASSW J1338261+414034; wait 230; go 300000000; wait 620"
 cmd+="; select 2MASSW J1338261+414034 4.3; fov 54"
 cmd+="; surface 14.9 -13.8 520 -89.999 0; wait 1450; shot $d/upper.png"
 cmd+="; surface -14.7 -4.9 510 -89.999 0; wait 950; shot $d/lower.png"
-# Clear the small inlet without losing high rise blocks farther inland.
-cmd+="; surface 14.89 -15.91 11 -89.999 0; wait 1150; shot $d/inlet.png"
+# The original two regions and the former inlet are ordinary lowlands.
+cmd+="; surface 14.89 -15.91 11 -89.999 0; wait 1150; shot $d/valley.png"
+# Also revisit both centres and an edge of the former artificial lakes.
+cmd+="; surface 24.047685 -9.425966 71.788 -89.999 0; wait 950; shot $d/west.png"
+cmd+="; surface 7.810454 8.893851 64.539 -89.999 0; wait 950; shot $d/east.png"
+cmd+="; surface 24.047685 -9.80 11 -89.999 0; wait 1150; shot $d/inlet.png"
 cmd+="; surface 17.17 -14.22 5 -29 105; agl 1150; wait 1700"
 paired_shot towers
 cmd+="; agl off; wait 25"
@@ -112,31 +116,30 @@ print("Colony, brightest row of daytime emission and average at night", stripe.m
 assert light[430:480].mean() < light[380:405].mean() * 0.7, "missing ring shadow"
 assert stripe.max() < 5 and delta("colony").mean() > 25, "daylight stripe or missing colony"
 
-# Count pale town lights next to red lava, not the glow of the lava itself.
-# Count lights away from shore too, so deleting the whole city cannot pass.
-for name in ("upper", "lower"):
+# These sites used to get extensive lava solely from an activity score.
+for name in ("upper", "lower", "valley"):
+    r, g, b = view(name).transpose(2, 0, 1)
+    red = (r > 75) & (r - g > 50) & (r - b > 57)
+    print(name, "former lowland lava", red.sum())
+    assert red.mean() < 0.001, "lowland reflooded"
+    if name != "valley":
+        assert (b > 65).sum() > 12000, "ordinary town lost"
+
+# The original terrain has no lava at these three sites. Check that
+# normal settlements return and that a red lake has not replaced them.
+for name in ("west", "east", "inlet"):
     r, g, b = view(name).transpose(2, 0, 1)
     lava = (r > 75) & (r - g > 50) & (r - b > 57)
-    towns = (g > 63) & (b > 65) & (r - g < 21)
-    near = lava
-    for _ in range(5):
-        p = np.pad(near, 1)
-        near = np.logical_or.reduce([p[y:y+660, x:x+660] for x in range(3) for y in range(3)])
-    bank = near & ~lava
-    print(name, "lava, town and lit shoreline pixels", lava.sum(), towns.sum(), (towns & bank).sum())
-    assert lava.sum() > 60000 and towns.sum() > 12000, "missing lake or settlements"
-    assert (towns & bank).sum() < bank.sum() * 0.025, "towns reach the molten shore"
+    towns = (g > 45) & (b > 45) & (r - g < 21)
+    print(name, "false lava and town pixels", lava.sum(), towns.sum())
+    assert lava.mean() < 0.001, "extra animated lake at " + name
+    if name != "inlet":
+        assert towns.sum() > 12000, "missing settlements at " + name
 
-# At 11 km a sliver of the lake crosses this crop. No pale roads or lamps on
-# the bank. Nearby downtown should still have lit, detailed 3D streets.
-r, g, b = view("inlet").transpose(2, 0, 1)
-lava = (r > 75) & (r - g > 50) & (r - b > 57)
-towns = (g > 45) & (b > 45) & (r - g < 21)
-assert lava.sum() > 20000 and towns.sum() < 500, "street grid touching the inlet"
 blue = view("towers")[:, :, 2]
 detail = np.abs(np.diff(blue, axis=1)).mean()
-print("Inlet lights, inland building detail", towns.sum(), round(float(detail), 2))
+print("Inland building detail", round(float(detail), 2))
 assert detail > 2.0 and delta("towers").mean() > 12, "missing inland buildings"
 assert view("towersoff").mean() < 12, "building lights ignored the emission switch"
-print("PASS Earth, twilight, ringed colonies, airless and volcanic cities")
+print("PASS Earth, twilight, ringed colonies, airless cities and restored settlements")
 PY

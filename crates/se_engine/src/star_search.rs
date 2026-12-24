@@ -279,7 +279,7 @@ fn catalog_bodies(cat: &Catalog, eph: &Ephemeris, root: u32, jd: f64) -> Vec<Bod
             BodyTag::Moon | BodyTag::DwarfMoon => true,
             _ => continue,
         };
-        let light = se_core::climate::star_light_from(eph, cat, m, jd, &lit);
+        let light = se_core::climate::generation_light_from(eph, cat, m, jd, &lit);
         let completion = cat
             .climate
             .as_ref()
@@ -297,8 +297,9 @@ fn catalog_bodies(cat: &Catalog, eph: &Ephemeris, root: u32, jd: f64) -> Vec<Bod
             class,
             temp: (t.is_finite() && t > 0.0).then(|| se_core::procgen::temperature_class(t as f64)),
             radius_km: b.radius_km,
-            atmosphere: b.block.sub("Atmosphere").is_some(),
-            ocean: b.block.sub("Ocean").is_some(),
+            atmosphere: !b.block.bool("NoAtmosphere").unwrap_or(false)
+                && (b.block.sub("Atmosphere").is_some() || completion.as_ref().is_some_and(|c| c.pressure_atm > 1e-6)),
+            ocean: se_core::climate::has_ocean(&b.block, completion.as_ref()),
             life,
             civ: b.civilization().unwrap_or(0),
         });
@@ -324,22 +325,31 @@ fn catalog_stars(cat: &Catalog, root: u32) -> Vec<StarFacts> {
 /// Facts of a procedural star's system, generated as on arrival: its bodies and its stars (SE's
 /// components of a multiple system, else the star itself).
 fn procedural_system(info: &ProcStarInfo, pos_pc: DVec3, tables: Option<&Arc<se_core::climate::ClimateTables>>) -> (Vec<BodyFacts>, Vec<StarFacts>) {
-    let mut rec = procedural_star_record(info, pos_pc);
-    let (params, seed) = proc_system_input(&rec);
-    let g = se_core::procgen::generate_system_for_search(&params, seed);
-    // SE's life, as on arrival: its life generator on the completed system (system.rs `generate`).
-    let doc = tables.map(|t| {
-        rec.barycenter = g.root_mass_sol.is_some();
-        let mut doc = se_core::sc::parse(&g.sc);
-        se_core::procgen::apply_life_to_doc(&[rec], t.clone(), g.root_mass_sol, &mut doc, se_core::time::J2000);
-        doc
-    });
+    let (g, doc) = completed_system(info, pos_pc, tables);
     let stars = if g.stars.is_empty() {
         vec![StarFacts { name: info.name.clone(), class: SpectralClass::parse(&info.class) }]
     } else {
         g.stars.iter().map(|(n, c)| StarFacts { name: n.clone(), class: SpectralClass::parse(c) }).collect()
     };
     (generated_bodies(g.bodies, doc.as_ref()), stars)
+}
+
+/// The same final inventory for a star browser result and a development
+/// survey. The mass and orbit generator alone cannot predict liquid seas.
+pub(crate) fn completed_system(
+    info: &ProcStarInfo, pos_pc: DVec3, tables: Option<&Arc<se_core::climate::ClimateTables>>,
+) -> (se_core::procgen::GeneratedSystem, Option<se_core::sc::Block>) {
+    let mut rec = procedural_star_record(info, pos_pc);
+    let (params, seed) = proc_system_input(&rec);
+    let mut g = se_core::procgen::generate_system_for_search(&params, seed);
+    // SE's life, as on arrival: its life generator on the completed system (system.rs `generate`).
+    let doc = tables.map(|t| {
+        rec.barycenter = g.root_mass_sol.is_some();
+        let mut doc = se_core::sc::parse(&g.sc);
+        se_core::procgen::complete_doc(&[rec], t.clone(), g.root_mass_sol, &mut doc, se_core::time::J2000, &mut g.bodies);
+        doc
+    });
+    (g, doc)
 }
 
 /// Facts of a generated system's planets and moons, with the life SE's life generator gave them

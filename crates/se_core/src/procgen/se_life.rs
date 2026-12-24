@@ -270,7 +270,11 @@ fn stage(r: &mut SeRng, b: &LifeIn, exotic: bool, panspermia: bool) -> Option<Li
 /// will complete it ([`crate::climate::complete`]) and given `Life` blocks. Returns the number of
 /// bodies with life.
 pub fn apply(cat: &mut Catalog, root: u32, seed: u32, jd: f64) -> usize {
-    let Some((ids, inputs)) = inputs(cat, root, jd) else { return 0 };
+    apply_completed(cat, root, seed, jd, &mut [])
+}
+
+fn apply_completed(cat: &mut Catalog, root: u32, seed: u32, jd: f64, summaries: &mut [super::BodySummary]) -> usize {
+    let Some((ids, inputs)) = inputs(cat, root, jd, summaries) else { return 0 };
     let mut n = 0;
     let mut all = generate(seed, &inputs);
     super::civilization::assign(seed, &inputs, &mut all);
@@ -282,7 +286,7 @@ pub fn apply(cat: &mut Catalog, root: u32, seed: u32, jd: f64) -> usize {
 }
 
 /// The system's bodies (catalog indices) and what the life generator reads of each, in order.
-fn inputs(cat: &Catalog, root: u32, jd: f64) -> Option<(Vec<usize>, Vec<LifeIn>)> {
+fn inputs(cat: &Catalog, root: u32, jd: f64, summaries: &mut [super::BodySummary]) -> Option<(Vec<usize>, Vec<LifeIn>)> {
     let tables = cat.climate.clone()?;
     let name = cat.stars[root as usize].names[0].clone();
     let ids: Vec<usize> = cat
@@ -295,13 +299,39 @@ fn inputs(cat: &Catalog, root: u32, jd: f64) -> Option<(Vec<usize>, Vec<LifeIn>)
         .collect();
     let eph = crate::ephemeris::Ephemeris::new(cat);
     let stars = crate::climate::system_stars(cat, root);
+    // The early mass and orbit pass has only an estimate of the ocean.
+    // Complete each searchable body once, sharing its final climate with
+    // the star browser. Do not feed the summary back into life or terrain.
+    let mut by_name: std::collections::HashMap<_, _> = summaries.iter_mut()
+        .filter(|s| matches!(s.tag, "Planet" | "DwarfPlanet" | "Moon" | "DwarfMoon"))
+        .map(|s| (s.name.clone(), s)).collect();
     let inputs: Vec<LifeIn> = ids
         .iter()
         .map(|&i| {
             let b = &cat.bodies[i];
             let given = b.block.sub("Life").is_some() || b.block.bool("NoLife").unwrap_or(false);
-            let light = crate::climate::star_light_from(&eph, cat, ObjectRef::Body(i as u32), jd, &stars);
+            let light = crate::climate::generation_light_from(&eph, cat, ObjectRef::Body(i as u32), jd, &stars);
             let completed = crate::climate::catalog_body_in(cat, i, &light).and_then(|bi| crate::climate::complete(&tables, &bi).map(|c| (bi, c)));
+            if let Some(summary) = b.names.first().and_then(|name| by_name.get_mut(name)) {
+                summary.has_ocean = crate::climate::has_ocean(&b.block, completed.as_ref().map(|(_, c)| c));
+                if let Some((bi, c)) = &completed {
+                    summary.pressure_atm = c.pressure_atm as f64;
+                    summary.has_atmosphere = !b.block.bool("NoAtmosphere").unwrap_or(false)
+                        && (b.block.sub("Atmosphere").is_some() || c.pressure_atm > 1.0e-6);
+                    summary.t_surf_k = c.t_surf as f64;
+                    summary.t_eq_k = c.t_eq as f64;
+                    summary.tidally_locked = c.locked;
+                    let volq = Classes::new(bi.obj_type, c.bulk, c.t_class, c.pressure_atm, bi.mass_earth, c.ocean_info()).volq;
+                    if (0..=5).contains(&volq) {
+                        let kind = summary.class_desc.split_whitespace().last().unwrap_or(&summary.class);
+                        let temp = crate::surface_gen::TEMP_NAMES[crate::surface_gen::temp_class(c.t_class) as usize];
+                        let air = super::pressure_class(summary.pressure_atm);
+                        let sea = crate::surface_gen::VOLQ_NAMES[volq as usize].to_ascii_lowercase();
+                        summary.class_desc = if sea == air { format!("{temp} {air} {kind}") }
+                            else { format!("{temp} {air} {sea} {kind}") };
+                    }
+                }
+            }
             match completed {
                 Some((bi, c)) if !given => {
                     let classes = Classes::new(bi.obj_type, c.bulk, c.t_class, c.pressure_atm, bi.mass_earth, c.ocean_info());
@@ -357,6 +387,16 @@ fn life_text(l: &LifeOut) -> String {
 /// `root_mass_sol` for a multiple system), `doc` the generator's parsed script, which gets the
 /// `Life` items. Returns the bodies with life.
 pub fn apply_to_doc(stars: &[crate::catalog::StarRecord], tables: std::sync::Arc<crate::climate::ClimateTables>, root_mass_sol: Option<f64>, doc: &mut crate::sc::Block, jd: f64) -> usize {
+    complete_doc(stars, tables, root_mass_sol, doc, jd, &mut [])
+}
+
+/// Apply the same life pass and update the browser's search data with
+/// its completed ocean, atmosphere and temperature. The script, system
+/// seed and sequence of random draws are independent of the summary.
+pub fn complete_doc(
+    stars: &[crate::catalog::StarRecord], tables: std::sync::Arc<crate::climate::ClimateTables>,
+    root_mass_sol: Option<f64>, doc: &mut crate::sc::Block, jd: f64, summaries: &mut [super::BodySummary],
+) -> usize {
     let Some(root) = stars.first() else { return 0 };
     let mut cat = Catalog::new();
     cat.climate = Some(tables);
@@ -369,7 +409,7 @@ pub fn apply_to_doc(stars: &[crate::catalog::StarRecord], tables: std::sync::Arc
     let b0 = cat.bodies.len();
     cat.load_doc(doc.clone(), crate::climate::PROCEDURAL_SOURCE);
     cat.finalize();
-    let n = apply(&mut cat, 0, super::se_system_seed(root), jd);
+    let n = apply_completed(&mut cat, 0, super::se_system_seed(root), jd, summaries);
     let lives: std::collections::HashMap<&str, Vec<&crate::sc::Item>> = cat.bodies[b0..]
         .iter()
         .filter_map(|b| {
@@ -418,6 +458,56 @@ mod tests {
         sys.push(LifeIn { volq: 1, ..earth(4.6) });
         let spread = (0..400u32).filter(|&s| generate(s, &sys)[12].iter().any(|l| l.panspermia)).count();
         assert!(spread > 0, "no panspermia");
+    }
+
+    /// A real inventory comparison against the terrain path, after
+    /// serialization and under a different observation date.
+    #[test]
+    #[ignore = "requires the installed climate tables"]
+    fn ocean_search_matches_the_planets_loaded_on_arrival() {
+        use crate::{climate, ephemeris::Ephemeris, procgen, sc, time::J2000};
+        let root = std::env::var_os("SE_ROOT").map(std::path::PathBuf::from)
+            .unwrap_or_else(|| "D:/SteamLibrary/steamapps/common/SpaceEngine".into());
+        let tables = std::sync::Arc::new(climate::ClimateTables::from_install(&root).unwrap());
+        let (mut wet, mut dry, mut changed) = (0, 0, 0);
+        for k in 0..24u64 {
+            let name = format!("RS 0-8-8-{k}");
+            let s = procgen::StarParams {
+                name: name.clone(), mass_sol: 1., lum_bol: 1., teff: 5778., radius_sol: 1.,
+                age_gyr: 4.6, feh: 0., kind: crate::star::StarKind::Normal, class: None,
+                c_to_o: None, se_seed: Some((k as u32).wrapping_mul(0x9e37_79b9)),
+            };
+            let mut g = procgen::generate_planets(&s, k);
+            let mut cat = Catalog::new();
+            cat.climate = Some(tables.clone());
+            cat.load_sc(&format!(r#"Star "{name}" {{ RA 1 Dec 2 Dist 10 Class "G2V" MassSol 1 Age 4.6 }}"#), "s.sc");
+            let star = cat.stars[0].clone();
+            let mut doc = sc::parse(&g.sc);
+            let estimate = g.bodies.clone();
+            let mut without = doc.clone();
+            let n = complete_doc(std::slice::from_ref(&star), tables.clone(), None, &mut doc, J2000, &mut g.bodies);
+            assert_eq!(n, apply_to_doc(&[star], tables.clone(), None, &mut without, J2000));
+            assert_eq!(format!("{doc:?}"), format!("{without:?}"), "summary changed generated life");
+            cat.load_doc(doc, climate::PROCEDURAL_SOURCE);
+            cat.finalize();
+            let eph = Ephemeris::new(&cat);
+            let stars = climate::system_stars(&cat, 0);
+            for (a, b) in estimate.iter().zip(&g.bodies) {
+                if !matches!(b.tag, "Planet" | "DwarfPlanet" | "Moon" | "DwarfMoon") { continue; }
+                let Some(obj @ crate::catalog::ObjectRef::Body(id)) = cat.find(&b.name) else { panic!("{}", b.name) };
+                let record = &cat.bodies[id as usize];
+                let light = climate::generation_light_from(&eph, &cat, obj, J2000 + 753.2, &stars);
+                let model = climate::catalog_body_in(&cat, id as usize, &light).and_then(|p| climate::complete(&tables, &p));
+                assert_eq!(b.has_ocean, climate::has_ocean(&record.block, model.as_ref()), "{}", b.name);
+                if let Some(model) = model {
+                    assert_eq!(b.t_surf_k, model.t_surf as f64, "{}", b.name);
+                }
+                if b.has_ocean { wet += 1; } else { dry += 1; }
+                if a.has_ocean != b.has_ocean { changed += 1; }
+            }
+        }
+        eprintln!("matched {wet} oceans and {dry} dry bodies, {changed} revised");
+        assert!(wet > 0 && dry > 0 && changed > 0);
     }
 
     /// Life on completed generated systems (reads SE's gas table from the install:
@@ -511,7 +601,7 @@ mod tests {
             cat.load_doc(crate::sc::parse(&g.sc), crate::climate::PROCEDURAL_SOURCE);
             cat.finalize();
             let seed = super::super::se_system_seed(&cat.stars[0]);
-            let Some((_, inputs)) = inputs(&cat, 0, crate::time::J2000) else { continue };
+            let Some((_, inputs)) = inputs(&cat, 0, crate::time::J2000, &mut []) else { continue };
             let mut all = generate(seed, &inputs);
             civ::assign(seed, &inputs, &mut all);
             for (i, (b, ls)) in inputs.iter().zip(&all).enumerate() {
@@ -619,7 +709,7 @@ mod tests {
             cat.load_doc(crate::sc::parse(&g.sc), crate::climate::PROCEDURAL_SOURCE);
             cat.finalize();
             let seed = super::super::se_system_seed(&cat.stars[0]);
-            let Some((_, inputs)) = inputs(&cat, 0, crate::time::J2000) else { continue };
+            let Some((_, inputs)) = inputs(&cat, 0, crate::time::J2000, &mut []) else { continue };
             let plain = generate(seed, &inputs);
             let mut with = generate(seed, &inputs);
             civ::assign(seed, &inputs, &mut with);

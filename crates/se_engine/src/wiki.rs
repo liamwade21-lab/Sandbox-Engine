@@ -76,6 +76,9 @@ fn draw_wiki(
     data: Res<SeData>,
     mut wiki: ResMut<Wiki>,
     i18n: Res<I18n>,
+    worlds: crate::ocean::panel::Worlds,
+    overrides: Res<crate::throw::BodyOverrides>,
+    mut ocean: Local<crate::ocean::panel::Panel>,
 ) -> Result {
     if !hud.show_wiki {
         return Ok(());
@@ -97,6 +100,9 @@ fn draw_wiki(
                 ui.label(i18n.tr("Select an object to read about it."));
                 return;
             };
+            if ocean.show(ui, &i18n, sel, &cam, &data, &worlds, &overrides) {
+                return;
+            }
             match lookup(&wiki.index, cat, sel) {
                 Some(entry) => {
                     ui.heading(entry.loc_name.as_str());

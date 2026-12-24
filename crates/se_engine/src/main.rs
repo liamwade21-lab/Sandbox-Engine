@@ -33,6 +33,7 @@ mod memory;
 mod color_correction;
 mod nebula_raymarch;
 mod nebulae;
+mod ocean;
 mod orbital;
 mod ownership;
 mod hud;
@@ -206,6 +207,7 @@ fn run_game() {
     .add_plugins(viltrumite::ViltrumitePlugin)
     // The sandbox: the first-person player, the props and the Q menu.
     .add_plugins(sandbox::SandboxPlugin)
+    .add_plugins(ocean::OceanPlugin)
     // The Skate 3 physics mod: the skater, his board, his clips and sounds (skate/).
     .add_plugins(skate::SkatePlugin)
     .add_plugins(sidewinder::SidewinderPlugin)

@@ -102,6 +102,7 @@ pub fn handle_requests(
     mut commands: Commands,
     mut sb: ResMut<Sandbox>,
     mut props: ResMut<Props>,
+    bodies: Query<(&SystemBody, &crate::terrain::Terrain)>,
     mut assets: ResMut<GmodAssets>,
     mut msg: ResMut<crate::messages::Messages>,
     mut control: ResMut<ModControl>,
@@ -126,7 +127,19 @@ pub fn handle_requests(
                     continue;
                 };
                 // Where he looks: on what the trace meets, else a little ahead in the air.
-                let (at, normal) = spawn_target(world, sb.eye, sb.forward);
+                let (mut at, mut normal) = spawn_target(world, sb.eye, sb.forward);
+                // Aimed from the air, spawn onto the actual waterline rather
+                // than the bed. Divers can still put things on the bottom.
+                if let Some((body, terrain)) = bodies.iter().find(|(b, t)| b.obj == world.frame.obj && t.has_ocean) {
+                    let sea = super::water::Sea { body, terrain, frame: &world.frame };
+                    if let Some((d, _, false)) = super::water::crossing(sea, sb.eye, sb.forward, at.distance(sb.eye)) {
+                        let separation = (asset.max - asset.min).length() * 0.5 + 0.4;
+                        if d > separation {
+                            at = sb.eye + sb.forward * d;
+                            normal = Vec3::Z;
+                        }
+                    }
+                }
                 // Facing him (`eyeYaw + 180`), level, its box's lowest corner along the surface's normal on the spot.
                 let rot = Quat::from_rotation_z(sb.yaw + std::f32::consts::PI);
                 let lowest = (0..8)

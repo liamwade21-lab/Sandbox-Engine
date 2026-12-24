@@ -66,6 +66,9 @@ pub struct RoadCtx {
     pub level: u32,
     pub spread: f32,
     pub radius: f64,
+    /// Set only on bodies with a physical sea. Map lights can bleed over
+    /// a bay even where the authored water mask is too coarse to see it.
+    pub coast: Option<crate::ocean::HighWater>,
     pub towns: TownSource,
 }
 
@@ -202,6 +205,7 @@ pub struct NodeRoads<'a> {
     face: CubeFace,
     /// The metric of the node the heights are for ([`node_metric`], as the shader's).
     k: f32,
+    land_min_m: f64,
     towns: NodeTowns<'a>,
 }
 
@@ -210,6 +214,9 @@ impl RoadCtx {
     /// radius: where it draws streets, so none over the sea or on land that doesn't suit. A map body's may
     /// read and decode a tile: not for the main thread.
     pub fn town_at(&self, dir: DVec3, height: f32, vfs: &Vfs) -> f32 {
+        if self.coast.as_ref().is_some_and(|bank| height < bank.land_min_m(dir)) {
+            return 0.;
+        }
         match &self.towns {
             TownSource::Field { lo, span, sea, coast, test, fert_min, .. } => {
                 let d = dir.as_vec3().to_array();
@@ -241,7 +248,9 @@ impl RoadCtx {
             }
             TownSource::Lights { lights, water, .. } => NodeTowns::Lights { lights: TileLook::new(lights), water: water.as_ref().map(TileLook::new) },
         };
-        Some(NodeRoads { ctx: self, vfs, face: key.face, k: node_metric(key), towns })
+        let land_min_m = self.coast.as_ref().map_or(f64::NEG_INFINITY, |bank|
+            bank.land_min_m(key.center_dir()) as f64);
+        Some(NodeRoads { ctx: self, vfs, face: key.face, k: node_metric(key), land_min_m, towns })
     }
 }
 
@@ -250,6 +259,9 @@ impl NodeRoads<'_> {
     /// there: towards the height of the roads' middle lines across from the point (`h_at`, the ground's
     /// own heights), fully on a road and its sidewalks, fading out over the bank.
     pub fn level(&self, u: f64, v: f64, dir: DVec3, h: f64, h_at: &dyn Fn(f64, f64, DVec3) -> f64) -> f64 {
+        if h < self.land_min_m {
+            return h;
+        }
         let m = self.ctx.radius * FRAC_PI_2;
         // The face's edge: both faces keep the ground's own height there.
         let edge_m = u.min(1.0 - u).min(v).min(1.0 - v) * m * self.k as f64;
@@ -291,6 +303,9 @@ impl NodeRoads<'_> {
             let (x, y) = cp.face_m(s.centre);
             let (uc, vc) = (x / m, y / m);
             let hc = h_at(uc, vc, self.face.uv_to_dir(uc, vc));
+            if hc < self.land_min_m {
+                continue;
+            }
             // A generated planet's land depends on the height, and the road's is its middle's: land that
             // suits at the point but not on the road gets no road from the shader.
             if let Some(at) = &field {
@@ -313,6 +328,25 @@ mod tests {
     use super::*;
     use se_core::procgen::civilization::nearest_settlement;
 
+    /// A layout (or light map) can admit lots down to the water. Check
+    /// the physical floor independently. Dry planets have no such cutoff.
+    #[test]
+    fn a_lot_on_the_tidal_flat_has_no_lamps_or_city_echo() {
+        let mut ctx = RoadCtx {
+            layout_seed: 91, field_seed: 1234, level: 2,
+            spread: 0., radius: 6.4e6, coast: None,
+            towns: TownSource::Field { lo: -50., span: 3000., sea: false, coast: 0.,
+                test: 1., airless: false, fert_min: 1. },
+        };
+        let vfs = Vfs::new();
+        assert!(ctx.town_at(DVec3::Y, -1., &vfs) > 0.9);
+        ctx.coast = Some(crate::ocean::HighWater::default());
+        for h in [-1., 0., 1.8] {
+            assert_eq!(ctx.town_at(DVec3::Y, h, &vfs), 0.);
+        }
+        assert!(ctx.town_at(DVec3::Y, 2.5, &vfs) > 0.9);
+    }
+
     /// The ground's own rule: inside a settlement's disc, a town stands on land that suits, not over its sea.
     #[test]
     fn a_town_stands_only_on_land_that_suits() {
@@ -324,6 +358,7 @@ mod tests {
             level: 2,
             spread: 0.0,
             radius,
+            coast: Some(crate::ocean::HighWater::default()),
             towns: TownSource::Field { lo: -5000.0, span: 10_000.0, sea: true, coast: 0.0, test: 0.0, airless: false, fert_min: 1.0 },
         };
         let vfs = Vfs::new();

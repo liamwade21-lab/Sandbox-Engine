@@ -1015,8 +1015,15 @@ fn lift(cell: Cell, f_in: vec2<f32>) -> Lift {
     let base = page * PAGE_VERTS + y0 * GRID + x0;
     o.du = page_pos[base + 1u].xyz - page_pos[base].xyz;
     o.dv = page_pos[base + GRID].xyz - page_pos[base].xyz;
-    // Neither vegetation nor settlements can stand on a molten lake.
-    o.ok = abs(o.p.w - body.key.w) > 0.1;
+    // Generated lava follows the terrain. Test the actual street cell
+    // instead of comparing the ground with a constant lake elevation.
+    o.ok = true;
+    if body.key.w > 0.5 {
+        let q = o.quad;
+        let rows = page_pos[o.page * PAGE_VERTS + GRID * GRID + q.y / 2u];
+        let blocked = u32(rows[(q.y % 2u) * 2u + q.x / 16u]);
+        o.ok = o.ok && (blocked & (1u << (q.x % 16u))) == 0u;
+    }
     return o;
 }
 
@@ -1198,19 +1205,13 @@ fn cull(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 }
 
-// The land as the ground's town needs it (planet.wesl's civ block: not the highlands, off the
-// sea; on a map body its water mask, as the ground's: Earth's coastal towns stand a few metres up).
+// The lights and water maps may put the coast a few texels away from
+// the actual terrain. Check the triangle first for every kind of lot.
+// Rendered and collision instances share this gate, including traffic.
 fn town_land(lf: Lift, info: PageInfo) -> bool {
     let p = lf.p;
-    // The same irregular setback as the ground. The page stores two rows
-    // per vec4, each split into two exactly representable 16-bit masks.
-    if body.key.w > -1e8 {
-        let q = lf.quad;
-        let rows = page_pos[lf.page * PAGE_VERTS + GRID * GRID + q.y / 2u];
-        let blocked = u32(rows[(q.y % 2u) * 2u + q.x / 16u]);
-        if (blocked & (1u << (q.x % 16u))) != 0u {
-            return false;
-        }
+    if p.w < body.lod2.w {
+        return false;
     }
     // Throw: none where a collision left no settlement by US's test (rendering-surface.md §5.12): the buildings, street
     // objects and cars go where the lights do, every cell of a block alike (the share at the point itself, past a half).
@@ -1450,7 +1451,12 @@ fn cull_building(slot: u32, i: u32, cell: Cell, kind: u32, model: u32) {
     let dir = normalize(info.dir * rd + p.xyz);
     let tri_n = normalize(cross(lf.vb.xyz - lf.va.xyz, lf.vc.xyz - lf.va.xyz));
     let cs = clamp(abs(dot(tri_n, dir)), 0.2, 1.0);
-    var plinth = 1.0 + 0.5 * max(w, dpt) * sqrt(1.0 - cs * cs) / cs;
+    let slope = sqrt(1.0 - cs * cs) / cs;
+    // Keep the downhill corner out of routine tidal water as well.
+    if mk != M_BRIDGE && p.w < body.lod2.w + 0.5 * length(vec2<f32>(w, dpt)) * slope {
+        return;
+    }
+    var plinth = 1.0 + 0.5 * max(w, dpt) * slope;
     var scale = h + plinth;
     if mk == 1u || mk == 2u {
         // A village's hut or longhouse keeps its own height (a plinth would stretch its walls into

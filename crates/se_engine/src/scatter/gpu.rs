@@ -94,7 +94,7 @@ struct BodyGpu {
     surface: Vec4,
     surface_turn: [Vec4; 3],
     /// The ground's cloud key (radius m, seed fraction) and x, y of `proc_params2`; z 1 when the body
-    /// has atmosphere tables bound. w is the lava level (m) or a sentinel far below the ground.
+    /// has atmosphere tables bound. w enables the terrain lava exclusion bits.
     key: Vec4,
     atm: crate::atmosphere::AtmosphereParamsUniform,
     light: crate::terrain::PatchLight,
@@ -708,7 +708,7 @@ fn prepare(
         m2: b.m.z_axis.extend(0.0),
         centre: b.centre.extend(b.radius_m),
         lod: Vec4::new(frame.lod.mesh_far, frame.lod.band, frame.lod.impostor_far, frame.lod.thin_start),
-        lod2: Vec4::new(frame.lod.thin_end, frame.sink, frame.time, if has_ocean { 2.0 } else { -1e9 }),
+        lod2: Vec4::new(frame.lod.thin_end, frame.sink, frame.time, if has_ocean { b.land_min_m } else { -1e9 }),
         counts,
         sun: b.light.sun_dir,
         sun_color: b.light.sun_color,
@@ -735,7 +735,7 @@ fn prepare(
         street: Vec4::new(b.street_range, frame.traffic, frame.probe.map_or(0.0, |p| p.mode as f32), frame.probe.map_or(0.0, |p| p.trees_m)),
         surface: surface.map_or(Vec4::ZERO, |g| g.uniform(false).0),
         surface_turn: surface.map_or([Vec4::ZERO; 3], |g| g.uniform(false).1),
-        key: Vec4::new(u.proc_params2.x, u.proc_params2.y, if b.atmosphere.is_some() { 1.0 } else { 0.0 }, u.lava.w),
+        key: Vec4::new(u.proc_params2.x, u.proc_params2.y, if b.atmosphere.is_some() { 1.0 } else { 0.0 }, if u.lava.x == 2.0 { 1.0 } else { 0.0 }),
         atm: u.atm,
         light: b.light,
     });

@@ -10,7 +10,7 @@ use bevy::math::{Affine3A, DVec3, Mat3A, Vec3, Vec3A};
 use se_core::catalog::ObjectRef;
 use se_core::hero_asset::{ClipSet, HeroModel};
 
-use crate::ship::{BodyInfo, ground_on};
+use crate::ship::BodyInfo;
 use crate::volumetric_clouds::giant_floor_m;
 
 use super::Hero;
@@ -32,8 +32,8 @@ pub enum Footing {
     Nothing,
 }
 
-/// The height he and the camera stop at (F6's one `support_height`), at a point of the body's frame: `ground_on`, which
-/// clamps to the sea, but a star's or a sphere's surface is known without loading, and a giant has its own floor, the
+/// The height he and the camera stop at (F6's one `support_height`), at a point of the body's frame. Flight uses
+/// the active sea, but a star's or a sphere's surface is known without loading, and a giant has its own floor, the
 /// camera's, only where its decks are drawn (`decks`: Edge cases). A star's stop is also the camera's distance further
 /// out (`camera_m`), as the camera's kept outside it. A building slice's top when his feet are within 0.7 m of it is added by
 /// [`with_roof`] (step 9).
@@ -51,7 +51,7 @@ pub fn support_height(b: &BodyInfo, local: DVec3, decks: Option<ObjectRef>, came
             return Ground { radial: (b.radius + floor) * k + tune::GIANT_STOP_M, level: Some(0) };
         }
     }
-    let (radial, level) = ground_on(b.radius, b.shape, Some(t), local);
+    let (radial, level) = crate::ship::flight_ground(b.radius, b.shape, Some(t), local);
     Ground { radial, level }
 }
 
@@ -70,6 +70,9 @@ pub fn footing(b: &BodyInfo, local: DVec3) -> Footing {
     let Some(t) = b.terrain else { return Footing::Nothing };
     if t.proc.kind.is_giant() {
         return Footing::Nothing;
+    }
+    if let Some(s) = crate::ocean::vehicles::support(b.radius, b.shape, Some(t), local) {
+        return if s.afloat && !s.ice { Footing::Sea } else { Footing::Land };
     }
     // Where SE's sea is drawn: a dry crater a collision dug below its level is land (`Terrain::sea_at`).
     if t.has_ocean && t.sea_at((local / b.shape).try_normalize().unwrap_or(DVec3::Y)) == Some(true) {
@@ -161,7 +164,7 @@ pub struct WalkOut {
     pub sliding: bool,
     /// Couldn't go on uphill.
     pub blocked: bool,
-    /// How fast he was going when he stepped off the shore (m/s).
+    /// Speed for water contact, including a super run that keeps going (m/s).
     pub speed: f64,
     /// The hardest building's wall he walked into (he slid along it), and how many contacts the step had.
     pub wall: Option<Contact>,
@@ -269,8 +272,8 @@ pub fn walk_step(frame: &mut Frame, s: &Scene, i: &WalkIn, dt: f64) -> WalkOut {
         return out;
     }
     let sea = (s.footing)(b, p1) == Footing::Sea;
-    if sea && !(i.fast.is_some() && v.length() >= tune::SEA_RUN_MS) {
-        out.speed = v.length();
+    if sea { out.speed = v.length(); }
+    if sea && !(i.fast.is_some() && out.speed >= tune::SEA_RUN_MS) {
         *local_pos = p1.normalize_or(up) * (g1.radial + s.stand_m);
         *local_vel = DVec3::ZERO;
         *level = g1.level;
@@ -805,6 +808,21 @@ mod tests {
             assert_eq!(place(&f).1, DVec3::ZERO);
             // The splash goes by what he was doing, not what the keys asked for.
             assert!((o.speed - 5.0).abs() < 1e-6, "{}", o.speed);
+        });
+    }
+
+    #[test]
+    fn ocean_super_run_keeps_the_speed_that_drives_the_wake() {
+        world(R, |_| Ground { radial: R, level: Some(9) }, |_| Footing::Sea, |s, _| {
+            let mut f = standing(at(0.0, 0.0, 1.0));
+            if let Frame::Attached { local_vel, .. } = &mut f {
+                *local_vel = DVec3::X * 180.0;
+            }
+            let fast = Some(FastFeet { accel: 10.0, brake: 20.0, turn: 3.0 });
+            let step = walk_step(&mut f, s, &WalkIn { wish: DVec3::X, speed: 180.0, gravity: 9.8, fast }, DT);
+            assert_eq!(step.event, WalkEvent::Walked);
+            assert!((step.speed - place(&f).1.length()).abs() < 1e-5);
+            assert!(step.speed > tune::SEA_RUN_MS);
         });
     }
 

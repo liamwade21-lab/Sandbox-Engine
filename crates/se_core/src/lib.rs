@@ -27,6 +27,7 @@ pub mod gmod;
 pub mod hero_asset;
 pub mod jpl_de;
 pub mod lens_flare;
+pub mod liquid;
 pub mod locale;
 pub mod model_script;
 pub mod model_sm;

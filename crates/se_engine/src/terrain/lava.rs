@@ -1,5 +1,8 @@
-//! Permanent glow maps (including Io), hot and tidally heated lowlands and
-//! simulation-driven melts all feed the same lake, wave and vent shaders.
+//! Animate the terrain's original lava colour, mapped glow and actual impact
+//! melt. The material never chooses sites, a lake level or an area budget.
+
+#[cfg(test)]
+mod inventory;
 
 use super::{
     ATTRIBUTE_BODY_DIR, ATTRIBUTE_HEIGHT, ATTRIBUTE_MORPH, BodyAttached, CubeFace, DVec3,
@@ -11,7 +14,7 @@ use bevy::{
     mesh::{Indices, PrimitiveTopology},
     prelude::*,
 };
-use se_core::{catalog::BodyRecord, climate::Completion, proc_surface::{ProcSurface, SurfaceKind}, surface_gen as sg};
+use se_core::{catalog::BodyRecord, proc_surface::{ProcSurface, SurfaceKind}, surface_gen as sg};
 use std::{collections::HashMap, sync::{Arc, OnceLock}};
 
 #[derive(Clone, Default)]
@@ -21,12 +24,16 @@ pub(super) enum Source {
     /// Each body owns its own flood fill. Io has NoLava to suppress *generated*
     /// volcanism, but its permanent lights explicitly locate real lakes.
     Map(Arc<OnceLock<Pools>>),
-    /// Fraction of the surface, then its elevation threshold in metres. The
-    /// threshold is chosen once from all six faces, independent of view order.
-    Basins { fraction: f32, level_m: Option<f64> },
-    /// A thrown rock before its first melt. Once hot, form real basins and
-    /// leave the solidified crust in place if it later cools.
-    DormantRock,
+    /// The same LavaLevel uniform used by the rocky thermal shader. Its
+    /// support and the original biome blend are evaluated on the surface.
+    Terrain { level: f32 },
+}
+
+/// For scripted captures compare the real surface mask, independently of
+/// red illumination, city lights or the colours of ordinary ground.
+pub(super) fn show_mask() -> bool {
+    static MASK: OnceLock<bool> = OnceLock::new();
+    *MASK.get_or_init(|| std::env::var("SE_LAVA_MASK").as_deref() == Ok("1"))
 }
 
 fn mapped(s: &SurfaceParams) -> bool {
@@ -37,143 +44,63 @@ fn mapped(s: &SurfaceParams) -> bool {
 }
 
 impl Source {
-    pub(super) fn for_body(body: &BodyRecord, s: &SurfaceParams, p: &ProcSurface, g: &sg::SurfaceGen, c: Option<&Completion>) -> Self {
+    pub(super) fn for_body(body: &BodyRecord, s: &SurfaceParams, p: &ProcSurface, g: &sg::SurfaceGen) -> Self {
         if p.kind.is_giant() || g.classes.bulk >= sg::bulk::NEPTUNE {
             return Self::Off;
         }
         if mapped(s) {
             return Self::Map(Arc::default());
         }
-        let block = &body.block;
-        if block.bool("NoLava").unwrap_or(false) {
+        // An impact carries its own time-dependent melt in the dent texture.
+        // The temperature of a thrown body alone is blackbody emission.
+        if body.source == se_core::catalog::RUNTIME_SOURCE || body.block.bool("NoLava").unwrap_or(false) {
             return Self::Off;
         }
-        if body.source == se_core::catalog::RUNTIME_SOURCE {
-            // Ice melts into water, never into silicate lava.
-            return if body.class.as_deref() == Some("Glacia") { Self::Off } else { Self::DormantRock };
-        }
-        let explicit = [sg::LAVA_COVER_SUN, sg::LAVA_COVER_TIDAL, sg::LAVA_COVER_YOUNG]
-            .into_iter().filter_map(|i| g.get(i)).reduce(|a, b| a + b);
-        // A catalog can override the computed coverage. The previous hot-rock
-        // renderer used a half-covered world when no climate was supplied.
-        let generated = c.map_or(0.0, |c| c.lava_coverage);
-        let thermal = if p.kind == SurfaceKind::Lava {
-            let heat = ((p.temperature_k - 900.0) / 1400.0).clamp(0.0, 1.0) as f32;
-            0.06 + 0.74 * heat
-        } else { 0.0 };
-        let fraction = g.get(sg::LAVA_LEVEL).or(explicit).unwrap_or(generated.max(thermal));
-        if fraction.is_finite() && fraction > 0.0 {
-            Self::Basins { fraction: fraction.clamp(0.001, 1.0), level_m: None }
-        } else {
-            Self::Off
-        }
+        // Original terrain.rs thermal_uniform. This is a height parameter,
+        // never the fraction of the planet to bury under a new flat surface.
+        let level = g.get(sg::LAVA_LEVEL).unwrap_or(if p.kind == SurfaceKind::Lava { 0.5 } else { 0.0 });
+        let designed = p.se.is_none() && p.kind == SurfaceKind::Lava && s.diff_map.is_none();
+        if level > 0.01 || designed { Self::Terrain { level } } else { Self::Off }
     }
 
-    pub(super) fn fraction(&self) -> f32 {
-        match self { Self::Basins { fraction, .. } => *fraction, _ => 0.0 }
-    }
-
-    pub(super) fn activate(&mut self, kelvin: Option<f32>) -> bool {
-        if !matches!(self, Self::DormantRock) { return false; }
-        let Some(t) = kelvin.filter(|t| *t > 1050.0 && t.is_finite()) else { return false };
-        let fraction = 0.15 + 0.8 * ((t - 1050.0) / 1200.0).min(1.0);
-        *self = Self::Basins { fraction, level_m: None };
-        true
-    }
-
-    pub(super) fn active(&self, body: &SystemBody) -> bool {
+    pub(super) fn level(&self) -> f32 {
         match self {
-            Self::Map(_) => true,
-            Self::Basins { .. } => !body.runtime || body.temperature_k.is_some_and(|t| t > 1050.0),
-            _ => false,
-        }
-    }
-
-    pub(super) fn uniform(&self, terrain: &Terrain, ocean: bool, runtime: bool) -> Vec4 {
-        let kind = match self {
-            Self::Map(_) => 1.0,
-            Self::Basins { .. } if runtime => 3.0,
-            Self::Basins { .. } => 2.0,
+            Self::Terrain { level } => *level,
             _ => 0.0,
+        }
+    }
+
+    pub(super) fn active(&self) -> bool {
+        !matches!(self, Self::Off)
+    }
+
+    pub(super) fn trace(&self, body: &BodyRecord, p: &ProcSurface, climate: Option<&se_core::climate::Completion>) {
+        static TRACE: OnceLock<bool> = OnceLock::new();
+        if !*TRACE.get_or_init(|| std::env::var("SE_LAVA_TRACE").as_deref() == Ok("1")) { return; }
+        let name = body.names.first().map_or("?", String::as_str);
+        let mode = match self { Self::Off => "none", Self::Map(_) => "map", Self::Terrain { .. } => "terrain" };
+        info!("lava source: {name} K {:.2} mode {mode} level {:.6} thermal {:.2}",
+            p.mean_temperature(climate), self.level(), p.temperature_k);
+    }
+
+    pub(super) fn uniform(&self, gravity: f32) -> Vec4 {
+        let kind = match self {
+            Self::Off => 0.0,
+            Self::Map(_) => 1.0,
+            Self::Terrain { .. } => 2.0,
         };
-        let level = self.field(&terrain.proc, &terrain.surface, ocean).map_or(-1.0e9, |f| f.level as f32);
-        Vec4::new(kind, terrain.gravity, if ocean && kind >= 2.0 { LAND_CODE } else { 0.0 }, level)
+        Vec4::new(kind, gravity, 0.0, 0.0)
     }
 
-    pub(super) fn needs_level(&self) -> bool {
-        matches!(self, Self::Basins { level_m: None, .. })
-    }
-
-    /// The normal map and terrain workers get the same, fixed waterline. Read a
-    /// sparse, uniformly spaced subset of the already generated root grids.
-    pub(super) fn choose_level(&mut self, roots: [&HeightTile; 6], reference: f64, span_m: f64, ocean: bool) {
-        let Self::Basins { fraction, level_m } = self else { return };
-        let mut heights = Vec::with_capacity(6 * 32 * 32);
-        for tile in roots {
-            for y in 0..32 {
-                for x in 0..32 {
-                    let h = (tile.sample((x as f64 + 0.5) / 32.0, (y as f64 + 0.5) / 32.0) - reference) * span_m;
-                    if h.is_finite() && (!ocean || h > DRY_M) {
-                        heights.push(h);
-                    }
-                }
-            }
-        }
-        // A water world with no exposed rock has no place to put a lava pool.
-        if heights.is_empty() {
-            *level_m = Some(0.0);
-            return;
-        }
-        let k = ((heights.len() - 1) as f32 * *fraction).round() as usize;
-        // Flat floors need a little depth too, even if a large part of the
-        // height distribution is tied at its minimum.
-        *level_m = Some(*heights.select_nth_unstable_by(k, f64::total_cmp).1 + (span_m * 0.0002).clamp(0.25, 3.0));
-    }
-
-    pub(super) fn field(&self, p: &ProcSurface, s: &SurfaceParams, ocean: bool) -> Option<Field> {
-        let Self::Basins { fraction, level_m } = self else { return None };
-        // Bodies with catalog relief or the CPU generator have no GPU grids.
-        let span = if p.bump_m > 0.0 { p.bump_m } else if s.bump_height_km > 0.0 { s.bump_height_km * 1000.0 } else { p.relief_m };
-        let base = if s.bump_map.is_some() { -s.bump_offset_km * 1000.0 } else if p.se.is_some() { -super::gen_ref(p) * span } else { -0.35 * span };
-        let fallback = base + (0.08 + 0.72 * f64::from(*fraction)) * span;
-        let level = level_m.unwrap_or(if ocean { fallback.max(DRY_M + span * 0.04) } else { fallback });
-        Some(Field { level, scale: (span * 0.018).clamp(1.0, 250.0), ocean })
-    }
-}
-
-// For mixed worlds the lower two thirds of the normal map's alpha still
-// encode sea level. Only dry ground well clear of the beach uses the rest.
-const LAND_CODE: f32 = 170.0 / 255.0;
-const DRY_M: f64 = 32.0;
-
-#[derive(Clone, Copy, Debug)]
-pub(super) struct Field {
-    level: f64,
-    scale: f64,
-    ocean: bool,
-}
-
-impl Field {
-    /// Height for the mesh, its parents, the normals and CPU collision, and
-    /// how deep the original rock lies under the melt. Keep the coast and
-    /// seabed intact where ordinary water coexists with active volcanism.
-    #[inline]
-    pub(super) fn sample(self, rock: f64) -> (f64, f32) {
-        let depth = self.level - rock;
-        if depth <= 0.0 || (self.ocean && rock <= DRY_M) {
-            return (rock, 0.0);
-        }
-        let edge = if self.ocean {
-            let t = ((rock - DRY_M) / ((self.level - DRY_M) * 0.5).max(1.0)).clamp(0.0, 1.0);
-            t * t * (3.0 - 2.0 * t)
-        } else { 1.0 };
-        let depth_heat = (depth / self.scale).min(1.0).sqrt();
-        (rock + depth * edge, (depth_heat * ((edge - 0.97) / 0.03).clamp(0.0, 1.0)) as f32)
-    }
-
-    #[inline]
-    pub(super) fn encode(self, shore: f32, heat: f32) -> f32 {
-        if self.ocean { LAND_CODE * shore + (1.0 - LAND_CODE) * heat } else { heat }
+    /// Conservative bound for culling vent meshes and excluding buildings.
+    /// This cannot change the colour, height or coverage of the surface.
+    pub(super) fn ceiling(&self, p: &ProcSurface) -> Option<f64> {
+        let Self::Terrain { level } = *self else { return None };
+        // The rocky shader's height factor hits zero at (.4 + .4 L) / .8.
+        // The designed lava biome ends at h/relief + noise * .08 = .3.
+        let thermal = if level > 0.01 { 0.5 + 0.5 * f64::from(level) } else { 0.0 };
+        let max_h = if thermal > 1.0 { f64::INFINITY } else { thermal.max(0.38) };
+        Some(p.relief_m.max(1.0) * max_h)
     }
 }
 
@@ -358,7 +285,7 @@ pub(super) fn sync_vents(
 ) {
     let active = |patch: &VentPatch, a: &BodyAttached| {
         let (body, terrain) = bodies.get(a.body).ok()?;
-        ((patch.hot && terrain.lava.active(body)) || terrain.impact_lava(body, &draw)).then_some(terrain)
+        ((patch.hot && terrain.lava.active()) || terrain.impact_lava(body, &draw)).then_some(terrain)
     };
     live.retain(|parent, child| {
         if patches.get(*parent).is_ok_and(|(_, p, a, _)| active(p, a).is_some()) {
@@ -490,47 +417,48 @@ mod tests {
     use super::*;
     use super::super::GRID;
 
-    fn rock() -> BodyRecord {
+    pub(super) fn rock() -> BodyRecord {
         let mut cat = se_core::catalog::Catalog::default();
         cat.load_sc(r#"Planet "Rock" { ParentBody "Sol" Class "Terra" Mass 1 Radius 6371 }"#, "test.sc");
         cat.bodies.pop().unwrap()
     }
 
-    fn generated() -> sg::SurfaceGen {
+    pub(super) fn generated() -> sg::SurfaceGen {
         sg::SurfaceGen { p: [sg::UNSET; sg::N_PARAMS], color: None, classes: sg::Classes { bulk: sg::bulk::TERRA, ..Default::default() } }
     }
 
-    fn planet(k: f64) -> ProcSurface {
+    pub(super) fn planet(k: f64) -> ProcSurface {
         ProcSurface::for_body("Rock", Some("Terra"), 6371e3, 6e24, k, false, false, false)
     }
 
     #[test]
-    fn planets_and_moons_use_catalog_climate_or_temperature_in_that_order() {
+    fn animation_uses_the_original_terrain_level_and_ignores_activity_and_area_budgets() {
         let mut b = rock();
         let mut g = generated();
         let s = SurfaceParams::default();
-        let c = Completion { lava_coverage: 0.42, ..Default::default() };
         let cool = planet(240.0);
-        let hot = planet(1200.0);
-        assert!(matches!(Source::for_body(&b, &s, &cool, &g, None), Source::Off));
-        assert!(Source::for_body(&b, &s, &hot, &g, None).fraction() > 0.0);
+        let hot = planet(1300.0);
         b.tag = se_core::catalog::BodyTag::Moon;
-        assert_eq!(Source::for_body(&b, &s, &cool, &g, Some(&c)).fraction(), 0.42);
         g.p[sg::LAVA_COVER_TIDAL] = 0.125;
         g.p[sg::LAVA_COVER_YOUNG] = 0.25;
         g.p[sg::LAVA_COVER_SUN] = 0.125;
-        assert_eq!(Source::for_body(&b, &s, &hot, &g, Some(&c)).fraction(), 0.5);
+        for p in [cool, planet(295.), planet(760.)] {
+            assert!(!Source::for_body(&b, &s, &p, &g).active());
+        }
+        let original = Source::for_body(&b, &s, &hot, &g);
+        assert_eq!(original.level(), 0.5);
+        assert_eq!(original.ceiling(&hot), Some(0.75 * hot.relief_m));
         g.p[sg::LAVA_LEVEL] = 0.07;
-        assert_eq!(Source::for_body(&b, &s, &hot, &g, Some(&c)).fraction(), 0.07);
+        assert_eq!(Source::for_body(&b, &s, &hot, &g).level(), 0.07);
         g.p[sg::LAVA_LEVEL] = 0.0;
-        assert!(matches!(Source::for_body(&b, &s, &hot, &g, Some(&c)), Source::Off));
+        assert_eq!(Source::for_body(&b, &s, &hot, &g).level(), 0.0);
     }
 
     #[test]
     fn explicit_maps_win_over_no_lava_and_do_not_share_their_basins() {
         let mut b = rock();
         b.block = se_core::sc::parse("NoLava true");
-        let src = |s: &SurfaceParams| Source::for_body(&b, s, &planet(1900.0), &generated(), None);
+        let src = |s: &SurfaceParams| Source::for_body(&b, s, &planet(1900.0), &generated());
         assert!(matches!(src(&SurfaceParams::default()), Source::Off));
         let Source::Map(io_pool) = src(&io()) else { panic!("lost Io's explicit map") };
         let other = SurfaceParams { glow_map: Some("Moon/LavaMap".into()), ..io() };
@@ -539,61 +467,16 @@ mod tests {
     }
 
     #[test]
-    fn a_hot_giant_never_grows_vents_and_a_thrown_rock_cools_dynamically() {
+    fn gas_or_a_simulation_temperature_cannot_place_new_lakes() {
         let mut g = generated();
         g.classes.bulk = sg::bulk::NEPTUNE;
         let mut b = rock();
         let s = SurfaceParams::default();
-        assert!(matches!(Source::for_body(&b, &s, &planet(2200.0), &g, None), Source::Off));
+        assert!(!Source::for_body(&b, &s, &planet(2200.0), &g).active());
         b.source = se_core::catalog::RUNTIME_SOURCE.into();
-        let mut source = Source::for_body(&b, &s, &planet(180.0), &generated(), None);
-        assert!(!source.activate(None));
-        assert!(!source.activate(Some(180.0)));
-        assert!(source.activate(Some(1900.0)));
-        assert!(source.needs_level());
-        let initial = source.fraction();
-        assert!(initial > 0.5 && initial < 1.0);
-        assert!(!source.activate(Some(500.0)));
-        assert!(!source.activate(Some(2200.0)));
-        assert_eq!(source.fraction(), initial, "heating and cooling must not move the terrain");
-        b.class = Some("Glacia".into());
-        assert!(matches!(Source::for_body(&b, &s, &planet(180.0), &generated(), None), Source::Off));
-    }
-
-    #[test]
-    fn the_lake_level_uses_all_faces_and_leaves_high_ground_untouched() {
-        let tiles: [HeightTile; 6] = std::array::from_fn(|i| HeightTile {
-            w: 4, h: 4, data: vec![i as f32 * 0.125; 16], border: 1.0, span: 1.0, setback: default(),
-        });
-        let level = |order: [usize; 6]| {
-            let mut source = Source::Basins { fraction: 0.4, level_m: None };
-            assert!(source.needs_level());
-            source.choose_level(order.map(|i| &tiles[i]), 0.0, 1000.0, false);
-            assert!(!source.needs_level());
-            source.field(&planet(1200.0), &SurfaceParams::default(), false).unwrap()
-        };
-        let a = level([0,1,2,3,4,5]);
-        let b = level([5,3,1,2,0,4]);
-        assert_eq!(a.level, b.level);
-        assert!((250.0..251.0).contains(&a.level));
-        assert_eq!(a.sample(60.0).0, a.sample(240.0).0);
-        assert!(a.sample(60.0).1 > a.sample(240.0).1);
-        assert_eq!(a.sample(400.0), (400.0, 0.0));
-    }
-
-    #[test]
-    fn ocean_depth_and_beaches_survive_mixed_lava_and_water() {
-        let f = Field { level: 850.0, scale: 50.0, ocean: true };
-        for h in [-200.0, -1.0, 0.0, 2.0, 30.0, 920.0] {
-            assert_eq!(f.sample(h), (h, 0.0));
+        for k in [180., 900., 1900., 2200.] {
+            assert!(!Source::for_body(&b, &s, &planet(k), &generated()).active());
         }
-        assert_eq!(f.sample(650.0), (850.0, 1.0));
-        for shore in [0.0, 0.3, 0.5, 0.7, 1.0] {
-            let encoded = (f.encode(shore, 0.0) * 255.0).round() / 255.0;
-            assert!((encoded / LAND_CODE - shore).abs() < 0.003);
-            assert!(encoded <= LAND_CODE);
-        }
-        assert_eq!(f.encode(1.0, 1.0), 1.0);
     }
 
     fn io() -> SurfaceParams {

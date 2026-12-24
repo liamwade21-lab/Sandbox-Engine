@@ -293,7 +293,10 @@ impl ImpactMarks {
 
 /// Each frame after the bridge: in every stepped collision the rings and marks age by the frame's simulated time and go
 /// when done or when their body or collision is gone; then each impact that started makes its ring or mark.
-pub(super) fn take_impacts(mut marks: ResMut<ImpactMarks>, mut worlds: ResMut<ThrowWorlds>, thrown: Res<ThrownBodies>, real: Res<Time<Real>>) {
+pub(super) fn take_impacts(
+    mut marks: ResMut<ImpactMarks>, mut worlds: ResMut<ThrowWorlds>, thrown: Res<ThrownBodies>, real: Res<Time<Real>>,
+    mut water: ResMut<crate::ocean::Strikes>,
+) {
     let (m, real_dt) = (&mut *marks, f64::from(real.delta_secs()));
     if worlds.is_empty() && m.watch.is_empty() && m.rings.is_empty() && m.marks.is_empty() {
         return;
@@ -340,6 +343,13 @@ pub(super) fn take_impacts(mut marks: ResMut<ImpactMarks>, mut worlds: ResMut<Th
             let imp = w.pairs().find_map(|(_, pe)| pe.impact_event.filter(|i| i.primary == Some(primary) && i.secondary == Some(secondary)));
             let (Some(imp), Some(p), Some(s)) = (imp, w.body(primary), w.body(secondary)) else { continue };
             let host = if thrown.0.iter().any(|t| t.collision == collision && t.id == primary) { Host::Thrown(primary) } else { Host::Target };
+            if matches!(host, Host::Target) {
+                let inverse = super::frames::to_se_turn(p.rotation.value).inverse();
+                let normal = inverse * imp.world_normal_initial.as_dvec3();
+                let relative = inverse * (s.velocity.value - p.velocity.value);
+                let velocity = relative.normalize_or(-normal) * imp.average_speed;
+                water.report(collision, normal, velocity, imp.estimated_total_energy, s.radius.value);
+            }
             m.create((collision, &name), host, (primary, secondary), p, s, (imp.hardness, imp.estimated_final_surface_radius, imp.world_normal_initial));
         }
     }

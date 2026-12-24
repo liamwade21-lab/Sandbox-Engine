@@ -195,6 +195,11 @@ fn atm_inscatter_lookup(p: AtmParams, tex_s: texture_3d<f32>, smp: sampler,
 // Reconstruct the Mie colour from the stored red-channel single-scattering term.
 fn atm_get_mie(p: AtmParams, ray_mie: vec4<f32>) -> vec3<f32> {
     let bm = p.beta_m_sca.rgb / max(p.beta_m_sca.r, 1e-8);
+    // Custom models may omit Rayleigh scattering. The red Mie sample
+    // still has its own colour scale even when there is no ratio to use.
+    if min(p.beta_r.r, min(p.beta_r.g, p.beta_r.b)) <= 0.0 {
+        return ray_mie.w * bm;
+    }
     return ray_mie.rgb * ray_mie.w / max(ray_mie.r, 1e-4) * (p.beta_r.r / p.beta_r.rgb) * bm;
 }
 
@@ -205,6 +210,17 @@ fn atm_get_mie(p: AtmParams, ray_mie: vec4<f32>) -> vec3<f32> {
 // Light scattered into the viewer along the path starting at x (km, planet-centred; may be outside the
 // atmosphere) in direction v (unit) for length t km; t < 0 means "to the top of the atmosphere".
 // Per unit sun irradiance. Handles starting in space (moves to the atmosphere boundary).
+// The table stores Mie in the fourth channel and borrows the
+// Rayleigh colour ratios for its other two channels. Unpack BOTH ends
+// of a finite path before subtracting. At a grazing angle the red
+// difference can round to zero while the blue difference is still
+// positive. Using that difference as a divisor produces a cyan rim.
+fn atm_segment(p: AtmParams, a: vec4<f32>, b: vec4<f32>, att: vec3<f32>, phase: vec2<f32>) -> vec3<f32> {
+    let ray = max(a.rgb - att * b.rgb, vec3<f32>(0.0));
+    let mie = max(atm_get_mie(p, a) - att * atm_get_mie(p, b), vec3<f32>(0.0));
+    return ray * phase.x + mie * phase.y;
+}
+
 fn atm_path(p: AtmParams, tex_s: texture_3d<f32>, tex_t: texture_2d<f32>, smp: sampler,
             x_in: vec3<f32>, v: vec3<f32>, s: vec3<f32>, t_in: f32) -> PathScatter {
     var res: PathScatter;
@@ -241,7 +257,10 @@ fn atm_path(p: AtmParams, tex_s: texture_3d<f32>, tex_t: texture_2d<f32>, smp: s
 
     let nu = dot(v, s);
     let mu_s = dot(x, s) / r;
-    var ins = max(atm_inscatter_lookup(p, tex_s, smp, r, mu, mu_s, nu), vec4<f32>(0.0));
+    // Suppress the direct Mie halo as the star drops below the horizon.
+    let day = smoothstep(0.0, max(p.mie.y, 1e-4), mu_s);
+    let phase = vec2<f32>(atm_phase_rayleigh(nu), atm_phase_mie(p.mie.x, nu) * day);
+    var light: vec3<f32>;
     if t > 0.0 {
         let x0 = x + t * v;
         let r0 = length(x0);
@@ -249,44 +268,40 @@ fn atm_path(p: AtmParams, tex_s: texture_3d<f32>, tex_t: texture_2d<f32>, smp: s
         let mu_s0 = dot(x0, s) / r0;
         let att = atm_path_transmittance(p, r, mu, t);
         res.transmittance = att;
-        // S[L](x) - T(x, x0) S[L](x0), for a target on the ground too (Bruneton skips it there, the
-        // table's ground-bound rays ending at the ground): the lookups clamp both ends just above
-        // the ground, and from a camera a few metres up (on Jupiter, where f32 puts the ground a few
-        // metres either side of it) the skip flipped per triangle between a little haze and the
-        // haze out to the table's horizon.
-        {
-            let att4 = vec4<f32>(att, att.r);
-            ins = max(ins - att4 * atm_inscatter_lookup(p, tex_s, smp, r0, mu0, mu_s0, nu), vec4<f32>(0.0));
-            // Avoid the imprecision right at the horizon by blending two nearby directions (SE's
-            // inscatterGroundFix). For a target above the ground (a cloud) the blend spans the gap up to
-            // the tangent of the target's sphere: rays there pass the ground horizon behind the target,
-            // and the two halves of the table no longer agree on the long grazing path.
-            let mu_h = -sqrt(max(1.0 - (rg / r) * (rg / r), 0.0));
-            let mu_c = -sqrt(max(1.0 - (r0 / r) * (r0 / r), 0.0));
-            let eps = max(0.004, mu_c - mu_h);
-            if abs(mu - mu_h) < eps {
-                let a = ((mu - mu_h) + eps) / (2.0 * eps);
-                var mm = mu_h - eps;
-                var rr0 = sqrt(r * r + t * t + 2.0 * r * t * mm);
-                var mm0 = (r * mm + t) / rr0;
-                var i0 = atm_inscatter_lookup(p, tex_s, smp, r, mm, mu_s, nu);
-                var i1 = atm_inscatter_lookup(p, tex_s, smp, rr0, mm0, mu_s0, nu);
-                let ins_a = max(i0 - att4 * i1, vec4<f32>(0.0));
-                mm = mu_h + eps;
-                rr0 = sqrt(r * r + t * t + 2.0 * r * t * mm);
-                mm0 = (r * mm + t) / rr0;
-                i0 = atm_inscatter_lookup(p, tex_s, smp, r, mm, mu_s, nu);
-                i1 = atm_inscatter_lookup(p, tex_s, smp, rr0, mm0, mu_s0, nu);
-                let ins_b = max(i0 - att4 * i1, vec4<f32>(0.0));
-                ins = mix(ins_a, ins_b, a);
-            }
+        // Subtract the far endpoint even for a ground target. The table
+        // clamps both ends just above ground. A hard test on the target
+        // radius would flip whole triangles between haze and clear air.
+        // Near the horizon average the two neighbouring rays instead
+        // of taking a difference across halves of the inscatter table.
+        let mu_h = -sqrt(max(1.0 - (rg / r) * (rg / r), 0.0));
+        let mu_c = -sqrt(max(1.0 - (r0 / r) * (r0 / r), 0.0));
+        let eps = max(0.004, mu_c - mu_h);
+        if abs(mu - mu_h) < eps {
+            let a = ((mu - mu_h) + eps) / (2.0 * eps);
+            var mm = mu_h - eps;
+            var rr0 = sqrt(r * r + t * t + 2.0 * r * t * mm);
+            var mm0 = (r * mm + t) / rr0;
+            var i0 = atm_inscatter_lookup(p, tex_s, smp, r, mm, mu_s, nu);
+            var i1 = atm_inscatter_lookup(p, tex_s, smp, rr0, mm0, mu_s0, nu);
+            let lower = atm_segment(p, i0, i1, att, phase);
+            mm = mu_h + eps;
+            rr0 = sqrt(r * r + t * t + 2.0 * r * t * mm);
+            mm0 = (r * mm + t) / rr0;
+            i0 = atm_inscatter_lookup(p, tex_s, smp, r, mm, mu_s, nu);
+            i1 = atm_inscatter_lookup(p, tex_s, smp, rr0, mm0, mu_s0, nu);
+            let upper = atm_segment(p, i0, i1, att, phase);
+            light = mix(lower, upper, a);
+        } else {
+            let i0 = atm_inscatter_lookup(p, tex_s, smp, r, mu, mu_s, nu);
+            let i1 = atm_inscatter_lookup(p, tex_s, smp, r0, mu0, mu_s0, nu);
+            light = atm_segment(p, i0, i1, att, phase);
         }
     } else {
         res.transmittance = atm_transmittance(p, tex_t, smp, r, mu);
+        let ins = max(atm_inscatter_lookup(p, tex_s, smp, r, mu, mu_s, nu), vec4<f32>(0.0));
+        light = ins.rgb * phase.x + atm_get_mie(p, ins) * phase.y;
     }
-    // Mie scattering fades out while the sun is below the horizon (avoids a bright Mie halo at night).
-    ins.w = ins.w * smoothstep(0.0, max(p.mie.y, 1e-4), mu_s);
-    res.inscatter = atm_color_adjust(p, max(ins.rgb * atm_phase_rayleigh(nu) + atm_get_mie(p, ins) * atm_phase_mie(p.mie.x, nu), vec3<f32>(0.0)));
+    res.inscatter = atm_color_adjust(p, max(light, vec3<f32>(0.0)));
     return res;
 }
 

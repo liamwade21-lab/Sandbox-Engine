@@ -22,7 +22,19 @@ walk Enceladus 34 -29 moon
 walk Moon 0 60 dust
 # Returning to the start without moving must restore the same trail from
 # body coordinates, even after its terrain and collision tiles went away.
-cmd+="; sbx fly; wait 25; select Earth; sbx walk -79 0 90; wait 1230; sbx where"
+cmd+="; sbx fly; wait 25; select Earth; sbx walk -79 0 90"
+# An end point check missed changes tens of metres high while tiles
+# on opposite sides of longitude zero were arriving independently.
+for frames in 50 25 25 25 25 50 60 90 150 730; do
+    if (( frames <= 90 )); then
+        # One command per frame. The ocean listener reports the camera
+        # after terrain selection, later than the movement checks.
+        for ((i=0; i<frames; i++)); do cmd+="; ocean state"; done
+    else
+        cmd+="; wait $frames"
+    fi
+    cmd+="; sbx where"
+done
 cmd+="; sbx look 0 -29; wait 60; shot $d/return.png; wait 20"
 # At the centre of the collision grid these directions put the two
 # boots directly on grid lines. Check takeoff and landing on both axes.
@@ -48,6 +60,11 @@ log = (root / "end.png.log").read_text(encoding="utf-8", errors="replace")
 assert not re.search(r"ERROR |panicked at|Validation Error|no sound for weather/step", log)
 rows = log.split("command: sbx walk ")[1:]
 assert len(rows) == 7
+for visit in rows:
+    arrival, check, _ = visit.partition("command: sbx look ")
+    assert check and "command: sbx where" in arrival, "Missing settled contact"
+    assert "snow: step " not in arrival and "playing weather/step" not in arrival, (
+        "Uncommanded landing during terrain streaming", visit.splitlines()[0])
 home, run = rows[5].split("command: hero keys w+shift 13")
 rest, jumps = home.split("command: sbx look 90 -65")
 rows[5:6] = [rest, jumps, run]
@@ -62,6 +79,23 @@ for label, row in zip(("trail", "polar", "rock", "moon", "dust", "return", "jump
         continue
     if label == "return":
         assert meshes and not (steps or sounds)
+        assert "under the ground field:" not in row, "Player spawned inside the ground"
+        contacts = re.findall(r"snow: hull grounded (\w+) gap ([-.\d]+) m, support above centre [-.\d]+ m, terrain error ([-.\d]+) m", row)
+        assert len(contacts) == 10, contacts
+        assert all(grounded == "true" for grounded, _, _ in contacts), contacts
+        gap = max(abs(float(g)) for _, g, _ in contacts)
+        error = max(abs(float(e)) for _, _, e in contacts)
+        print(f"return: maximum hull gap {gap:.4f} m, maximum terrain error {error:.4f} m")
+        assert gap < 0.01 and error < 0.05, contacts
+        # At this dry site, eye is height above the tide. Subtract the
+        # displayed bed to get standing eye height above the ground.
+        settled = row.partition("sandbox: set down on Earth")[2]
+        frames = re.findall(r"ocean: .*?lat ([-.\d]+) lon .*? tide ([-.\d]+).*? bed ([-.\d]+).*? eye ([-.\d]+)", settled)
+        eyes = [float(eye) + float(tide) - float(bed)
+                for lat, tide, bed, eye in frames if abs(float(lat) + 79) < 0.001]
+        assert len(eyes) >= 260, f"Only {len(eyes)} camera samples after the return"
+        print(f"return: {len(eyes)} camera samples, eye height {min(eyes):.3f} to {max(eyes):.3f} m")
+        assert min(eyes) > 1.12 and max(eyes) < 1.40, (min(eyes), max(eyes))
         continue
     assert len(steps) >= 4 and 0 < max(meshes) < 110000
     if label == "jumps":
@@ -79,6 +113,13 @@ for label, row in zip(("trail", "polar", "rock", "moon", "dust", "return", "jump
         assert len(steps) >= 45 and all(a[0] != b[0] for a, b in zip(steps, steps[1:]))
         assert float(re.search(r"on Earth at [-.\d]+ ([-.\d]+),", row)[1]) > 0.0044
     if label == "moon":
-        z = float(re.search(r"([-.\d]+) m over the terrain's", row)[1])
-        assert abs(z) < 0.05, z
+        # The uphill edge of the hull supports the player on this slope.
+        # Check the contact there and compare the two surfaces at the centre.
+        contact = re.search(r"snow: hull grounded true gap ([-.\d]+) m, support above centre ([-.\d]+) m, terrain error ([-.\d]+) m", row)
+        assert contact, "Expected a grounded player on the Enceladus slope"
+        gap, support, error = map(float, contact.groups())
+        field, ground = map(float, re.search(r"([-.\d]+) m over the field's ground, ([-.\d]+) m over the terrain's", row).groups())
+        print(f"moon: gap {gap:.4f} m, terrain error {error:.4f} m, uphill support {support:.4f} m")
+        assert abs(gap) < 0.005 and abs(error) < 0.015, (gap, error)
+        assert abs(field - ground) < 0.05 and abs(field - support) < 0.01, (field, ground, support)
 PY

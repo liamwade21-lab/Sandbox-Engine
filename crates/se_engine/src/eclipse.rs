@@ -18,6 +18,58 @@ pub struct EclipseCasters {
     pub lights: [EclipseLight; MAX_LIGHTS],
 }
 
+impl EclipseCasters {
+    /// Starlight at a local receiver, in the same units and orientation as
+    /// eclipse.wesl. The water surface is lit per pixel. Fine spray and the
+    /// short underwater path can share a single evaluation at the observer.
+    pub(crate) fn direct_at(&self, mut light: BodyLighting, p: DVec3) -> BodyLighting {
+        let at = |slot: &EclipseLight, direction: Vec3| {
+            let l = direction.as_dvec3().normalize_or_zero();
+            if p.dot(l) <= 0. { return 1.; }
+            let rl = (slot.info.x as f64).max(1e-7);
+            let mut left = 1.;
+            for c in slot.casters.iter().take_while(|c| c.w != 0.) {
+                let v = c.truncate().as_dvec3() - p;
+                if v.dot(l) <= 0. { continue; }
+                let rc = (f64::from(c.w.abs()) / v.length().max(1e-20)).min(1.).asin();
+                let separation = v.cross(l).length().atan2(v.dot(l));
+                left *= (1. - eclipse_value(rl, rc, separation)).clamp(0., 1.);
+            }
+            left.powf(1. / 1.6) as f32
+        };
+        light.sun_intensity *= at(&self.lights[0], light.sun_dir);
+        for (star, slot) in light.extra.iter_mut().take(light.n_extra).zip(&self.lights[1..]) {
+            star.color *= at(slot, star.dir);
+        }
+        light
+    }
+}
+
+/// The CPU twin of `eclipse_value` in `eclipse.wesl` (SE's `EclipseValue`, eclipse_common.glh): the
+/// share of a light of angular radius `rl` hidden by a caster of angular radius `rc` whose centre is
+/// `d` away, the penumbra shaped by a smoothstep.
+fn eclipse_value(rl: f64, rc: f64, d: f64) -> f64 {
+    let sum = rl + rc;
+    if d >= sum {
+        return 0.0;
+    }
+    let (min_r, max_phase) = if rl < rc {
+        (rl, 1.0)
+    } else if rl < 0.001 {
+        (rc, rc * rc / (rl * rl))
+    } else {
+        (rc, (1.0 - rc.cos()) / (1.0 - rl.cos()))
+    };
+    if d <= rl.max(rc) - min_r {
+        return max_phase;
+    }
+    let diff = (rl - rc).abs();
+    let x = ((d - diff) / (sum - diff)).clamp(0.0, 1.0);
+    // smoothstep(1, 0, x)
+    let s = 1.0 - x;
+    max_phase * s * s * (3.0 - 2.0 * s)
+}
+
 /// A body that can cast or receive a shadow.
 #[derive(Clone, Copy)]
 struct Body {
@@ -202,29 +254,18 @@ pub fn update_eclipse_casters(
 mod tests {
     use super::*;
 
-    /// The CPU twin of `eclipse_value` in `eclipse.wesl` (SE's `EclipseValue`, eclipse_common.glh): the
-    /// share of a light of angular radius `rl` hidden by a caster of angular radius `rc` whose centre is
-    /// `d` away, the penumbra shaped by a smoothstep.
-    fn eclipse_value(rl: f64, rc: f64, d: f64) -> f64 {
-        let sum = rl + rc;
-        if d >= sum {
-            return 0.0;
-        }
-        let (min_r, max_phase) = if rl < rc {
-            (rl, 1.0)
-        } else if rl < 0.001 {
-            (rc, rc * rc / (rl * rl))
-        } else {
-            (rc, (1.0 - rc.cos()) / (1.0 - rl.cos()))
-        };
-        if d <= rl.max(rc) - min_r {
-            return max_phase;
-        }
-        let diff = (rl - rc).abs();
-        let x = ((d - diff) / (sum - diff)).clamp(0.0, 1.0);
-        // smoothstep(1, 0, x)
-        let s = 1.0 - x;
-        max_phase * s * s * (3.0 - 2.0 * s)
+    #[test]
+    fn ocean_spray_and_the_water_surface_share_eclipses() {
+        let light = BodyLighting { sun_dir: Vec3::Y, sun_intensity: 1., ..Default::default() };
+        let mut c = EclipseCasters::default();
+        c.lights[0].info.x = 0.01;
+        c.lights[0].casters[0] = Vec4::new(0., 3., 0., 0.11);
+        assert_eq!(c.direct_at(light, DVec3::Y).sun_intensity, 0.);
+        assert_eq!(c.direct_at(light, DVec3::new(0.5, 0.9, 0.)).sun_intensity, 1.);
+        let penumbra = c.direct_at(light, DVec3::new(0.11, 1., 0.)).sun_intensity;
+        assert!(penumbra > 0. && penumbra < 1.);
+        c.lights[0].casters[0].y = -3.;
+        assert_eq!(c.direct_at(light, DVec3::Y).sun_intensity, 1.);
     }
 
     #[test]

@@ -457,8 +457,13 @@ mod tests {
         assert_eq!((s.buildings, w.solid_count()), (1, 1));
         let foot = s.nearest(Vec3::ZERO, 1)[0].1;
         // 0.5 % smaller: the wall's foot comes 7.5 cm nearer the anchor, he 4.8 cm: 1.7 cm into it.
+        // resize_world carries the feet. Scaling the hull centre instead
+        // puts this still full-height player 4.5 mm into the ground.
+        let mut feet = w.follow(None, centre - Vec3::Z * half.z, 1.);
         let r = w.resize(Size { radius_m: R * 0.995, ..size }).unwrap();
-        centre *= 0.995;
+        centre = w.place(&mut feet) + Vec3::Z * half.z;
+        assert!((centre.z - half.z).abs() < 1e-5);
+        assert!(!w.box_in_ground(centre, half - Vec3::splat(0.003)));
         let push = s.carry(&mut w, r.from, r.turn, Some((centre, half)));
         assert!((s.nearest(Vec3::ZERO, 1)[0].1 - foot * 0.995).length() < 1e-4, "the foot goes with the ground");
         assert_eq!((s.buildings, w.solid_count(), s.waiting()), (1, 1, 0), "still solid");

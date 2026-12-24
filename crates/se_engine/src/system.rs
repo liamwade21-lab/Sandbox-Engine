@@ -662,9 +662,10 @@ pub(crate) fn generate(cat: &se_core::catalog::Catalog, star: u32, multiples: bo
     let tables = cat.climate.clone();
     move || {
         let t = std::time::Instant::now();
-        let g = if multiples { se_core::procgen::generate_system(&params, seed) } else { se_core::procgen::generate_planets(&params, seed) };
+        let mut g = if multiples { se_core::procgen::generate_system(&params, seed) } else { se_core::procgen::generate_planets(&params, seed) };
         let mut doc = se_core::sc::parse(&g.sc);
-        let living = tables.map_or(0, |tab| se_core::procgen::apply_life_to_doc(&stars, tab, g.root_mass_sol, &mut doc, se_core::time::J2000));
+        let living = tables.map_or(0, |tab| se_core::procgen::complete_doc(
+            &stars, tab, g.root_mass_sol, &mut doc, se_core::time::J2000, &mut g.bodies));
         (g, doc, t.elapsed(), living)
     }
 }
@@ -1004,7 +1005,7 @@ fn spawn_system_members(
             spawn_sprite(&mut commands, &mut meshes, &mut star_mats, &settings, body_entity, rgb, s.abs_mag as f32);
         } else if let ObjectRef::Body(i) = obj {
             let b = &cat.bodies[i as usize];
-            let light = se_core::climate::star_light_from(&eph, cat, obj, sim.jd, &lit);
+            let light = se_core::climate::generation_light_from(&eph, cat, obj, sim.jd, &lit);
             let mut temperature = se_core::climate::equilibrium_temperature(light.flux_mean, b);
             // SE fills in the atmosphere and ocean of solid planets the catalog leaves without.
             let body_in = se_core::climate::catalog_body_in(cat, i as usize, &light);
@@ -1037,11 +1038,22 @@ fn spawn_system_members(
             let bump_km = se_core::surface_gen::catalog_bump_km(cat, i as usize, completion.as_ref());
             let arid = surf_gen.classes.volq == 1;
             let life = b.block.sub("Life").is_some();
-            let mut terrain = crate::terrain::Terrain::new(radius_m, b, temperature, surf_gen, completion.as_ref(), bump_km);
+            let mut terrain = crate::terrain::Terrain::new(radius_m, b, temperature, gen_in.t_class, surf_gen, completion.as_ref(), bump_km);
             terrain.glow_temps = (gen_in.t_eq, gen_in.t_surf);
             terrain.tidal_lock = body_in.as_ref().is_some_and(|c| c.tidally_locked);
+            terrain.stellar_lock = completion.as_ref().and_then(|c| c.thermal)
+                .map_or_else(|| body_in.as_ref().is_some_and(|c| c.tidally_locked && c.star_parent), |t| t.locked_to_star);
             terrain.land_plants = crate::scatter::land_plants(&b.block);
             terrain.pressure_atm = gen_in.pressure_atm;
+            if terrain.has_ocean {
+                terrain.gravity = se_core::liquid::surface_gravity(b, terrain.radius).unwrap_or(terrain.gravity);
+                if let Some((liquid, solvents)) = se_core::liquid::Liquid::resolve(
+                    b, &terrain.proc, completion.as_ref(), cat.climate.as_deref(), gen_in.pressure_atm,
+                ) {
+                    terrain.liquid = Some(liquid);
+                    terrain.solvents = solvents;
+                }
+            }
             // (A thrown planet's rock stands in until its ground can be drawn whole; it holds no ground until its owner
             // gives it some.)
             (terrain.whole, terrain.suspended) = (runtime, runtime);

@@ -7,6 +7,7 @@ fn climate() -> Climate {
         mean: 289.0,
         ocean: true,
         moist: true,
+        solvent: None,
         icy: false,
         mapped: true,
         polar_frost: false,
@@ -84,6 +85,48 @@ fn coarse_ground_keeps_the_same_cover_without_retaining_a_walking_grid() {
     assert!(near.samples.is_some() && far.samples.is_none());
     assert_eq!(near.corners, far.corners);
     assert_eq!(near.corners.to_le_bytes(), [0, 128, 255, 64]);
+}
+
+#[test]
+fn solid_water_and_a_different_liquid_are_independent_reservoirs() {
+    use se_core::{climate::{Completion, H2O}, liquid::Liquid};
+    let mut t = super::super::tests::test_terrain(6_371_000.0);
+    t.has_ocean = true;
+    t.liquid = Some(Liquid { water: 0.0, freeze_k: 197.69, ..Liquid::default() });
+    let mut c = Completion::default();
+    c.volatiles.liquid[H2O] = 1.0;
+    assert_eq!(ice_column(None, t.radius), 0.0);
+    assert_eq!(ice_column(Some(&c), t.radius), 0.0);
+    assert!(t.solvent_frost() && t.snow_matches_precipitation());
+    c.volatiles.ice[H2O] = 0.01;
+    t.water_ice_kg_m2 = ice_column(Some(&c), t.radius);
+    assert!((t.water_ice_kg_m2 - 101.95).abs() < 0.1);
+    assert_eq!(ice_column(Some(&c), t.radius * 2.0), t.water_ice_kg_m2 * 0.25);
+    assert!(!t.solvent_frost() && !t.snow_matches_precipitation());
+    t.water_ice_kg_m2 = 0.0;
+    t.ice_rich = true;
+    assert!(!t.solvent_frost());
+    t.ice_rich = false;
+    t.liquid = Some(Liquid::default());
+    assert!(!t.solvent_frost() && t.snow_matches_precipitation());
+}
+
+#[test]
+fn dry_solvent_frost_obeys_its_own_freezing_point_on_the_grid_and_in_orbit() {
+    let frost = Vec3::new(197.69, 0.25, 0.003);
+    let c = Climate { solvent: Some(frost), mean: 236.07, mapped: false, moist: false, ..climate() };
+    let m = c.material();
+    assert_ne!(m.x as u32 & 128, 0);
+    assert_eq!(Vec3::new(m.y, m.z, m.w), frost);
+    // Even over a bright material, high latitude alone cannot create water snow.
+    assert_eq!(c.cover(Vec3::Y, 400.0, 0.02, Vec2::X), 0.0);
+    let colder = Climate { mean: 202.0, ..c };
+    assert_eq!(colder.cover(Vec3::X, 400.0, 0.02, Vec2::ZERO), 0.0);
+    assert_eq!(colder.cover(Vec3::Y, 400.0, 0.02, Vec2::ZERO), 1.0);
+    assert_eq!(colder.cover(Vec3::Y, -0.8, 0.02, Vec2::ZERO), 0.0);
+    assert_eq!(colder.cover(Vec3::X, 4900.0, 0.02, Vec2::ZERO), 1.0);
+    let no_precip = Climate { solvent: Some(Vec3::ZERO), ..colder };
+    assert_eq!(no_precip.cover(Vec3::Y, 400.0, 0.02, Vec2::X), 0.0);
 }
 
 #[test]

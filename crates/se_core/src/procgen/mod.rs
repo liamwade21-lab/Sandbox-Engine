@@ -402,7 +402,7 @@ pub fn apply_life(cat: &mut crate::catalog::Catalog, root: u32, jd: f64) -> usiz
     se_life::apply(cat, root, seed, jd)
 }
 
-pub use se_life::apply_to_doc as apply_life_to_doc;
+pub use se_life::{apply_to_doc as apply_life_to_doc, complete_doc};
 
 /// SE's system seed of a star record (FUN_140510f40): a hash of the position SE stores, from the
 /// catalog's coordinates ([`crate::system_gen::system_seed`]) or, for a procedural star or a

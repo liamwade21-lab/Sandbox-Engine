@@ -106,9 +106,20 @@ impl Scene<'_> {
     }
 }
 
+/// Body frame segment, after carrying the origin and before impact removes
+/// the normal velocity. The ocean uses it even on a step that changes frames.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct FlightPath {
+    pub obj: ObjectRef,
+    pub from: DVec3,
+    pub to: DVec3,
+    pub velocity: DVec3,
+}
+
 /// What a step ran into.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Outcome {
+    pub(super) path: Option<FlightPath>,
     /// He fell onto the ground: his speed into it, along its normal (m/s).
     pub contact: Option<f64>,
     /// He flew into ground that's loaded, and slid: his speed into it, along its normal (m/s). What can turn into a landing
@@ -477,6 +488,7 @@ impl Frame {
             }
         }
         let mut out = Outcome::default();
+        let incoming = v1;
         let mut p = p1;
         if let Some(hit) = trace_ground(s, b, from, p1) {
             let held = p0.length();
@@ -564,6 +576,9 @@ impl Frame {
             }
             let held = p0.length();
             p = p.normalize_or(DVec3::Y) * p.length().max(floor_at(s, b, p, held).0);
+        }
+        if motion != Motion::Held && b.terrain.is_some_and(|t| t.sea.is_some()) {
+            out.path = Some(FlightPath { obj: b.obj, from, to: p, velocity: incoming });
         }
         *level = (s.ground)(b, p).level;
         *local_pos = p;

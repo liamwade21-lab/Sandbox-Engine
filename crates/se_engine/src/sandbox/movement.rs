@@ -384,6 +384,26 @@ fn air_move(p: &mut Player, v: &Vars, world: &mut dyn MoveWorld, wish_dir: Vec3,
     try_player_move(p, world, dt);
 }
 
+/// A swimmer still collides with terrain, props and architecture. Duck is a dive
+/// command in this mode. Restore a previously crouched hull only when it fits.
+pub(super) fn swim_move(p: &mut Player, cmd: &Cmd, v: &Vars, world: &mut dyn MoveWorld, velocity: Vec3, dt: f32) {
+    duck(p, &Cmd { duck: false, ..*cmd }, v, world, dt);
+    p.old_jump = cmd.jump;
+    p.velocity = velocity / UNIT_M;
+    p.fall_velocity = 0.0;
+    let grounded = p.on_ground();
+    p.ground = None;
+    if grounded && velocity.z <= 0.0 {
+        step_move(p, v, world, dt);
+    } else {
+        try_player_move(p, world, dt);
+    }
+    if p.velocity.z <= 0.0 {
+        categorize_position(p, world);
+    }
+    p.step_smooth *= (-dt * 14.0).exp();
+}
+
 /// `StepMove`: slide along the ground, and slide a step higher, and keep whichever got further.
 fn step_move(p: &mut Player, v: &Vars, world: &mut dyn MoveWorld, dt: f32) {
     let (start, start_vel) = (p.origin, p.velocity);

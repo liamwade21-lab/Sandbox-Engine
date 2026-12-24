@@ -77,6 +77,10 @@ impl State {
     }
 }
 
+/// Estimated mass for transferring momentum to water. The flight controller
+/// keeps its own rules for acceleration and touchdown.
+const WATER_MASS_KG: f32 = 95.;
+
 /// A landing's event, for the effects (step 8: the crater and dust, the splash; step 6's sounds). Only ever overwritten:
 /// nothing builds up while nothing reads it.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -864,6 +868,7 @@ fn air_height_on(b: &BodyInfo, local: DVec3, ground: Ground) -> f64 {
 /// F2: at the camera's spot, ahead of it, in Hover. The camera doesn't move: he appears where it looks.
 fn turn_on(hero: &mut Hero, cam: &mut FlyCamera) {
     hero.placed = true;
+    hero.sea_hover = None;
     hero.state = State::Hover;
     hero.ramp_t = 0.0;
     hero.dist = tune::SPAWN_AHEAD_M;
@@ -907,6 +912,7 @@ fn turn_on(hero: &mut Hero, cam: &mut FlyCamera) {
 
 /// He's where the camera says, from a Go To or a jump.
 fn follow_camera(hero: &mut Hero, cam: &FlyCamera) {
+    hero.sea_hover = None;
     let dist = hero.dist + hero.zoom;
     hero.frame = Frame::at(cam.pos.offset_m(-camera::offset(cam.rot, dist)));
     hero.state = State::Hover;
@@ -1012,11 +1018,34 @@ fn break_buildings(hero: &mut Hero, solids: &Solids, which: impl Iterator<Item =
     }
 }
 
+/// Only a hover that follows a sea landing rides subsequent waves. The
+/// player's free hover at any other altitude still holds exactly still.
+fn ride_sea(hero: &mut Hero, s: &Scene, dt: f64) {
+    let Some(sea) = hero.sea_hover.take() else { return };
+    let Frame::Attached { obj, local_pos, .. } = &mut hero.frame else { return };
+    if hero.state != State::Hover || sea != *obj { return; }
+    let Some(b) = s.bodies.iter().find(|b| b.obj == sea) else { return };
+    let Some(surface) = crate::ocean::vehicles::support(b.radius, b.shape, b.terrain, *local_pos) else { return };
+    if !surface.afloat || surface.ice { return; }
+    if s.solids_on(sea).and_then(|so| so.roof(*local_pos, s.stand_m)).is_some_and(|r| r.radial > surface.radial) { return; }
+    let floor = surface.radial + s.stand_m;
+    *local_pos = local_pos.normalize_or(DVec3::Y) * sea_hover_radius(local_pos.length(), floor, dt);
+    hero.sea_hover = Some(sea);
+}
+
+fn sea_hover_radius(current: f64, floor: f64, dt: f64) -> f64 {
+    // Smooth small wavelets. A large crest must still lift his soles
+    // immediately, before the contact sweep can mistake it for a dive.
+    let target = floor + tune::SEA_HOVER_M;
+    (target + (current - target) * (-dt / 0.18).exp()).max(floor + 0.15)
+}
+
 fn hover_over_sea(hero: &mut Hero, s: &Scene) {
     if let Frame::Attached { obj, local_pos, local_vel, .. } = &mut hero.frame {
         if let Some(b) = s.bodies.iter().find(|b| b.obj == *obj) {
             let g = (s.ground)(b, *local_pos);
             let to = g.radial + s.stand_m + tune::SEA_HOVER_M;
+            hero.sea_hover = Some(*obj);
             hero.ease += local_pos.length() - to;
             *local_pos = local_pos.normalize_or(DVec3::Y) * to;
             *local_vel = DVec3::ZERO;
@@ -1028,7 +1057,7 @@ fn hover_over_sea(hero: &mut Hero, s: &Scene) {
 
 /// He's come down: F4's three landings where there's land, the sea's hover, a stop on anything else. He stops where he hit it, not
 /// where a flight's slide went on to.
-fn touch_down(hero: &mut Hero, s: &Scene, into: f64, out: &Outcome) {
+fn touch_down(hero: &mut Hero, s: &Scene, into: f64, out: &Outcome, ocean: bool) {
     let Frame::Attached { obj, local_pos, .. } = &mut hero.frame else {
         hero.state = State::Hover;
         return;
@@ -1066,9 +1095,15 @@ fn touch_down(hero: &mut Hero, s: &Scene, into: f64, out: &Outcome) {
         },
         Footing::Sea => {
             hero.impact = Some(Impact::Splash { obj, local: local_pos, speed: out.speed });
-            hero.sound.splash(out.speed);
             let size = impact::splash_size(out.speed);
-            hero.blasts.push(Blast { obj, local: local_pos, kind: BlastKind::Dust(size, Style::Spray), shake_m: size * 0.5 });
+            let kind = if ocean {
+                // The physical entry already drives spray and spatial sound.
+                BlastKind::Shake
+            } else {
+                hero.sound.splash(out.speed);
+                BlastKind::Dust(size, Style::Spray)
+            };
+            hero.blasts.push(Blast { obj, local: local_pos, kind, shake_m: size * 0.5 });
             hover_over_sea(hero, s);
         }
         Footing::Nothing => {
@@ -1626,6 +1661,7 @@ pub(crate) fn hero_move(
     data: Res<SeData>,
     input: Res<ModInput>,
     mut hero: ResMut<Hero>,
+    mut sb: ResMut<crate::sandbox::Sandbox>,
     mut cam: ResMut<FlyCamera>,
     mut air_cache: ResMut<AirCache>,
     clouds: Res<VolumetricClouds>,
@@ -1671,9 +1707,17 @@ pub(crate) fn hero_move(
     let solids_on = Some(solids);
     let ground = |b: &BodyInfo, local: DVec3| ground::with_roof(ground::support_height(b, local, decks, camera_m), Some(solids).filter(|s| s.on(b.obj)), local, tune::STAND_M);
     let footing = |b: &BodyInfo, local: DVec3| {
-        let terrain = ground::support_height(b, local, decks, camera_m);
-        if ground(b, local).radial > terrain.radial { Footing::Land } else { ground::footing(b, local) }
+        if solids.on(b.obj) && let Some(r) = solids.roof(local, tune::STAND_M)
+            && r.radial > ground::support_height(b, local, decks, camera_m).radial {
+            return Footing::Land;
+        }
+        ground::footing(b, local)
     };
+    let water_on = |obj| q.iter().find_map(|(b, t)| {
+        let t = t?;
+        (b.obj == obj && t.sea.is_some()).then_some((b, t))
+    });
+    let soles = |p: DVec3| p - p.normalize_or(DVec3::Y) * tune::STAND_M;
     let spin = |obj: ObjectRef| smooth_spin(&eph, obj, sim.jd);
     let vel = |obj: ObjectRef| smooth_velocity(&eph, obj, sim.jd);
 
@@ -1933,6 +1977,25 @@ pub(crate) fn hero_move(
             let a_frame = gravity_at(&bodies, b.pos);
             let i = WalkIn { wish: b.orient.inverse() * wish, speed, gravity: (gravity_at(&bodies, b.pos.offset_m(b.orient * local)) - a_frame).length(), fast };
             let out = ground::walk_step(&mut hero.frame, &scene, &i, dt);
+            let mut ocean = false;
+            if let Frame::Attached { local_pos, .. } = hero.frame
+                && b.terrain.is_some_and(|t| t.sea.is_some()) && let Some((body, t)) = water_on(b.obj) {
+                let pass = crate::ocean::vehicles::Pass {
+                    from: soles(local), to: soles(local_pos),
+                    velocity: (local_pos - local).normalize_or_zero() * out.speed,
+                    mass_kg: WATER_MASS_KG, radius_m: 0.18,
+                };
+                if out.event == WalkEvent::Sea && let Some(s) = crate::ocean::sample(body, t, pass.to) {
+                    let up = pass.to.normalize_or(DVec3::Y);
+                    crate::ocean::emit(&mut sb.water_events, crate::ocean::Impact {
+                        kind: crate::ocean::Kind::Splash, body: b.obj, point: pass.to + up * s.depth_m,
+                        velocity: pass.velocity - s.velocity_mps, mass_kg: pass.mass_kg, radius_m: pass.radius_m,
+                    });
+                    ocean = true;
+                } else {
+                    pass.sweep(body, t, false, &mut sb.water_events);
+                }
+            }
             hero.ease += out.ease;
             hero.slope_deg = out.slope_deg;
             hero.sliding = out.sliding;
@@ -1951,9 +2014,11 @@ pub(crate) fn hero_move(
                 WalkEvent::Sea => {
                     if let Frame::Attached { obj, local_pos, .. } = hero.frame {
                         hero.impact = Some(Impact::Splash { obj, local: local_pos, speed: out.speed });
-                        hero.blasts.push(Blast { obj, local: local_pos, kind: BlastKind::Dust(impact::splash_size(out.speed), Style::Spray), shake_m: 0.0 });
+                        if !ocean {
+                            hero.blasts.push(Blast { obj, local: local_pos, kind: BlastKind::Dust(impact::splash_size(out.speed), Style::Spray), shake_m: 0.0 });
+                        }
                     }
-                    hero.sound.splash(out.speed);
+                    if !ocean { hero.sound.splash(out.speed); }
                     hover_over_sea(hero, &scene);
                 }
                 WalkEvent::Walked | WalkEvent::Held => {}
@@ -2071,6 +2136,7 @@ pub(crate) fn hero_move(
     }
     // (The frame he walks off something, the fall waits for the next one: this frame's `carry` was on foot, and a ballistic step
     // after it would throw him by the ground's turn, 7.75 m at Earth's equator.)
+    ride_sea(hero, &scene, dt);
     if !hero.state.on_foot() && !fall_starts {
         let motion = hero.state.motion();
         no_drag.set(hero.state == State::Jump);
@@ -2088,6 +2154,24 @@ pub(crate) fn hero_move(
             // Fast flight skims along the ground, never down into it (the user's mod); only the dive (Ctrl) comes down, hard.
             hero.state == State::Flight && (!hero.fast || hero.dive) && ground::flight_lands(into, input.ctrl, footing)
         });
+        // The dive ends in a hover. Use the swept soles and the incoming
+        // velocity, before the hover or fast flight's slide replaces them.
+        let mut ocean = false;
+        if let Some(path) = out.path && let Some((b, t)) = water_on(path.obj) {
+            let hit = out.contact.is_some() || out.flown_into.is_some();
+            let mut pass = crate::ocean::vehicles::Pass {
+                from: soles(path.from), to: soles(if hit { out.at } else { path.to }),
+                velocity: path.velocity, mass_kg: WATER_MASS_KG, radius_m: 0.34,
+            };
+            ocean = out.contact.or(flown).is_some() && !out.on_roof && crate::ocean::sample(b, t, pass.to).is_some();
+            pass.sweep(b, t, ocean, &mut sb.water_events);
+            if hit && out.contact.or(flown).is_none() && path.to.distance_squared(out.at) > 0.01 {
+                pass.from = pass.to;
+                pass.to = soles(path.to);
+                pass.velocity = out.along;
+                pass.sweep(b, t, false, &mut sb.water_events);
+            }
+        }
         if hero.fast && !hero.dive && out.flown_into.is_some() {
             if let Some((b, _)) = hero.frame.body().and_then(|o| bodies.iter().find(|b| b.obj == o)).zip(Some(())) {
                 if let Frame::Attached { local_pos, .. } = hero.frame {
@@ -2102,7 +2186,7 @@ pub(crate) fn hero_move(
             }
         }
         if let Some(into) = out.contact.or(flown) {
-            touch_down(hero, &scene, into, &out);
+            touch_down(hero, &scene, into, &out, ocean);
         }
     }
     hero.ease = (hero.ease * (-dt / tune::GROUND_EASE_TAU_S).exp()).clamp(-tune::GROUND_EASE_MAX_M, tune::GROUND_EASE_MAX_M);
@@ -2173,6 +2257,21 @@ pub(crate) fn hero_move(
     place_camera(hero, &mut cam, &scene, solids, near, pos, speed, dt);
     let (boom_event, carried) = air_and_readout(hero, &scene, near, &air_model, &time, &sim, pos, height, v, speed, carried_cam, carried_inertial, dt);
     run_dust(hero, &scene, near, speed);
+    // Replace only live liquid bursts. Running already emitted a swept wake.
+    // A punch or clap supplies its own impulse on the action's contact frame.
+    hero.blasts.route_sprays(|blast| {
+        let Some((b, t)) = water_on(blast.obj) else { return false };
+        let Some(water) = crate::ocean::sample(b, t, blast.local) else { return false };
+        if let BlastKind::Dust(size, _) = blast.kind {
+            let up = blast.local.normalize_or(DVec3::Y);
+            let speed = (2. * t.gravity as f64 * size).sqrt() * 6.;
+            crate::ocean::emit(&mut sb.water_events, crate::ocean::Impact {
+                kind: crate::ocean::Kind::Blast, body: blast.obj, point: blast.local + up * water.depth_m,
+                velocity: -up * speed - water.velocity_mps, mass_kg: WATER_MASS_KG, radius_m: (0.26 * size) as f32,
+            });
+        }
+        true
+    });
     // A test's logs: the air, and his motion.
     log_air(hero, &boom_event, height, carried);
     log_trace(hero, &bodies, near, pos, &cam, up_body, &sim, height, speed, v);
@@ -2258,6 +2357,18 @@ mod tests {
         }
         // Pressing W at 3 km/s goes on from there.
         assert!((ramp_time(3_000.0) - 3.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn ocean_hover_follows_the_trough_without_ratcheting_upward() {
+        let datum = 6_371_001.;
+        let crest = sea_hover_radius(datum + tune::SEA_HOVER_M, datum + 4., 1. / 60.);
+        assert!(crest >= datum + 4.15);
+        for fps in [30, 60, 144] {
+            let mut r = crest;
+            for _ in 0..fps * 3 { r = sea_hover_radius(r, datum - 2., 1. / fps as f64); }
+            assert!((r - (datum - 2. + tune::SEA_HOVER_M)).abs() < 0.00001);
+        }
     }
 
     #[test]

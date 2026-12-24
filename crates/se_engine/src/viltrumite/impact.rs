@@ -300,6 +300,17 @@ impl Blasts {
         }
     }
 
+    /// A live ocean draws its own droplets. Keep the original shake. If
+    /// the sea isn't loaded the mod's own spray still works as before.
+    pub(super) fn route_sprays(&mut self, mut handled: impl FnMut(Blast) -> bool) {
+        for blast in self.list.iter_mut().flatten() {
+            if matches!(blast.kind, BlastKind::Dust(_, Style::Spray) | BlastKind::Wake(_, Style::Spray, _))
+                && handled(*blast) {
+                blast.kind = BlastKind::Shake;
+            }
+        }
+    }
+
     fn take(&mut self) -> [Option<Blast>; 8] {
         std::mem::take(&mut self.list)
     }
@@ -1291,6 +1302,22 @@ mod tests {
         assert_eq!(slot_for(&pool, |&d| d), 1);
         let pool = [Some(5.0), None, Some(7.0)];
         assert_eq!(slot_for(&pool, |&d| d), 1);
+    }
+
+    #[test]
+    fn ocean_spray_keeps_the_shake_and_dry_or_unloaded_effects() {
+        let mut queue = Blasts::default();
+        let spray = Blast { obj: ObjectRef::Body(1), local: DVec3::Y, kind: BlastKind::Dust(3., Style::Spray), shake_m: 2. };
+        let step = Blast { kind: BlastKind::Wake(1., Style::Spray, DVec3::Z), ..spray };
+        let dry = Blast { kind: BlastKind::Dust(2., Style::Plume), ..spray };
+        let unloaded = Blast { obj: ObjectRef::Body(2), ..spray };
+        for b in [spray, step, dry, unloaded] { queue.push(b); }
+        queue.route_sprays(|b| b.obj == spray.obj);
+        let after = queue.take();
+        assert_eq!(after[0], Some(Blast { kind: BlastKind::Shake, ..spray }));
+        assert_eq!(after[1], Some(Blast { kind: BlastKind::Shake, ..step }));
+        assert_eq!(after[2], Some(dry));
+        assert_eq!(after[3], Some(unloaded));
     }
 
     #[test]

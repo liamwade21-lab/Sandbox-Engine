@@ -23,6 +23,7 @@ pub(crate) mod snow;
 pub mod solids;
 pub mod soundscript;
 pub mod viewmodel;
+mod water;
 pub mod weapons;
 pub mod world;
 
@@ -185,10 +186,40 @@ struct Build {
     frame: LocalFrame,
     /// The body's size it is sampled for (a body changing size meanwhile has it carried when done: `resize_world`).
     size: Size,
+    ground: crate::terrain::GroundSampler,
     heights: Vec<f32>,
+    // The skater still rides the undisturbed sea. Walkers and props use the seabed.
+    board: Option<Vec<f32>>,
     row: usize,
     /// The time its sampling has taken so far.
     spent: std::time::Duration,
+}
+
+impl Build {
+    /// A normal refresh works in batches. On arrival or a large local
+    /// change, reuse the drawn tile for adjacent samples across all rows.
+    fn sample_rows(&mut self, radius: f64, rows: usize) -> Option<()> {
+        let mut sample = self.ground.row_sampler();
+        for row in self.row..(self.row + rows).min(GRID_N) {
+            let y = row as f64 * GRID_CELL as f64 - FIELD_HALF_M;
+            for ix in 0..GRID_N {
+                let x = ix as f64 * GRID_CELL as f64 - FIELD_HALF_M;
+                let z = ground_z(&self.frame, self.size, radius, x, y, &mut sample)?;
+                if self.ground.has_ocean {
+                    let surface = water::board_level(&self.frame, self.size, &self.ground, x, y, z);
+                    if surface > z && self.board.is_none() {
+                        let mut heights = Vec::with_capacity(GRID_N * GRID_N);
+                        heights.extend_from_slice(&self.heights);
+                        self.board = Some(heights);
+                    }
+                    if let Some(board) = &mut self.board { board.push(surface); }
+                }
+                self.heights.push(z);
+            }
+            self.row += 1;
+        }
+        Some(())
+    }
 }
 
 /// What a tick did that is heard or seen (`audio.rs`, the view).
@@ -270,6 +301,7 @@ pub struct Sandbox {
     /// The terrain's dent revision (a collision's changed ground, `Terrain::dent_revision`) the field was last checked
     /// against, and whether the field being made is wanted at once (the dent moved the ground under him).
     dent_seen: u64,
+    footing_seen: u64,
     build_now: bool,
     /// The Q menu is held open.
     pub menu: bool,
@@ -279,6 +311,9 @@ pub struct Sandbox {
     pub(crate) tracks: crate::terrain::snow::Tracks,
     pub(crate) spray: snow::spray::Spray,
     snow_sound: snow::Sounds,
+    pub(crate) water_events: Vec<crate::ocean::Impact>,
+    pub(crate) bubble_trails: Vec<crate::ocean::entrainment::Trail>,
+    swim: water::Swimmer,
     /// What the last frame's ticks did.
     pub events: Vec<Event>,
     /// The ticks ever run (the tests' clock).
@@ -348,12 +383,16 @@ impl Default for Sandbox {
             build: None,
             check_in: 0,
             dent_seen: 0,
+            footing_seen: 0,
             build_now: false,
             menu: false,
             step_dist: 0.0,
             step_left: true,
             tracks: default(),
             snow_sound: default(),
+            water_events: Vec::new(),
+            bubble_trails: Vec::new(),
+            swim: default(),
             spray: default(),
             events: Vec::new(),
             ticks: 0,
@@ -801,8 +840,10 @@ impl movement::MoveWorld for Tracer<'_> {
         let Some(mut hit) = self.world.sweep_box(centre(start), centre(end), half) else { return movement::Trace::clear(end) };
         let way = end - start;
         if hit.met == Met::Ground && hit.normal.z < 0.94 && (way.x != 0.0 || way.y != 0.0) {
-            if let Some(n) = self.world.terrain().and_then(|grid| Self::gentle_ground(grid, hit.point)) {
-                hit.normal = n;
+            let ice = self.world.ice_at(hit.point);
+            if let Some(n) = ice.or_else(|| self.world.terrain()).and_then(|grid| Self::gentle_ground(grid, hit.point)) {
+                // A diver can also meet the underside of the ice.
+                hit.normal = if ice.is_some() && centre(start).z < hit.point.z { -n } else { n };
             }
         }
         let len = way.length();
@@ -849,17 +890,20 @@ fn walkable_near<'a>(bodies: &'a Query<(&SystemBody, Option<&Terrain>)>, pos: se
 
 /// The ground's height in a frame at a point of it (metres over the frame's anchor's level), the body drawn at `size`;
 /// `None` where no ground is loaded.
-fn ground_z(frame: &LocalFrame, size: Size, t: &Terrain, x: f64, y: f64) -> Option<f32> {
+fn ground_z(frame: &LocalFrame, size: Size, radius: f64, x: f64, y: f64, mut bed: impl FnMut(DVec3) -> Option<f64>) -> Option<f32> {
+    // Always sample the solid bed. The skater's mean waterline and the
+    // swimmer's moving waterline are both handled separately.
     vertical_sample(frame, x, y, |point| {
-        let (radius, level) = ground_on(size.radius_m, size.shape, Some(t), point);
-        level.map(|_| radius)
+        let dir = (point / size.shape).try_normalize()?;
+        let h = bed(dir)? * (size.radius_m / radius);
+        Some((size.radius_m + h) * (dir * size.shape).length())
     })
 }
 
 // Up on an oblate moon isn't radial. Projecting the ground towards the
 // centre can sample a different hill several metres from a player's feet.
 // Follow the local vertical, repeating only if the lateral error matters.
-fn vertical_sample(frame: &LocalFrame, x: f64, y: f64, radius: impl Fn(DVec3) -> Option<f64>) -> Option<f32> {
+fn vertical_sample(frame: &LocalFrame, x: f64, y: f64, mut radius: impl FnMut(DVec3) -> Option<f64>) -> Option<f32> {
     let origin = frame.to_body(DVec3::new(x, y, 0.0));
     let up = frame.axes.z_axis;
     let mut z = 0.0;
@@ -882,9 +926,21 @@ fn size_of(b: &SystemBody) -> Size {
 
 /// The point of the ground under (or over) a body-frame point; `None` where no ground is loaded.
 fn ground_under(b: &SystemBody, t: &Terrain, point: DVec3) -> Option<DVec3> {
-    let (r, level) = ground_on(b.radius_m, b.shape, Some(t), point);
-    level?;
-    Some(point.normalize() * r)
+    let dir = b.from_shape(point).try_normalize()?;
+    let center = b.to_drawn(dir * t.radius);
+    let h = t.landing_surface(&footprint(b, center))?;
+    Some(b.to_drawn(dir * (t.radius + h)))
+}
+
+/// Both ends of every grid interval used by the player hull, including
+/// corners. A standing player may be exactly on a tile or cube boundary.
+pub(crate) fn footprint(b: &SystemBody, point: DVec3) -> [DVec3; 9] {
+    let basis = LocalFrame::at(b.obj, b.shape, point).axes;
+    let span = GRID_CELL as f64 + (HULL_HALF * UNIT_M) as f64;
+    std::array::from_fn(|i| {
+        let (x, y) = ((i % 3) as f64 - 1., (i / 3) as f64 - 1.);
+        b.from_shape(point + basis * DVec3::new(x * span, y * span, 0.)).normalize_or_zero()
+    })
 }
 
 /// What stands round him: the probe's newest list of buildings and trees with the body it is on, the trees' trunks, and
@@ -1056,7 +1112,22 @@ fn world_frame(
                 w.made_for(size_of(b));
             }
             sb.build = None;
-            let feet = if p.eyes { (eyes_up as f32 / UNIT_M - movement::VIEW_Z).max(0.0) } else { 0.0 };
+            sb.footing_seen = u64::MAX;
+            let mut feet = if p.eyes { (eyes_up as f32 / UNIT_M - movement::VIEW_Z).max(0.0) } else { 0.0 };
+            sb.swim = default();
+            sb.swim.arriving = !p.eyes && terrain.has_ocean;
+            let contact = crate::ocean::sample(b, terrain, ground);
+            if let Some(sample) = contact {
+                // V keeps the eyes at their old depth, even on a deep ocean. A fresh
+                // landing starts at the local waterline, never kilometres below it.
+                let above = if p.eyes {
+                    (p.point.length() - ground.length()) * frame.axes.z_axis.dot(ground.normalize()) - (movement::VIEW_Z * UNIT_M) as f64
+                } else {
+                    sample.depth_m - water::FLOAT_DEPTH as f64
+                };
+                feet = (above.max(sample.depth_m - sample.column_m) as f32) / UNIT_M;
+                sb.swim.arriving = false;
+            }
             sb.player = Player::at(Vec3::new(0.0, 0.0, feet + 1.0));
             sb.step_dist = 0.0;
             sb.step_left = true;
@@ -1086,7 +1157,7 @@ fn world_frame(
                 lon,
                 feet * UNIT_M,
                 // (The sea where it is drawn: a crater a collision dried below its level is ground.)
-                if land <= 0.0 && terrain.sea_at((ground / b.shape).normalize()).unwrap_or(terrain.has_ocean) { " (the sea)" } else { "" }
+                if contact.is_some() || (terrain.sea.is_none() && terrain.sea_at((ground / b.shape).normalize()) == Some(true)) { " (the sea)" } else { "" }
             );
         }
     }
@@ -1191,33 +1262,23 @@ fn keep_ground_field(sb: &mut Sandbox, world: &mut SandboxWorld, b: &SystemBody,
             };
             if let Some(frame) = frame {
                 sb.remake = false;
-                sb.build = Some(Build { frame, size: size_of(b), heights: Vec::with_capacity(GRID_N * GRID_N), row: 0, spent: std::time::Duration::ZERO });
+                let mut ground = terrain.collision_sampler();
+                if walking {
+                    let points = footprint(b, world.frame.to_body(at));
+                    ground.align_contact(&points);
+                }
+                sb.build = Some(Build {
+                    frame, size: size_of(b), ground,
+                    heights: Vec::with_capacity(GRID_N * GRID_N), board: None, row: 0, spent: std::time::Duration::ZERO,
+                });
             }
         }
     }
     if let Some(build) = sb.build.as_mut() {
-        let half = (GRID_N - 1) as f64 * GRID_CELL as f64 * 0.5;
-        let mut failed = false;
         // (The first field of a place is made at once: he's waiting for it. So is one he would run off the last before.)
         let rows = if world.has_ground() && !edge && !sb.build_now { GRID_ROWS_A_FRAME } else { GRID_N };
         let started = std::time::Instant::now();
-        'rows: for _ in 0..rows {
-            if build.row >= GRID_N {
-                break;
-            }
-            let y = build.row as f64 * GRID_CELL as f64 - half;
-            for ix in 0..GRID_N {
-                let x = ix as f64 * GRID_CELL as f64 - half;
-                match ground_z(&build.frame, build.size, terrain, x, y) {
-                    Some(z) => build.heights.push(z),
-                    None => {
-                        failed = true;
-                        break 'rows;
-                    }
-                }
-            }
-            build.row += 1;
-        }
+        let failed = build.sample_rows(terrain.radius, rows).is_none();
         build.spent += started.elapsed();
         if failed {
             sb.build = None;
@@ -1229,11 +1290,17 @@ fn keep_ground_field(sb: &mut Sandbox, world: &mut SandboxWorld, b: &SystemBody,
                 info!("sandbox: a ground field took {} ms to sample", build.spent.as_millis());
             }
             // He keeps his height over the ground through the change, as the props do (`replace_ground`).
+            let o = sb.player.origin * UNIT_M;
+            let bed_contact = sb.skate.is_none() && sb.player.on_ground() && world.over_water(o.x, o.y)
+                && world.ice_height(o.x, o.y).is_none_or(|z| o.z < z - 0.5);
             let over = world.terrain().and_then(|old| {
-                let o = sb.player.origin * UNIT_M;
-                Some(o.z - old.height(o.x, o.y)?)
+                // Until a new tile arrives a coast can show as land. Carry
+                // the player with that shoreline, not a newly exposed abyss.
+                let reference = if bed_contact { old.height(o.x, o.y)? } else { world.board_height(o.x, o.y)? };
+                Some(o.z - reference)
             });
-            if let Some(from) = world.replace_ground(build.frame, build.size, TerrainGrid { n: GRID_N, cell: GRID_CELL, heights: build.heights }) {
+            let board = build.board.map(|heights| TerrainGrid { n: GRID_N, cell: GRID_CELL, heights });
+            if let Some(from) = world.replace_ground(build.frame, build.size, TerrainGrid { n: GRID_N, cell: GRID_CELL, heights: build.heights }, board) {
                 // The player goes with the frame.
                 let to = world.frame;
                 let turn = (to.axes.transpose() * from.axes).as_mat3();
@@ -1245,7 +1312,10 @@ fn keep_ground_field(sb: &mut Sandbox, world: &mut SandboxWorld, b: &SystemBody,
             }
             world.lift_onto_ground();
             let o = sb.player.origin * UNIT_M;
-            if let (Some(agl), Some(h)) = (over, world.terrain().and_then(|t| t.height(o.x, o.y))) {
+            let bed = world.terrain().and_then(|t| t.height(o.x, o.y));
+            let floor = if bed_contact { bed } else { world.board_height(o.x, o.y) };
+            if let (Some(agl), Some(h)) = (over, floor) {
+                let agl = if agl < 0.0 && terrain.has_ocean { agl.max(bed.unwrap_or(h) - h) } else { agl };
                 // The Skate 3 mod's simulation keeps its own ground: it follows the change under him (`ground_moved`).
                 if let Some(sk) = sb.skate.as_mut() {
                     sk.ground_moved((h + agl - o.z) as f64);
@@ -1256,6 +1326,10 @@ fn keep_ground_field(sb: &mut Sandbox, world: &mut SandboxWorld, b: &SystemBody,
                     sb.prev_origin.z += dz;
                 }
             }
+            if walking && sb.skate.is_none() {
+                let height = if sb.player.ducked { HULL_HEIGHT_DUCK } else { HULL_HEIGHT };
+                world.carry_player(sb.player.origin * UNIT_M, height * UNIT_M);
+            }
             if walking && !sb.placed {
                 sb.placed = true;
                 sb.accumulator = 0.0;
@@ -1264,15 +1338,66 @@ fn keep_ground_field(sb: &mut Sandbox, world: &mut SandboxWorld, b: &SystemBody,
     }
 }
 
+fn sync_ice(world: &mut SandboxWorld, b: &SystemBody, terrain: &Terrain) {
+    let frame = world.frame;
+    let cover = terrain.sea.as_deref().map_or_else(Default::default, |s| s.ice_cover());
+    let openings = terrain.sea.as_deref().map(|s| &s.fractures);
+    world.sync_pack(cover, openings, |p| water::ice_datum(&frame, size_of(b), terrain, p),
+        |p| crate::ocean::ice_level(b, terrain, frame.to_body(p.as_dvec3())),
+        |p| b.from_drawn(frame.to_body(p.as_dvec3())));
+}
+
+fn walking_eye(sb: &Sandbox) -> Vec3 {
+    let k = sb.tick_fraction();
+    let origin = if sb.placed { sb.prev_origin.lerp(sb.player.origin, k) } else { sb.player.origin };
+    let view_z = sb.prev_view_z + (sb.player.view_z() - sb.player.step_smooth - sb.prev_view_z) * k;
+    (origin + Vec3::Z * view_z) * UNIT_M
+}
+
+/// The terrain picks its tiles *after* the movement ticks. A new coast
+/// underfoot has to carry the actual hull, props and interpolated eyes
+/// before this frame is shown. No extra movement tick or water impulse.
+/// Changes far from the feet still use the normal background refresh.
+pub(crate) fn sync_footing(
+    mut cam: ResMut<FlyCamera>,
+    sandbox: Option<ResMut<Sandbox>>,
+    bodies: Query<(&SystemBody, &Terrain)>,
+) {
+    if cam.eye_floor_m.is_none() { return; }
+    let Some(mut sb) = sandbox else { return };
+    if !sb.walking() || !sb.placed || sb.pending.is_some() || sb.skate.is_some() { return; }
+    let Some(world) = sb.world.as_ref() else { return };
+    let Some((b, terrain)) = bodies.iter().find(|(b, _)| b.obj == world.frame.obj) else { return };
+    if terrain.visible_rev == sb.footing_seen { return; }
+    let at = sb.player.origin.as_dvec3() * UNIT_M as f64;
+    let changed = footing_changed(world, b, terrain, at);
+    sb.footing_seen = terrain.visible_rev;
+    if !changed { return; }
+
+    let Some(mut world) = sb.world.take() else { return };
+    sb.build = None;
+    sb.remake = true;
+    sb.build_now = true;
+    keep_ground_field(&mut sb, &mut world, b, terrain, true, at);
+    sync_ice(&mut world, b, terrain);
+    sb.eye = walking_eye(&sb);
+    cam.pos = b.pos.offset_m(b.orient * world.frame.to_body(sb.eye.as_dvec3()));
+    sb.world = Some(world);
+}
+
 /// The rest of the frame, once there is a world: its ground field, the ticks and the camera.
 #[allow(clippy::too_many_arguments)]
 fn step_world(sb: &mut Sandbox, world: &mut SandboxWorld, b: &SystemBody, terrain: &Terrain, gm: f64, input: &WalkInput, dt: f32, cam: &mut FlyCamera, data: &SeData, near: &Near) {
     let walking = sb.mode == Mode::Walk;
+    // Only the active planet owns the wave solver. Keep the last wet world
+    // suspended in distant free flight instead of dropping floats to the bed.
+    if !walking && terrain.sea.is_none() && world.board.is_some() { return; }
     if world.frame.obj == b.obj {
         resize_world(sb, world, b);
     }
     let at = sb.player.origin.as_dvec3() * UNIT_M as f64;
     keep_ground_field(sb, world, b, terrain, walking, at);
+    sync_ice(world, b, terrain);
 
     // The buildings and trees round him, as the probe last listed them: solid (while he walks; off foot they stay as they
     // were, so what leans on them goes on leaning).
@@ -1315,6 +1440,7 @@ fn step_world(sb: &mut Sandbox, world: &mut SandboxWorld, b: &SystemBody, terrai
     // (the ground field, the solids round him and the light follow it) and his box stands in the props' world there, so the
     // props meet him.
     if walking && sb.placed && sb.skate.is_some() {
+        sb.swim.arriving = false;
         let sk = sb.skate.as_mut().unwrap();
         let surface = crate::terrain::snow::SnowSurface { body: b.obj, shape: b.drawn_shape(), terrain };
         sk.frame(world, dt, surface, &mut sb.tracks, &mut sb.spray);
@@ -1326,6 +1452,7 @@ fn step_world(sb: &mut Sandbox, world: &mut SandboxWorld, b: &SystemBody, terrai
         sb.player.origin = pos / UNIT_M;
         sb.player.velocity = vel / UNIT_M;
         world.set_player(pos, HULL_HALF * UNIT_M, HULL_HEIGHT * UNIT_M);
+        water::board_wake(sb, world, b, terrain, pos, vel, dt);
     }
 
     // The ticks.
@@ -1340,11 +1467,12 @@ fn step_world(sb: &mut Sandbox, world: &mut SandboxWorld, b: &SystemBody, terrai
             let cmd = Cmd { forward: input.forward, side: input.side, yaw: sb.yaw, jump: input.jump, duck: input.duck, sprint: input.sprint, walk: input.walk };
             keep_over_ground(&mut sb.player, world);
             unstick(&mut sb.player, world);
+            water::clear_ice(&mut sb.player, world, &mut sb.swim);
             sb.prev_origin = sb.player.origin;
             sb.prev_view_z = sb.player.view_z() - sb.player.step_smooth;
             let was_ground = sb.player.on_ground();
             let takeoff = matches!(sb.player.ground, Some(movement::Hit::World));
-            let ev = movement::player_move(&mut sb.player, &cmd, &sb.vars, &mut Tracer { world: &mut *world }, TICK);
+            let ev = water::move_player(sb, world, b, terrain, &cmd);
             sb.player.velocity = sb.player.velocity.clamp(Vec3::splat(-MAX_VELOCITY), Vec3::splat(MAX_VELOCITY));
             sb.punch.decay(TICK);
             if ev.jumped {
@@ -1366,6 +1494,9 @@ fn step_world(sb: &mut Sandbox, world: &mut SandboxWorld, b: &SystemBody, terrai
             world.set_player(sb.player.origin * UNIT_M, HULL_HALF * UNIT_M, h * UNIT_M);
         }
         let first = impacts.len();
+        if terrain.has_ocean && world.prop_count() > 0 {
+            world.fluid_step(b, terrain, &mut sb.water_events);
+        }
         world.step(&mut impacts);
         if world.prop_count() > 0 && terrain.has_snow() {
             let surface = crate::terrain::snow::SnowSurface { body: b.obj, shape: b.drawn_shape(), terrain };
@@ -1396,10 +1527,7 @@ fn step_world(sb: &mut Sandbox, world: &mut SandboxWorld, b: &SystemBody, terrai
         return;
     }
     // The camera: his eyes, between the last two ticks.
-    let k = sb.tick_fraction();
-    let origin = if sb.placed { sb.prev_origin.lerp(sb.player.origin, k) } else { sb.player.origin };
-    let view_z = sb.prev_view_z + (sb.player.view_z() - sb.player.step_smooth - sb.prev_view_z) * k;
-    let eye = (origin + Vec3::Z * view_z) * UNIT_M;
+    let eye = walking_eye(sb);
     let fwd = sb.view_forward(-sb.punch.angle.x, sb.punch.angle.y);
     sb.eye = eye;
     sb.forward = sb.view_forward(0.0, 0.0);
@@ -1467,6 +1595,26 @@ fn walk_from_camera(sb: &mut Sandbox, cam: &mut FlyCamera, bodies: &Query<(&Syst
     true
 }
 
+/// Compare grid vertices, not an interpolated height on a different
+/// triangle. Otherwise walking across a static slope could trigger a rebuild.
+fn footing_changed(world: &SandboxWorld, b: &SystemBody, t: &Terrain, at: DVec3) -> bool {
+    let Some(g) = world.terrain() else { return false };
+    let cell = f64::from(g.cell);
+    let first = (at.truncate() / cell).round();
+    for iy in -1..=1 {
+        for ix in -1..=1 {
+            let x = (first.x + f64::from(ix)) * cell;
+            let y = (first.y + f64::from(iy)) * cell;
+            let Some(was) = g.height(x as f32, y as f32) else { continue };
+            let Some(now) = ground_z(&world.frame, size_of(b), t.radius, x, y, |dir| t.ground_height(dir)) else { continue };
+            if f64::from(now.max(was)) >= at.z - 3.0 && (now - was).abs() > 0.03 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// How far the terrain under the ground field has moved since it was sampled (m, the most of nine points of it against
 /// the terrain now: a collision's dent included).
 fn terrain_change(world: &SandboxWorld, b: &SystemBody, t: &Terrain) -> f32 {
@@ -1476,7 +1624,8 @@ fn terrain_change(world: &SandboxWorld, b: &SystemBody, t: &Terrain) -> f32 {
     for iy in -1..=1 {
         for ix in -1..=1 {
             let (x, y) = (ix as f32 * half, iy as f32 * half);
-            let (Some(was), Some(now)) = (grid.height(x, y), ground_z(&world.frame, size_of(b), t, x as f64, y as f64)) else { continue };
+            let Some(was) = grid.height(x, y) else { continue };
+            let Some(now) = ground_z(&world.frame, size_of(b), t.radius, x as f64, y as f64, |dir| t.ground_height(dir)) else { continue };
             most = most.max((was - now).abs());
         }
     }
@@ -1503,6 +1652,10 @@ fn footsteps(sb: &mut Sandbox, world: &SandboxWorld, b: &SystemBody, terrain: &T
     if sb.step_dist >= ms {
         sb.step_dist = 0.0;
         let ducked = p.ducked;
+        if sb.swim.step(sb.step_left, p, world, b, terrain, &mut sb.water_events) {
+            sb.step_left = !sb.step_left;
+            return;
+        }
         let snow = if matches!(p.ground, Some(movement::Hit::World)) {
             snow::contact(sb, world, b, terrain, snow::Action::Step)
         } else { 0.0 };
@@ -1583,6 +1736,14 @@ fn log_where(sb: &Sandbox, world: &SandboxWorld, data: &SeData, b: &SystemBody, 
     let dir = b.from_shape(feet).normalize();
     if crate::terrain::snow::trace() {
         terrain.log_snow(dir);
+        if let Some((gap, point)) = world.bed_contact(o, Tracer::hull(sb.player.ducked)) {
+            let contact = world.frame.to_body(point.as_dvec3());
+            let (radius, _) = ground_on(b.radius_m, b.shape, Some(terrain), contact);
+            info!(
+                "snow: hull grounded {} gap {gap:.4} m, support above centre {:.4} m, terrain error {:.4} m",
+                sb.player.on_ground(), point.z - o.z + over, contact.length() - radius
+            );
+        }
     }
     let dent = terrain.dent().and_then(|d| d.dent_m(dir)).map_or("none".to_string(), |d| format!("{d:.2} m"));
     info!(
@@ -1638,6 +1799,7 @@ pub fn dev_command(world: &mut World, arg: &str) {
         "look" if nums.len() >= 2 => world.resource_mut::<Sandbox>().dev_look = Some((nums[0] as f32, nums[1] as f32)),
         "state" => world.resource_mut::<Sandbox>().log_state = true,
         "where" => world.resource_mut::<Sandbox>().log_where = true,
+        "water" => water::report(world),
         // spawn NAME: a prop where he looks, by its model's path or the end of it (`oildrum001`).
         "spawn" => {
             let want = rest.first().map(|s| s.to_ascii_lowercase()).unwrap_or_default();

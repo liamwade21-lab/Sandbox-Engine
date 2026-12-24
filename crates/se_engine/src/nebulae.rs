@@ -302,7 +302,17 @@ impl Plugin for NebulaePlugin {
         app.init_resource::<NebulaSettings>()
             .init_resource::<ResidentNebulae>()
             .add_systems(Startup, setup_nebulae.after(setup_galaxies))
-            .add_systems(PostUpdate, (sync_mag_limit, update_nebulae).chain().after(update_galaxies))
+            // A first sprite sort can replace the mesh on the very next
+            // frame. Publish both writes before collection. A late Added
+            // followed by a late Modified would extract the second mesh
+            // twice after its vertices had already moved to the GPU.
+            .add_systems(
+                PostUpdate,
+                (sync_mag_limit, update_nebulae)
+                    .chain()
+                    .after(update_galaxies)
+                    .before(bevy::asset::AssetEventSystems),
+            )
             .add_systems(PostUpdate, write_far.after(update_nebulae).after(crate::nebula_raymarch::update_volumes));
     }
 }

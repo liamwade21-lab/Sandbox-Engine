@@ -607,6 +607,15 @@ pub fn clamp_speed(v: f64) -> f64 {
     v.clamp(VELOCITY_PRESETS[0], VELOCITY_PRESETS[VELOCITY_PRESETS.len() - 1])
 }
 
+/// Heading also defines the top of a straight down surface capture.
+/// A radial up vector alone loses this direction at a pole of the view.
+fn surface_rotation(frame: DQuat, up: DVec3, along: DVec3, pitch: f64) -> DQuat {
+    let (sin, cos) = pitch.sin_cos();
+    let forward = along * cos + up * sin;
+    let vertical = up * cos - along * sin;
+    look_rotation(frame * forward, frame * vertical)
+}
+
 /// Rotation whose forward (-Z) points along `dir`.
 pub fn look_rotation(dir: DVec3, up: DVec3) -> DQuat {
     let f = dir.normalize_or(DVec3::NEG_Z);
@@ -1506,7 +1515,16 @@ fn run_commands(
         // A render filter by its settings key, e.g. `switch ShowRain off` (dev: comparisons).
         "switch" => {
             if let Some((key, on)) = arg.split_once(' ') {
-                switches.set_var(key.trim(), on.trim() != "off");
+                let enabled = on.trim() != "off";
+                // This filter has its own fade resource. Use the same value as
+                // the toolbar or script, including in unattended comparisons.
+                if key.trim() == "ShowWater" {
+                    commands.queue(move |world: &mut World| {
+                        world.resource_mut::<crate::terrain::WaterDisplay>().show = enabled;
+                    });
+                } else {
+                    switches.set_var(key.trim(), enabled);
+                }
             }
         }
         "fly" => *fly = arg.parse().unwrap_or(0.0),
@@ -1630,14 +1648,13 @@ fn run_commands(
                 let north = (DVec3::Y - up * up.y).normalize_or(DVec3::X);
                 let east = north.cross(up);
                 let fwd_h = north * heading.cos() + east * heading.sin();
-                let fwd = (fwd_h * pitch.cos() + up * pitch.sin()).normalize();
                 // On SE's ellipsoid: the ground point drawn for `up`, raised along it.
                 let shape = match target {
                     ObjectRef::Body(i) => DVec3::from_array(cat.bodies[i as usize].shape()),
                     _ => DVec3::ONE,
                 };
                 cam.pos = tp.offset_m(q * (up * radius * shape + up * (v[2] * 1000.0)));
-                cam.rot = look_rotation(q * fwd, q * up);
+                cam.rot = surface_rotation(q, up, fwd_h, pitch);
                 cam.velocity = DVec3::ZERO;
                 cam.follow = Some(Follow::automatic(target, tp, q));
             }
@@ -1718,6 +1735,24 @@ fn run_commands(
             let ly = it.next().and_then(|s| s.parse().ok()).unwrap_or(50.0);
             search.dev_search(&data, &cam, procstars.as_deref(), sim.jd, ly, it.next().unwrap_or(""));
         }
+        "pointer" => commands.queue(move |w: &mut World| {
+            if let Some(mut settings) = w.get_resource_mut::<crate::overlay::OverlaySettings>() {
+                match arg.trim() {
+                    "off" => settings.selection_pointer = false,
+                    "on" => settings.selection_pointer = true,
+                    _ => warn!("pointer on | off"),
+                }
+            }
+        }),
+        "hud" => commands.queue(move |w: &mut World| {
+            if let Some(mut hud) = w.get_resource_mut::<crate::hud::HudState>() {
+                match arg.trim() {
+                    "off" => hud.hidden = true,
+                    "on" => hud.hidden = false,
+                    _ => warn!("hud on | off"),
+                }
+            }
+        }),
         "shot" => {
             // shot PATH: save a screenshot and carry on.
             commands.spawn(Screenshot::primary_window()).observe(save_to_disk(std::path::PathBuf::from(arg.clone())));
@@ -1854,6 +1889,7 @@ fn run_commands(
         "throw" => commands.queue(move |w: &mut World| crate::throw::dev_command(w, &arg)),
         // sbx walk [LAT LON] | fly | look YAW PITCH | state | spawn NAME | ...: the sandbox's first-person player
         // (sandbox::dev_command).
+        "ocean" => commands.queue(move |w: &mut World| crate::ocean::dev_command(w, &arg)),
         "sbx" => commands.queue(move |w: &mut World| crate::sandbox::dev_command(w, &arg)),
         "skate" => commands.queue(move |w: &mut World| crate::skate::dev_command(w, &arg)),
         "sw" => commands.queue(move |w: &mut World| crate::sidewinder::dev_command(w, &arg)),
@@ -2131,6 +2167,22 @@ Planet "P" { ParentBody "Sun" Radius 6000 Mass 1 RotationPeriod HOURS Orbit { Se
         start_travel(&mut cam, planet, None);
         cam.bind(None, false, &eph, 0.0);
         assert_eq!((cam.travel_serial, cam.bind_serial), (2, 2));
+    }
+
+    #[test]
+    fn surface_heading_survives_a_narrow_orbital_view() {
+        let q = DQuat::from_rotation_x(0.9) * DQuat::from_rotation_z(-0.73);
+        let up = DVec3::new(0.5, 0.7, 0.1).normalize();
+        let heading = up.any_orthonormal_vector();
+        for angle in [-89.89, -89.9997, -89.99999, -90.] {
+            let rotation = surface_rotation(q, up, heading, f64::to_radians(angle));
+            assert!((rotation * DVec3::Y).dot(q * heading) > 0.99999);
+            assert!((rotation * DVec3::NEG_Z).dot(-(q * up)) > 0.99999);
+        }
+        let pitch = -0.63f64;
+        let view = surface_rotation(q, up, heading, pitch);
+        let prior = look_rotation(q * (heading * pitch.cos() + up * pitch.sin()), q * up);
+        assert!(view.dot(prior).abs() > 1. - 1e-12);
     }
 
     #[test]

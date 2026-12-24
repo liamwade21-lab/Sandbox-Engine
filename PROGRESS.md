@@ -1,6 +1,20 @@
 # Progress
 
-## Now (2026-12-23) Sandbox Engine 1.8.1
+## Sandbox Engine 1.9.0 (2026-12-24)
+
+* In free flight press I and open Ocean. Use V by the shore, Ctrl to dive and
+  Space to rise. See the [guide](docs/ocean-rendering.md) and [tests](docs/ocean-development.md).
+* Clouds stay visible on the way to orbit. Breakers keep their foam up close.
+  The A3 shoreline follows the tide. Lava uses the original terrain colour,
+  Io's lake map and actual impact melt. The extra lakes and vents are gone.
+* All 2,352 enabled Rust tests passed. The Windows ZIP passed both surf tests,
+  the cloud flight and the Io and Jupiter checks. All 13 lava comparisons
+  matched the original. No known blocker for these fixes.
+* Next check city lighting and repeat the longer ocean and performance runs.
+  The earlier local flybys slowed to 32 to 34 fps near two wakes at 3440 × 1440.
+  The full suite was not repeated on the packaged build.
+
+## Earlier (2026-12-23) Sandbox Engine 1.8.1
 
 * Settled snow stays on the terrain through climbs, descents and changes in terrain detail.
   Only nearby patches build banks and footprints. Distant ground uses the same snow line.

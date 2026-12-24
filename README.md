@@ -23,6 +23,8 @@ You need a Windows PC that can run SpaceEngine.
 - **A sandbox on Earth.** Walk on Earth's real ground, spawn thousands of props with real physics, and use the
   crowbar, gravity gun, physics gun, pistol, SMG and shotgun.
 - **The whole universe.** Fly from a planet's surface out past moons, stars and nebulae to other galaxies.
+- **[Planetary oceans](docs/ocean-rendering.md).** Walk into the surf, dive under a breaking wave or
+  skim the water at speed. Wind, gravity, tides and the liquid on each world shape the waves.
 - **Clouds and weather.** Fly through 3D clouds and nebulae. Hear distant thunder arrive after the flash and echo off the terrain.
 - **Snow.** Boots, props, skate wheels and landing gear leave marks that fill in as fresh snow falls.
 - **Alien civilizations.** Inhabited worlds with city lights from orbit and megacities on the ground.
@@ -54,6 +56,8 @@ Want to add one? Read **[How to add a mod](crates/se_engine/assets/mods/README.m
 | W A S D, mouse | Walk and look |
 | Hold **Q** | The spawn menu: props, weapons and mods |
 | **V** | Free flight on and off |
+| **I** in free flight | Open the selected world's information and choose **Ocean** to see its liquids and tides |
+| **Ctrl**, **Space**, **Shift** in water | Dive, rise or swim faster |
 | **E** | Pick up a prop; climb into the ship |
 | **Z** | Undo the last thing you spawned |
 | **B** | Photo mode; in the ship, get out |

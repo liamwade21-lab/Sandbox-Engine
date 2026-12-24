@@ -477,3 +477,33 @@ fn equilibrium_temperature_follows_se() {
     assert!((t("Bond", 1.0) as f32 - equilibrium_temps(1.0, 0.0, Some(0.3)).0).abs() < 1e-3);
     assert_eq!(t("Plain", 1e-12), 20.0);
 }
+
+#[test]
+fn generated_ocean_climate_is_independent_of_binary_entry_phase() {
+    use crate::catalog::{Catalog, ObjectRef};
+    use crate::time::J2000;
+    for source in [PROCEDURAL_SOURCE, "catalog.sc"] {
+        let mut cat = Catalog::new();
+        cat.load_sc(r#"
+StarBarycenter "Ocean pair" { RA 3 Dec 11 Dist 27 }
+Star "Ocean A" { ParentBody "Ocean pair" Class "G1V" MassSol 1 LumBol 1
+  Orbit { SemiMajorAxis 2 Period 8 Eccentricity 0.25 } }
+Star "Ocean B" { ParentBody "Ocean pair" Class "F8V" MassSol 1 LumBol 1.3
+  Orbit { SemiMajorAxis 2 Period 8 Eccentricity 0.25 ArgOfPericenter 180 } }
+Planet "Ocean planet" { ParentBody "Ocean A" Radius 6000 Mass 1
+  Orbit { SemiMajorAxis 0.77 Period 0.65 } }
+"#, source);
+        cat.finalize();
+        let obj = cat.find("Ocean planet").unwrap();
+        assert!(matches!(obj, ObjectRef::Body(_)));
+        let eph = crate::ephemeris::Ephemeris::new(&cat);
+        let lit = system_stars(&cat, cat.system_root(obj).unwrap());
+        let initial = star_light_from(&eph, &cat, obj, J2000, &lit);
+        let later = star_light_from(&eph, &cat, obj, J2000 + 123., &lit);
+        assert!((initial.flux_mean - later.flux_mean).abs() > 1e-6);
+        let baseline = generation_light_from(&eph, &cat, obj, J2000 + 123., &lit);
+        let expected = if source == PROCEDURAL_SOURCE { initial } else { later };
+        assert_eq!(baseline.flux, expected.flux);
+        assert_eq!(baseline.flux_mean, expected.flux_mean);
+    }
+}

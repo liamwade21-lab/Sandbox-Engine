@@ -406,7 +406,7 @@ fn object_mass(cat: &se_core::catalog::Catalog, r: ObjectRef) -> f64 {
 /// system's stars `lit` (`climate::system_stars_in`), with SE's completion of its atmosphere. The panel sets it up once a
 /// selection; a collision's target starts at its average (`throw/worlds.rs`).
 pub(crate) fn climate_model(eph: &Ephemeris, cat: &se_core::catalog::Catalog, i: usize, jd: f64, lit: &[u32]) -> se_core::climate::display::Model {
-    let light = se_core::climate::star_light_from(eph, cat, ObjectRef::Body(i as u32), jd, lit);
+    let light = se_core::climate::generation_light_from(eph, cat, ObjectRef::Body(i as u32), jd, lit);
     let completion = cat.climate.as_ref().and_then(|t| se_core::climate::complete(t, &se_core::climate::catalog_body_in(cat, i, &light)?));
     se_core::climate::display::catalog_model(cat, i, &light, completion.as_ref())
 }

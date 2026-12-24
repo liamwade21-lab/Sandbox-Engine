@@ -153,6 +153,41 @@ above snow. Lift off and land again to check for a clean gap in the tracks. In a
 `bash .optimize/bench/snow_mods.sh` exercises the included mods. The platform check is in the
 `sandbox::world::powder` unit tests.
 
+### Liquid contact
+
+The local ocean serves native mods, the walker, props and the renderer.
+Mod folders and existing `mod.cfg` files need no changes. Use these calls from
+a native controller that owns its movement.
+
+1. Update after `crate::ocean::OceanAdvance` in the camera set. Use the current
+   `SystemBody` and its loaded `Terrain`. Pass a point in the rotating body's
+   frame in drawn metres. For a local sandbox position use
+   `world.frame.to_body(pos.as_dvec3())`. A render transform loses precision
+   over astronomical distances.
+2. `crate::ocean::sample(body, terrain, point)` returns the signed depth below the
+   moving interface, water column to the bed, normal, fluid velocity, absolute
+   pressure in Pa, foam and the local liquid. Positive depth means submerged.
+   A dry point or missing data gives `None`. Keep your dry contact path.
+   Subtract the fluid velocity for drag. Use the local density in kg/m³ for
+   buoyancy. Check ice support before applying a liquid response.
+3. For fast movement, fill `crate::ocean::vehicles::Pass` with the previous and
+   new lowest points, body relative velocity in m/s, mass in kg and radius in m.
+   Call `pass.sweep(body, terrain, stopped, &mut sb.water_events)` once for
+   each continuous step. Set `stopped` on a water landing. Preserve incoming
+   velocity before stopping the controller. Reset the old point on a warp,
+   a body change or a switch into another controller.
+4. For a discrete event, use `crate::ocean::emit(&mut sb.water_events, hit)`.
+   Set `Impact` fields `kind`, `body`, `point`, `velocity` relative to the fluid,
+   `mass_kg` and `radius_m`. The ocean consumes accepted events after camera and
+   weapon updates. One event drives displacement, spray, foam and sound.
+   Sending the same hit from two systems doubles the impulse.
+
+See `sandbox/water.rs` for strokes and shots, `sandbox/world/fluid.rs` for
+floating props and `sidewinder/pilot.rs` for a flight controller. In a source
+checkout run `bash .audit/tools/proof/oceans.sh NEW_FOLDER walk ship cone`
+in Git Bash. Use a new output directory. The logs include contact speeds and
+the recording and images let you check timing.
+
 ## Step 4: testing
 
 - `cargo test -p se_core` and `cargo test -p se_engine --release`. Parsers get tests on small made-up bytes that run

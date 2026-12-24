@@ -20,6 +20,16 @@ fn settled_snow(climate: vec4<f32>, mean: f32, dir: vec3<f32>, sun: vec3<f32>,
     }
     let lat = select(abs(dir.y), 1.0 - dot(dir, sun), (flags & 16u) != 0u);
     let b = min(lat, 1.0);
+    let shore = select(1.0, smoothstep(0.05, 0.7, height), ocean);
+    let bank = (1.0 - smoothstep(0.10, 0.55, water)) * shore * (1.0 - smoothstep(0.12, 0.46, slope));
+    // Little or no water inventory. climate.yzw now describes the local
+    // condensate. A white patch in a map alone is not a source of powder.
+    if (flags & 128u) != 0u {
+        if climate.y <= 0.0 { return 0.0; }
+        let change = 40.0 * (0.35 - b * b) - 50.0 * max(0.0, b - 0.7);
+        let t = mean + climate.z * change - climate.w * max(0.0, height);
+        return (1.0 - smoothstep(climate.y * 0.975, climate.y, t)) * bank;
+    }
     let temp = mean + 40.0 * (0.35 - b * b) - 50.0 * max(0.0, b - 0.7) - 0.0065 * max(0.0, height);
     let thaw = select(0.0, 15.0 * b * smoothstep(255.0, 280.0, mean), (flags & 64u) != 0u && (flags & 16u) == 0u);
     var amount = select(0.0, 1.0 - smoothstep(261.0, 268.0, temp + thaw), (flags & 2u) != 0u);
@@ -40,8 +50,7 @@ fn settled_snow(climate: vec4<f32>, mean: f32, dir: vec3<f32>, sun: vec3<f32>,
     if mean < 320.0 {
         amount = max(amount, white * (1.0 - smoothstep(277.0, 291.0, temp)));
     }
-    let shore = select(1.0, smoothstep(0.05, 0.7, height), ocean);
-    return amount * (1.0 - smoothstep(0.10, 0.55, water)) * shore * (1.0 - smoothstep(0.12, 0.46, slope));
+    return amount * bank;
 }
 
 fn ice_hash(ij: vec2<f32>) -> f32 {

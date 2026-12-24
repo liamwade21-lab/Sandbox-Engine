@@ -82,24 +82,28 @@ out of it on 2026-11-29, word for word. Read it before working in this area; kee
   a secondary light's colour carries its stellar intensity. Moonlight and reflected light still
   illuminate the surface. They must never switch off street lighting, windows or Earth's maps.
   Ring and cloud shadows shade the ground without triggering a stripe of daytime city lights.
-* Generated settlements on volcanic worlds use `terrain/setback.rs`. Shared grids at levels 2
-  and 6 keep shores clear as terrain splits. Each node checks smaller pools across its borders. The R8
+* Volcanic settlements use `terrain/setback.rs`. Grids at levels 2 and 6 keep large molten
+  lowlands clear. Each local vent instead has a footprint that scales with its radius. The R8
   image uses the free lights slot on generated ground. Keep it separate from permanent glow maps.
   The last 16 vectors in each scatter page mark blocked street cells. Keep the Rust and shader
-  page sizes in sync. Test a populated shore on `2MASSW J1338261+414034 4.3` at 14.89, −15.91.
+  page sizes in sync. Test a populated rim on `2MASSW J1338261+414034 4.3` at 24.047685, −9.80.
+  The old inlet at 14.89, −15.91 should now stay solid.
 * Run `bash .optimize/bench/city_lights.sh` to repeat the night views and lava checks.
 
 ## Lava
 
-* `terrain/lava.rs` chooses a source for each solid body. A permanent lava map (including
-  Io's `Io/Lights-SE`) wins over `NoLava`, which turns off generated lakes. Ordinary city lights
-  stay separate. Catalog coverage overrides the estimate from heat, age and tides.
-* The first six root height grids set one elevation for the whole world. Use the same sampled
-  floor for terrain, camera clearance and vent origins. The normal texture's alpha
-  holds lake depth. On ocean worlds the codes 0 through 170 still describe the coast. Keep the
-  shoreline and lava decoders in `planet.wesl` in sync with `Field::encode`.
-* A hot thrown rock gets basins on its first melt. The projectile's current temperature
-  controls the glow. Impacts use the collision map's existing layer 3 alpha for exposed melt.
+* `terrain/lava.rs` passes through the original terrain `LavaLevel`. For a missing value,
+  use the existing `SurfaceKind::Lava` fallback. The fragment shader evaluates the same
+  temperature field as the old terrain colour and uses the lava slot's actual share of the
+  biome blend. Only those contributions feed the animated crust. Ordinary light on hot
+  rock, a gas giant or a city cannot place a lake. At distance use the original colour.
+* A permanent lava map such as Io's `Io/Lights-SE` supplies its own footprint. Preserve
+  that map even on a body with `NoLava`. Generated terrain has no separate lake height.
+  Its normal texture keeps all eight alpha bits for the coast. The CPU height bound is
+  only for keeping structures clear and culling vents. It cannot add lava.
+* Do not use volcanic activity, `Completion.lava_coverage`, tidal power or an area target
+  for placement. A thrown rock's bulk temperature controls its glow. Impacts use
+  the collision map's existing layer 3 alpha for exposed melt.
   The camera window checks that channel before allocating vents at a collision.
   As bedrock melts from 1250 to 1750 K, traces of water can remain on individual simulation
   cells. Fade the sea over this range to avoid rectangular gaps in a hot crater. Keep ice and

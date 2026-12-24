@@ -517,7 +517,10 @@ pub fn weapon_frame(time: Res<Time<Real>>, input: Res<WalkInput>, assets: Res<Gm
     } else {
         None
     };
-    let f = FrameIn { input: &input, assets: &assets, eye, forward, ground, snow, now, dt, attack_pressed };
+    let liquid = if (input.attack || input.attack2 || ar.delayed.contains(&true)) && !matches!(def.kind, Kind::GravityGun | Kind::PhysGun) {
+        bodies.iter().find(|(b, t)| b.obj == world.frame.obj && t.has_ocean)
+    } else { None };
+    let f = FrameIn { input: &input, assets: &assets, eye, forward, ground, snow, liquid, now, dt, attack_pressed };
     match def.kind {
         Kind::Crowbar => crowbar_frame(sb, ar, &f),
         Kind::Pistol | Kind::Smg => pistol_smg_frame(sb, ar, &f),
@@ -538,6 +541,7 @@ struct FrameIn<'a> {
     /// What the ground is made of where he stands.
     ground: &'static str,
     snow: Option<SnowSurface<'a>>,
+    liquid: Option<(&'a SystemBody, &'a Terrain)>,
     /// The weapons' clock, and this frame's seconds.
     now: f32,
     dt: f32,
@@ -548,9 +552,24 @@ struct FrameIn<'a> {
 /// A shot along a direction: what it meets takes its push, sounds as what it is made of, and throws dust or a spark.
 fn shot(f: &FrameIn, sb: &mut Sandbox, ar: &mut Arsenal, dir: Vec3, reach: f32, impulse: f32, heard: bool) -> Option<super::world::RayHit> {
     let world = sb.world.as_mut()?;
-    let hit = world.ray(f.eye, dir, reach * UNIT_M, None)?;
+    let hit = world.ray(f.eye, dir, reach * UNIT_M, None);
+    let mut impulse = impulse;
+    if let Some((body, terrain)) = f.liquid {
+        let sea = super::water::Sea { body, terrain, frame: &world.frame };
+        let distance = hit.map_or(reach * UNIT_M, |h| h.dist);
+        let share = super::water::shot(sea, &mut sb.water_events, &mut sb.bubble_trails, f.eye, dir, distance, ar.def().kind);
+        if share < 0.015 { return None; }
+        impulse *= share;
+    }
+    let hit = hit?;
     if let Met::Prop(id) = hit.met {
         world.impulse(id, dir * (impulse * 0.0254), hit.point);
+    }
+    // Submerged hits still push the target. The water crossing already
+    // supplied the splash, so don't add dry snow, spark, dust or hit cues.
+    if let Some((body, terrain)) = f.liquid
+        && crate::ocean::sample(body, terrain, world.frame.to_body(hit.point.as_dvec3())).is_some_and(|s| s.depth_m > 0.0) {
+        return Some(hit);
     }
     // Use the material at the hit, even when the player is standing on rock.
     let snow = f.snow.filter(|_| hit.met == Met::Ground && hit.normal.z > 0.42)
@@ -1077,6 +1096,7 @@ pub fn place_weapon(
     mut ar: ResMut<Arsenal>,
     mut assets: ResMut<GmodAssets>,
     light: Option<Res<PropLight>>,
+    sea: Res<crate::ocean::gpu::Atlas>,
     bodies: Query<&SystemBody>,
     (mut meshes, mut images, mut materials, mut view_materials, mut buffers): (ResMut<Assets<Mesh>>, ResMut<Assets<Image>>, ResMut<Assets<PropMaterial>>, ResMut<Assets<ViewMaterial>>, ResMut<Assets<ShaderBuffer>>),
     mut parts: Query<(&mut Transform, &mut Visibility), (With<ViewPart>, Without<ViewModelPart>)>,
@@ -1092,7 +1112,7 @@ pub fn place_weapon(
             ar.view_made[i] = true;
             if let Some(data) = assets.views.get_mut(i).and_then(|v| v.take()) {
                 let white = assets.white(&mut images);
-                ar.view[i] = Some(ViewModel::spawn(&mut commands, data, &light, &mut meshes, &mut images, &mut view_materials, &mut buffers, white));
+                ar.view[i] = Some(ViewModel::spawn(&mut commands, data, &light, &sea, &mut meshes, &mut images, &mut view_materials, &mut buffers, white));
                 if i == ar.current {
                     // (It is in hand already: brought up afresh, now with its draw.)
                     ar.drawn = false;

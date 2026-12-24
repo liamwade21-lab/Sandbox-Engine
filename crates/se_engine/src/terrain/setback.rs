@@ -2,7 +2,7 @@
 //! terrain splits. Each finer grid can also reveal small, previously unseen pools.
 //! Only inhabited volcanic terrain builds these maps, in its existing workers.
 
-use super::{GRID, HeightTile, NORMAL_RES, TileKey, lava};
+use super::{GRID, HeightTile, NORMAL_RES, TileKey};
 use bevy::{
     asset::RenderAssetUsages,
     image::ImageSampler,
@@ -19,12 +19,12 @@ const SIDE: usize = N + 2 * PAD;
 /// Keep these with the generated tiles so eviction also frees their maps.
 pub(super) const LEVELS: [u8; 2] = [2, 6];
 
-pub(super) fn regional(tile: &HeightTile, key: TileKey, field: lava::Field, reference: f64, metres: f64) -> Option<&Mask> {
+pub(super) fn regional(tile: &HeightTile, key: TileKey, ceiling: f64, reference: f64, metres: f64) -> Option<&Mask> {
     tile.setback.get_or_init(|| {
         let (u0, v0, size) = key.uv_rect();
         Mask::build(key.uv_rect(), &[], |u, v| {
             let rock = (tile.sample((u - u0) / size, (v - v0) / size) - reference) * metres;
-            field.sample(rock).1 > 0.012
+            rock < ceiling
         })
     }).as_ref()
 }

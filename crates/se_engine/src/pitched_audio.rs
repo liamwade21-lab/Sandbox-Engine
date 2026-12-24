@@ -137,6 +137,50 @@ impl Decodable for PitchedSound {
     }
 }
 
+// Pitched voices are world effects. Menu clicks and music have separate sources.
+// One listener for every voice, including ones already playing across a dive.
+static IMMERSION: AtomicU32 = AtomicU32::new(0);
+
+pub(crate) fn set_immersion(depth_mix: f32) {
+    IMMERSION.store(depth_mix.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+}
+
+#[derive(Default)]
+struct Underwater {
+    level: f32,
+    target: f32,
+    pole: f32,
+    ramp: f32,
+    count: u8,
+    low: [[f32; 2]; 2],
+}
+
+impl Underwater {
+    fn new(rate: u32) -> Self {
+        let pole = 1.0 - (-std::f32::consts::TAU * 1160.0 / rate as f32).exp();
+        let level = f32::from_bits(IMMERSION.load(Ordering::Relaxed));
+        Self { pole, ramp: 68.0 / rate as f32, target: level, level, ..Self::default() }
+    }
+
+    fn filter(&mut self, x: f32, channel: usize) -> f32 {
+        if channel == 0 {
+            if self.count == 0 {
+                self.target = f32::from_bits(IMMERSION.load(Ordering::Relaxed));
+                self.count = 64;
+            }
+            self.count -= 1;
+            self.level += (self.target - self.level).clamp(-self.ramp, self.ramp);
+        }
+        if self.level == 0.0 || channel >= self.low.len() {
+            return x;
+        }
+        let s = &mut self.low[channel];
+        s[0] += self.pole * (x - s[0]);
+        s[1] += self.pole * (s[0] - s[1]);
+        x + self.level * (0.69 * s[1] - x)
+    }
+}
+
 /// The source rodio pulls: the wave stepped through at the speed, interleaved samples out.
 pub struct PitchedSource {
     wave: Wave,
@@ -149,12 +193,14 @@ pub struct PitchedSource {
     frac: f64,
     /// The channel the next sample is of.
     chan: u16,
+    water: Underwater,
 }
 
 impl PitchedSource {
     fn new(wave: Wave, speed: Speed, looping: bool) -> PitchedSource {
         let ratio = f64::from(wave.rate) / f64::from(wave.reported_rate());
-        PitchedSource { wave, speed, looping, ratio, frame: 0, frac: 0.0, chan: 0 }
+        let water = Underwater::new(wave.reported_rate());
+        PitchedSource { wave, speed, looping, ratio, frame: 0, frac: 0.0, chan: 0, water }
     }
 }
 
@@ -195,7 +241,7 @@ impl Iterator for PitchedSource {
                 self.frame %= frames;
             }
         }
-        Some(out)
+        Some(self.water.filter(out, c))
     }
 }
 
@@ -226,6 +272,29 @@ mod tests {
     use rodio::{Player, SpatialPlayer, mixer};
 
     use super::*;
+
+    #[test]
+    fn submerged_world_effects_lose_treble_without_crossfeed_or_dry_changes() {
+        for rate in STANDARD_RATES {
+            let mut wet = Underwater::new(rate);
+            let mut dry = Underwater::new(rate);
+            let mut low = Underwater::new(rate);
+            let mut power = [0.0; 2];
+            for i in 0..rate / 4 {
+                let phase = std::f32::consts::TAU * i as f32 / rate as f32;
+                for f in [&mut wet, &mut low] {
+                    f.target = 1.0;
+                    f.count = 1;
+                }
+                let x = (phase * 4900.0).sin();
+                assert_eq!(dry.filter(x, 0), x);
+                power[0] += wet.filter(x, 0).powi(2);
+                assert_eq!(wet.filter(0.0, 1), 0.0);
+                power[1] += low.filter((phase * 250.0).sin(), 0).powi(2);
+            }
+            assert!(power[0] < 0.095 * power[1], "{rate}, {power:?}");
+        }
+    }
 
     /// The device rates Windows can be set to that the tests play at.
     const DEVICE_RATES: [u32; 5] = [44_100, 48_000, 96_000, 176_400, 192_000];

@@ -22,6 +22,7 @@
 
 import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
 import super::atmosphere_common::{AtmParams, ATM_AMBIENT_SCALE, atm_transmittance_sun, atm_irradiance, atm_path};
+import super::eclipse::{EclipseLight, eclipse_light};
 import super::cloud_cover::{se_terra_clouds, proc_clouds, weather_cover, weather_shaped, fbm_aa, climb_dist};
 import super::weather_geometry::{StormFlash, weather_rand, weather_rand3, bolt_segment};
 import super::gas_giant::{GiantParams, gas_giant_cloud};
@@ -64,6 +65,7 @@ struct CloudView {
     sun_dir: vec4<f32>,
     // rgb: the star's light above the atmosphere, in the tables' scale; w SE's AmbientLighting, in it.
     sun_light: vec4<f32>,
+    eclipse: EclipseLight,
     // x: 1 when drawn, y: shape noise frequency (1/m), z: detail noise frequency (1/m), w: divisor.
     params: vec4<f32>,
     // x: atmosphere on, y: the haze's light relative to the sun's, z: the cover map's texel (m), w:
@@ -86,6 +88,11 @@ struct CloudView {
     fx2: vec4<f32>,
     // xyz: wind at the camera (sphere space, m/s), w: clip at sea level.
     wind: vec4<f32>,
+    ocean: vec4<f32>,
+    // Freezing and evaporation interval (K), atmospheric participation.
+    condensate: vec4<f32>,
+    // Thermal contrast, K/m, fall speed scale, hydrostatic boiling correction (/m).
+    rain_air: vec4<f32>,
     // Camera position modulo surface and particle periods, reduced in f64.
     surface_phase: vec4<f32>,
     particle_phase: array<vec4<f32>, 6>,
@@ -1234,6 +1241,14 @@ fn light_gen(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     return vec4<f32>(od, col, 0.0, 1.0);
 }
 
+// Pointwise illumination of the volume. The surface, the cloud deck and
+// the far end of the ray can be on different sides of one shadow.
+fn star_visibility(x: vec3<f32>, l: vec3<f32>) -> f32 {
+    if cv.eclipse.info.y < 0.5 { return 1.0; }
+    let point = x * cv.ring_frame.xyz / cv.cam.w;
+    return eclipse_light(cv.eclipse, point, normalize(l * cv.ring_frame.xyz)).x;
+}
+
 // The light the body's rings let through to x (sphere space) from the direction l (sphere space), as
 // planet.wesl `ring_shadow` gives the ground (SE's ring shadow: the density along the ray's crossing of
 // the ring plane, thicker for a low light). Saturn's flat bands carry the rings' shadow; without it its
@@ -1272,7 +1287,6 @@ fn hg(cos_t: f32, g: f32) -> f32 {
 const FLASH_COLOR: vec3<f32> = vec3<f32>(0.75, 0.82, 1.0);
 // The ground's albedo under the clouds, for the light it sends up to their bases: a mean land's.
 const GROUND_ALBEDO: vec3<f32> = vec3<f32>(0.10, 0.11, 0.08);
-const FREEZE_K: f32 = 273.15;
 const DUST_ALBEDO: vec3<f32> = vec3<f32>(0.68, 0.5, 0.34);
 
 // A bright local pool inside the storm and a much fainter halo in its anvil.
@@ -1310,14 +1324,13 @@ fn lightning_at(x: vec3<f32>) -> vec3<f32> {
     return FLASH_COLOR * (e * cv.fx2.z);
 }
 
-// The air's temperature (K) at x: the body's mean, warmer at the latitudes under the sun, colder
-// towards the poles and with height (6.5 K a km).
+// Mean air temperature with seasonal contrast and a gravity-dependent lapse rate.
 fn air_temp(x: vec3<f32>, l_s: vec3<f32>) -> f32 {
     let r = length(x);
     let b = asin(clamp(x.y / r, -1.0, 1.0)) - 0.5 * asin(clamp(l_s.y, -1.0, 1.0));
     let c = cos(b);
-    let t0 = cv.fx2.y + 40.0 * (c * c - 0.65) - 15.0 * max(abs(sin(b)) - 0.7, 0.0) / 0.3;
-    return t0 - 0.0065 * (r - cv.cam.w);
+    let change = 40.0 * (c * c - 0.65) - 15.0 * max(abs(sin(b)) - 0.7, 0.0) / 0.3;
+    return cv.fx2.y + cv.rain_air.x * change - cv.rain_air.y * (r - cv.cam.w);
 }
 
 // The lowest cloud layer (the one rain falls from), -1 if none.
@@ -1356,7 +1369,8 @@ struct AirLight {
 fn air_light(x: vec3<f32>, l_s: vec3<f32>, shade: f32) -> AirLight {
     let r = length(x);
     let mu = dot(x / r, l_s);
-    var e_sun = cv.sun_light.rgb * cv.sun_dir.w * twilight(r, mu);
+    let visibility = star_visibility(x, l_s);
+    var e_sun = cv.sun_light.rgb * cv.sun_dir.w * twilight(r, mu) * visibility;
     var sky = vec3<f32>(0.0);
     if cv.atm_flags.x > 0.5 {
         let rk = r * cv.atm.radii.x / cv.cam.w;
@@ -1368,7 +1382,7 @@ fn air_light(x: vec3<f32>, l_s: vec3<f32>, shade: f32) -> AirLight {
     }
     var out: AirLight;
     out.sun = e_sun * (1.0 - 0.85 * shade);
-    out.sky = cv.sun_light.rgb * cv.sun_dir.w * ATM_AMBIENT_SCALE * sky * (1.0 - 0.5 * shade) / PI;
+    out.sky = cv.sun_light.rgb * cv.sun_dir.w * visibility * ATM_AMBIENT_SCALE * sky * (1.0 - 0.5 * shade) / PI;
     out.mu = mu;
     return out;
 }
@@ -1385,18 +1399,20 @@ fn air_scatter(al: AirLight, cos_t: f32, g: f32) -> vec3<f32> {
 // z: the cover overhead.
 fn precip_at(x: vec3<f32>, h: f32, li: i32, l_s: vec3<f32>) -> vec3<f32> {
     let base = cv.layer_a[li].x;
-    if h >= base {
+    if h >= base || cv.condensate.w <= 0.0 {
         return vec3<f32>(0.0);
     }
     let temperature = air_temp(x, l_s);
     // A hot lower atmosphere evaporates the falling drops (virga). In particular
     // the high deck on Venus cannot send terrestrial rain down to its surface.
-    let survival = 1.0 - smoothstep(328.0, 380.0, temperature);
+    let pressure_scale = 1.0 / (1.0 + min(0.5, cv.rain_air.w * max(h, 0.0)));
+    let interval = cv.condensate.yz * pressure_scale;
+    let survival = cv.condensate.w * (1.0 - smoothstep(interval.x, interval.y, temperature));
     if survival <= 0.0 {
         return vec3<f32>(0.0);
     }
-    let snow = temperature < FREEZE_K;
-    let fall = select(7.0, 1.5, snow);
+    let snow = temperature < cv.condensate.x;
+    let fall = select(7.0, 1.5, snow) * cv.rain_air.z;
     // Where it left the cloud base, drifting with the wind on the way down.
     let xb = normalize(x - cv.wind.xyz * ((base - h) / fall)) * (cv.cam.w + base);
     let wb = weather_textured(xb, 2000.0);
@@ -1549,7 +1565,7 @@ fn media(o: vec3<f32>, d: vec3<f32>, a: f32, b: f32, bounds: vec2<f32>, surface_
         let to_km = cv.atm.radii.x / cv.cam.w;
         let air = atm_path(cv.atm, inscatter_tex, transmittance_tex, clamp_smp,
             o * to_km, normalize(d), l_s, length(d) * m.dist * to_km);
-        radiance = radiance * air.transmittance + cv.sun_light.rgb * cv.sun_dir.w * cv.atm_flags.y * air.inscatter;
+        radiance = radiance * air.transmittance + cv.sun_light.rgb * cv.sun_dir.w * cv.atm_flags.y * star_visibility(o + d * m.dist, l_s) * air.inscatter;
     }
     m.light = (1.0 - m.trans) * radiance;
     return m;
@@ -1734,7 +1750,12 @@ fn trace(in: FullscreenVertexOutput) -> Trace {
     let top_h = cv.atm_flags.w;
     // Water is transparent and leaves the bed in the opaque depth texture.
     // Integrating another 500 m of fog there obscured the sea even from orbit.
-    let floor_h = select(min(bottom_h, 0.0) - 500.0, 0.0, cv.wind.w > 0.5);
+    // Keep the open-air portion of the camera port lit when its centre
+    // dips into a crest. Underwater pixels are clipped by surface depth
+    // and their own optical path. A wholly submerged view skips the sky.
+    let at_edge = cv.ocean.z > 0.5 && abs(cv.ocean.y) < 0.33;
+    let surface_floor = select(cv.ocean.x, min(cv.ocean.x, cv.cam2.y - 0.33), at_edge);
+    let floor_h = select(min(bottom_h, 0.0) - 500.0, surface_floor, cv.wind.w > 0.5);
     let ground = sphere_hits(floor_h, a, b, d);
     var t_max = limit;
     if ground.x <= ground.y && ground.y > 0.0 {
@@ -1962,7 +1983,7 @@ fn trace(in: FullscreenVertexOutput) -> Trace {
             }
             // The star's light at this point: through the atmosphere (zero below the horizon) and the
             // rings (their shadow dims the sky's light here too, as on the ground).
-            let rs = ring_shadow(x, l_s);
+            let rs = ring_shadow(x, l_s) * star_visibility(x, l_s);
             var e_sun = cv.sun_light.rgb * tw_l * rs;
             var sky = vec3<f32>(0.0);
             if has_atm {
@@ -2084,7 +2105,7 @@ fn trace(in: FullscreenVertexOutput) -> Trace {
         }
         let ps = atm_path(cv.atm, inscatter_tex, transmittance_tex, clamp_smp, cam_km, v, l_s, length(d) * hd * to_km);
         // (In the rings' shadow at the clouds, dimmed, as the ground's haze.)
-        let e_haze = cv.sun_light.rgb * cv.sun_dir.w * cv.atm_flags.y * ring_shadow(o + d * dist, l_s);
+        let e_haze = cv.sun_light.rgb * cv.sun_dir.w * cv.atm_flags.y * ring_shadow(o + d * dist, l_s) * star_visibility(o + d * dist, l_s);
         light = light * ps.transmittance + (1.0 - trans) * e_haze * ps.inscatter;
         // The further lights' haze too (the ground's and the sky's hold it: the night side's clouds
         // hid the moonlit air in front of them).
@@ -2432,7 +2453,7 @@ fn weather_listener() {
 
 fn weather_light(sun: vec3<f32>) -> vec3<f32> {
     let al = air_light(cv.cam.xyz, sun, 1.0);
-    return al.sun * 0.22 + al.sky + (cv.sun_light.rgb * cv.sun_dir.w * max(al.mu, 0.0) * 0.026
+    return al.sun * 0.22 + al.sky + (cv.sun_light.rgb * cv.sun_dir.w * star_visibility(cv.cam.xyz, sun) * max(al.mu, 0.0) * 0.026
         + vec3<f32>(cv.sun_light.w)) / PI + lightning_at(cv.cam.xyz) * 0.08;
 }
 
@@ -2490,7 +2511,7 @@ fn splash_at(pos: vec2<f32>, footprint: f32, amount: f32, water: bool) -> vec2<f
 // The stable near root retains centimetres when the observer is close to water.
 fn weather_depth(scene: f32, ray: vec3<f32>) -> f32 {
     if cv.wind.w > 0.5 {
-        let sea = sphere_hits(0.0, dot(ray, ray), dot(cv.cam.xyz, ray), ray);
+        let sea = sphere_hits(cv.ocean.x, dot(ray, ray), dot(cv.cam.xyz, ray), ray);
         if sea.y >= sea.x && sea.x > 0.0 {
             return min(sea.x, scene);
         }
@@ -2595,7 +2616,8 @@ fn weather_fx(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     } else if n.z > n.y {
         plane = local.xy;
     }
-    let water = cv.wind.w > 0.5 && (dist + 0.01 < scene || abs(cv.cam2.y + dot(point, up)) < 0.04);
+    let water = cv.wind.w > 0.5 && cv.ocean.w < 0.96
+        && (dist + 0.01 < scene || abs(cv.cam2.y - cv.ocean.x + dot(point, up)) < 0.04);
     let hit = splash_at(plane, footprint * 0.7, precipitation.x, water);
     let grazing = pow(1.0 - clamp(-dot(normalize(ds), up), 0.0, 1.0), 4.0);
     let sky = weather_light(l_s);

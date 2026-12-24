@@ -14,6 +14,7 @@ use rapier3d::parry::utils::Array2;
 use rapier3d::prelude::*;
 use se_core::catalog::ObjectRef;
 
+mod fluid;
 mod powder;
 
 /// The ground, the props, the player's box, and a prop the gravity gun holds (which passes through the player).
@@ -401,6 +402,7 @@ pub struct Prop {
     /// Its radius round its centre of mass, metres.
     pub radius: f32,
     pub(super) snow: powder::Support,
+    fluid: fluid::Float,
     /// Where it is kept on the field as made while the body changes size (`SandboxWorld::resize`).
     carried: Option<Carried>,
 }
@@ -466,6 +468,10 @@ pub struct SandboxWorld {
     pub frame: LocalFrame,
     world: PhysicsWorld,
     terrain: Option<(ColliderHandle, TerrainGrid)>,
+    pub(super) board: Option<TerrainGrid>,
+    ice_base: Option<fluid::IceBase>,
+    ice: Option<fluid::Sheet>,
+    frozen_sea: bool,
     player: RigidBodyHandle,
     player_collider: ColliderHandle,
     props: HashMap<u32, Prop>,
@@ -512,6 +518,10 @@ impl SandboxWorld {
             frame,
             world,
             terrain: None,
+            board: None,
+            ice_base: None,
+            ice: None,
+            frozen_sea: false,
             player,
             player_collider,
             props: HashMap::new(),
@@ -613,6 +623,7 @@ impl SandboxWorld {
 
     /// The ground field in use (the made one as drawn now).
     fn install(&mut self, grid: TerrainGrid) {
+        self.discard_ice();
         if let Some((h, _)) = self.terrain.take() {
             self.world.remove_collider(h);
         }
@@ -671,6 +682,26 @@ impl SandboxWorld {
         self.statics_rev = self.statics_rev.wrapping_add(1);
     }
 
+    /// Mean waterline for Skate and initial Sidewinder placement only.
+    /// Swimming, prop contacts, shots and the player's hull all use the bed.
+    pub(crate) fn board_height(&self, x: f32, y: f32) -> Option<f32> {
+        if let Some(g) = &self.board {
+            return g.height(x / self.stretch.across as f32, y / self.stretch.across as f32).map(|z| z * self.stretch.up as f32);
+        }
+        self.terrain()?.height(x, y)
+    }
+
+    pub(super) fn over_water(&self, x: f32, y: f32) -> bool {
+        self.board.is_some() && self.board_height(x, y).zip(self.terrain().and_then(|g| g.height(x, y))).is_some_and(|(z, bed)| z > bed + 0.002)
+    }
+
+    pub(crate) fn board_start(&self, mut feet: Vec3) -> Vec3 {
+        if self.over_water(feet.x, feet.y) && let Some(h) = self.board_height(feet.x, feet.y) {
+            feet.z = feet.z.max(h);
+        }
+        feet
+    }
+
     /// The ground field's and the solid pieces' triangles (frame, metres), each wound counter-clockwise seen from outside
     /// (the ground's from above): what the Skate 3 mod's simulation rides on (`skate/mod.rs`).
     pub fn static_triangles(&self) -> (Vec<Vec3>, Vec<[u32; 3]>) {
@@ -680,7 +711,9 @@ impl SandboxWorld {
             let (n, half) = (g.n, g.half());
             for iy in 0..n {
                 for ix in 0..n {
-                    v.push(Vec3::new(ix as f32 * g.cell - half, iy as f32 * g.cell - half, g.heights[iy * n + ix]));
+                    let i = iy * n + ix;
+                    let h = self.board.as_ref().map_or(g.heights[i], |sea| sea.heights[i] * self.stretch.up as f32);
+                    v.push(Vec3::new(ix as f32 * g.cell - half, iy as f32 * g.cell - half, h));
                 }
             }
             for iy in 0..n - 1 {
@@ -744,18 +777,21 @@ impl SandboxWorld {
     /// a coarse node is far off the real ground): what stood or flew over the old field keeps its height over the new one,
     /// or everything would be dropped, or buried. The frame it left if it moved (a field made again where the last one
     /// was keeps the frame, and the buildings and trees in it).
-    pub fn replace_ground(&mut self, frame: LocalFrame, size: Size, grid: TerrainGrid) -> Option<LocalFrame> {
+    pub fn replace_ground(&mut self, frame: LocalFrame, size: Size, grid: TerrainGrid, board: Option<TerrainGrid>) -> Option<LocalFrame> {
         let now = self.size.unwrap_or(size);
         let extent = grid.extent();
         let (live, stretch, _) = carry_frame(&frame, size, now, extent);
         let drawn = if stretch == Stretch::NONE { grid.clone() } else { grid.scaled(stretch) };
-        let over: Vec<(u32, f32)> = match self.terrain.as_ref() {
+        let over: Vec<(u32, f32, bool)> = match self.terrain.as_ref() {
             Some((_, old)) => self
                 .props
                 .values()
                 .filter_map(|p| {
                     let at = self.world.bodies.get(p.handle)?.translation();
-                    Some((p.id, at.z - old.height(at.x, at.y)?))
+                    let h = old.height(at.x, at.y)?;
+                    let bottom = self.over_water(at.x, at.y) && at.z <= h + p.radius && p.immersion() > 0.95;
+                    let reference = if bottom { h } else { self.board_height(at.x, at.y)? };
+                    Some((p.id, at.z - reference, bottom))
                 })
                 .collect(),
             None => Vec::new(),
@@ -767,12 +803,16 @@ impl SandboxWorld {
         } else {
             self.frame = live;
         }
-        for (id, agl) in over {
+        for (id, agl, bottom) in over {
             let Some(p) = self.props.get_mut(&id) else { continue };
             let Some(b) = self.world.bodies.get_mut(p.handle) else { continue };
             let at = b.translation();
-            let Some(h) = drawn.height(at.x, at.y) else { continue };
-            let dz = h + agl - at.z;
+            let Some(bed) = drawn.height(at.x, at.y) else { continue };
+            let reference = if bottom { bed } else {
+                board.as_ref().and_then(|g| g.height(at.x / stretch.across as f32, at.y / stretch.across as f32))
+                    .map_or(bed, |z| z * stretch.up as f32)
+            };
+            let dz = reference + agl - at.z;
             if dz.abs() > 0.002 {
                 b.set_translation(at + Vec3::Z * dz, false);
                 p.now.pos.z += dz;
@@ -782,16 +822,20 @@ impl SandboxWorld {
         (self.made_frame, self.made_size, self.size, self.stretch) = (frame, Some(size), Some(now), stretch);
         self.made_extent = extent;
         self.made_grid = Some(grid);
+        self.board = board;
         self.made_rev = next_made_rev();
         self.install(drawn);
         moved.then_some(from)
     }
 
     pub fn clear_terrain(&mut self) {
+        self.discard_ice();
+        self.frozen_sea = false;
         if let Some((h, _)) = self.terrain.take() {
             self.world.remove_collider(h);
             self.refresh();
         }
+        self.board = None;
         self.made_grid = None;
         self.made_extent = DVec3::ZERO;
         self.made_rev = next_made_rev();
@@ -800,6 +844,7 @@ impl SandboxWorld {
     /// Move the frame to `to` (the same body): everything keeps its place on the planet. (The buildings and trees are taken
     /// out: `solids.rs` places them again in the new frame.) The frame is then the made one, for the body as it is now.
     pub fn rebase(&mut self, to: LocalFrame) {
+        self.discard_ice();
         self.clear_solids();
         let from = self.frame;
         let turn = (to.axes.transpose() * from.axes).as_mat3();
@@ -914,7 +959,7 @@ impl SandboxWorld {
         let id = self.next_id;
         self.next_id += 1;
         let pose = Pose { pos, rot };
-        self.props.insert(id, Prop { id, handle, mass: mass.max(0.1), surface, material: None, prev: pose, now: pose, frozen: false, out_of_range: false, held: false, last_vel: Vec3::ZERO, quiet: 0.3, radius, carried: None, snow: Default::default() });
+        self.props.insert(id, Prop { id, handle, mass: mass.max(0.1), surface, material: None, prev: pose, now: pose, frozen: false, out_of_range: false, held: false, last_vel: Vec3::ZERO, quiet: 0.3, radius, carried: None, snow: Default::default(), fluid: Default::default() });
         self.by_collider.insert(ch, id);
         self.refresh();
         Some(id)
@@ -988,7 +1033,7 @@ impl SandboxWorld {
             for pair in self.world.narrow_phase.contact_pairs_with(c) {
                 let first = pair.collider1 == c;
                 let other = if first { pair.collider2 } else { pair.collider1 };
-                if Some(other) != terrain && !self.solids.contains_key(&other) {
+                if Some(other) != terrain && !self.ice.as_ref().is_some_and(|s| s.owns(other)) && !self.solids.contains_key(&other) {
                     continue;
                 }
                 let PairContacts::Rigid(r) = &pair.contacts else { continue };
@@ -1066,6 +1111,17 @@ impl SandboxWorld {
         }
     }
 
+    /// A change of terrain reference can translate the player many metres
+    /// in one frame. Carry the kinematic box too, so Rapier does not turn
+    /// that translation into a velocity that would launch nearby props.
+    pub(super) fn carry_player(&mut self, feet: Vec3, height: f32) {
+        if let Some(b) = self.world.bodies.get_mut(self.player) {
+            let p = feet + Vec3::Z * (height * 0.5);
+            b.set_translation(p, false);
+            b.set_next_kinematic_translation(p);
+        }
+    }
+
     /// Take the player's box out of the world (free flight, a mod).
     pub fn park_player(&mut self) {
         if let Some(b) = self.world.bodies.get_mut(self.player) {
@@ -1091,18 +1147,59 @@ impl SandboxWorld {
         Some(HullHit { fraction: hit.time_of_impact.clamp(0.0, 1.0), normal: hit.normal1, point: hit.witness1, met: self.met(c) })
     }
 
+    // Parry 0.31 supports shape casts and contacts against a height field,
+    // but intersection_test(Cuboid, HeightField) returns Unsupported. The
+    // intersection iterator silently skips that pair. Query the triangles
+    // here, keeping removed cells (open leads) and both sides of the lid.
+    fn box_hits_field(&self, handle: ColliderHandle, pose: &Pose3, half: Vec3) -> bool {
+        let Some(c) = self.world.colliders.get(handle) else { return false };
+        rapier3d::parry::query::contact(
+            c.position(), c.shape(), pose, &Cuboid::new(half), 0.0,
+        ).is_ok_and(|hit| hit.is_some_and(|h| h.dist <= 0.0))
+    }
+
+    /// Development measurement against the actual bed triangles. On a slope
+    /// the uphill corner of the player's box can land before its centre.
+    pub(super) fn bed_contact(&self, feet: Vec3, half: Vec3) -> Option<(f32, Vec3)> {
+        let bed = self.world.colliders.get(self.terrain.as_ref()?.0)?;
+        let pose = Pose3::from_translation(feet + Vec3::Z * half.z);
+        let hit = rapier3d::parry::query::contact(
+            bed.position(), bed.shape(), &pose, &Cuboid::new(half), 0.5,
+        ).ok()??;
+        Some((hit.dist, hit.point1))
+    }
+
     /// Is a box at `centre` through the ground's surface?
     pub fn box_in_ground(&self, centre: Vec3, half: Vec3) -> bool {
-        let shape = Cuboid::new(half);
-        let filter = QueryFilter::new().exclude_rigid_body(self.player).groups(groups(G_PLAYER, G_TERRAIN));
-        self.world.intersect_shape(Pose3::from_translation(centre), &shape, filter).next().is_some()
+        // Bed recovery searches upward. A diver touching a drifting sheet
+        // needs clearance on the underside instead (water::clear_ice).
+        self.terrain.as_ref().is_some_and(|(h, _)| self.box_hits_field(*h, &Pose3::from_translation(centre), half))
     }
 
     /// Is a box at `centre` inside the ground, a building, a tree or a prop?
     pub fn box_blocked(&self, centre: Vec3, half: Vec3) -> bool {
+        if self.box_in_ground(centre, half)
+            || (self.ice.is_some() && self.ice_span(centre, half.x.max(half.y))
+                .is_some_and(|(lo, hi)| centre.z + half.z >= lo && centre.z - half.z <= hi))
+        {
+            return true;
+        }
+        self.box_hits_obstacle(Pose3::from_translation(centre), half)
+    }
+
+    /// Test a parked hull in its own axes. Its world-aligned bounds can
+    /// extend through a slope even when all three feet sit flat on it.
+    pub(crate) fn hull_blocked(&self, centre: Vec3, rot: Quat, half: Vec3) -> bool {
+        let pose = Pose3::from_parts(centre, rot);
+        self.terrain.as_ref().is_some_and(|(h, _)| self.box_hits_field(*h, &pose, half))
+            || self.hull_hits_ice(&pose, half)
+            || self.box_hits_obstacle(pose, half)
+    }
+
+    fn box_hits_obstacle(&self, pose: Pose3, half: Vec3) -> bool {
         let shape = Cuboid::new(half);
-        let filter = QueryFilter::new().exclude_rigid_body(self.player).groups(groups(G_PLAYER, G_TERRAIN | G_SOLID | G_PROP));
-        self.world.intersect_shape(Pose3::from_translation(centre), &shape, filter).next().is_some()
+        let filter = QueryFilter::new().exclude_rigid_body(self.player).groups(groups(G_PLAYER, G_SOLID | G_PROP));
+        self.world.intersect_shape(pose, &shape, filter).next().is_some()
     }
 
     /// A ray against the ground and every prop (a held one too unless `skip` names it).
@@ -1129,6 +1226,7 @@ impl SandboxWorld {
             let at = b.translation();
             let out = reach.is_none_or(|r| at.x.abs() > r || at.y.abs() > r);
             if out != p.out_of_range {
+                p.fluid.finish_step(b);
                 p.out_of_range = out;
                 let fixed = p.frozen || out;
                 b.set_body_type(if fixed { RigidBodyType::Fixed } else { RigidBodyType::Dynamic }, !fixed);
@@ -1137,7 +1235,8 @@ impl SandboxWorld {
         self.world.step();
         let g = Vec3::new(0.0, 0.0, -self.gravity * dt);
         for p in self.props.values_mut() {
-            let Some(b) = self.world.bodies.get(p.handle) else { continue };
+            let Some(b) = self.world.bodies.get_mut(p.handle) else { continue };
+            p.last_vel += p.fluid.finish_step(b);
             p.prev = p.now;
             p.now = Pose { pos: b.translation(), rot: *b.rotation() };
             let v = b.linvel();
@@ -1183,6 +1282,25 @@ mod tests {
 
     fn flat(z: f32) -> TerrainGrid {
         TerrainGrid { n: 65, cell: 1.0, heights: vec![z; 65 * 65] }
+    }
+
+    #[test]
+    fn uphill_support_is_above_the_centre_and_detects_penetration() {
+        let mut w = SandboxWorld::new(frame(), TICK);
+        let mut grid = flat(391.0);
+        for (i, h) in grid.heights.iter_mut().enumerate() {
+            *h += (i % grid.n) as f32 * 0.45 - 14.4;
+        }
+        w.set_terrain(grid);
+        let half = super::super::Tracer::hull(false);
+        let feet = Vec3::Z * (391.0 + 0.45 * half.x);
+        let (gap, point) = w.bed_contact(feet, half).unwrap();
+        assert!(gap.abs() < 0.001 && (point.z - feet.z).abs() < 0.001, "{gap} {point:?}");
+        assert!((point.x - half.x).abs() < 0.001);
+        assert!(feet.z - w.terrain().unwrap().height(0.0, 0.0).unwrap() > 0.13);
+        assert!(w.bed_contact(feet - Vec3::Z * 0.02, half).unwrap().0 < -0.01);
+        assert!(w.bed_contact(feet + Vec3::Z * 0.12, half).unwrap().0 > 0.10);
+        assert!(w.bed_contact(feet + Vec3::Z, half).is_none());
     }
 
     #[test]
@@ -1298,6 +1416,26 @@ mod tests {
         // Its northern edge (0.3 m north, 0.15 m higher) touches first; the normal is the slope's.
         assert!((z - (0.68 + 0.15)).abs() < 0.02, "box centre at {z}");
         assert!(hit.normal.y < -0.3 && hit.normal.z > 0.8, "{:?}", hit.normal);
+    }
+
+    #[test]
+    fn carrying_the_player_with_a_beach_does_not_impart_a_velocity() {
+        let mut w = SandboxWorld::new(frame(), TICK);
+        let mut impacts = Vec::new();
+        for z in [0., 48., -12., 0.] {
+            w.set_terrain(flat(z));
+            let at = Vec3::Z * z;
+            w.carry_player(at, 1.4);
+            w.set_player(at, 0.3, 1.4);
+            w.step(&mut impacts);
+            let b = w.world.bodies.get(w.player).unwrap();
+            assert!((b.translation().z - z - 0.7).abs() < 1e-5);
+            assert!(b.linvel().length() < 1e-4);
+        }
+        // Real motion still produces the contact velocity of a kinematic body.
+        w.set_player(Vec3::X * 2. * TICK, 0.3, 1.4);
+        w.step(&mut impacts);
+        assert!((w.world.bodies.get(w.player).unwrap().linvel().x - 2.).abs() < 0.001);
     }
 
     #[test]

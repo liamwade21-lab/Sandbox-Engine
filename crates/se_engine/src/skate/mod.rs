@@ -108,6 +108,9 @@ pub struct Skater {
     /// and he keeps his speed. `lift` goes with the collision now in, `next_lift` with the next one made.
     lift: f64,
     next_lift: f64,
+    /// Instantaneous height of the sea above the native riding surface.
+    /// The board, rider, camera and sandbox contacts move together.
+    sea_lift: f32,
     /// A planet resized or stretched under him (`throw::BodyOverrides`; `Skater::frame` follows it): the body's size the
     /// sandbox's world was at last frame; whether a body is changed now (`sync` sets it); while one is, the board's height
     /// over the sandbox's field and `next_lift` as last frame left them; how far his collision has been moved with him.
@@ -185,6 +188,7 @@ impl Skater {
             origin,
             lift: 0.0,
             next_lift: 0.0,
+            sea_lift: 0.0,
             size: world.size(),
             watch: false,
             seen: None,
@@ -213,7 +217,7 @@ impl Skater {
 
     /// A native point into the sandbox's frame (metres).
     pub fn to_frame(&self, world: &SandboxWorld, n: [f32; 3]) -> Vec3 {
-        world.frame.from_body(self.origin.to_body(from_native(n) + DVec3::Z * self.lift)).as_vec3()
+        world.frame.from_body(self.origin.to_body(from_native(n) + DVec3::Z * self.lift)).as_vec3() + Vec3::Z * self.sea_lift
     }
 
     /// The sandbox's ground under him moved up by `dz` metres (new terrain): the next collision made follows it.
@@ -331,14 +335,30 @@ impl Skater {
             self.take_events();
             snow::tick(self, world, surface, tracks, spray);
         }
+        // Carry the simulation's local origin vertically with the water
+        // instead of rebuilding the native triangle world on every wave.
+        // Only the mean surface participates in resize bookkeeping.
+        self.sea_lift = self.water_level(world, surface.terrain).unwrap_or(0.0);
         // (Only while a body is changed: what a change of its size next frame is measured against.)
         self.seen = if self.watch { self.over_field(world).map(|o| (o, self.next_lift)) } else { None };
+    }
+
+    fn water_level(&self, world: &SandboxWorld, terrain: &crate::terrain::Terrain) -> Option<f32> {
+        terrain.sea.as_ref()?;
+        let size = world.size()?;
+        let p = self.board(world).0;
+        let base = world.board_height(p.x, p.y)?;
+        let at = world.frame.to_body(p.with_z(base).as_dvec3());
+        let s = crate::ocean::vehicles::support(size.radius_m, size.shape, Some(terrain), at)?;
+        if !s.afloat && base <= world.terrain()?.height(p.x, p.y)? + 0.002 { return None; }
+        let cosine = at.try_normalize()?.dot(world.frame.axes.z_axis).max(0.5);
+        Some(((s.radial - at.length()) / cosine) as f32)
     }
 
     /// The board's height over the sandbox's ground field under it (m; `None` off the field).
     fn over_field(&self, world: &SandboxWorld) -> Option<f32> {
         let p = self.board(world).0;
-        world.terrain().and_then(|g| g.height(p.x, p.y)).map(|h| p.z - h)
+        world.board_height(p.x, p.y).map(|h| p.z - self.sea_lift - h)
     }
 
     /// One tick's events into the sounds and the words on screen.
@@ -602,7 +622,7 @@ pub fn sync(
     if want && sb.skate.is_none() {
         if let (Some(assets), true, true) = (assets.as_ref(), sb.walking(), sb.placed) {
             let Some(world) = sb.world.as_ref() else { return };
-            let feet = sb.player.origin * crate::sandbox::movement::UNIT_M;
+            let feet = world.board_start(sb.player.origin * crate::sandbox::movement::UNIT_M);
             match Skater::new(assets, world, feet, sb.yaw) {
                 Ok(mut sk) => {
                     if let Some(w) = windows.iter().next() {
@@ -721,7 +741,10 @@ pub fn dev_command(world: &mut World, arg: &str) {
                 (Some(sk), Some(w)) => {
                     let (p, v) = sk.board(w);
                     let h = &sk.hud;
-                    let over = sk.over_field(w).map_or("off the field".to_string(), |o| format!("{o:.2} m over the field"));
+                    let over = sk.over_field(w).map_or("off the field".to_string(), |o| {
+                        if sk.sea_lift == 0.0 { format!("{o:.2} m over the field") }
+                        else { format!("{o:.2} m over the surface, sea lift {:+.3} m", sk.sea_lift) }
+                    });
                     info!(
                         "skate: {}, {:.2} m/s, at {:.2} {:.2} {:.2} ({over}); trick {:?} ({}), sequence {:.0} x{:.1}, line {:.0}, landed {:?}; ground remade {} times{}",
                         sk.state_name(),

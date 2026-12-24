@@ -45,6 +45,7 @@ mod lava;
 pub(crate) mod snow;
 mod setback;
 mod order;
+mod water_grid;
 use crate::surface_tex::{BiomeUniform, SOIL_WRAP_M, SurfaceTextures};
 use crate::system::{BodyLighting, MAX_LIGHTS, SystemBody, SystemMember};
 use crate::universe::{MeterScale, ScaleAnchor, UOrientation, UPosition, UniverseSet};
@@ -87,6 +88,8 @@ pub struct PlanetUniform {
     /// rgb SE's WaterSurfColor ([`Terrain::water_color`] x ModulateColor, linear); w: 1 = body has
     /// water.
     pub ocean_sea: Vec4,
+    /// Refractive index, phase offset, signed thermal sensitivity and roughness at unresolved distances.
+    pub liquid: Vec4,
     /// SE's WaterFogColor ([`Terrain::water_fog`]): the water's absorption, rgb and opacity, per km.
     pub water_fog: Vec4,
     /// x: atmosphere enabled (the slot's), y: sun irradiance scale for the tables, z: the scattered
@@ -97,7 +100,7 @@ pub struct PlanetUniform {
     pub proc_pal1: Vec4,
     pub proc_pal2: Vec4,
     pub proc_pal3: Vec4,
-    /// x: surface kind id, y: relief (m), z: temperature (K), w: has life.
+    /// x: surface kind id, y: relief (m), z: surface climate (K), w: has life.
     pub proc_params: Vec4,
     /// x: radius (m), y: seed (fraction), z: procedural colour enabled, w: SE's volatiles class
     /// (4 Oceanic, 5 Superoceanic: 3D water at every distance, see [`water_reach_m`]).
@@ -120,7 +123,7 @@ pub struct PlanetUniform {
     /// [`Terrain::surf_hapke`].
     pub hapke: Vec4,
     /// SE's thermal emission: x the base temperature (thousand K; SE's surfTemperature), y the lava
-    /// coverage, z the sun heating at the subsolar point (thousand K ^ 4), w 1 for a giant.
+    /// level, z the sun heating at the subsolar point (thousand K ^ 4), w 1 for a giant.
     pub thermal: Vec4,
     /// x 1 / (pi (R* / d)^2), the star's surface radiance per its irradiance here; y the star's
     /// temperature (K); z SE's ThermalEmissionShift (thousand K); w the self-emission scale
@@ -129,8 +132,7 @@ pub struct PlanetUniform {
     /// SE's GlowColor: rgb the catalog's tint of the glow map, w its mode (1 "Night": off where
     /// light reaches the ground, 0 "Permanent").
     pub glow: Vec4,
-    /// x lava source (1 mapped, 2 lowlands, 3 simulation), y surface gravity
-    /// in m/s², z the end of the shoreline code, w the lake level in metres.
+    /// x lava source (1 mapped, 2 original terrain material), y gravity in m/s².
     pub lava: Vec4,
     /// SE's ice glint (planet.glsl AICE): x SpecBrightIce, y RoughnessIce, z 1 when the colour map's
     /// alpha is the ice mask (`DiffMapAlpha "Ice"`), else 0 (no glint); w SE's WaterSurfColor.a, the
@@ -143,7 +145,7 @@ pub struct PlanetUniform {
     pub civ_light: Vec4,
     pub civ_urban: Vec4,
     /// The city layout's frame (city.wesl): xy the node corner's 4,096 m tile of face metres (the
-    /// tile `soil_tile.xy` is the offset into), z the cube face, w 0.
+    /// tile `soil_tile.xy` is the offset into), z the cube face, w diagnostic lava mask.
     pub city_tile: IVec4,
     /// x, y true metres per face metre along the face's u and v at the node's centre; z the
     /// culture's grid turn (0 aligned, 1 any angle); w 1 under `SE_CITY_TEST` (towns on all suitable
@@ -349,7 +351,7 @@ const THERMAL_EMISSION_SHIFT: f32 = 0.0;
 pub(crate) fn thermal_uniform(terrain: &Terrain, light: &crate::system::BodyLighting) -> Vec4 {
     // SE's bulk class decides the generator: Neptune, Jupiter and Chthonia use the gas giant glow.
     let giant = terrain.proc.kind.is_giant() || terrain.surf_gen.classes.bulk >= se_core::surface_gen::bulk::NEPTUNE;
-    let lava = terrain.lava.fraction();
+    let lava = terrain.lava.level();
     let t = terrain.proc.temperature_k as f32 / 1000.0;
     Vec4::new(t, lava, 0.010_673_289 * light.heat, if giant { 1.0 } else { 0.0 })
 }
@@ -601,6 +603,16 @@ pub struct PatchBindings {
     pub surface_state: Handle<Image>,
     #[texture(36, dimension = "2d_array")]
     pub surface_look: Handle<Image>,
+    #[storage(38, read_only)]
+    pub sea_state: Handle<ShaderBuffer>,
+    #[texture(39, dimension = "2d_array")]
+    pub sea_grid: Handle<Image>,
+    #[texture(40)]
+    pub sea_scene: Handle<Image>,
+    #[texture(41, dimension = "3d")]
+    pub sea_facets: Handle<Image>,
+    #[storage(42, read_only)]
+    pub sea_nearby: Handle<ShaderBuffer>,
 }
 
 #[derive(Asset, TypePath, Debug, Clone, Deref)]
@@ -903,14 +915,21 @@ impl Material for PlanetMaterial {
         key: MaterialPipelineKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
         let water = key.bind_group_data.water;
+        // Select both shader entry points from the same material key. A
+        // warmup for each ground variant used to compile the whole ocean
+        // fragment as well. The water pass never needs the soil vertex path.
         let standard = key.bind_group_data.standard.then_some("STANDARD_GROUND");
-        for def in key.bind_group_data.noise.shader_defs().iter().copied().chain(standard) {
+        let sea = water.then_some("SEA_SURFACE");
+        for def in key.bind_group_data.noise.shader_defs().iter().copied().chain(standard).chain(sea) {
             descriptor.vertex.shader_defs.push(def.into());
             if let Some(f) = descriptor.fragment.as_mut() {
                 f.shader_defs.push(def.into());
             }
         }
         if water {
+            if let Some(f) = descriptor.fragment.as_mut() {
+                f.shader_defs.push("OCEAN_RANGE".into());
+            }
             descriptor.primitive.cull_mode = None;
             // Still hides what is drawn after it beyond it (far from the camera it is opaque).
             if let Some(ds) = descriptor.depth_stencil.as_mut() {
@@ -1054,10 +1073,13 @@ pub struct Terrain {
     pub surf_hapke: Vec4,
     pub base_color: Vec3,
     pub has_ocean: bool,
+    pub(crate) liquid: Option<se_core::liquid::Liquid>,
+    pub(crate) solvents: se_core::liquid::Solvents,
+    pub(crate) sea: Option<Box<crate::ocean::State>>,
     /// Procedural surface (used where real data is missing or too coarse).
     pub proc: ProcSurface,
     lava: lava::Source,
-    gravity: f32,
+    pub(crate) gravity: f32,
     /// SE's generated surface parameters (classes, SurfStyle, climate, landforms).
     pub surf_gen: se_core::surface_gen::SurfaceGen,
     /// Water `SpecBrightWater` and `RoughnessWater` (catalog, else SE's class defaults).
@@ -1085,6 +1107,8 @@ pub struct Terrain {
     snow: NodeMap<TileKey, snow::Grid>,
     /// A small icy moon can use asteroid relief while retaining an icy crust.
     ice_rich: bool,
+    /// H2O that condensed as solid ice, independently of the ocean mixture.
+    water_ice_kg_m2: f32,
     /// The blocked street cells of each drawn patch near a lava pool.
     town_blocks: NodeMap<TileKey, setback::Blocks>,
     /// Lowest and highest ground of loaded nodes (m above the reference radius), for the LOD.
@@ -1117,8 +1141,10 @@ pub struct Terrain {
     /// The nodes still being built (`NodeState::Loading`), in the order they were started: the
     /// only ones to poll.
     loading: Vec<TileKey>,
-    /// SE's record flag "locked to a star" (+0x165c bit 2), for its height generator's climate.
+    /// Preserve the generator's original lock input for the height grids.
     pub tidal_lock: bool,
+    /// A moon locked to its parent still sees a day and a night.
+    pub stellar_lock: bool,
     /// The catalog's Life gives land plants (`scatter::land_plants`): the scatter's vegetation.
     pub land_plants: bool,
     /// The surface air pressure (atm) SE's generator works with (catalog or completed), 0 unknown:
@@ -1215,7 +1241,7 @@ pub fn glow_color_atmo(t_eq: f64, t_surf: f64, emission: f32) -> Vec3 {
 impl Terrain {
     pub(crate) fn lava_clock(&self, b: &SystemBody, draw: &crate::throw::SurfaceDraw) -> bool {
         if b.px_radius <= 4.0 || self.giant() { return false; }
-        self.lava.active(b) || draw.ground(b.obj).is_some()
+        self.lava.active() || draw.ground(b.obj).is_some()
     }
 
     // Only build impact vents if the existing camera window contains hot
@@ -1279,6 +1305,7 @@ impl Terrain {
         radius: f64,
         body: &BodyRecord,
         temperature_k: f64,
+        climate_k: f32,
         surf_gen: se_core::surface_gen::SurfaceGen,
         completion: Option<&se_core::climate::Completion>,
         bump_km: f64,
@@ -1315,7 +1342,7 @@ impl Terrain {
             .unwrap_or_else(|| class_color(body.class.as_deref().unwrap_or("")));
         let has_atm = (b.sub("Atmosphere").is_some() && !b.bool("NoAtmosphere").unwrap_or(false))
             || completion.is_some_and(|c| c.has_atmosphere());
-        let has_ocean = (b.sub("Ocean").is_some() && !b.bool("NoOcean").unwrap_or(false)) || completion.is_some_and(|c| c.has_ocean);
+        let has_ocean = se_core::climate::has_ocean(b, completion);
         let mut proc = ProcSurface::for_body(
             body.names.first().map(String::as_str).unwrap_or("body"),
             body.class.as_deref(),
@@ -1326,6 +1353,7 @@ impl Terrain {
             has_ocean,
             b.sub("Life").is_some(),
         );
+        proc.set_climate(body, climate_k);
         // Without a bump map the relief is SE's procedural one, spanning `BumpHeight` (catalog or
         // SE's default) up from the bottom (`gen_ref`). Asteroids keep theirs whole (SE's default
         // is up to 0.9 R, their irregular shapes); other bodies are held within 0.2 R.
@@ -1360,12 +1388,14 @@ impl Terrain {
                 .map_or_else(|| se_core::surface_gen::water_spec_default(surf_gen.classes.surface), |v| v as f32),
             b.sub("Surface").and_then(|s| s.f64("RoughnessWater")).map_or(0.35, |v| v as f32),
         );
-        let lava = lava::Source::for_body(body, &surface, &proc, &surf_gen, completion);
+        let lava = lava::Source::for_body(body, &surface, &proc, &surf_gen);
+        lava.trace(body, &proc, completion);
         let gravity = (se_core::units::G * body.mass_kg / radius.powi(2).max(1.0)) as f32;
         Self {
             radius,
             proc,
             lava,
+            water_ice_kg_m2: snow::ice_column(completion, radius),
             ice_rich: surface.diff_map_alpha_ice
                 || surf_gen.classes.bulk == se_core::surface_gen::bulk::AQUARIA
                 || body.class.as_deref().is_some_and(|s| se_core::surface_gen::bulk_of(s) == se_core::surface_gen::bulk::AQUARIA),
@@ -1405,6 +1435,9 @@ impl Terrain {
             biome_chosen: false,
             biome_binding: default(),
             has_ocean,
+            liquid: None,
+            solvents: default(),
+            sea: None,
             layers: None,
             node_heights: NodeMap::new(),
             snow: NodeMap::new(),
@@ -1423,6 +1456,7 @@ impl Terrain {
             nodes: NodeMap::new(),
             loading: Vec::new(),
             tidal_lock: false,
+            stellar_lock: false,
             land_plants: false,
             pressure_atm: 0.0,
             civ: None,
@@ -1457,33 +1491,51 @@ impl Terrain {
     /// direction `dir`: from the node drawn there, else the deepest loaded one; `None`
     /// if nothing is loaded. A coarser node stays on screen until all its children
     /// load, and it can sit metres above them, so the drawn one is what counts.
-    /// What a ship rests on: the ground, or the sea's surface over it (ships float). A collision's
-    /// dent in the ground is in it (`set_dent`), as the ground is drawn.
+    /// Ground or the local tide, in catalogue metres. Used by landing,
+    /// visibility and acoustics. Moving craft also sample the waves.
     pub fn surface_height(&self, dir: DVec3) -> f64 {
         self.surface_sample(dir).map_or(0.0, |s| s.0)
     }
 
-    /// [`Self::surface_height`] and the level of the node it comes from (how fine it is); `None`
-    /// if nothing is loaded there.
+    /// The terrain node level comes from the same bed as the water query.
     pub fn surface_sample(&self, dir: DVec3) -> Option<(f64, u8)> {
-        let (ground, level) = sample_grids(&self.node_heights, &self.visible, dir)?;
-        let Some(dent) = self.dent_at(dir) else {
-            return Some((if self.has_ocean { ground.max(0.0) } else { ground }, level));
-        };
-        Some((if self.sea_over(ground, dir) { (ground + dent).max(0.0) } else { ground + dent }, level))
+        let (bed, level) = self.ground_sample(dir)?;
+        Some((self.support(dir, bed), level))
     }
 
-    /// Whether SE's sea is drawn over the ground at `dir` (`None` where nothing is loaded): where its own ground is under
-    /// its level, and a collision left it drawn (`planet.wesl`: where the ground changed, the simulation's liquid decides;
-    /// ground a collision dug below the sea's level elsewhere is dry, and stood on).
+    fn support(&self, dir: DVec3, bed: f64) -> f64 {
+        if self.admits_sea(dir) { bed.max(self.water_level(dir)) } else { bed }
+    }
+
+    /// A landing can precede the first frame at eye height. Use the
+    /// resolution the first collision grid will have, including the tide.
+    pub(crate) fn landing_surface(&self, directions: &[DVec3; 9]) -> Option<f64> {
+        let dir = directions[4];
+        let limit = shared_level(&self.node_heights, &self.visible, directions);
+        let (base, _) = sample_grids(&self.node_heights, &self.visible, dir, limit)?;
+        Some(self.support(dir, base + self.dent_at(dir).unwrap_or(0.)))
+    }
+
+    /// A drained crater vetoes wetting even when its floor is very low.
+    /// Do not impose a second veto at zero height. The tide may cover old
+    /// land or leave the old bed exposed. The same mask is in planet.wesl.
+    pub(crate) fn admits_sea(&self, dir: DVec3) -> bool {
+        self.has_ocean && admits_water(self.dent.as_deref(), dir)
+    }
+
+    fn water_level(&self, dir: DVec3) -> f64 {
+        self.sea.as_deref().map_or(0., |s| s.datum_at(dir))
+    }
+
+    /// Still water over the loaded bed, for snow and acoustic classification.
     pub fn sea_at(&self, dir: DVec3) -> Option<bool> {
-        let (ground, _) = sample_grids(&self.node_heights, &self.visible, dir)?;
-        Some(self.sea_over(ground, dir))
+        let bed = self.ground_height(dir)?;
+        Some(self.admits_sea(dir) && bed < self.water_level(dir))
     }
 
-    /// [`Self::sea_at`] for SE's own ground height `ground` there.
-    fn sea_over(&self, ground: f64, dir: DVec3) -> bool {
-        self.has_ocean && ground < 0.0 && self.dent.as_ref().and_then(|d| d.sea(dir)).is_none_or(|s| s >= 0.5)
+    fn coast_height(&self, dir: DVec3) -> Option<f64> {
+        let bed = self.ground_height(dir)?;
+        Some(if self.admits_sea(dir) { bed - self.water_level(dir) } else { bed.max(0.) })
     }
 
     /// A collision's dent in the ground at `dir` (m), when one is set (`set_dent`) and covers `dir`.
@@ -1510,30 +1562,50 @@ impl Terrain {
 
     /// The nearest coast to `dir` in the loaded terrain (body frame): a point `back` m from it
     /// on the land side, and the level direction from there towards the sea.
-    /// (SE's coast: its own ground against its sea, without a collision's dent.)
+    /// Search the instantaneous astronomical level, ignoring passing crests.
     pub fn nearest_shore(&self, dir: DVec3, radius: f64, back: f64) -> Option<(DVec3, DVec3)> {
+        let se_ground = |d| self.coast_height(d);
         let e1 = dir.any_orthonormal_vector();
         let e2 = dir.cross(e1);
         let at = |b: f64, d: f64| (dir * (d / radius).cos() + (e1 * b.cos() + e2 * b.sin()) * (d / radius).sin()).normalize();
-        let se_ground = |d: DVec3| sample_grids(&self.node_heights, &self.visible, d).map(|s| s.0);
         let wet0 = se_ground(dir)? < 0.0;
-        let (mut prev, mut d) = (0.0, 50.0);
+        let (mut prev, mut d) = (0.0, 1.0);
         while d < 300e3 {
-            for k in 0..48 {
+            // Test the whole ring before choosing a bearing. Stopping at
+            // the first ray biased the camera along the shore by up to
+            // 40 degrees, especially when looking from exposed ground.
+            let mut nearest = f64::INFINITY;
+            let mut answer = None;
+            'bearing: for k in 0..48 {
                 let b = k as f64 * std::f64::consts::TAU / 48.0;
                 if se_ground(at(b, d)).is_none_or(|h| (h < 0.0) == wet0) {
                     continue;
                 }
+                if prev > 0. && se_ground(at(b, prev)).is_none() { continue; }
                 let (mut lo, mut hi) = (prev, d);
                 for _ in 0..24 {
                     let m = 0.5 * (lo + hi);
-                    if se_ground(at(b, m)).is_some_and(|h| (h < 0.0) == wet0) { lo = m } else { hi = m }
+                    let Some(z) = se_ground(at(b, m)) else { continue 'bearing };
+                    if (z < 0.) == wet0 { lo = m } else { hi = m }
+                    if lo >= nearest { continue 'bearing; }
                 }
-                let land = at(b, if wet0 { hi + back } else { hi - back });
-                let outward = at(b, hi + 1.0) - at(b, hi);
+                if hi >= nearest { continue; }
+                // A narrow spit may be shallower than the requested
+                // setback. Keep the camera on the requested side of it.
+                let edge = if wet0 { hi } else { lo };
+                let mut offset = if wet0 { back } else { -back };
+                let Some(land) = (0..=16).find_map(|_| {
+                    let p = at(b, edge + offset);
+                    offset *= 0.5;
+                    se_ground(p).filter(|&h| (h < 0.) == (back < 0.)).map(|_| p)
+                }) else { continue };
+                let tangent = e1 * b.cos() + e2 * b.sin();
+                let outward = (dir.cross(tangent)).cross(land);
                 let to_sea = if wet0 { -outward } else { outward };
-                return Some((land, (to_sea - land * to_sea.dot(land)).normalize()));
+                nearest = hi;
+                answer = Some((land, to_sea.normalize()));
             }
+            if answer.is_some() { return answer; }
             prev = d;
             d *= 1.3;
         }
@@ -1595,15 +1667,24 @@ impl Terrain {
     }
 
     /// [`Self::ground_height`] and the level of the node it comes from: SE's ground and a collision's dent in it.
-    fn ground_sample(&self, dir: DVec3) -> Option<(f64, u8)> {
-        let (ground, level) = sample_grids(&self.node_heights, &self.visible, dir)?;
+    pub(crate) fn ground_sample(&self, dir: DVec3) -> Option<(f64, u8)> {
+        let (ground, level) = sample_grids(&self.node_heights, &self.visible, dir, MAX_GEOM_LEVEL)?;
         Some((self.dent_at(dir).map_or(ground, |d| ground + d), level))
     }
 
     /// A copy of the loaded nodes' height grids (shared) and the drawn list, to sample SE's own ground off the main
     /// thread as [`Self::ground_height`] does, without a collision's dent (throw's surface seed, `throw/surface/seed.rs`).
     pub(crate) fn ground_sampler(&self) -> GroundSampler {
-        GroundSampler { heights: self.node_heights.clone(), visible: self.visible.clone(), has_ocean: self.has_ocean }
+        GroundSampler {
+            heights: self.node_heights.clone(), visible: self.visible.clone(),
+            has_ocean: self.has_ocean, dent: None, level: MAX_GEOM_LEVEL,
+        }
+    }
+
+    /// A physics grid spans several render frames. Hold one set of tiles,
+    /// impact heights and drainage until every row of that grid is ready.
+    pub(crate) fn collision_sampler(&self) -> GroundSampler {
+        GroundSampler { dent: self.dent.clone(), ..self.ground_sampler() }
     }
 }
 
@@ -1619,48 +1700,102 @@ pub(crate) trait GroundDent: Send + Sync {
     fn reach_m(&self) -> f64;
 }
 
+fn admits_water(dent: Option<&dyn GroundDent>, dir: DVec3) -> bool {
+    dent.and_then(|d| d.sea(dir)).is_none_or(|s| s >= 0.5)
+}
+
 /// The loaded ground of a body, sampled as `Terrain::ground_height` samples SE's ground, away from the terrain itself.
 #[derive(Clone)]
 pub(crate) struct GroundSampler {
     heights: NodeMap<TileKey, Arc<Vec<f32>>>,
     visible: Vec<TileKey>,
     pub has_ocean: bool,
+    dent: Option<Arc<dyn GroundDent>>,
+    level: u8,
 }
 
 impl GroundSampler {
+    /// Adjacent quadtree branches can refine independently under a standing
+    /// hull. Sample their shared level until both sides are ready. A real
+    /// cliff present in both tiles retains its full height.
+    pub(crate) fn align_contact(&mut self, directions: &[DVec3]) {
+        self.level = shared_level(&self.heights, &self.visible, directions);
+    }
+
     /// `Terrain::ground_height` of the copied grids.
     pub(crate) fn ground_height(&self, dir: DVec3) -> Option<f64> {
-        sample_grids(&self.heights, &self.visible, dir).map(|s| s.0)
+        let (base, _) = sample_grids(&self.heights, &self.visible, dir, self.level)?;
+        Some(base + self.dent.as_ref().and_then(|d| d.dent_m(dir)).unwrap_or(0.))
     }
+
+    /// Neighbouring collision vertices mostly land on the same displayed
+    /// tile. Skip the tree walk only while inside that exact tile. A
+    /// fallback grid outside the view can have loaded descendants.
+    pub(crate) fn row_sampler(&self) -> impl FnMut(DVec3) -> Option<f64> + '_ {
+        let mut last: Option<(TileKey, &[f32])> = None;
+        move |dir| {
+            let (face, u, v) = CubeFace::from_dir(dir);
+            let (key, grid) = match last {
+                Some((key, grid)) if key == tile_at(face, u, v, key.level) => (key, grid),
+                _ => {
+                    let (key, grid) = grid_at(&self.heights, &self.visible, face, u, v, self.level)?;
+                    last = self.visible.binary_search(&key).is_ok().then_some((key, grid));
+                    (key, grid)
+                }
+            };
+            Some(sample_grid(key, grid, u, v) + self.dent.as_ref().and_then(|d| d.dent_m(dir)).unwrap_or(0.))
+        }
+    }
+
+    pub(crate) fn admits_sea(&self, dir: DVec3) -> bool {
+        self.has_ocean && admits_water(self.dent.as_deref(), dir)
+    }
+}
+
+fn shared_level(heights: &NodeMap<TileKey, Arc<Vec<f32>>>, visible: &[TileKey], directions: &[DVec3]) -> u8 {
+    let mut limit = MAX_GEOM_LEVEL;
+    while limit > 0 {
+        let levels = directions.iter().filter_map(|&dir| sample_grids(heights, visible, dir, limit).map(|s| s.1));
+        let (lo, hi) = levels.fold((u8::MAX, 0), |(lo, hi), l| (lo.min(l), hi.max(l)));
+        if lo >= hi { break; }
+        limit = lo;
+    }
+    limit
+}
+
+fn tile_at(face: CubeFace, u: f64, v: f64, level: u8) -> TileKey {
+    let n = 1u32 << level;
+    let cell = |s: f64| ((s * n as f64) as u32).min(n - 1);
+    TileKey { face, level, row: cell(v), col: cell(u) }
 }
 
 /// The ground's height in body-frame direction `dir` and its node's level: from the node drawn there, else the deepest
 /// loaded one (`Terrain::ground_sample`).
-fn sample_grids(heights: &NodeMap<TileKey, Arc<Vec<f32>>>, visible: &[TileKey], dir: DVec3) -> Option<(f64, u8)> {
+fn sample_grids(heights: &NodeMap<TileKey, Arc<Vec<f32>>>, visible: &[TileKey], dir: DVec3, limit: u8) -> Option<(f64, u8)> {
     let (face, u, v) = CubeFace::from_dir(dir);
-    let mut drawn: Option<(TileKey, &Arc<Vec<f32>>)> = None;
-    let mut deepest: Option<(TileKey, &Arc<Vec<f32>>)> = None;
-    for level in 0..=MAX_GEOM_LEVEL {
-        let n = (1u64 << level) as f64;
-        let key = TileKey {
-            face,
-            level,
-            row: ((v * n).floor() as u32).min(n as u32 - 1),
-            col: ((u * n).floor() as u32).min(n as u32 - 1),
-        };
-        if let Some(h) = heights.get(&key) {
-            deepest = Some((key, h));
-            if visible.binary_search(&key).is_ok() {
-                drawn = Some((key, h));
-            }
-        }
-    }
-    let (key, h) = drawn.or(deepest)?;
+    let (key, h) = grid_at(heights, visible, face, u, v, limit)?;
     Some((sample_grid(key, h, u, v), key.level))
 }
 
+fn grid_at<'a>(
+    heights: &'a NodeMap<TileKey, Arc<Vec<f32>>>, visible: &[TileKey],
+    face: CubeFace, u: f64, v: f64, limit: u8,
+) -> Option<(TileKey, &'a [f32])> {
+    let mut deepest = None;
+    // Visible nodes partition the terrain. No visible descendant of a
+    // visible node can override it, even if its grid is already loaded.
+    for level in 0..=limit {
+        let key = tile_at(face, u, v, level);
+        if let Some(h) = heights.get(&key) {
+            deepest = Some((key, h.as_slice()));
+            if visible.binary_search(&key).is_ok() { break; }
+        }
+    }
+    deepest
+}
+
 /// Sample the actual triangles for both camera collision and lava vent origins.
-fn sample_grid(key: TileKey, h: &[f32], u: f64, v: f64) -> f64 {
+pub(crate) fn sample_grid(key: TileKey, h: &[f32], u: f64, v: f64) -> f64 {
     let (u0, v0, size) = key.uv_rect();
     let fx = ((u - u0) / size * (GRID - 1) as f64).clamp(0.0, (GRID - 1) as f64);
     let fy = ((v - v0) / size * (GRID - 1) as f64).clamp(0.0, (GRID - 1) as f64);
@@ -1848,6 +1983,7 @@ const TEXTURE_KEEP_FRAMES: u32 = 600;
 
 #[derive(Resource)]
 pub struct DefaultTextures {
+    pub(crate) ocean: crate::ocean::gpu::Atlas,
     pub white: Handle<Image>,
     pub black: Handle<Image>,
     /// 1x1x1 3D texture standing in for absent scattering tables.
@@ -1900,6 +2036,7 @@ impl Plugin for TerrainPlugin {
             .init_resource::<TileCaches>()
             .init_resource::<SelfEmission>()
             .init_resource::<WaterDisplay>()
+            .init_resource::<water_grid::Grids>()
             .add_systems(Startup, (make_default_textures, load_surface_settings))
             .add_systems(Update, (animate_water_display, upgrade_node_noise, apply_surface_draw))
             .add_systems(
@@ -1916,7 +2053,8 @@ impl Plugin for TerrainPlugin {
                 // the near plane in to the ground, and `sync_camera_transform` sets it each frame from
                 // the reference sphere, kilometres below high ground (11 km on Eris, so the near
                 // plane sat 11 m out and cut away the ground in front of a camera 1.5 m up).
-                (update_eclipses, update_terrain, lava::sync_vents, snow::sync, cull_sea_patches, keep_camera_above_ground, update_node_transforms)
+                (update_eclipses, update_terrain, crate::sandbox::sync_footing, lava::sync_vents,
+                 snow::sync, cull_sea_patches, keep_camera_above_ground, update_node_transforms)
                     .chain()
                     .after(UniverseSet::Camera)
                     .before(UniverseSet::FloatingOrigin)
@@ -1947,7 +2085,7 @@ fn solid_image(rgba: [u8; 4]) -> Image {
     )
 }
 
-fn make_default_textures(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
+fn make_default_textures(mut commands: Commands, mut images: ResMut<Assets<Image>>, mut buffers: ResMut<Assets<ShaderBuffer>>) {
     let black3d = Image::new(
         Extent3d {
             width: 1,
@@ -1971,7 +2109,10 @@ fn make_default_textures(mut commands: Commands, mut images: ResMut<Assets<Image
     black_array.texture_view_descriptor =
         Some(bevy::render::render_resource::TextureViewDescriptor { dimension: Some(bevy::render::render_resource::TextureViewDimension::D2Array), ..default() });
     let gradients = gradients::Gradients::allocate(&mut commands, &mut images);
+    let ocean = crate::ocean::gpu::Atlas::create(&mut images, &mut buffers);
+    commands.insert_resource(ocean.clone());
     commands.insert_resource(DefaultTextures {
+        ocean,
         gradients,
         white: images.add(solid_image([255, 255, 255, 255])),
         black: images.add(solid_image([0, 0, 0, 255])),
@@ -2340,7 +2481,7 @@ fn build_node(input: BuildInput) -> NodeBuild {
         })),
         _ => None,
     };
-    let field = lava.field(&proc, &surface, ocean || layers.water.is_some());
+    let ceiling = lava.ceiling(&proc);
     let (u0, v0, size) = key.uv_rect();
     let center = key.center_dir() * radius;
     // Real bump data resolves features down to about one tile pixel.
@@ -2385,27 +2526,24 @@ fn build_node(input: BuildInput) -> NodeBuild {
             }
         }
     };
-    let ground = |u: f64, v: f64, dir: DVec3| {
+    // Only an authored glow map has surveyed lake floors. Generated lava
+    // is a material on the original relief, including at the coastline.
+    let h_at = |u: f64, v: f64, dir: DVec3| {
         let raw = rock_at(u, v, dir);
-        if let Some(pools) = pools {
-            let h = if ocean && raw <= 0.0 { raw } else { pools.height(key.face, u, v, raw) };
-            return (h, 0.0);
-        }
-        field.map_or((raw, 0.0), |f| f.sample(raw))
+        if ocean && raw <= 0.0 { raw } else { pools.map_or(raw, |p| p.height(key.face, u, v, raw)) }
     };
-    // Measure actual molten ground before levelling any streets. A generated
-    // body has no city lights map, so use its free slot for the 1-channel mask.
-    let setback = field.filter(|_| settled).and_then(|f| {
+    // Keep roads and structures clear without feeding a settlement mask
+    // back into the lava colour or the sea level channel.
+    let setback = ceiling.filter(|_| settled).and_then(|limit| {
         let parents: Vec<_> = regions.iter().filter_map(|(k, grid)| {
-            setback::regional(grid, *k, f, gen_ref(&proc), proc.bump_m)
+            setback::regional(grid, *k, limit, gen_ref(&proc), proc.bump_m)
         }).collect();
         setback::Mask::build(key.uv_rect(), &parents, |u, v| {
             let dir = if generated.is_some() { DVec3::ZERO } else { key.face.uv_to_dir(u, v) };
-            f.sample(rock_at(u, v, dir)).1 > 0.012
+            rock_at(u, v, dir) < limit
         })
     });
     let restricted = |u: f64, v: f64| setback.as_ref().is_some_and(|m| m.sample((u - u0) / size, (v - v0) / size) < 0.5);
-    let h_at = |u: f64, v: f64, dir: DVec3| ground(u, v, dir).0;
     // The towns' roads levelled into the ground (road_level.rs) on nodes fine enough to show them, in
     // the normal maps of nodes a little coarser; the parent's heights for the geomorph by the parent's
     // own rule, so a node morphs into exactly the surface its parent drew.
@@ -2416,8 +2554,8 @@ fn build_node(input: BuildInput) -> NodeBuild {
         .filter(|_| 2.0 * spacing <= crate::road_level::LEVEL_SPACING_M)
         .and_then(|r| key.parent().and_then(|p| r.node(p, &vfs)));
     let levelled = |r: &Option<crate::road_level::NodeRoads>, u: f64, v: f64, dir: DVec3| -> f64 {
-        let (h, heat) = ground(u, v, dir);
-        if heat > 0.0 || restricted(u, v) { h } else { r.as_ref().map_or(h, |r| r.level(u, v, dir, h, &h_at)) }
+        let h = h_at(u, v, dir);
+        if restricted(u, v) { h } else { r.as_ref().map_or(h, |r| r.level(u, v, dir, h, &h_at)) }
     };
     let h_node = |u: f64, v: f64, dir: DVec3| -> f64 {
         if spacing <= crate::road_level::LEVEL_SPACING_M { levelled(&node_roads, u, v, dir) } else { h_at(u, v, dir) }
@@ -2469,10 +2607,8 @@ fn build_node(input: BuildInput) -> NodeBuild {
     let snow = snow.and_then(|climate| {
         if ocean && heights.iter().all(|h| *h <= 0.0) { return None; }
         let mask = snow::Maps::read(key, &layers, &caches, &vfs);
-        climate.settle(key, &mask, &mut positions, &mut normals, &mut heights, |u, v, dir| {
-            if let Some(p) = pools { p.heat(key.face, u, v) }
-            else if field.is_some() { ground(u, v, dir).1 }
-            else { 0.0 }
+        climate.settle(key, &mask, &mut positions, &mut normals, &mut heights, |u, v, _| {
+            pools.map_or(0.0, |p| p.heat(key.face, u, v))
         })
     });
     // The parent's surface at each vertex: its own vertices (every other one of ours)
@@ -2520,25 +2656,25 @@ fn build_node(input: BuildInput) -> NodeBuild {
     // so relief finer than the mesh still shades from afar and a split changes little.
     // Alpha holds the height near sea level (`SHORE_CODE_M`), so the shader finds the coast per
     // pixel, as SE's `step(height, seaLevel)` on its height tile does, not along mesh triangles.
-    let mut hot = pools.is_some_and(|p| p.hot_patch(key));
+    let hot = pools.is_some_and(|p| p.hot_patch(key))
+        || ceiling.is_some_and(|limit| heights.iter().take(GRID * GRID).any(|&h| f64::from(h) < limit));
     let normals_img = {
         let n = NORMAL_RES;
         let ne = n + 2;
-        let pts: Vec<(DVec3, f64, f32)> = (0..ne * ne)
+        let pts: Vec<(DVec3, f64)> = (0..ne * ne)
             .map(|k| {
                 let (i, j) = ((k % ne) as f64 - 1.0, (k / ne) as f64 - 1.0);
                 let u = u0 + size * i / (n - 1) as f64;
                 let v = v0 + size * j / (n - 1) as f64;
                 let dir = key.face.uv_to_dir(u, v);
-                let (raw, heat) = ground(u, v, dir);
-                let h = if heat > 0.0 || restricted(u, v) { raw } else { node_roads.as_ref().map_or(raw, |r| r.level(u, v, dir, raw, &h_at)) };
-                (dir * (radius + h), h, heat)
+                let h = levelled(&node_roads, u, v, dir);
+                (dir * (radius + h), h)
             })
             .collect();
         let mut data = Vec::with_capacity(n * n * 4);
         for j in 0..n {
             for i in 0..n {
-                let (p, h, heat) = pts[(j + 1) * ne + i + 1];
+                let (p, h) = pts[(j + 1) * ne + i + 1];
                 let dx = pts[(j + 1) * ne + i + 2].0 - pts[(j + 1) * ne + i].0;
                 let dy = pts[(j + 2) * ne + i + 1].0 - pts[j * ne + i + 1].0;
                 let mut nn = dy.cross(dx).normalize_or(p.normalize());
@@ -2547,9 +2683,7 @@ fn build_node(input: BuildInput) -> NodeBuild {
                 }
                 data.extend(encode_normal_offset(nn, p.normalize()));
                 let shore = (0.5 + 0.5 * (h / SHORE_CODE_M).tanh()) as f32;
-                let alpha = field.map_or(shore, |f| f.encode(shore, heat));
-                hot |= heat >= 0.16;
-                data.push((alpha * 255.0).round() as u8);
+                data.push((shore * 255.0).round() as u8);
             }
         }
         let (all, levels) = with_mips(data, n);
@@ -2617,10 +2751,16 @@ fn build_node(input: BuildInput) -> NodeBuild {
     // from just under the surface) each edge gets a flange: one more row of the grid, continued
     // along the sphere over the neighbour and a hair below it, which covers the crack between
     // a coarser neighbour's straight edge and the sphere from above and below.
-    let water = (ocean && grid_heights.iter().any(|&h| h < 0.0)).then(|| {
+    // Keep a narrow dynamic coast available for tides, run-up and wave crests.
+    let water = (ocean && grid_heights.iter().any(|&h| h < crate::ocean::SHELF_M as f32)).then(|| {
         let seg = edge_m / (GRID - 1) as f64;
         let drop = seg * 1e-4;
-        let sea = |k: usize| DVec3::from_array(dirs[k].map(f64::from)).normalize();
+        // Keep sub-metre precision. Rounding a unit direction to f32 before
+        // multiplying by the planet radius can move it by an entire wave.
+        let sea = |k: usize| key.face.uv_to_dir(
+            u0 + size * (k % GRID) as f64 / (GRID - 1) as f64,
+            v0 + size * (k / GRID) as f64 / (GRID - 1) as f64,
+        );
         let mut wp: Vec<[f32; 3]> = (0..GRID * GRID).map(|k| (sea(k) * radius - center).as_vec3().to_array()).collect();
         let mut wn: Vec<[f32; 3]> = dirs[..GRID * GRID].to_vec();
         let mut wu: Vec<[f32; 2]> = uvs[..GRID * GRID].to_vec();
@@ -2720,6 +2860,8 @@ pub struct BodyAttached {
 #[derive(Component)]
 pub struct SeaPatch {
     extent_m: f64,
+    detail_m: f32,
+    coarse: Handle<Mesh>,
 }
 
 /// SE's WaterVisibilityHeight (config variable, default 10 km; not in main-def.cfg).
@@ -2741,16 +2883,25 @@ pub fn water_reach_m(alt_m: f64, volq: i32) -> Option<f64> {
 /// pass's flat sea there.
 fn cull_sea_patches(
     cam: Res<FlyCamera>,
+    grids: Res<water_grid::Grids>,
     bodies: Query<(&SystemBody, &Terrain)>,
     nodes: Query<&BodyAttached, Allow<Disabled>>,
-    mut seas: Query<(&SeaPatch, &ChildOf, &mut Visibility), Allow<Disabled>>,
+    mut seas: Query<(&SeaPatch, &ChildOf, &mut Visibility, &mut Mesh3d), Allow<Disabled>>,
 ) {
-    for (sea, parent, mut vis) in &mut seas {
+    for (sea, parent, mut vis, mut mesh) in &mut seas {
         let Ok(node) = nodes.get(parent.parent()) else { continue };
         let Ok((body, terrain)) = bodies.get(node.body) else { continue };
         let cam_body = body.from_drawn(body.orient.inverse() * cam.pos.delta_m(body.pos));
         let reach = water_reach_m(cam_body.length() - terrain.radius, terrain.surf_gen.classes.volq);
-        let near = reach.is_none_or(|r| (cam_body - node.center).length() - sea.extent_m < r);
+        let range_m = (cam_body - node.center).length();
+        let near = reach.is_none_or(|r| range_m - sea.extent_m < r);
+        if near && sea.detail_m > 0. {
+            let weight = terrain.sea.as_deref().map_or(0., |s| s.mesh_detail);
+            let target = grids.choose(sea, range_m, weight);
+            if mesh.0 != *target {
+                mesh.0 = target.clone();
+            }
+        }
         vis.set_if_neq(if near { Visibility::Inherited } else { Visibility::Hidden });
     }
 }
@@ -2797,6 +2948,8 @@ fn town_source(terrain: &Terrain, layers: &TerrainLayers, caches: &TileCaches) -
         level: level as u32,
         spread: if generated { culture.grid_turn } else { 0.35 },
         radius: terrain.radius,
+        coast: terrain.has_ocean.then(|| terrain.sea.as_deref()
+            .and_then(crate::ocean::State::banks).cloned().unwrap_or_default()),
         towns,
     })
 }
@@ -2866,7 +3019,7 @@ fn height_range(t: &Terrain, key: TileKey) -> (f64, f64) {
     let mut k = Some(key);
     while let Some(c) = k {
         if let Some(&(lo, hi)) = t.node_hrange.get(&c) {
-            return (lo as f64, hi as f64);
+            return (lo as f64, if t.has_ocean && lo < 0.0 { hi.max(0.0) } else { hi } as f64);
         }
         k = c.parent();
     }
@@ -2875,7 +3028,7 @@ fn height_range(t: &Terrain, key: TileKey) -> (f64, f64) {
 
 /// `scale` is the graphics quality's factor (`graphics::TerrainQuality`, SE's `LandLOD`);
 /// `hrange` the node's ground heights ([`height_range`]); `dir` its centre direction.
-fn wants_split(key: TileKey, dir: DVec3, radius: f64, cam_body: DVec3, scale: f64, hrange: (f64, f64)) -> bool {
+fn wants_split(key: TileKey, dir: DVec3, radius: f64, cam_body: DVec3, scale: f64, hrange: (f64, f64), focus: water_grid::Focus) -> bool {
     if key.level >= MAX_GEOM_LEVEL {
         return false;
     }
@@ -2887,7 +3040,7 @@ fn wants_split(key: TileKey, dir: DVec3, radius: f64, cam_body: DVec3, scale: f6
     let h = (cam_body.length() - radius).clamp(hrange.0, hrange.1.max(hrange.0));
     let center = dir * (radius + h);
     // Distance to the patch, approximated by distance to centre minus its half diagonal.
-    let d = (cam_body - center).length() - edge * 0.7;
+    let d = focus.range(center - cam_body) - edge * 0.7;
     d < edge * SPLIT_DISTANCE * scale
 }
 
@@ -3013,11 +3166,6 @@ fn update_terrain(
     let mut started = 0usize;
     for (body_entity, body, light, mut terrain, casters) in &mut bodies {
         let resolved = body.px_radius > 0.5 && !terrain.suspended;
-        if resolved && terrain.lava.activate(body.temperature_k) {
-            // A previously cold projectile can already have resident ground.
-            in_flight = in_flight.saturating_sub(terrain.loading.len());
-            free_ground(&mut commands, &mut terrain);
-        }
         // A system can have thousands of subpixel moons and asteroids. After
         // the frame that hides their patches and drains their jobs there is
         // no light page, ring shadow or tile state left to update.
@@ -3082,7 +3230,11 @@ fn update_terrain(
         // Poll finished builds.
         let shadow = terrain.layers.as_ref().and_then(|l| terrain.shadow_clouds(l));
         let thermal = thermal_uniform(terrain, light);
-        let snow_climate = snow::Climate::for_body(terrain, body, light);
+        // A near snow grid and the distant shader can be visible at the
+        // same time. Pass one temperature to both, even on a runtime body.
+        let surface_k = body.temperature_k.filter(|v| v.is_finite() && *v > 0.)
+            .unwrap_or_else(|| terrain.proc.mean_temperature(None));
+        let snow_climate = snow::Climate::for_body(terrain, body, light, surface_k);
         let keys = terrain.loading.clone();
         let glow_atmo_u = terrain.glow_atmo(emission.scale()).extend(terrain.last_street);
         let setup_start = std::time::Instant::now();
@@ -3129,6 +3281,7 @@ fn update_terrain(
             // the built nodes in step).
             let surface_maps = surface_draw.ground(body.obj);
             let surface_u = surface_maps.map_or((Vec4::ZERO, [Vec4::ZERO; 3]), |g| g.uniform(terrain.giant()));
+            let (sea_colour, extinction, fluid) = crate::ocean::distant_sea(terrain);
             let u = PlanetUniform {
                 planet: (-build.center).as_vec3().extend(terrain.radius as f32),
                 rect_color: rc,
@@ -3142,10 +3295,9 @@ fn update_terrain(
                     shadow.map_or(0.0, |i| terrain.clouds[i].opacity.min(1.0)),
                     terrain.water_spec.1,
                 ),
-                // SE's WaterSurfColor: ModulateColor x the preset's Deep (FUN_1404ae4a0).
-                ocean_sea: (terrain.water_color * terrain.surf_modulate.truncate())
-                    .extend(if terrain.has_ocean || layers.water.is_some() { 1.0 } else { 0.0 }),
-                water_fog: terrain.water_fog,
+                ocean_sea: sea_colour.extend(if terrain.has_ocean || layers.water.is_some() { 1.0 } else { 0.0 }),
+                liquid: fluid,
+                water_fog: extinction,
                 atm_flags: Vec4::new(
                     if terrain.atmosphere.is_some() && switches.atmospheres { 1.0 } else { 0.0 },
                     ATM_SUN_SCALE,
@@ -3159,7 +3311,7 @@ fn update_terrain(
                 proc_params: Vec4::new(
                     terrain.proc.kind.id(),
                     terrain.proc.relief_m as f32,
-                    terrain.proc.temperature_k as f32,
+                    surface_k,
                     if terrain.proc.has_life { 1.0 } else { 0.0 },
                 ),
                 proc_params2: Vec4::new(
@@ -3204,7 +3356,7 @@ fn update_terrain(
                     Vec4::new((1.0 / (std::f64::consts::PI * omega)) as f32, light.star_teff, THERMAL_EMISSION_SHIFT, emission.scale())
                 },
                 glow: Vec3::from_array(s.glow_color.map(|c| c as f32)).extend(if s.glow_permanent { 0.0 } else { 1.0 }),
-                lava: terrain.lava.uniform(terrain, terrain.has_ocean || layers.water.is_some(), body.runtime),
+                lava: terrain.lava.uniform(terrain.gravity),
                 ice: Vec4::new(
                     s.spec_bright_ice
                         .unwrap_or_else(|| se_core::planet_tiles::ice_spec_default(terrain.surf_gen.classes.surface, terrain.surf_gen.classes.atmo > 0))
@@ -3219,7 +3371,7 @@ fn update_terrain(
                 city_tile: {
                     let edge = terrain.radius * std::f64::consts::FRAC_PI_2 / (1u64 << key.level) as f64;
                     let tile = |i: u32| (i as f64 * edge / SOIL_WRAP_M).floor() as i32;
-                    IVec4::new(tile(key.col), tile(key.row), key.face as i32, 0)
+                    IVec4::new(tile(key.col), tile(key.row), key.face as i32, lava::show_mask() as i32)
                 },
                 city_frame: {
                     let (cu, cv) = (u0n + sizen * 0.5, v0n + sizen * 0.5);
@@ -3302,12 +3454,22 @@ fn update_terrain(
                     cloud_pattern: cloud_assets.pattern.clone(),
                     ship_shade: crate::volumetric_clouds::SHIP_SHADE_IMAGE,
                     surface_state: surface_maps.map_or_else(|| defaults.black.clone(), |g| g.state.clone()),
+                    sea_state: defaults.ocean.state.clone(),
+                    sea_grid: defaults.ocean.grid.clone(),
+                    sea_scene: defaults.ocean.scene.clone(),
+                    sea_facets: defaults.ocean.facets.clone(),
+                    sea_nearby: defaults.ocean.nearby.clone(),
                     surface_look: surface_maps.map_or_else(|| defaults.black_array.clone(), |g| g.look.clone()),
                 }),
                 variant: used_noise,
             };
+            let fine_water = water_grid::eligible(water_u.soil_tile.z, terrain.radius);
             let water_mat = build.water.as_ref().map(|_| {
-                let patch = Arc::new(PatchBindings { u: water_u, uniform: default(), ..(*ground.patch).clone() });
+                let mut sea = PatchBindings { u: water_u, uniform: default(), ..(*ground.patch).clone() };
+                if fine_water {
+                    sea.lights = images.add(water_grid::prepare(&mut sea.u, key, terrain.radius, &build.grid_heights));
+                }
+                let patch = Arc::new(sea);
                 materials.add(PlanetMaterial { patch, ..ground.clone() })
             });
             let shared = CloudPatchShared {
@@ -3382,7 +3544,20 @@ fn update_terrain(
             // The sea surface shares the node's centre, transform, visibility and `Disabled`.
             if let (Some(wm), Some(wmat)) = (build.water, water_mat) {
                 let extent_m = terrain.radius * node_angle(key.level);
-                node.with_child((SeaPatch { extent_m }, Mesh3d(meshes.add(wm)), MeshMaterial3d(wmat), Transform::IDENTITY, Visibility::Inherited, Disabled));
+                // The water vertices move in the shader. The flat sea's bounds
+                // can otherwise clip entire wave crests at a grazing angle.
+                use bevy::camera::primitives::MeshAabb;
+                let mut bounds = wm.get_aabb().expect("nonempty sea mesh");
+                let outward = build.center.normalize_or_zero().abs().as_vec3();
+                let arc = (extent_m / terrain.radius.max(1.0)).min(1.0) as f32;
+                bounds.half_extents += bevy::math::Vec3A::from((outward + Vec3::splat(arc)).min(Vec3::ONE) * 135.);
+                let detail_m = if fine_water { water_u.soil_tile.z } else { 0. };
+                let coarse = meshes.add(wm);
+                // All reference meshes use the original patch bounds. Their
+                // positions exist only after the vertex shader runs.
+                node.with_child((SeaPatch { extent_m, detail_m, coarse: coarse.clone() },
+                    Mesh3d(coarse), MeshMaterial3d(wmat), bounds, bevy::camera::visibility::NoAutoAabb,
+                    Transform::IDENTITY, Visibility::Inherited, Disabled));
             }
             let e = node.id();
             let range = build.grid_heights.iter().fold((f32::MAX, f32::MIN), |(lo, hi), &h| (lo.min(h), hi.max(h)));
@@ -3483,7 +3658,17 @@ fn update_terrain(
         let cam_body = body.from_drawn(body.orient.inverse() * cam.pos.delta_m(body.pos));
         let mut visible: Vec<TileKey> = Vec::new();
         let mut requests: Vec<TileKey> = Vec::new();
-        select_all(terrain, &cam_body, frame, &mut visible, &mut requests, quality.split_scale);
+        let focus = if terrain.has_ocean {
+            let axis = body.from_drawn(body.orient.inverse() * (cam.rot * DVec3::NEG_Z));
+            water_grid::Focus::new(axis, cam_body.length() - terrain.radius, cam.fov_deg)
+        } else { default() };
+        select_all(terrain, &cam_body, frame, &mut visible, &mut requests, quality.split_scale, focus);
+        if cam.eye_floor_m.is_some() && !terrain.proc.kind.is_giant() && cam_body.length() <= terrain.top_radius() * 1.2 {
+            let probes = crate::sandbox::footprint(body, body.to_drawn(cam_body));
+            match_footing(&mut visible, &probes, |k| {
+                terrain.nodes.get(&k).is_some_and(|s| matches!(s.state, NodeState::Ready(..)) && s.ready_frame < frame)
+            });
+        }
         // A ground shown whole draws nothing while a root is still loading, and loads only its missing roots meanwhile (the
         // walk asks for the finer nodes in view first, and never for a root whose face is all past the horizon).
         if terrain.whole && !roots_ready(terrain, frame) {
@@ -3513,7 +3698,7 @@ fn update_terrain(
                     let mut v = Vec::new();
                     if flat_wanted {
                         let cam_l = DQuat::from_rotation_y(-spin) * cam_body;
-                        select_all(terrain, &cam_l, frame, &mut v, &mut requests, quality.split_scale);
+                        select_all(terrain, &cam_l, frame, &mut v, &mut requests, quality.split_scale, default());
                     }
                     v
                 })
@@ -3565,22 +3750,9 @@ fn update_terrain(
                 terrain.gen_tiles.retain(|k, &mut (_, used)| nodes.contains_key(k) || frame - used < GEN_TILE_KEEP_FRAMES);
             }
         }
-        // All depths use one lake elevation. The usual horizon cull can omit
-        // the far face, so explicitly request the six small root grids first.
-        if generator.is_some() && !terrain.gen_failed && terrain.lava.needs_level() {
-            let keys = CubeFace::ALL.map(TileKey::root);
-            let missing = keys.map(|k| !terrain.gen_tiles.contains_key(&k));
-            if missing.contains(&true) {
-                requests.clear();
-                requests.extend(keys.into_iter().zip(missing).filter_map(|(k, need)| need.then_some(k)));
-            } else {
-                let roots = keys.map(|k| terrain.gen_tiles[&k].0.as_ref());
-                terrain.lava.choose_level(roots, gen_ref(&terrain.proc), terrain.proc.bump_m, terrain.has_ocean);
-                debug!("Lava on {}: {:?}", data.catalog.display_name(body.obj), terrain.lava.field(&terrain.proc, &terrain.surface, terrain.has_ocean));
-            }
-        }
         let gen_level = gen_max_level(terrain.radius);
-        let settled = terrain.civ.is_some() && layers.color.is_none() && layers.lights.is_none() && terrain.lava.fraction() > 0.0;
+        let occupied = terrain.civ.is_some() || terrain.land_plants;
+        let settled = occupied && layers.color.is_none() && layers.lights.is_none() && terrain.lava.ceiling(&terrain.proc).is_some();
         'load: for key in requests {
             if in_flight >= MAX_IN_FLIGHT || (quality.time_budget_ms.is_none() && started >= requests_per_frame) {
                 break;
@@ -3988,13 +4160,40 @@ fn roots_ready(t: &Terrain, frame: u64) -> bool {
 }
 
 /// Walks the quadtrees of all six faces ([`select`]); `visible` comes back sorted.
-fn select_all(t: &mut Terrain, cam_body: &DVec3, frame: u64, visible: &mut Vec<TileKey>, requests: &mut Vec<TileKey>, scale: f64) {
+fn select_all(
+    t: &mut Terrain, cam_body: &DVec3, frame: u64, visible: &mut Vec<TileKey>,
+    requests: &mut Vec<TileKey>, scale: f64, focus: water_grid::Focus,
+) {
     let horizon = Horizon::new(*cam_body, t.cull_top(), t.horizon_floor);
     for face in CubeFace::ALL {
         let root = TileKey::root(face);
-        select(t, root, root.center_dir(), -1.0, cam_body, &horizon, frame, visible, requests, scale);
+        select(t, root, root.center_dir(), -1.0, cam_body, &horizon, frame, visible, requests, scale, focus);
     }
     // Each node is visited once a walk, so this is the list the sorted inserts made.
+    visible.sort_unstable();
+}
+
+/// One side of a footprint can refine many frames before its neighbour.
+/// Show both at their shared resolution during that interval. The normal
+/// traversal has already queued all the children and touched their parents.
+/// Replace complete subtrees only, with no gaps or duplicate sea patches.
+fn match_footing(visible: &mut Vec<TileKey>, directions: &[DVec3; 9], ready: impl Fn(TileKey) -> bool) {
+    let at = directions.map(|dir| {
+        let (face, u, v) = CubeFace::from_dir(dir);
+        let leaf = tile_at(face, u, v, MAX_GEOM_LEVEL);
+        (0..=MAX_GEOM_LEVEL).rev().map(|l| leaf.ancestor_at(l))
+            .find(|key| visible.binary_search(key).is_ok())
+    });
+    let Some(level) = at.iter().flatten().map(|k| k.level).min() else { return };
+    let mut replace = Vec::new();
+    for k in at.into_iter().flatten().filter(|k| k.level > level) {
+        let parent = k.ancestor_at(level);
+        if !ready(parent) { return; }
+        if !replace.contains(&parent) { replace.push(parent); }
+    }
+    if replace.is_empty() { return; }
+    visible.retain(|k| !replace.contains(&k.ancestor_at(level)));
+    visible.extend(replace);
     visible.sort_unstable();
 }
 
@@ -4013,6 +4212,7 @@ fn select(
     visible: &mut Vec<TileKey>,
     requests: &mut Vec<TileKey>,
     scale: f64,
+    focus: water_grid::Focus,
 ) -> bool {
     // In use even past the horizon: a node there stays cached under its parent. Evicted, it came
     // back into view as the horizon receded (flying up) and the parent's coarse whole stood in for
@@ -4026,7 +4226,7 @@ fn select(
     let ready = |t: &Terrain, k: &TileKey| {
         t.nodes.get(k).is_some_and(|s| matches!(s.state, NodeState::Ready(..)) && s.ready_frame < frame)
     };
-    if wants_split(key, dir, t.radius, *cam_body, scale, height_range(t, key)) {
+    if wants_split(key, dir, t.radius, *cam_body, scale, height_range(t, key), focus) {
         let children = key.children();
         let dirs = children.map(|c| c.center_dir());
         let gaps: [f64; 4] = std::array::from_fn(|i| horizon.gap(children[i], dirs[i]));
@@ -4040,7 +4240,7 @@ fn select(
             }
             let mut ok = true;
             for i in 0..4 {
-                ok &= select(t, children[i], dirs[i], gaps[i], cam_body, horizon, frame, visible, requests, scale);
+                ok &= select(t, children[i], dirs[i], gaps[i], cam_body, horizon, frame, visible, requests, scale, focus);
             }
             if ok {
                 return true;
@@ -4159,10 +4359,10 @@ pub(crate) fn keep_camera_above_ground(
         let dir_body = body.from_shape(body.orient.inverse() * rel).normalize();
         let k = body.to_shape(dir_body).length();
         if let (Some(back), true) = (cam.find_shore.take(), terrain.has_ocean) {
-            match terrain.nearest_shore(dir_body, body.catalog_radius_m, back) {
+            match terrain.nearest_shore(dir_body, body.radius_m, back) {
                 Some((land, to_sea)) => {
                     let up = body.orient * land;
-                    let g = terrain.ground_height(land).unwrap_or(0.0).max(0.0);
+                    let g = terrain.surface_height(land);
                     cam.pos = body.pos.offset_m(body.orient * body.to_drawn(land * (body.catalog_radius_m + g)) + up * 2.0);
                     cam.rot = crate::camera::look_rotation((body.orient * to_sea - up * 0.035).normalize(), up);
                     cam.velocity = DVec3::ZERO;
@@ -4228,10 +4428,16 @@ pub(crate) fn keep_camera_above_ground(
         // The camera passes through an ocean's surface (down to the seabed, as in SE), but
         // the surface still needs the near plane in front of it. (Not where a collision dried the
         // place: SE's sea is not drawn there, `Terrain::sea_at`.)
-        if terrain.has_ocean && (terrain.dent().is_none() || terrain.sea_at(dir_body) != Some(false)) {
-            let alt = dist.max(min_r) - body.radius_m * k;
-            clearance = clearance.min(alt.abs());
-            depth = depth.max(-alt);
+        if terrain.admits_sea(dir_body) {
+            let p = body.orient.inverse() * cam.pos.delta_m(body.pos);
+            if let Some(water) = crate::ocean::sample(body, terrain, p) {
+                clearance = clearance.min(water.depth_m.abs());
+                depth = depth.max(water.depth_m);
+            } else if terrain.sea.is_none() {
+                let alt = dist.max(min_r) - body.radius_m * k;
+                clearance = clearance.min(alt.abs());
+                depth = depth.max(-alt);
+            }
         }
     }
     if !held_seen {
@@ -4588,7 +4794,145 @@ mod tests {
         };
         use se_core::surface_gen as sg;
         let surf_gen = sg::SurfaceGen { p: [sg::UNSET; sg::N_PARAMS], color: None, classes: Default::default() };
-        Terrain::new(radius, &rec, 288.0, surf_gen, None, 5.0)
+        Terrain::new(radius, &rec, 288.0, 288.0, surf_gen, None, 5.0)
+    }
+
+    #[test]
+    fn matching_footing_only_replaces_ready_complete_subtrees() {
+        let [west, east, far, _] = TileKey::root(CubeFace::PosZ).children();
+        let mut visible = vec![west];
+        visible.extend(east.children());
+        visible.extend(far.children());
+        visible.sort_unstable();
+        let original = visible.clone();
+        let dirs = std::array::from_fn(|i| CubeFace::PosZ.uv_to_dir(0.5 + (i as f64 - 4.) * 1e-7, 0.25));
+        match_footing(&mut visible, &dirs, |_| false);
+        assert_eq!(visible, original);
+        match_footing(&mut visible, &dirs, |k| k == east);
+        let mut expected = vec![west, east];
+        expected.extend(far.children());
+        assert_eq!(visible, expected);
+        match_footing(&mut visible, &dirs, |_| panic!("already aligned"));
+        assert_eq!(visible, expected);
+
+        // Across a cube face, the two tiles have no common parent.
+        let z = TileKey::root(CubeFace::PosZ);
+        let x = TileKey::root(CubeFace::PosX);
+        visible = vec![z];
+        visible.extend(x.children());
+        visible.sort_unstable();
+        let seam = std::array::from_fn(|i| DVec3::new(1. + (i as f64 - 4.) * 1e-7, 0., 1.).normalize());
+        match_footing(&mut visible, &seam, |k| k == x);
+        let mut expected = vec![z, x];
+        expected.sort_unstable();
+        assert_eq!(visible, expected);
+    }
+
+    #[test]
+    fn row_sampler_crosses_edges_and_keeps_the_deepest_fallback() {
+        let mut t = test_terrain(6_371_000.);
+        for (i, face) in [CubeFace::PosZ, CubeFace::PosX].into_iter().enumerate() {
+            let root = TileKey::root(face);
+            t.node_heights.insert(root, Arc::new(vec![-0.5; GRID * GRID]));
+            for (j, child) in root.children().into_iter().enumerate() {
+                t.node_heights.insert(child, Arc::new((0..GRID * GRID)
+                    .map(|a| (10 * i + j) as f32 + a as f32 * 0.0001).collect()));
+                // The root on PosX is off screen. Its left half has no
+                // loaded child. Caching it would cover the right half.
+                if i == 1 && j % 2 == 0 { t.node_heights.remove(&child); }
+                if i == 0 { t.visible.push(child); }
+            }
+        }
+        let ground = t.collision_sampler();
+        let mut sample = ground.row_sampler();
+        for v in [0., 0.2, 0.5, 0.85, 1.] {
+            for face in [CubeFace::PosZ, CubeFace::PosX, CubeFace::PosZ] {
+                for i in 0..=200 {
+                    let d = face.uv_to_dir(i as f64 / 200., v);
+                    assert_eq!(sample(d), ground.ground_height(d));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn level_changes_under_a_hull_do_not_raise_one_edge_before_the_other() {
+        let mut t = test_terrain(6_371_000.);
+        let [west, east, ..] = TileKey::root(CubeFace::PosZ).children();
+        for parent in [west, east] {
+            t.node_heights.insert(parent, Arc::new(vec![2.; GRID * GRID]));
+        }
+        let split = |t: &mut Terrain, key: TileKey, z: f32| {
+            t.visible.retain(|&k| k != key);
+            for child in key.children() {
+                t.node_heights.insert(child, Arc::new(vec![z; GRID * GRID]));
+                t.visible.push(child);
+            }
+            t.visible.sort();
+        };
+        t.visible.push(west);
+        split(&mut t, east, 26.);
+        let at = |offset| CubeFace::PosZ.uv_to_dir(0.5 + offset, 0.25);
+        let dirs = [at(-1e-7), at(0.), at(1e-7)];
+        assert_eq!(t.ground_height(dirs[0]), Some(2.));
+        assert_eq!(t.ground_height(dirs[2]), Some(26.));
+        let footprint = std::array::from_fn(|i| dirs[i % 3]);
+        assert_eq!(t.landing_surface(&footprint), Some(2.));
+        let mut partial = t.collision_sampler();
+        partial.align_contact(&dirs);
+        assert!(dirs.iter().all(|&d| partial.ground_height(d) == Some(2.)));
+
+        // When a genuine step exists at equal resolution, preserve it.
+        split(&mut t, west, 25.);
+        assert_eq!(t.landing_surface(&footprint), Some(26.));
+        let mut ready = t.collision_sampler();
+        ready.align_contact(&dirs);
+        assert_eq!(ready.ground_height(dirs[0]), Some(25.));
+        assert_eq!(ready.ground_height(dirs[2]), Some(26.));
+        assert!(dirs.iter().all(|&d| partial.ground_height(d) == Some(2.)));
+    }
+
+    #[test]
+    fn a_collision_field_keeps_the_same_ground_and_water_across_rows() {
+        // The first half of a physics grid can be complete before the
+        // parent is exchanged for its children. The seam crosses the feet.
+        struct Crater;
+        impl GroundDent for Crater {
+            fn dent_m(&self, _: DVec3) -> Option<f64> { Some(-2.) }
+            fn sea(&self, _: DVec3) -> Option<f64> { Some(0.) }
+            fn molten_nearby(&self) -> bool { false }
+            fn reach_m(&self) -> f64 { 2. }
+        }
+        let mut t = test_terrain(6_371_000.);
+        t.has_ocean = true;
+        let root = TileKey { face: CubeFace::PosZ, level: 0, col: 0, row: 0 };
+        t.visible.push(root);
+        t.node_heights.insert(root, Arc::new(vec![-3.; GRID * GRID]));
+        let first = t.collision_sampler();
+        let radius = t.radius;
+        let at = |row: i32| DVec3::new(0., row as f64 * 0.75, radius).normalize();
+        assert_eq!(first.ground_height(at(-1)), Some(-3.));
+
+        t.visible = root.children().to_vec();
+        t.visible.sort();
+        for &child in &t.visible {
+            t.node_heights.insert(child, Arc::new(vec![4.5; GRID * GRID]));
+        }
+        t.set_dent(Some(Arc::new(Crater)));
+        let next = t.collision_sampler();
+        t.set_dent(None);
+        for i in -3..=3 {
+            let dir = at(i);
+            assert_eq!(first.ground_height(dir), Some(-3.));
+            assert!(first.admits_sea(dir));
+            assert_eq!(next.ground_height(dir), Some(2.5));
+            assert!(!next.admits_sea(dir));
+            assert_eq!(t.ground_height(dir), Some(4.5));
+            assert!(t.admits_sea(dir));
+        }
+        // Impact seeding must still read the untouched rock.
+        t.set_dent(Some(Arc::new(Crater)));
+        assert_eq!(t.ground_sampler().ground_height(DVec3::Z), Some(4.5));
     }
 
     #[test]
@@ -4710,7 +5054,7 @@ mod tests {
             return true;
         }
         let ready = |t: &Terrain, k: &TileKey| t.nodes.get(k).is_some_and(|s| matches!(s.state, NodeState::Ready(..)) && s.ready_frame < frame);
-        if wants_split(key, key.center_dir(), t.radius, *cam_body, scale, height_range(t, key)) {
+        if wants_split(key, key.center_dir(), t.radius, *cam_body, scale, height_range(t, key), default()) {
             let children = key.children();
             let all_ready = children.iter().all(|c| ready(t, c) || old_beyond_horizon(*c, *cam_body, t.cull_top(), t.horizon_floor));
             if all_ready {
@@ -4762,7 +5106,7 @@ mod tests {
                 for face in CubeFace::ALL {
                     old_select(&mut a, TileKey::root(face), &cam, frame, &mut va, &mut ra, 1.0);
                 }
-                select_all(&mut b, &cam, frame, &mut vb, &mut rb, 1.0);
+                select_all(&mut b, &cam, frame, &mut vb, &mut rb, 1.0, default());
                 assert_eq!((&va, &ra), (&vb, &rb), "alt {alt} frame {frame}");
                 // The requested nodes are ready the next frame, some of them with relief.
                 for (i, k) in ra.iter().enumerate().take(400) {
@@ -4814,7 +5158,7 @@ mod tests {
         for _ in 0..400 {
             frame += 1;
             let (mut v, mut r) = (Vec::new(), Vec::new());
-            select_all(&mut t, &cam, frame, &mut v, &mut r, 1.0);
+            select_all(&mut t, &cam, frame, &mut v, &mut r, 1.0, default());
             r.sort();
             r.dedup();
             if r.is_empty() {
@@ -4842,7 +5186,7 @@ mod tests {
             for _ in 0..n {
                 frame += 1;
                 let (mut v, mut r) = (Vec::new(), Vec::new());
-                select_all(&mut t, &cam, frame, &mut v, &mut r, 1.0);
+                select_all(&mut t, &cam, frame, &mut v, &mut r, 1.0, default());
                 vn = std::hint::black_box(v);
             }
             let new = t1.elapsed().as_secs_f64() * 1e3 / n as f64;

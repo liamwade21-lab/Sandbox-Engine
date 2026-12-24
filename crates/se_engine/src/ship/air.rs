@@ -42,7 +42,7 @@ fn body_air(data: &SeData, eph: &Ephemeris, jd: f64, obj: ObjectRef, radius_m: f
     let b = cat.bodies.get(i as usize)?;
     let root = cat.system_root(obj)?;
     let lit = se_core::climate::system_stars(cat, root);
-    let light = se_core::climate::star_light_from(eph, cat, obj, jd, &lit);
+    let light = se_core::climate::generation_light_from(eph, cat, obj, jd, &lit);
     let gravity = if radius_m > 0.0 && b.mass_kg > 0.0 { G * b.mass_kg / (radius_m * radius_m) } else { 9.81 };
     let completion = cat
         .climate

@@ -58,6 +58,10 @@ use crate::mods::{ModControl, ModRegistry};
 use crate::sandbox::props::Props;
 use crate::sandbox::world::{PropShape, SandboxWorld, SolidHandle, SolidShape, Surface};
 use crate::sandbox::Sandbox;
+use crate::system::SystemBody;
+use crate::terrain::Terrain;
+
+type Sea<'a> = Option<(&'a SystemBody, &'a Terrain)>;
 
 /// The mod's folder name and code.
 pub const CODE: &str = "sidewinder";
@@ -160,9 +164,9 @@ fn stand_on(ground: &[Vec3], nose: Vec3, feet_mid: Vec3) -> (Vec3, Mat3) {
 /// Where the ship goes for a spawn (the spec's F1): along the view, its middle 18 to 60 m ahead, level enough, clear of the
 /// ground, buildings and props; nose towards the player; set down on its three feet (its up the ground's under them), so it
 /// stands where it is put and nothing drops or rocks. The model's origin and its axes in the local frame.
-fn spawn_place(sb: &Sandbox, shape: &ShipShape) -> Result<(Vec3, Mat3), &'static str> {
+fn spawn_place(sb: &Sandbox, shape: &ShipShape, sea: Sea<'_>) -> Result<(Vec3, Mat3), &'static str> {
     let world = sb.world.as_ref().ok_or("not on the ground")?;
-    let grid = world.terrain().ok_or("the ground isn't ready")?;
+    world.terrain().ok_or("the ground isn't ready")?;
     let ahead = Vec3::new(sb.forward.x, sb.forward.y, 0.0).normalize_or(Vec3::new(sb.yaw.cos(), sb.yaw.sin(), 0.0));
     let level = model_axes(-ahead, Vec3::Z);
     let centre = (shape.lo + shape.hi) * 0.5;
@@ -173,7 +177,9 @@ fn spawn_place(sb: &Sandbox, shape: &ShipShape) -> Result<(Vec3, Mat3), &'static
         let origin = mid - level * Vec3::new(centre.x, 0.0, centre.z);
         let ground: Option<Vec<Vec3>> = shape.feet.iter().map(|f| {
             let p = origin + level * *f;
-            grid.height(p.x, p.y).map(|h| Vec3::new(p.x, p.y, h))
+            // Over water, put the ship at the waterline and let the
+            // unattended hull find its draft under buoyancy.
+            world.landing_height(p.x, p.y, sea).map(|h| Vec3::new(p.x, p.y, h))
         }).collect();
         d += SPAWN_STEP_M;
         let Some(ground) = ground else { continue };
@@ -182,11 +188,10 @@ fn spawn_place(sb: &Sandbox, shape: &ShipShape) -> Result<(Vec3, Mat3), &'static
             continue;
         }
         let (at, axes) = stand_on(&ground, -ahead, feet_mid(shape));
-        // The hull's box (above the gear) must be clear: an axis-aligned box round the turned one.
+        // Keep 30 cm over the gear, measured along the ship's up.
         let lo = Vec3::new(shape.lo.x, shape.feet.iter().map(|f| f.y).fold(f32::MIN, f32::max) + 0.3, shape.lo.z);
-        let corners = (0..8).map(|i| axes * Vec3::new(if i & 1 == 0 { lo.x } else { shape.hi.x }, if i & 2 == 0 { lo.y } else { shape.hi.y }, if i & 4 == 0 { lo.z } else { shape.hi.z }));
-        let (cmin, cmax) = corners.fold((Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)), |(a, b), c| (a.min(c), b.max(c)));
-        if world.box_blocked(at + (cmin + cmax) * 0.5, (cmax - cmin) * 0.5) {
+        let centre = at + axes * ((lo + shape.hi) * 0.5);
+        if world.hull_blocked(centre, Quat::from_mat3(&axes).normalize(), (shape.hi - lo) * 0.5) {
             continue;
         }
         return Ok((at, axes));
@@ -260,9 +265,9 @@ fn add_prop(world: &mut SandboxWorld, p: &mut Parked, shape: &ShipShape, mass_kg
 /// sandbox's ground field reaches under every foot (on the release frame it is still round where he last walked; the
 /// sandbox moves it to where he is set down) nothing is made, the flag stays and the ship is in the world as nothing, drawn
 /// where `Parked` has it. Made at the flown pose, it dropped and slid.
-fn put_back(world: &mut SandboxWorld, p: &mut Parked, shape: &ShipShape, mass_kg: f32) -> bool {
+fn put_back(world: &mut SandboxWorld, p: &mut Parked, shape: &ShipShape, mass_kg: f32, sea: Sea<'_>) -> bool {
     if p.set_down {
-        let Some((pos, rot)) = set_down_on_feet(world, p, shape) else { return false };
+        let Some((pos, rot)) = set_down_on_feet(world, p, shape, sea) else { return false };
         (p.pos, p.rot) = (pos, rot);
         p.set_down = false;
     }
@@ -304,6 +309,7 @@ fn handle_requests(
     mut pilot: Option<ResMut<pilot::Pilot>>,
     mut seat: ResMut<seat::Seat>,
     mut props: ResMut<Props>,
+    bodies: Query<(&SystemBody, &Terrain)>,
 ) {
     let ship = &mut *ship;
     // The files, once read.
@@ -392,7 +398,8 @@ fn handle_requests(
         if let Some(old) = ship.parked.as_mut() {
             take_out(&mut sb, old);
         }
-        match spawn_place(&sb, &a.shape) {
+        let sea = sb.world.as_ref().and_then(|w| bodies.iter().find(|(b, t)| b.obj == w.frame.obj && t.sea.is_some()));
+        match spawn_place(&sb, &a.shape, sea) {
             Ok((at, axes)) => {
                 let world = sb.world.as_ref().unwrap();
                 let pos = world.frame.to_body(at.as_dvec3());
@@ -424,7 +431,10 @@ fn handle_requests(
 /// `Parked`); flying, nothing (it moves). Boarding takes the prop out where `Parked` last had it, getting out puts it back
 /// there at rest, set down on its feet once the ground field reaches under them (`put_back`). What is missing is put back where `Parked` says: the solid pieces after a rebase took them out, the prop in
 /// a world made again (a rebase moves it with the other props).
-fn keep_in_world(mut ship: ResMut<Sidewinder>, mut sb: ResMut<Sandbox>, assets: Option<Res<SidewinderAssets>>, seat: Res<seat::Seat>, pilot: Res<pilot::Pilot>, time: Res<Time<Real>>, mut waited: Local<u32>) {
+#[allow(clippy::too_many_arguments)]
+fn keep_in_world(mut ship: ResMut<Sidewinder>, mut sb: ResMut<Sandbox>, assets: Option<Res<SidewinderAssets>>,
+    seat: Res<seat::Seat>, pilot: Res<pilot::Pilot>, time: Res<Time<Real>>, mut waited: Local<u32>,
+    bodies: Query<(&SystemBody, &Terrain)>) {
     let (Some(p), Some(assets)) = (ship.parked.as_mut(), assets) else { return };
     let sb = &mut *sb;
     let t = sb.tick_fraction();
@@ -465,7 +475,8 @@ fn keep_in_world(mut ship: ResMut<Sidewinder>, mut sb: ResMut<Sandbox>, assets: 
     match (want_prop, prop) {
         (true, None) => {
             let pending = p.set_down;
-            if put_back(world, p, &assets.shape, (pilot.mass_t() * 1000.0) as f32) {
+            let sea = bodies.iter().find(|(b, t)| b.obj == world.frame.obj && t.sea.is_some());
+            if put_back(world, p, &assets.shape, (pilot.mass_t() * 1000.0) as f32, sea) {
                 if pending {
                     info!("sidewinder: set down on its feet, after {} frames waiting for the ground under them", *waited);
                 }
@@ -541,12 +552,11 @@ fn kept_awake(down: &mut bool, on_feet: &mut f32, f: &Footing, feet: usize, held
 /// The ship set down where it stands on the sandbox's ground field under its feet, its heading kept (`stand_on`): getting
 /// out puts the prop down as a spawn does, not at the flight's pose (level to the radial), which would drop and tip it on a
 /// slope. None where the field doesn't reach under every foot.
-fn set_down_on_feet(world: &SandboxWorld, p: &Parked, shape: &ShipShape) -> Option<(DVec3, DQuat)> {
-    let grid = world.terrain()?;
+fn set_down_on_feet(world: &SandboxWorld, p: &Parked, shape: &ShipShape, sea: Sea<'_>) -> Option<(DVec3, DQuat)> {
     let (at, rot) = local_pose(world, p);
     let ground: Option<Vec<Vec3>> = shape.feet.iter().map(|f| {
         let q = at + rot * *f;
-        grid.height(q.x, q.y).map(|h| Vec3::new(q.x, q.y, h))
+        world.landing_height(q.x, q.y, sea).map(|h| Vec3::new(q.x, q.y, h))
     }).collect();
     let (at, axes) = stand_on(&ground?, rot * Vec3::NEG_Z, feet_mid(shape));
     Some((world.frame.to_body(at.as_dvec3()), (world.frame.rotation() * DQuat::from_mat3(&axes.as_dmat3())).normalize()))
@@ -698,6 +708,56 @@ mod tests {
         assert!((end.pos - early.pos).length() < 0.001 && w.sleeping(id), "crept {} m from 60 s to 120 s", (end.pos - early.pos).length());
     }
 
+    #[test]
+    fn ocean_tilted_spawn_clears_the_slope_but_respects_obstructions() {
+        // The Antarctic snow course slopes down ~4 cm/m along the ship.
+        // Its ten-metre wings give the enclosing AABB a buried corner.
+        let (mut w, grid, shape) = sloped(-0.041, 0.014);
+        let mut sb = Sandbox::default();
+        sb.forward = Vec3::X;
+        sb.world = Some(w);
+        let (at, axes) = spawn_place(&sb, &shape, None).unwrap();
+        assert!((at.x - SPAWN_NEAREST_M).abs() < 2.0);
+        for f in &shape.feet {
+            let p = at + axes * *f;
+            assert!((p.z - grid.height(p.x, p.y).unwrap()).abs() < 0.002);
+        }
+        w = sb.world.take().unwrap();
+        let centre = at + axes * ((shape.lo + shape.hi) * 0.5);
+        let half = (axes.x_axis.abs() * (shape.hi.x - shape.lo.x)
+            + axes.y_axis.abs() * (shape.hi.y - shape.lo.y)
+            + axes.z_axis.abs() * (shape.hi.z - shape.lo.z)) * 0.5;
+        assert!(w.box_in_ground(centre + Vec3::Z * 0.3, half));
+        w.add_solid(&crate::sandbox::world::SolidShape::Box(Vec3::new(31., 3., 5.)),
+            Vec3::new(35., 0., 0.), Quat::IDENTITY, Surface::Metal).unwrap();
+        w.refresh();
+        sb.world = Some(w);
+        assert!(spawn_place(&sb, &shape, None).is_err(), "spawned inside a building");
+        sb.world = Some(sloped(0.42, 0.).0);
+        assert!(spawn_place(&sb, &shape, None).is_err(), "accepted a steep slope");
+    }
+
+    #[test]
+    fn ocean_spawn_and_release_start_on_the_surface_not_the_seabed() {
+        let (mut w, surface, shape) = sloped(0., 0.);
+        let mut bed = surface.clone();
+        bed.heights.fill(-180.);
+        let frame = w.frame;
+        let size = crate::sandbox::world::Size { radius_m: 6.371e6, shape: DVec3::ONE };
+        w.replace_ground(frame, size, bed, Some(surface.clone()));
+        let mut sb = Sandbox::default();
+        sb.world = Some(w);
+        let (at, axes) = spawn_place(&sb, &shape, None).unwrap();
+        let mut w = sb.world.take().unwrap();
+        let rot = (frame.rotation() * DQuat::from_mat3(&axes.as_dmat3())).normalize();
+        let pos = frame.to_body(at.as_dvec3());
+        let mut p = Parked { spawn: 1, obj: frame.obj, pos, rot, solids: Vec::new(), solids_epoch: None, prop: None, set_down: true, down: false, on_feet: 0. };
+        assert!(shape.feet.iter().all(|f| (at + axes * *f).z.abs() < 0.005));
+        assert!(put_back(&mut w, &mut p, &shape, 45200., None));
+        let made = w.prop(p.prop_in(&w).unwrap()).unwrap().now;
+        assert!(feet_over(&surface, &shape, made).iter().all(|h| h.abs() < 0.005));
+    }
+
     /// Boarding and getting out landed hand the ship over as `keep_in_world` does (its prop out, its solid pieces in while
     /// seated, then the pieces out and a prop put back set down on its feet): the prop he gets out to is one the physics gun's
     /// ray meets as it met the spawned one, neither frozen nor held, and it comes to rest and sleeps (ARCHITECTURE.md A11).
@@ -727,7 +787,7 @@ mod tests {
         p.set_down = true;
         drop_solids(&mut w, &mut p);
         w.refresh();
-        assert!(put_back(&mut w, &mut p, &shape, 45200.0) && !p.set_down, "the ground is under its feet");
+        assert!(put_back(&mut w, &mut p, &shape, 45200.0, None) && !p.set_down, "the ground is under its feet");
         let out = p.prop_in(&w).expect("the prop he gets out to");
         assert!(out != spawned && w.prop(spawned).is_none() && w.props().count() == 1, "one prop, the new one");
         assert_eq!(aim(&w, 15.0), Some(Met::Prop(out)), "the ship he got out to");
@@ -751,7 +811,7 @@ mod tests {
         let (pos, rot) = (w.frame.to_body(flown.as_dvec3()), (w.frame.rotation() * DQuat::from_mat3(&axes.as_dmat3())).normalize());
         let mut p = Parked { spawn: 1, obj: w.frame.obj, pos, rot, solids: Vec::new(), solids_epoch: None, prop: None, set_down: true, down: false, on_feet: 0.0 };
         // The release frame: the field is round the old spot, the feet off it.
-        assert!(!put_back(&mut w, &mut p, &shape, 45200.0), "made a prop with no ground under its feet");
+        assert!(!put_back(&mut w, &mut p, &shape, 45200.0, None), "made a prop with no ground under its feet");
         assert!(p.set_down && p.prop.is_none() && w.props().count() == 0 && p.pos == pos && p.rot == rot, "the put-down must wait, the pose untouched");
         // The sandbox sets him down beside it: a new field round there.
         let frame = LocalFrame::at(w.frame.obj, DVec3::ONE, w.frame.to_body(DVec3::new(108.0, -4.0, 0.0)));
@@ -759,7 +819,7 @@ mod tests {
         w.rebase(frame);
         w.set_terrain(TerrainGrid { n: 161, cell: 0.75, heights: vec![0.0; 161 * 161] });
         let grid = w.terrain().unwrap().clone();
-        assert!(put_back(&mut w, &mut p, &shape, 45200.0) && !p.set_down, "the ground is under its feet now");
+        assert!(put_back(&mut w, &mut p, &shape, 45200.0, None) && !p.set_down, "the ground is under its feet now");
         let id = p.prop_in(&w).expect("its prop");
         let made = w.prop(id).unwrap().now;
         let feet = feet_over(&grid, &shape, made);

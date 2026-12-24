@@ -50,7 +50,11 @@ pub struct ProcSurface {
     pub ocean_fraction: f64,
     pub crater_strength: f64,
     pub mountain_strength: f64,
+    /// Temperature used to generate relief and the inventory of volatiles.
     pub temperature_k: f64,
+    /// Stable thermal mean behind the displayed climate class. A standalone
+    /// procedural surface may be constructed without a stellar model.
+    pub climate_k: Option<f32>,
     pub has_life: bool,
     pub has_atmosphere: bool,
     /// Linear RGB palette: lowland, midland, highland, polar/peak.
@@ -187,12 +191,32 @@ impl ProcSurface {
                 _ => 0.35,
             },
             temperature_k,
+            climate_k: None,
             has_life,
             has_atmosphere,
             palette,
             se: None,
             bump_m: 0.0,
         }
+    }
+
+    /// Preserve the generation temperature and seed. Surface phases follow
+    /// the mean after heat redistribution, with the catalog's limits.
+    pub fn set_climate(&mut self, body: &crate::catalog::BodyRecord, mean_k: f32) {
+        let valid = |k: &f32| k.is_finite() && *k > 0.;
+        let limits = body.block.sub("Climate");
+        let bound = |name| limits.and_then(|s| s.f64(name)).map(|t| t as f32).filter(valid);
+        let lo = bound("MinSurfaceTemp").unwrap_or(0.);
+        let hi = bound("MaxSurfaceTemp").unwrap_or(f32::INFINITY);
+        self.climate_k = Some(mean_k).filter(valid).map(|t| if lo <= hi { t.clamp(lo, hi) } else { t });
+    }
+
+    pub fn mean_temperature(&self, completion: Option<&crate::climate::Completion>) -> f32 {
+        let valid = |k: &f32| k.is_finite() && *k > 0.;
+        self.climate_k.filter(valid)
+            .or_else(|| completion.map(|c| c.t_class).filter(valid))
+            .or_else(|| completion.map(|c| c.t_surf).filter(valid))
+            .unwrap_or(self.temperature_k as f32)
     }
 
     /// Use SE's surface parameters for the relief (`bump_height_km`: the body's `BumpHeight`).

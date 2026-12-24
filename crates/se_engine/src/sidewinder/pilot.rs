@@ -1191,6 +1191,26 @@ pub fn fly(
             vel.length()
         );
     }
+    // The native flight loop stops integrating after touchdown. On the
+    // water the highest supported leg can move every frame in either
+    // direction. Keep the touchdown attitude and all gear checks intact.
+    if pilot.landed && solid.is_some_and(|t| t.sea.is_some()) {
+        let mut afloat = false;
+        let mut lowest = f64::INFINITY;
+        for foot in parts.feet(&assets.shape) {
+            let at = p.pos + p.rot * foot.as_dvec3();
+            let floor = if let Some(s) = crate::ocean::vehicles::support(b.radius_m, b.shape, solid, at) {
+                afloat |= s.afloat;
+                s.radial
+            } else {
+                crate::ship::ground_on(b.radius_m, b.shape, solid, at).0
+            };
+            lowest = lowest.min(at.length() - floor);
+        }
+        if afloat && lowest.is_finite() {
+            p.pos -= p.pos.normalize_or(DVec3::Y) * lowest;
+        }
+    }
     let speed_k = pilot.speed_k();
     let (block, full_top) = pilot.block();
     let spec = BoostSpec::sidewinder(block.boost_ramp);
@@ -1411,6 +1431,7 @@ pub fn fly(
         glide_ahead,
         glide_below,
     };
+    let mut fired = [false; 2];
     while pilot.accum >= TICK && n < flight::MAX_SUBSTEPS {
         if n > 0 {
             pilot.record_tick(cockpit);
@@ -1419,6 +1440,9 @@ pub fn fly(
         n += 1;
         pilot.ticks += 1;
         let powered = tick_systems(pilot, &ctx, &mut msg);
+        for (shot, age) in fired.iter_mut().zip(pilot.weapons.since_shot) {
+            *shot |= age == 0.;
+        }
         match pilot.drive.tick_escaping(TICK, &fsd, escape_deg) {
             Ok(Engage::Jump) => {
                 jump_now = true;
@@ -1450,6 +1474,7 @@ pub fn fly(
                 break;
             }
         }
+        let before = (p.pos, p.rot);
         let gliding = glide_tick(pilot, p, &ctx, &mut msg);
         if !gliding && !thruster_tick(pilot, p, &ctx, powered, &mut msg) {
             continue;
@@ -1458,7 +1483,7 @@ pub fn fly(
         if !gliding && !ctx.town.is_empty() {
             town_hits(pilot, p, &ctx);
         }
-        if ground_tick(pilot, p, &ctx, &mut msg, &mut sb) {
+        if ground_tick(pilot, p, before, &ctx, &mut msg, &mut sb) {
             break;
         }
     }
@@ -1484,7 +1509,7 @@ pub fn fly(
         Some(c) => b.orient.inverse() * c.pos.delta_m(b.pos),
         None => p.pos,
     };
-    let alt = ship_b.length() - crate::ship::ground_on(b.radius_m, b.shape, solid, ship_b).0;
+    let alt = ship_b.length() - crate::ship::flight_ground(b.radius_m, b.shape, solid, ship_b).0;
     let planet_hud = planet_hud_shows(alt, b.star, pilot.cruise.is_some());
     if let Some(m) = pilot.dest.as_mut().filter(|m| !m.system && m.obj == b.obj) {
         (m.dist_m, m.over_ground) = own_body_distance(alt, b.star, pilot.cruise.is_some());
@@ -1570,7 +1595,7 @@ pub fn fly(
         }
         return;
     }
-    laser_beams(pilot, &assets, b, solid, p);
+    laser_beams(pilot, &assets, b, solid, p, fired, &mut sb.water_events);
     // (`alt` and `planet_hud` from above: the pose hasn't moved since, out of supercruise.)
     if planet_hud {
         pilot.planet = Some(planet_readings(p, pilot, alt));
@@ -1835,7 +1860,7 @@ fn thruster_tick(pilot: &mut Pilot, p: &mut super::Parked, ctx: &Tick, powered: 
     let up = p.pos / r;
     // The air's drag (ours, F4): against the motion through the air (it turns with the body, as this frame does), the
     // outline along it, the density at this height over the ground (a giant's: over its radius, denser below it).
-    let h = r - crate::ship::ground_on(b.radius_m, b.shape, solid, p.pos).0;
+    let h = r - crate::ship::flight_ground(b.radius_m, b.shape, solid, p.pos).0;
     let density = air.model.map_or(0.0, |m| m.at(h).density);
     let vel = from_sim_v(pilot.motion.vel);
     let drag = if density > 0.0 && vel.length() > 1e-6 {
@@ -1926,7 +1951,7 @@ fn town_hits(pilot: &mut Pilot, p: &mut super::Parked, ctx: &Tick) {
 
 /// The ground under the ship after a tick's move: a giant's floor stops it, solid ground takes a touchdown or stops it and
 /// damages it. Gives true on a touchdown: no more ticks this frame.
-fn ground_tick(pilot: &mut Pilot, p: &mut super::Parked, ctx: &Tick, msg: &mut crate::messages::Messages, sb: &mut Sandbox) -> bool {
+fn ground_tick(pilot: &mut Pilot, p: &mut super::Parked, before: (DVec3, DQuat), ctx: &Tick, msg: &mut crate::messages::Messages, sb: &mut Sandbox) -> bool {
     let (b, solid, floor_m, giant, gear_out, parts, assets) = (ctx.b, ctx.solid, ctx.floor_m, ctx.giant, ctx.gear_out, ctx.parts, ctx.assets);
     // The ground under the ship: its contact points' heights over the loaded ground (each leg's foot while the leg has its
     // body, the belly's always), each straight down the radial. Elite gives a leg its physics body from gear state 1 on
@@ -1936,7 +1961,24 @@ fn ground_tick(pilot: &mut Pilot, p: &mut super::Parked, ctx: &Tick, msg: &mut c
     let height = |p: &super::Parked, pt: Vec3| over_ground(b, solid, floor_m, p.pos, p.rot, pt);
     let contact: Vec<_> = parts.foot_contacts(&assets.shape).collect();
     let feet: Vec<f64> = contact.iter().map(|&(_, f)| height(p, f)).collect();
-    let lowest = assets.shape.belly.iter().map(|q| height(p, *q)).chain(feet.iter().copied()).fold(f64::MAX, f64::min);
+    let (probe, lowest) = assets.shape.belly.iter().map(|&q| (q, height(p, q)))
+        .chain(contact.iter().zip(&feet).map(|(&(_, q), &h)| (q, h)))
+        .min_by(|a, b| a.1.total_cmp(&b.1)).unwrap_or((Vec3::ZERO, f64::MAX));
+    // One footprint for the flown ship. Follow the lowest real leg or
+    // hull probe through its translation and rotation before the bounce.
+    // When out of the seat only the sandbox's Rapier hull moves the water.
+    if let Some(t) = solid.filter(|t| t.sea.is_some()) {
+        let arm = probe.as_dvec3();
+        let old = before.1 * arm;
+        let new = p.rot * arm;
+        let size = assets.shape.hi - assets.shape.lo;
+        let pass = crate::ocean::vehicles::Pass {
+            from: before.0 + old, to: p.pos + new,
+            velocity: from_sim_v(pilot.motion.vel) + (new - old) / TICK,
+            mass_kg: (pilot.mass_t() * 1000.) as f32, radius_m: (size.x.min(size.z) * 0.27).max(0.25),
+        };
+        pass.sweep(b, t, lowest < 0., &mut sb.water_events);
+    }
     if lowest >= 0.0 || giant {
         pilot.snow.clear();
     }
@@ -2260,7 +2302,10 @@ fn nav_rows(bodies: &Query<(&SystemBody, Option<&Terrain>)>, data: &SeData, sim:
 }
 
 /// The lasers' beams' lengths this frame, for the draw (`Pilot::beam_len`; 0 for a laser switched off).
-fn laser_beams(pilot: &mut Pilot, assets: &SidewinderAssets, b: &SystemBody, solid: Option<&Terrain>, p: &super::Parked) {
+fn laser_beams(
+    pilot: &mut Pilot, assets: &SidewinderAssets, b: &SystemBody, solid: Option<&Terrain>,
+    p: &super::Parked, fired: [bool; 2], events: &mut Vec<crate::ocean::Impact>,
+) {
     // Each beam runs along the nose from its gun to the ground or the lasers' range (a ray stepped against the loaded heights).
     // (The guns' mounts are the hull's hardpoint bones, `SidewinderAssets::guns`: the beam starts at the mount.)
     for (i, gun) in assets.guns.iter().enumerate() {
@@ -2268,15 +2313,37 @@ fn laser_beams(pilot: &mut Pilot, assets: &SidewinderAssets, b: &SystemBody, sol
         let dir = p.rot * DVec3::NEG_Z;
         let range = pilot.weapons.laser.range_m;
         let mut len = range;
+        let active = fired[i] || pilot.weapons.beam(i);
         let mut s = 0.0;
         while s < range {
             let at = from + dir * s;
-            let (ground, _) = crate::ship::ground_on(b.radius_m, b.shape, solid, at);
+            let (ground, _) = if active {
+                crate::ship::flight_ground(b.radius_m, b.shape, solid, at)
+            } else {
+                crate::ship::ground_on(b.radius_m, b.shape, solid, at)
+            };
             if at.length() < ground {
                 len = s;
                 break;
             }
             s += 5.0_f64.max(s * 0.02);
+        }
+        if active && let Some(t) = solid.filter(|t| t.sea.as_deref().is_some_and(|s| s.ice_cover().fraction < 0.935))
+            && let Some((d, water)) = crate::ocean::vehicles::beam(from, dir, len, range, |x| crate::ocean::sample(b, t, x)) {
+            len = d;
+            // A pulse persists on screen for several frames. Deposit energy
+            // once, when the weapon actually drew charge from WEP. Model a
+            // small share (1%) of the capacitor draw as mechanical splash.
+            if fired[i] {
+                let radius = 0.04_f32;
+                let mass = std::f32::consts::TAU * (2. / 3.) * radius.powi(3) * water.liquid.density_kg_m3;
+                let energy = pilot.weapons.laser.dist_draw * 1e6 * 0.01;
+                crate::ocean::emit(events, crate::ocean::Impact {
+                    kind: crate::ocean::Kind::Shot, body: b.obj, point: from + dir * d,
+                    velocity: dir * (2. * energy / mass as f64).sqrt() - water.velocity_mps,
+                    mass_kg: mass, radius_m: radius,
+                });
+            }
         }
         pilot.beam_len[i] = if pilot.modules[super::panels::M_LASERS[i]] { len as f32 } else { 0.0 };
     }
@@ -2339,7 +2406,7 @@ fn hover_acc(pos: DVec3, rot: DQuat, gm: f64) -> DVec3 {
 /// (`solid`), a giant's floor (`floor_m`) otherwise.
 pub(super) fn over_ground(b: &SystemBody, solid: Option<&Terrain>, floor_m: f64, pos: DVec3, rot: DQuat, pt: Vec3) -> f64 {
     let w = pos + rot * pt.as_dvec3();
-    w.length() - (crate::ship::ground_on(b.radius_m, b.shape, solid, w).0 + floor_m)
+    w.length() - (crate::ship::flight_ground(b.radius_m, b.shape, solid, w).0 + floor_m)
 }
 
 fn touchdown(gear_out: bool, tilt_deg: f64, spread_m: f64, speed: f64) -> Option<&'static str> {

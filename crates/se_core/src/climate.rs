@@ -964,6 +964,8 @@ pub struct Completion {
     pub tidal_heat_w: f32,
     pub heat: f32,
     pub volcano_activity: f32,
+    /// SE activity index. Includes the logarithm of total tidal power.
+    /// This does not measure the fraction of molten surface.
     pub lava_coverage: f32,
     /// Spin: tidally locked, and the period (days) SE derives.
     pub locked: bool,
@@ -2090,6 +2092,30 @@ pub fn system_stars_in(cat: &crate::catalog::Catalog, walk: &[crate::catalog::Ob
         ObjectRef::Star(i) if !cat.stars[i as usize].barycenter => Some(i),
         _ => None,
     }).collect()
+}
+
+/// The terrain and both versions of the system browser must agree on
+/// the final inventory. A bare key is not a liquid definition.
+pub fn has_ocean(block: &crate::sc::Block, model: Option<&Completion>) -> bool {
+    !block.bool("NoOcean").unwrap_or(false)
+        && (block.sub("Ocean").is_some() || model.is_some_and(|m| m.has_ocean))
+}
+
+/// Baseline flux for constructing a planet, its atmosphere and oceans.
+/// A binary's second star does not share the primary's reference distance.
+/// Sample both at the same epoch as surface generation, otherwise merely
+/// entering a generated system in a different season can move its coastline.
+/// Live sunlight, weather, ephemerides and temperature displays use their
+/// own instantaneous stellar positions.
+pub fn generation_light_from(
+    eph: &crate::ephemeris::Ephemeris, cat: &crate::catalog::Catalog, obj: crate::catalog::ObjectRef,
+    jd: f64, stars: &[u32],
+) -> StarLight {
+    let epoch = match obj {
+        crate::catalog::ObjectRef::Body(i) if cat.bodies[i as usize].source == PROCEDURAL_SOURCE => crate::time::J2000,
+        _ => jd,
+    };
+    star_light_from(eph, cat, obj, epoch, stars)
 }
 
 /// [`star_light`] with the system's stars from [`system_stars`], for many bodies of one system.

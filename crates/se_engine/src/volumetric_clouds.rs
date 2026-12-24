@@ -65,8 +65,10 @@ use crate::universe::SimTime;
 
 mod audio;
 mod detail;
+mod precipitation;
 mod weather_sim;
-pub(crate) use weather_sim::wind_at;
+pub(crate) use precipitation::parameters as precipitation_parameters;
+pub(crate) use weather_sim::{climate as ocean_climate, wind_at};
 
 /// The most cloud layers of a body drawn volumetric (SE gives terrestrial bodies at most 3).
 pub const MAX_LAYERS: usize = 4;
@@ -522,6 +524,8 @@ pub struct CloudView {
     /// rgb: the star's light above the atmosphere, in the tables' scale; w: SE's `AmbientLighting`, in
     /// the same scale.
     pub sun_light: Vec4,
+    /// Primary star occluders in body axes and radii, before atmospheric attenuation.
+    pub eclipse: crate::eclipse::EclipseLight,
     /// x: 1 when drawn, y: shape noise frequency (1/m), z: detail noise frequency (1/m), w: divisor.
     pub params: Vec4,
     /// x: atmosphere on, y: the haze's light relative to the sun's, z: the cover map's texel (m), w:
@@ -545,6 +549,12 @@ pub struct CloudView {
     pub fx2: Vec4,
     /// xyz: the wind at the camera (sphere space, m/s), w: clip weather to sea level.
     pub wind: Vec4,
+    /// Local sea height in metres, eye immersion, resolved water column and ice fraction.
+    pub ocean: Vec4,
+    /// Condensate freezing, start and end of evaporation (K), atmospheric participation.
+    pub condensate: Vec4,
+    /// Temperature contrast, lapse rate (K/m), fall speed scale and boiling correction (/m).
+    pub rain_air: Vec4,
     /// Camera modulo the surface pattern in metres, w the local climate's ground datum.
     pub surface_phase: Vec4,
     /// Camera relative to three falling particle populations for rain, then snow.
@@ -1080,6 +1090,13 @@ fn mapped_image(data: Vec<u8>) -> Image {
     image
 }
 
+/// Use the same ellipsoid, principal axes and scale as the ocean and terrain.
+fn cloud_sphere(body: &SystemBody) -> DMat3 {
+    let local = body.orient.inverse();
+    let axis = |v: DVec3| body.from_drawn(local * v);
+    DMat3::from_cols(axis(DVec3::X), axis(DVec3::Y), axis(DVec3::Z))
+}
+
 /// What the previous frame's reprojection needs.
 struct PrevFrame {
     body: Entity,
@@ -1129,7 +1146,10 @@ fn update_cloud_view(
     (mut state, mut cloud_body, mut images): (ResMut<VolumetricClouds>, ResMut<CloudBody>, ResMut<Assets<Image>>),
     (assets, mut buffers, mut last_shadow): (Option<Res<CloudShadowAssets>>, ResMut<Assets<ShaderBuffer>>, Local<CloudShadow>),
     (mut detail_cover, mut detail_jobs): (ResMut<detail::DetailCover>, Local<detail::DetailJobs>),
-    (rings, ring_mats, surface_draw): (Query<&crate::rings::Rings>, Res<Assets<crate::rings::RingMaterial>>, Res<crate::throw::SurfaceDraw>),
+    (rings, ring_mats, surface_draw, casters): (
+        Query<&crate::rings::Rings>, Res<Assets<crate::rings::RingMaterial>>, Res<crate::throw::SurfaceDraw>,
+        Query<&crate::eclipse::EclipseCasters>,
+    ),
     bodies: Query<(Entity, &SystemBody, &Terrain, &BodyLighting)>,
     mut cams: Query<(Entity, &Projection, Option<&mut CloudView>), With<MainCamera>>,
     mut prev: Local<Option<PrevFrame>>,
@@ -1232,7 +1252,7 @@ fn update_cloud_view(
         Some((e, b, terrain, light, rel)) => {
             let giant = terrain.proc.kind.is_giant();
             // (World metres to the terrain's sphere frame: a body drawn scaled, `throw::BodyOverrides`, scaled back.)
-            let s = DMat3::from_diagonal(DVec3::ONE / b.drawn_shape()) * DMat3::from_quat(b.orient.inverse());
+            let s = cloud_sphere(b);
             let cam_s = s * rel;
             let r = cam_s.length();
             let clip_from_view = proj.get_clip_from_view().as_dmat4();
@@ -1304,7 +1324,15 @@ fn update_cloud_view(
                 .as_ref()
                 .filter(|_| switches.atmospheres)
                 .map(|a| AtmosphereParamsUniform { look: terrain.atm_look, ..a.uniform() });
+            let mut eclipse = crate::eclipse::EclipseLight::default();
+            if switches.eclipses && let Ok(set) = casters.get(e) {
+                eclipse = set.lights[0];
+                for c in eclipse.casters.iter_mut().take_while(|c| c.w != 0.) {
+                    *c = (b.orient.inverse() * c.truncate().as_dvec3()).as_vec3().extend(c.w);
+                }
+            }
             out = CloudView {
+                eclipse,
                 world_from_clip: world_from_clip.as_mat4(),
                 clip_from_sphere: (DMat4::from_mat3(s) * world_from_clip).inverse().as_mat4(),
                 prev_clip_from_world: prev_clip_from_world.as_mat4(),
@@ -1345,6 +1373,9 @@ fn update_cloud_view(
                 fx: Vec4::ZERO,
                 fx2: Vec4::ZERO,
                 wind: Vec4::ZERO,
+                ocean: Vec4::ZERO,
+                condensate: Vec4::ZERO,
+                rain_air: Vec4::ZERO,
                 surface_phase: cam_s.rem_euclid(DVec3::splat(64.0)).as_vec3().extend(terrain.ground_mid_m()),
                 particle_phase: [Vec4::ZERO; 6],
                 giant: Vec4::new(
@@ -2482,7 +2513,7 @@ fn draw_clouds(
     // buffers or per-particle CPU uploads. Empty weather rejects the strips in the vertex shader.
     const BOLT_SEGMENTS: u32 = 8 * 256;
     const PARTICLES: u32 = 3 * 8192;
-    let underwater = cv.wind.w > 0.5 && cv.cam2.y < 0.0;
+    let underwater = cv.wind.w > 0.5 && if cv.ocean.z > 0.5 { cv.ocean.y > 0.0 } else { cv.cam2.y < 0.0 };
     let rain = !underwater && cv.fx.x > 0.5 && cv.cam2.y < cv.cam2.z && cv.giant.x < 0.5;
     let bolts = !underwater && cv.fx.y > 0.5 && cv.atm_flags.w > cv.cam2.z;
     if rain || bolts || cv.fx2.w > 0.5 {
@@ -2520,8 +2551,30 @@ mod tests {
     fn the_cloud_view_is_the_shaders() {
         use crate::shader_text::{assert_same_record, shader, source};
         let consts = [("MAX_LAYERS", MAX_LAYERS), ("MAX_LIGHTS", MAX_LIGHTS), ("detail::DETAIL_LEVELS", detail::DETAIL_LEVELS)];
-        let structs = [("AtmosphereParamsUniform", "AtmParams")];
+        let structs = [("AtmosphereParamsUniform", "AtmParams"), ("crate::eclipse::EclipseLight", "EclipseLight")];
         assert_same_record(&source("volumetric_clouds.rs"), "CloudView", &shader("volumetric_clouds.wesl"), "CloudView", &consts, &structs);
+    }
+
+    #[test]
+    fn cloud_rays_and_seas_share_the_terrain_radius_in_orbit() {
+        let r = 6_378_137.;
+        let mut b = SystemBody::new(se_core::catalog::ObjectRef::Body(37), r, false,
+            se_core::upos::UPos::ZERO, DQuat::from_rotation_y(0.68), DVec3::new(1., 0.996647, 1.));
+        let ray = DVec3::new(0.22, -0.65, 0.78).normalize();
+        for scale in [1., 2.75] {
+            b.radius_m = r * scale;
+            for turn in [0., 0.46] {
+                b.shape_frame = DQuat::from_rotation_z(turn);
+                let s = cloud_sphere(&b);
+                let world = |h: f64| b.orient * b.to_drawn(ray * (r + h));
+                for altitude in [0.25, 2_850_000., 6_100_000., 30. * r] {
+                    let origin = s * world(altitude);
+                    let step = s * (world(1.25) - world(altitude));
+                    assert!((origin.length() - r - altitude).abs() < 1e-6);
+                    assert!(((origin + step).length() - r - 1.25).abs() < 1e-6);
+                }
+            }
+        }
     }
 
     #[test]

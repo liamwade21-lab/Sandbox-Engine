@@ -160,7 +160,7 @@ fn ground_slot(d: &PipelineDescriptor) -> Option<usize> {
         return None;
     }
     let has = |name: &str| r.vertex.shader_defs.iter().any(|d| matches!(d, bevy::shader::ShaderDefVal::Bool(n, true) if n == name));
-    let kind = if has("PREMULTIPLY_ALPHA") || has("BLEND_PREMULTIPLIED_ALPHA") {
+    let kind = if has("SEA_SURFACE") {
         GroundKind::Sea
     } else if has("STANDARD_GROUND") {
         GroundKind::Standard
@@ -456,6 +456,11 @@ fn warm_ground(
                 ship_shade: crate::volumetric_clouds::SHIP_SHADE_IMAGE,
                 surface_state: d.black.clone(),
                 surface_look: d.black_array.clone(),
+                sea_state: d.ocean.state.clone(),
+                sea_grid: d.ocean.grid.clone(),
+                sea_scene: d.ocean.scene.clone(),
+                sea_facets: d.ocean.facets.clone(),
+                sea_nearby: d.ocean.nearby.clone(),
             }),
             variant: noise,
         });

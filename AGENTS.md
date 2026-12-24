@@ -3,6 +3,21 @@
 Read PROGRESS.md first. CLAUDE.md points to the notes for each part of the game.
 Use this checkout. Paths in older reports can refer to previous copies.
 
+## Match each world's physical properties
+
+* Water, lava, ice, snow, clouds and other effects must match the actual planet or moon.
+  Use its catalog or generated data and the local conditions. Keep the same rules for the
+  view from space, the terrain up close, physics, sound and gameplay.
+* Check composition, pressure, temperature, available material and local conditions
+  before showing a liquid. Animate lava only where the original terrain already used
+  its lava colour or a mapped lava lake. Keep Io's real map and live impact melt.
+  Never add lava sites from low ground, age, volcanic activity, heat or tides. Keep
+  the original terrain heights and the same lava footprint at every distance.
+* An ocean can have no water in it. Check the liquid mixture and frozen material
+  separately. Rain from a low freezing point liquid can fall over existing water ice.
+* Test both presence and absence. Include temperate and cold controls, dry terrain, a real
+  molten site and a suitable ocean. Check catalog and procedural bodies in the game.
+
 ## Build and play
 
 On Windows use stable Rust for MSVC, Microsoft C++ Build Tools, the Windows SDK and Git Bash.
@@ -30,14 +45,45 @@ Set `RUST_LOG=warn,spaceengine_rs=info` when inspecting game events. Set `PORT_B
 Test scripts source `.audit/tools/project.sh` to locate the workspace. For image comparisons, create a Python
 environment with `python -m venv .optimize/scratch/python`, then run
 `.optimize/scratch/python/Scripts/python.exe -m pip install numpy Pillow`. The scripts use it when present.
+For water use `bash .audit/tools/proof/oceans.sh "$TEMP/ocean-visit" titan wade impact` in Git Bash.
+Pick a new output directory on each run. `SE_CAPTURE_HIDDEN=1` lets a scripted screenshot run without taking
+focus. The game still draws the full Vulkan view. Minimized windows can give empty 1 by 1 images.
+Use `transfer` for a round trip on foot from Earth to Mars, Titan and Kepler-1415 b.
+It checks pressure against local gravity and density, swimming, dry ground and the sound handoff.
+Use `nightsea` to catch ground lights leaking into water at sunset and at night.
+Use `glitter` at 1680 × 840 and 3440 × 1440 for low sun reflections and motion on a generated coast.
+Use `phases` to compare the ocean, surface ice and dry terrain against the body's thermal mean.
+Use `cloudrange foamzoom surfzoom` for the climb from Earth and the approach to white surf.
+Keep local sea height separate from the observer's depth on a flattened planet. Keep incoming
+foam on connected water as the local shoreline solver takes over.
+Use `snowline` to check the same temperature on distant terrain and beneath the player's feet.
+Use `tidalplain bayzoom baylanding tidaldock dome tidefilm tidemask orbital drying` for the A3 shore and telescope regression.
+The runner isolates settings, checks the game log and captures
+stereo waves. `measure` compares GPU samples with the collision field. `performance live flyby endurance` use real
+frame times at 3440 × 1440. Run them with no competing build or game. See `docs/ocean-rendering.md` for
+other scenarios. Keep the Rust and WESL ocean records and all shader files together when packaging.
 Run `bash .optimize/bench/weather.sh` for weather and `bash .optimize/bench/flight_visuals.sh` for
-gas giants, cloud transitions and Io. Run `bash .optimize/bench/lava.sh` for dry high ground,
-catalog lava, and generated planets and moons. These use game captures. Allow the shader cache to warm up.
+gas giants, cloud transitions and Io. Run `bash .optimize/bench/lava.sh` for the original
+lava footprints, cold controls and moving crust on catalog and generated bodies.
+Use `SE_LAVA_MASK=1` to see where the material applies. `SE_LAVA_TRACE=1` logs the
+terrain level and temperatures. Check the actual terrain and the final colour.
+Use `bash .optimize/bench/lava.sh worlds` to check generated rock, including the A3 coast at
+both tides after visiting a hot system.
+Use `bash .optimize/bench/lava.sh travel` for just the round trip from Earth past Io and a molten
+planet and back. Keep the same process throughout the trip to catch stale material data.
+Use `bash .optimize/bench/lava.sh boots` to check the ground under the player across nine landings.
+Check bare ground and molten rock on the same hot planet. Former vents on TRAPPIST-1 d must stay solid.
+Use `bash .optimize/bench/lava.sh impact` to check exposed melt before, during and after a collision reset on the Moon.
+For a larger inventory run `cargo test --release --locked -p se_engine --bin spaceengine-rs -- no_cool_world_flooded --ignored --nocapture`.
+Allow the shader cache to warm up.
 Run `bash .optimize/bench/weather_audio.sh` for the live lightning, precipitation, dust and sound check.
 Run `bash .optimize/bench/snow.sh` for walking, jumping, sprinting, icy moons, a generated planet and dry controls.
-Run `bash .optimize/bench/snow_distance.sh` to check the same snow from 15 m to 6 km,
-with and without a storm, in fast flight and after landing. It also checks low detail terrain,
-temperate lowlands and an icy moon. Keep `SE_SANDBOX` unset for this flight.
+It checks the feet and the final camera while terrain loads across longitude zero. A settled view can miss a fall.
+Run `bash .optimize/bench/snow_distance.sh` to compare liquid rain on bare rock with snow
+on a different generated world. Check both sites from 15 m to 6 km and on foot. Also check
+a fast climb and descent, clear skies, low detail terrain, temperate lowlands, an icy moon
+and snowfall on Earth.
+Keep `SE_SANDBOX` unset for this flight.
 Run `bash .optimize/bench/snow_mods.sh` for prop contacts, Viltrumite, Skate 3 and Sidewinder.
 All three scripts check actual sound playback, so use an enabled audio device. For a silent test use
 `cargo test --release --locked -p se_engine --bin spaceengine-rs snow`.
@@ -54,7 +100,7 @@ Use `cargo test --release --locked -p se_engine --bin spaceengine-rs volumetric_
 for the mixer and echo tests without a sound device. Set `SE_WEATHER_MIX_F32` to a new file in
 scratch for the 40 second stereo test mix (48 kHz, interleaved floats).
 Run `bash .optimize/bench/city_lights.sh` for Earth with moonlight, sunset over New York,
-an alien world with and without air, a ringed colony and settlements near two lava shores.
+an alien world with and without air, a ringed colony and settlements on formerly flooded ground.
 Run `bash .optimize/bench/city_arrival.sh 3440x1440` to time the first approach to a level 4 city,
 a second city and the flight back. Use real frame times. Keep the game visible and avoid concurrent builds.
 Run `bash .optimize/bench/flight_perf.sh` for distant Earth and four speeds toward Sagittarius A*.

@@ -90,6 +90,31 @@ impl Maps {
     }
 }
 
+/// As in climate::liquid_depth_km, volatile masses are in Earth atmospheres.
+/// The liquid inventory is a different phase and must not be counted twice.
+pub(super) fn ice_column(model: Option<&se_core::climate::Completion>, radius: f64) -> f32 {
+    let Some(c) = model.filter(|_| radius.is_finite() && radius > 0.0) else { return 0.0 };
+    let water = c.volatiles.ice[se_core::climate::H2O];
+    if !water.is_finite() || water <= 0.0 { return 0.0; }
+    (f64::from(water) * 5.2e18 / (4.0 * std::f64::consts::PI * radius * radius)) as f32
+}
+
+impl Terrain {
+    /// A low freezing point sea can coexist with large independent H2O
+    /// deposits. Only use the sea solvent for loose frost if water cannot
+    /// support even the typical 15 cm snowpack at 100 kg/m³.
+    fn solvent_frost(&self) -> bool {
+        !self.ice_rich && self.liquid.is_some_and(|l| {
+            let water = l.depth_m * l.density_kg_m3 * (1.0 - l.salinity) * l.water;
+            self.water_ice_kg_m2 + water < 15.0
+        })
+    }
+
+    pub(crate) fn snow_matches_precipitation(&self) -> bool {
+        self.liquid.is_none_or(|l| l.water >= 0.5) || self.solvent_frost()
+    }
+}
+
 /// The broad cap and snow line use the same height units and polar climate
 /// as surface_class.wesl. A white pixel alone isn't snow (salt, sand, rock).
 #[derive(Clone, Copy)]
@@ -100,6 +125,8 @@ pub(super) struct Climate {
     ocean: bool,
     icy: bool,
     moist: bool,
+    /// Freezing point, temperature contrast and lapse rate of the local condensate.
+    solvent: Option<Vec3>,
     polar_frost: bool,
     mapped: bool,
     locked: bool,
@@ -112,13 +139,12 @@ pub(super) struct Climate {
 }
 
 impl Climate {
-    pub(super) fn for_body(t: &Terrain, body: &SystemBody, light: &BodyLighting) -> Option<Self> {
-        let mean = t.proc.temperature_k as f32;
+    pub(super) fn for_body(t: &Terrain, body: &SystemBody, light: &BodyLighting, mean: f32) -> Option<Self> {
         if t.giant()
             || !mean.is_finite()
             || mean <= 0.0
             || mean > 365.0
-            || matches!(t.lava, lava::Source::DormantRock)
+            || (body.runtime && !t.ice_rich)
             || t.proc.kind == SurfaceKind::Lava
         {
             return None;
@@ -128,9 +154,14 @@ impl Climate {
         let mapped = t.surface.diff_map.is_some();
         // Dry worlds with dust clouds do not have a planet-wide water cycle.
         // Ice in a coloured map can still provide a local polar deposit.
-        let moist = t.has_ocean || t.land_plants || (!mapped && t.proc.has_atmosphere && !t.clouds.is_empty() && g.v(sg::HUMIDITY) > 0.32);
-        let polar_frost = !moist && !icy && !t.tidal_lock && t.proc.has_atmosphere && !t.clouds.is_empty() && (145.0..255.0).contains(&mean);
-        if !icy && !moist && (!t.proc.has_atmosphere || g.classes.atmo == 0) {
+        let solvent = t.solvent_frost().then(|| {
+            let (phase, air) = crate::volumetric_clouds::precipitation_parameters(t.liquid, t.gravity, mean, false);
+            Vec3::new(phase.x, air.x, air.y)
+        });
+        let moist = solvent.is_none()
+            && (t.has_ocean || t.land_plants || (!mapped && t.proc.has_atmosphere && !t.clouds.is_empty() && g.v(sg::HUMIDITY) > 0.32));
+        let polar_frost = solvent.is_none() && !moist && !icy && !t.stellar_lock && t.proc.has_atmosphere && !t.clouds.is_empty() && (145.0..255.0).contains(&mean);
+        if solvent.is_none() && !icy && !moist && (!t.proc.has_atmosphere || g.classes.atmo == 0) {
             return None;
         }
         let sun = (body.orient.inverse() * light.sun_dir.as_dvec3()).as_vec3().normalize_or(Vec3::X);
@@ -146,10 +177,11 @@ impl Climate {
             ocean: t.has_ocean,
             icy,
             moist,
+            solvent,
             mapped,
             polar_frost,
             sun,
-            locked: t.tidal_lock,
+            locked: t.stellar_lock,
             cap: g.v(sg::ICECAP_LATITUDE),
             pole: g.v(sg::CLIMATE_POLE),
             snow_m,
@@ -171,6 +203,10 @@ impl Climate {
         let flags = 1 | (self.moist as u32) << 1 | (self.icy as u32) << 2
             | (self.polar_frost as u32) << 3 | (self.locked as u32) << 4
             | (self.ocean as u32) << 5 | (self.mapped as u32) << 6;
+        if let Some(v) = self.solvent {
+            // Bit seven selects the condensate model instead of an H2O snow line.
+            return Vec4::new((flags | 128) as f32, v.x, v.y, v.z);
+        }
         let generated = if self.mapped { 0.0 } else { ramp(0.89, 0.93, self.pole) };
         Vec4::new(flags as f32, self.cap, self.snow_m.min(1.0e20), generated)
     }
@@ -183,6 +219,16 @@ impl Climate {
         // sundown. On synchronous bodies the cold pole faces away from the star.
         let lat = if self.locked { 1.0 - dir.dot(self.sun) } else { dir.y.abs() };
         let b = lat.min(1.0);
+        let shore = if self.ocean { ramp(0.05, 0.7, height) } else { 1.0 };
+        let bank = (1.0 - map.y) * shore * (1.0 - ramp(0.12, 0.46, grade));
+        if let Some(v) = self.solvent {
+            // Use the annual mean with the cloud solver's thermal gradient.
+            // The zero phase marks a body with no stable falling condensate.
+            if v.x <= 0.0 { return 0.0; }
+            let change = 40.0 * (0.35 - b * b) - 50.0 * (b - 0.7).max(0.0);
+            let temp = self.mean + v.y * change - v.z * height.max(0.0);
+            return (1.0 - ramp(v.x * 0.975, v.x, temp)) * bank;
+        }
         let temp = self.mean + 40.0 * (0.35 - b * b) - 50.0 * (b - 0.7).max(0.0) - 0.0065 * height.max(0.0);
         // A winter freeze alone doesn't make permanent snow on bare land.
         let frost = 1.0 - ramp(261.0, 268.0, temp);
@@ -212,8 +258,7 @@ impl Climate {
         if self.mean < 320.0 {
             loose = loose.max(map.x * (1.0 - ramp(277.0, 291.0, temp)));
         }
-        let shore = if self.ocean { ramp(0.05, 0.7, height) } else { 1.0 };
-        loose * (1.0 - map.y) * shore * (1.0 - ramp(0.12, 0.46, grade))
+        loose * bank
     }
 
     /// Evaluate in double precision on the sphere, independently of cube
@@ -296,14 +341,16 @@ impl Terrain {
     pub(crate) fn log_snow(&self, dir: DVec3) {
         let classes = &self.surf_gen.classes;
         info!(
-            "snow: sample kind {:?}, bulk {}, volq {}, surface {}, mean {:.1} K, air {}, water {}, ice mask {}, humidity {:.2}, grid {:?}, tiles {}, powder {:.3}",
+            "snow: sample kind {:?}, bulk {}, volq {}, surface {}, mean {:.1} K, air {}, ocean {}, water ice {:.3} kg/m2, solvent frost {}, ice mask {}, humidity {:.2}, grid {:?}, tiles {}, powder {:.3}",
             self.proc.kind,
             classes.bulk,
             classes.volq,
             classes.surface,
-            self.proc.temperature_k,
+            self.proc.mean_temperature(None),
             self.proc.has_atmosphere,
             self.has_ocean,
+            self.water_ice_kg_m2,
+            self.solvent_frost(),
             self.surface.diff_map_alpha_ice,
             self.surf_gen.v(sg::HUMIDITY),
             self.ground_sample(dir),

@@ -422,6 +422,8 @@ pub struct BodyFrame {
     /// The body's centre relative to the camera (render frame).
     pub centre: Vec3,
     pub radius_m: f32,
+    /// Minimum elevation for dry land above the terrain datum, in metres.
+    pub land_min_m: f32,
     pub light: terrain::PatchLight,
     pub uniform: terrain::PlanetUniform,
     /// The atmosphere tables (inscatter, transmittance, irradiance), if the body has them.
@@ -1075,6 +1077,8 @@ pub(crate) fn update_scatter(
         m,
         centre: body.pos.delta_m(cam.pos).as_vec3(),
         radius_m: r as f32,
+        land_min_m: terrain.sea.as_deref().zip(data.as_deref()).map_or(2., |(sea, data)|
+            sea.prepare_high_water(body, &data.catalog, stars.iter()).land_min_m(dir)),
         light: terrain.body_light,
         uniform: terrain.body_uniform.unwrap_or_default(),
         atmosphere: terrain.atmosphere.as_ref().map(|a| (a.inscatter.clone(), a.transmittance.clone(), a.irradiance.clone())),

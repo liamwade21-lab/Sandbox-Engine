@@ -58,6 +58,12 @@ pub struct ViewMaterial {
     pub glow: Vec4,
     #[storage(6, read_only)]
     pub palette: Handle<ShaderBuffer>,
+    // The same listener height, extinction and focused sunlight as the
+    // liquid volume pass. Both handles stay valid across planet changes.
+    #[storage(7, read_only)]
+    pub sea_state: Handle<ShaderBuffer>,
+    #[texture(8, dimension = "2d_array")]
+    pub sea_grid: Handle<Image>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -243,6 +249,7 @@ impl ViewModel {
         commands: &mut Commands,
         data: ViewData,
         light: &PropLight,
+        sea: &crate::ocean::gpu::Atlas,
         meshes: &mut Assets<Mesh>,
         images: &mut Assets<Image>,
         materials: &mut Assets<ViewMaterial>,
@@ -283,6 +290,8 @@ impl ViewModel {
                     tint: Vec3::from_array(m.material.tint).extend(m.material.alpha_cut),
                     glow: Vec4::new(0.0, if m.material.two_sided { 1.0 } else { 0.0 }, 0.0, FOV_RATIO),
                     palette: palette.buffer.clone(),
+                    sea_state: sea.state.clone(),
+                    sea_grid: sea.grid.clone(),
                 });
                 commands
                     .spawn((

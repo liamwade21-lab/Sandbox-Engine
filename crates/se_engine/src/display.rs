@@ -85,6 +85,13 @@ impl DisplaySettings {
         let mut w = Window { title: title.into(), present_mode: self.present_mode(), ..default() };
         if crate::settings::scripted(cfg) {
             w.resolution = (cfg.width, cfg.height).into();
+            // A minimized Windows swapchain can return a valid 1x1 PNG.
+            // For unattended capture keep a real Vulkan surface at the
+            // requested size without showing a foreground game window.
+            if cfg.screenshot.is_some() && std::env::var("SE_CAPTURE_HIDDEN").as_deref() == Ok("1") {
+                w.visible = false;
+                w.focused = false;
+            }
             return w;
         }
         w.resolution = bevy::window::WindowResolution::new(self.size.x, self.size.y);

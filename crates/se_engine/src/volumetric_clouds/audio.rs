@@ -208,16 +208,19 @@ fn listen(
     mut sandbox: ResMut<crate::sandbox::Sandbox>,
     mut output: ResMut<Output>,
     mut local: Local<LocalAir>,
+    mut rain: ResMut<crate::ocean::RainAtSea>,
 ) {
+    rain.0 = None;
     probe.request = None;
     let state = &mut *local;
     let audible = sound.volume > 0.0 && (sound.weather > 0.0 || sound.thunder > 0.0);
     // Share the existing asynchronous precipitation readback. Footprints
     // still fill in when the player has muted weather or has no speakers.
     let tracks = switches.rain && !sandbox.tracks.is_empty();
+    let water = switches.rain && cloud.body.is_some_and(|e| bodies.get(e).is_ok_and(|(_, _, t, _)| t.sea.is_some()));
     if cam.depth_m > 0.0
         || cam.nearest_surface > 500_000.0
-        || (!audible && !tracks)
+        || (!audible && !tracks && !water)
         || weather_sim::neutral_on()
     {
         return state.stop(&output);
@@ -238,7 +241,9 @@ fn listen(
     let pos = b.orient.inverse() * cam.pos.delta_m(b.pos);
     let sphere = pos / b.drawn_shape();
     let altitude = sphere.length() - t.radius;
-    if !altitude.is_finite() || (altitude < 0.0 && view.is_some_and(|v| v.wind.w > 0.5)) {
+    let submerged = crate::ocean::sample(b, t, pos).map_or_else(
+        || altitude < 0.0 && view.is_some_and(|v| v.wind.w > 0.5), |s| s.depth_m > 0.);
+    if !altitude.is_finite() || submerged {
         return state.stop(&output);
     }
     let key = (e, frame.seed_id);
@@ -285,6 +290,9 @@ fn listen(
         let dt = now - state.last_sample;
         if tracks && !held && sim.rate > 0.0 && dt > 0.0 && dt < 0.65 && view.is_some()
             && state.conditions.x > 0.01 && state.conditions.y > 0.5 && !t.proc.kind.is_giant()
+            // Fresh flakes can bury tracks in their own material. In particular
+            // a hydrocarbon shower cannot top up a water ice deposit.
+            && t.snow_matches_precipitation()
         {
             let dir = sphere.normalize_or(DVec3::Y);
             if t.ground_height(dir).is_some_and(|ground| (altitude - ground).abs() < 25.0) {
@@ -299,7 +307,12 @@ fn listen(
             state.storm.observe(sample, stamp.clock, b.drawn_shape(), pos, t.proc.kind.is_giant());
         }
     }
-    let needs_sample = tracks || lightning || (sound.weather > 0.0 && (switches.rain || switches.dust));
+    // Feed surface drops from the rain reaching the ground, including
+    // cloud cover, evaporation and snow. Reuse a readback even when muted.
+    if water && view.is_some() && state.conditions.y <= 0.5 && altitude < 120. {
+        rain.0 = Some((e, state.conditions.x));
+    }
+    let needs_sample = tracks || (water && altitude < 120.) || lightning || (sound.weather > 0.0 && (switches.rain || switches.dust));
     if !held && view.is_some() && needs_sample && now >= state.next_sample {
         probe.request = Some(Stamp { generation: state.generation, clock });
         state.next_sample = now + 0.075;

@@ -134,6 +134,31 @@ pub fn dir_at(lat: f64, lon: f64) -> DVec3 {
     DVec3::new(lat.cos() * lon.cos(), lat.sin(), -lat.cos() * lon.sin())
 }
 
+// The pattern advection caps angular speed at this distance from the spin
+// axis, in body radii. Continue the surface velocity through the same cap.
+const POLAR_RADIUS: f64 = 0.05;
+
+fn polar_weight(p: DVec3) -> f64 {
+    let r2 = p.x * p.x + p.z * p.z;
+    if r2 >= POLAR_RADIUS * POLAR_RADIUS { return 1.0; }
+    let t = r2.sqrt() / POLAR_RADIUS;
+    // Linear velocity at the axis, zero derivative where the charts meet.
+    t + t * t * (1.0 - t)
+}
+
+fn surface_wind(p: DVec3, belt: [f64; 2], eddy: [f64; 2], weight: f64) -> [f64; 2] {
+    let geographic = [belt[0] + eddy[0], belt[1] + eddy[1]];
+    if weight >= 1.0 { return geographic; }
+    // A latitude circle shrinks to a point. Its circulation goes to zero,
+    // but a passing eddy can still cross the pole. Transport the eddy's two
+    // axes from the prime meridian, then express them in local east/north.
+    // On the axis use longitude zero (east = -Z).
+    let r = p.x.hypot(p.z);
+    let (s, c) = if r > 0.0 { (-p.z * p.y.signum() / r, p.x / r) } else { (0.0, 1.0) };
+    let polar = [c * eddy[0] + s * eddy[1], c * eddy[1] - s * eddy[0]];
+    std::array::from_fn(|i| polar[i] + weight * (geographic[i] - polar[i]))
+}
+
 /// The weather at body-frame direction `p` (unit) when the star lies towards `sun` (body frame,
 /// unit) at Julian date `jd`.
 pub fn weather_at(c: &Climate, p: DVec3, sun: DVec3, jd: f64) -> Weather {
@@ -157,7 +182,7 @@ pub fn weather_at(c: &Climate, p: DVec3, sun: DVec3, jd: f64) -> Weather {
     for (k, w) in [(s0, 1.0 - (slice_t - s0)), (s0 + 1.0, slice_t - s0)] {
         let w = w * w * (3.0 - 2.0 * w);
         let age_s = (t_d - k * PATTERN_D) * DAY_S;
-        let turn = wind * age_s / (c.radius_m * lat.cos().max(0.05));
+        let turn = wind * age_s / (c.radius_m * lat.cos().max(POLAR_RADIUS));
         let q = DVec3::new(p.x * turn.cos() + p.z * turn.sin(), p.y, -p.x * turn.sin() + p.z * turn.cos());
         let qk = q * 3.0 + DVec3::splat(k * 7.31);
         let seed = c.seed ^ (k as i64 as u64);
@@ -228,12 +253,17 @@ pub fn weather_at(c: &Climate, p: DVec3, sun: DVec3, jd: f64) -> Weather {
     let afternoon = (hour - 0.7 * c.day_hours.signum()).cos().max(0.0);
     let night = 0.5 * (0.5 - 0.5 * hour.cos());
     let sun_high = (lat - sub_lat).cos().max(0.0).powi(2);
-    let diurnal = if c.tidal_lock { p.dot(sun).max(0.0) } else { (afternoon * afternoon + night).min(1.0) * sun_high };
+    // At a pole all longitudes share the same Sun. Remove the local clock's
+    // longitude dependence there, retaining the season and physical sunlight.
+    let weight = polar_weight(p);
+    let diurnal = if c.tidal_lock { p.dot(sun).max(0.0) } else {
+        let hour_gain = (afternoon * afternoon + night).min(1.0);
+        (weight * hour_gain + (1.0 - weight) * 0.75) * sun_high
+    };
     let wet = 0.5 + 0.5 * belt;
     let convection = (diurnal * 0.8 * wet * c.humidity + storm_rain * 0.3).clamp(0.0, 1.0);
 
-    let wind_e = wind + 0.4 * wind_scale(c) * eddy[0];
-    let wind_n = meridional + 0.4 * wind_scale(c) * eddy[1];
+    let [wind_e, wind_n] = surface_wind(p, [wind, meridional], eddy.map(|v| 0.4 * wind_scale(c) * v), weight);
     let speed = wind_e.hypot(wind_n);
     // Fog: humid, calm air at night and in the morning (most at dawn), over the sinking belts' cool
     // seas the most, in patches.
@@ -241,7 +271,9 @@ pub fn weather_at(c: &Climate, p: DVec3, sun: DVec3, jd: f64) -> Weather {
         let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
         t * t * (3.0 - 2.0 * t)
     };
-    let early = if c.tidal_lock { 1.0 - p.dot(sun).abs() } else { (hour + 1.4 * c.day_hours.signum()).cos().max(0.0) };
+    let early = if c.tidal_lock { 1.0 - p.dot(sun).abs() } else {
+        weight * (hour + 1.4 * c.day_hours.signum()).cos().max(0.0) + (1.0 - weight) * std::f64::consts::FRAC_1_PI
+    };
     let calm = 1.0 - smooth(2.0, 9.0, speed);
     // Fog banks, not a veil: a tenth or so of the calm, humid places.
     let fog = c.humidity * c.humidity * calm * (0.2 + 0.8 * early) * (0.5 + 0.5 * (-belt).max(0.0)) * (1.0 - convection)
@@ -388,6 +420,30 @@ mod tests {
         let july = band_mul(&c, 12.0, sun_at(23.4), jd);
         let january = band_mul(&c, 12.0, sun_at(-23.4), jd);
         assert!(july > january + 0.2, "{july} {january}");
+    }
+
+    #[test]
+    fn winds_and_squalls_are_continuous_through_both_poles() {
+        for day_hours in [23.93, -8.3, 119.2] {
+            let climate = Climate { day_hours, ..earth() };
+            let sun = sun_at(28.);
+            let sample = |p: DVec3| {
+                let w = weather_at(&climate, p, sun, 2_461_000.4);
+                let east = DVec3::Y.cross(p).normalize_or(DVec3::NEG_Z);
+                let v = east * w.wind[0] as f64 + p.cross(east) * w.wind[1] as f64;
+                (v, w)
+            };
+            for axis in [DVec3::Y, DVec3::NEG_Y] {
+                let (centre, pole) = sample(axis);
+                for i in 0..24 {
+                    let offset = dir_at(0., i as f64 * std::f64::consts::TAU / 24.);
+                    let (v, w) = sample((axis + offset * 1e-7).normalize());
+                    assert!(v.distance(centre) < 0.0002, "{day_hours} {axis} {i} {v} {centre}");
+                    assert!((w.precip - pole.precip).abs() < 0.00001);
+                    assert!((w.fog - pole.fog).abs() < 0.00001);
+                }
+            }
+        }
     }
 
     #[test]

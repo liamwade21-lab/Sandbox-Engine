@@ -424,6 +424,7 @@ impl Plugin for ShipPlugin {
                     .chain()
                     .in_set(UniverseSet::Camera)
                     .after(crate::camera::travel_and_move)
+                    .after(crate::ocean::OceanAdvance)
                     .before(crate::camera::sync_camera_transform),
             )
             .add_systems(
@@ -1419,7 +1420,7 @@ impl BodyInfo<'_> {
 
 pub(crate) fn body_mass(data: &SeData, obj: ObjectRef, radius: f64) -> f64 {
     let m = match obj {
-        ObjectRef::Body(i) => data.catalog.bodies.get(i as usize).map(|b| b.mass_kg).unwrap_or(0.0),
+        ObjectRef::Body(i) => data.catalog.bodies.get(i as usize).map(se_core::liquid::physical_mass_kg).unwrap_or(0.0),
         ObjectRef::Star(i) => data.catalog.stars.get(i as usize).map(|s| s.mass_kg).unwrap_or(0.0),
         _ => 0.0,
     };
@@ -1462,6 +1463,7 @@ fn ship_physics(
     body_q: Query<(&SystemBody, Option<&Terrain>)>,
     overrides: Res<crate::throw::BodyOverrides>,
     mut ships: Query<(&mut Ship, &mut UPosition, &mut UOrientation)>,
+    mut sb: ResMut<crate::sandbox::Sandbox>,
 ) {
     let Some(entity) = flight.ship else { return };
     let Ok((mut ship, mut upos, mut urot)) = ships.get_mut(entity) else { return };
@@ -1723,7 +1725,18 @@ fn ship_physics(
             Some(b) => {
                 // The ground under the ship may be refined (or fall away) as terrain loads.
                 let mut kept = l;
-                let on_ground = settle_landed(&mut kept, ground_radius_local(b, l.local_pos), ship.clearance, flight.collisions);
+                // A ship resting on the sea follows both crests and
+                // troughs. Terrain's drop tolerance would leave it
+                // suspended after every passing crest.
+                let support = crate::ocean::vehicles::support(b.radius, b.shape, b.terrain, l.local_pos);
+                let on_ground = if let Some(s) = support.filter(|s| s.afloat && flight.collisions) {
+                    kept.local_pos = l.local_pos.normalize_or(DVec3::Y) * (s.radial + ship.clearance);
+                    kept.level = Some(s.level);
+                    true
+                } else {
+                    let ground = support.map_or_else(|| ground_on(b.radius, b.shape, b.terrain, l.local_pos), |s| s.ground());
+                    settle_landed(&mut kept, ground, ship.clearance, flight.collisions)
+                };
                 ship.landed = on_ground.then_some(kept);
                 pos = b.pos.offset_m(b.orient * kept.local_pos);
                 urot.0 = (b.orient * l.local_rot).normalize();
@@ -1804,6 +1817,7 @@ fn ship_physics(
 
     // --- Integration -----------------------------------------------------------------------------
     let sync = flight.sync_velocity;
+    let start = pos;
     let mut aero_accel = DVec3::ZERO;
     if !skip_integration {
         // Steps no longer than SE's PhysicsTick times the ship's time rate.
@@ -1844,6 +1858,28 @@ fn ship_physics(
     }
     if flight.sync_velocity && (vel - ref_vel).length() < 0.05 {
         flight.sync_velocity = false;
+    }
+
+    // The water needs the incoming speed, before a crash takes it out.
+    // Subtract translation and spin over this integration interval only.
+    // A warp, a parked ship or a cheat with collisions off leaves no trail.
+    if !skip_integration && flight.collisions && boost <= 1.
+        && let Some((b, t)) = body_q.iter().find_map(|(b, t)| {
+            let t = t?;
+            (!b.gone && t.sea.is_some()).then_some((b, t))
+        }) {
+        let rel = pos.delta_m(b.pos);
+        let turn = b.orient.inverse();
+        let drift = body_velocity(&eph, b.obj, &sim) + body_spin(&eph, b.obj, &sim).cross(rel);
+        let hull = |p: DVec3| p - p.normalize_or(DVec3::Y) * ship.clearance;
+        let to = hull(turn * rel);
+        let pass = crate::ocean::vehicles::Pass {
+            from: hull(turn * (rel - pos.delta_m(start) + drift * ship_dt)), to,
+            velocity: turn * (vel - drift), mass_kg: design.mass_kg as f32,
+            radius_m: (0.15 * design.length_m).clamp(0.2, 100.) as f32,
+        };
+        let stopped = crate::ocean::sample(b, t, to).is_some_and(|s| s.depth_m >= 0.);
+        pass.sweep(b, t, stopped, &mut sb.water_events);
     }
 
     // --- Ground contact -----------------------------------------------------------------------------
@@ -2090,13 +2126,20 @@ fn surface_radius_local(b: &BodyInfo, local: DVec3) -> f64 {
 }
 
 fn surface_radius_on(radius: f64, shape: DVec3, terrain: Option<&Terrain>, local: DVec3) -> f64 {
-    ground_on(radius, shape, terrain, local).0
+    flight_ground(radius, shape, terrain, local).0
 }
 
 /// [`surface_radius_local`] and the level of the terrain node the ground comes from, `None` on the
 /// bare ellipsoid (no terrain, or none loaded there).
 fn ground_radius_local(b: &BodyInfo, local: DVec3) -> (f64, Option<u8>) {
-    ground_on(b.radius, b.shape, b.terrain, local)
+    flight_ground(b.radius, b.shape, b.terrain, local)
+}
+
+/// Controllers sample individual waves. Navigation, landing and acoustic
+/// queries can use the smoother tidal surface from `ground_on`.
+pub(crate) fn flight_ground(radius: f64, shape: DVec3, terrain: Option<&Terrain>, local: DVec3) -> (f64, Option<u8>) {
+    crate::ocean::vehicles::support(radius, shape, terrain, local)
+        .map_or_else(|| ground_on(radius, shape, terrain, local), |s| s.ground())
 }
 
 pub(crate) fn ground_on(radius: f64, shape: DVec3, terrain: Option<&Terrain>, local: DVec3) -> (f64, Option<u8>) {

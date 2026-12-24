@@ -86,7 +86,7 @@ pub(crate) fn wind_at(data: &crate::data::SeData, body: &SystemBody, terrain: &T
     east * w[0] as f64 + north * w[1] as f64
 }
 
-fn climate(data: &crate::data::SeData, body: &SystemBody, terrain: &Terrain) -> Climate {
+pub(crate) fn climate(data: &crate::data::SeData, body: &SystemBody, terrain: &Terrain) -> Climate {
     use se_core::rotation::RotationModel;
     let day_hours = match body.obj {
         se_core::catalog::ObjectRef::Body(i) => match &data.catalog.bodies[i as usize].rotation {
@@ -97,7 +97,7 @@ fn climate(data: &crate::data::SeData, body: &SystemBody, terrain: &Terrain) -> 
         _ => 24.0,
     };
     let humidity = if terrain.has_ocean { 0.4 + 0.6 * terrain.proc.ocean_fraction.clamp(0.0, 1.0) } else { 0.25 };
-    Climate { seed: terrain.proc.seed, day_hours, radius_m: terrain.radius, humidity, tidal_lock: terrain.tidal_lock }
+    Climate { seed: terrain.proc.seed, day_hours, radius_m: terrain.radius, humidity, tidal_lock: terrain.stellar_lock }
 }
 
 /// The derived maps kept around the date: made ahead in time's direction, the pair around the date
@@ -275,14 +275,15 @@ const FALL_MPS: [f64; 6] = [5.7, 7.4, 9.0, 0.65, 1.0, 1.45];
 const WIND_SHARE: [f64; 6] = [0.8, 0.65, 0.5, 0.78, 0.65, 0.5];
 const PARTICLE_PERIOD_M: f64 = 32.0;
 
-fn particle_phases(offsets: &mut [DVec3; 6], camera: DVec3, wind: DVec3, dt: f64) -> [Vec4; 6] {
+fn particle_phases(offsets: &mut [DVec3; 6], camera: DVec3, wind: DVec3, dt: f64, fall: f64) -> [Vec4; 6] {
     let period = DVec3::splat(PARTICLE_PERIOD_M);
     let up = camera.normalize_or(DVec3::Y);
     let wind = (wind - up * up.dot(wind)).clamp_length_max(22.0);
     std::array::from_fn(|i| {
-        let velocity = wind * WIND_SHARE[i] - up * FALL_MPS[i];
+        let speed = FALL_MPS[i] * fall;
+        let velocity = wind * WIND_SHARE[i] - up * speed;
         offsets[i] = (offsets[i] + velocity * dt).rem_euclid(period);
-        (camera - offsets[i]).rem_euclid(period).as_vec3().extend(FALL_MPS[i] as f32)
+        (camera - offsets[i]).rem_euclid(period).as_vec3().extend(speed as f32)
     })
 }
 
@@ -368,7 +369,8 @@ pub(super) fn update_weather(
     let blend = if t.proc.kind.is_giant() || neutral_on() { maps.neutral(e, &mut images, &assets.derived) } else { maps.update(e, &c, sun, jd, time.rate, &mut images, &assets.derived) };
 
     let rel = cam.pos.delta_m(b.pos);
-    let cam_s = (b.orient.inverse() * rel) / b.drawn_shape();
+    let local = b.orient.inverse() * rel;
+    let cam_s = b.from_drawn(local);
     let key = Some(cloud_body.id);
     let (last_jd, last_seed) = (clock.last_jd, clock.seed_id);
     let mode = clock.advance(key, jd, time.rate, time.paused, real.delta_secs_f64(), rel.length() < LIVE_RADII * t.radius);
@@ -385,7 +387,7 @@ pub(super) fn update_weather(
     let mut motion = DVec3::ZERO;
     if mode == SimMode::Live && clock.seed_id == last_seed {
         let step = (wind * ((jd - last_jd) * DAY_S)).clamp_length_max(2_000.0);
-        let s = step / b.shape;
+        let s = b.from_shape(step);
         let giant = t.proc.kind.is_giant();
         drift.shape = drift_phase(drift.shape, s, if giant { GIANT_SHAPE_PERIOD_M } else { SHAPE_PERIOD_M });
         drift.detail = drift_phase(drift.detail, s, if giant { GIANT_DETAIL_PERIOD_M } else { DETAIL_PERIOD_M });
@@ -405,13 +407,28 @@ pub(super) fn update_weather(
         v.motion = motion.as_vec3().extend(0.0);
         let flag = |on: bool| on as u32 as f32;
         v.fx = Vec4::new(flag(switches.rain), flag(switches.lightning), flag(switches.fog), flag(switches.dust));
+        // Use the body-wide reservoir. Basing distant clouds on the viewer's
+        // local water temperature would move the phase boundary with the eye.
+        let mean = t.liquid.map_or(t.proc.mean_temperature(None), |l| {
+            b.temperature_k.filter(|k| k.is_finite() && *k > 0.).unwrap_or(l.temperature_k)
+        });
+        let molten = matches!(t.proc.kind, se_core::proc_surface::SurfaceKind::Lava);
+        let (phase, air) = precipitation::parameters(t.liquid, t.gravity, mean, molten);
+        v.condensate = phase;
+        v.rain_air = air;
         // Lightning peaks at about Earth's sunlight on the cloud around it.
-        v.fx2 = Vec4::new(drift.fx as f32, t.proc.temperature_k as f32, 0.6 * ATM_SUN_SCALE, debug_map() as u32 as f32);
+        v.fx2 = Vec4::new(drift.fx as f32, mean, 0.6 * ATM_SUN_SCALE, debug_map() as u32 as f32);
         // The transparent water pass leaves the seabed in the depth buffer. Use
         // the same sea level and collision exceptions as keep_camera_above_ground.
         let ocean = t.has_ocean && (t.dent().is_none() || t.sea_at(cam_s.normalize_or(DVec3::Y)) != Some(false));
-        v.wind = (wind / b.shape).as_vec3().extend(flag(ocean));
-        v.particle_phase = particle_phases(&mut drift.particles, cam_s, wind / b.shape, fx_dt);
+        v.wind = b.from_shape(wind).as_vec3().extend(flag(ocean));
+        if ocean && let Some(s) = crate::ocean::sample(b, t, local) {
+            // The ray stops at a radius on the terrain sphere. Reconstructing
+            // it from drawn immersion neglects flattening and lifts the floor
+            // by kilometres in orbit, cutting off the entire cloud layer.
+            v.ocean = Vec4::new(s.level_m as f32, s.depth_m as f32, 1., t.sea.as_deref().map_or(0., |s| s.liquid.ice));
+        }
+        v.particle_phase = particle_phases(&mut drift.particles, cam_s, b.from_shape(wind), fx_dt, air.z as f64);
         // (A gas giant's lightning is in its water clouds, about the main deck's base: -3.2 to -1.8
         // scale heights.)
         flash_h = if v.giant.x > 0.5 { Vec2::new(-3.2, -1.8) * v.giant.z } else { Vec2::new(v.cam2.z, v.atm_flags.w.min(v.cam2.z + 10_000.0)) };
@@ -721,13 +738,13 @@ mod tests {
         let camera = DVec3::new(0.03125, 6_378_123.875, 1.125);
         let wind = DVec3::new(8.0, 0.0, -3.0);
         let mut drift = [DVec3::ZERO; 6];
-        let initial = particle_phases(&mut drift, camera, wind, 0.0);
-        let moved = particle_phases(&mut drift, camera + DVec3::Y * 0.01, wind, 0.0);
+        let initial = particle_phases(&mut drift, camera, wind, 0.0, 1.);
+        let moved = particle_phases(&mut drift, camera + DVec3::Y * 0.01, wind, 0.0, 1.);
         assert!((moved[0].y - initial[0].y - 0.01).abs() < 0.00001);
         // One full box is a translation by the same physical field.
-        assert_eq!(particle_phases(&mut drift, camera + DVec3::X * PARTICLE_PERIOD_M, wind, 0.0), initial);
-        let phases = particle_phases(&mut drift, camera, wind, 0.5);
-        assert_eq!(particle_phases(&mut drift, camera, wind, 0.0), phases);
+        assert_eq!(particle_phases(&mut drift, camera + DVec3::X * PARTICLE_PERIOD_M, wind, 0.0, 1.), initial);
+        let phases = particle_phases(&mut drift, camera, wind, 0.5, 1.);
+        assert_eq!(particle_phases(&mut drift, camera, wind, 0.0, 1.), phases);
         let period = Vec3::splat(PARTICLE_PERIOD_M as f32);
         for i in 0..6 {
             let displacement = (initial[i].truncate() - phases[i].truncate() + period * 0.5).rem_euclid(period) - period * 0.5;
@@ -735,6 +752,18 @@ mod tests {
             assert!((displacement - expected).length() < 1e-5);
         }
         assert!(phases[3].w < phases[0].w);
+    }
+
+    #[test]
+    fn slower_condensate_keeps_the_same_particle_velocity_and_streak_speed() {
+        let camera = DVec3::Y * 2_575_008.;
+        let mut drift = [DVec3::ZERO; 6];
+        let scale = 0.215;
+        let rain = particle_phases(&mut drift, camera, DVec3::ZERO, 0.5, scale);
+        for i in 0..6 {
+            assert!((rain[i].w - (scale * FALL_MPS[i]) as f32).abs() < 1e-6);
+            assert!((rain[i].y - 0.5 * rain[i].w).abs() < 1e-5);
+        }
     }
 
     #[test]

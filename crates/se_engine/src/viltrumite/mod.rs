@@ -281,6 +281,8 @@ pub struct Hero {
     pub shadow_off: bool,
     /// He came down on the sea with keys held: they count again once let go.
     pub keys_up_first: bool,
+    /// Follow crests and troughs only after a real sea landing.
+    pub sea_hover: Option<ObjectRef>,
     /// Ctrl took him to a stop with nothing to stand on (a giant's floor, a star): he stays there until it's let go. (One key,
     /// not `keys_up_first`: dived there with Ctrl and W, letting go of Ctrl alone flies on along W.)
     pub ctrl_up_first: bool,
@@ -402,6 +404,7 @@ impl Default for Hero {
             soil_off: false,
             shadow_off: false,
             keys_up_first: false,
+            sea_hover: None,
             ctrl_up_first: false,
             carried_from: None,
             hold_body: false,
@@ -482,6 +485,7 @@ fn hand_back(
     (mut probe, mut probe_dev): (ResMut<crate::scatter::probe::BuildingProbe>, ResMut<breakable::ProbeDev>),
 ) {
     hero.placed = false;
+    hero.sea_hover = None;
     hero.snow_gait = default();
     breakable::probe_off(&mut probe, &mut probe_dev);
     *soil = default();
@@ -552,14 +556,17 @@ pub(crate) fn dev_keys(mut dev: ResMut<DevKeys>, mut keys: ResMut<ButtonInput<Ke
     if dev.keys.is_empty() && dev.buttons.is_empty() {
         return;
     }
+    // A scripted hold spans the full interval, including a native focus
+    // change that clears ButtonInput between frames. Only restore missing
+    // presses. A held key must not retrigger edge based actions each tick.
+    for k in &dev.keys {
+        if !keys.pressed(*k) { keys.press(*k); }
+    }
+    for b in &dev.buttons {
+        if !buttons.pressed(*b) { buttons.press(*b); }
+    }
     if !dev.pressed {
         dev.pressed = true;
-        for k in &dev.keys {
-            keys.press(*k);
-        }
-        for b in &dev.buttons {
-            buttons.press(*b);
-        }
         return;
     }
     dev.left -= time.delta_secs_f64();
@@ -824,6 +831,10 @@ fn log_state(
         .map_or("no body near".to_string(), |(b, t)| {
             let info = crate::ship::BodyInfo { obj: b.obj, pos: b.pos, orient: b.orient, radius: b.radius_m, shape: b.shape, gm: 0.0, terrain: t };
             let local = frames::to_local(&info, hero.world.0);
+            if let Some(s) = crate::ocean::vehicles::support(info.radius, info.shape, info.terrain, local).filter(|s| s.afloat) {
+                let gap = local.length() - s.radial - tune::STAND_M;
+                info!("hero: soles {:.3} m above {}. Sea hover {}", gap, if s.ice { "ice" } else { "water" }, hero.sea_hover == Some(b.obj));
+            }
             format!(
                 "nearest {}: {:.3} m over its radius, in the sphere frame; attaches under {:.0} m, {:.0} m/s of ground under him; looking {:.1} degrees over its horizon",
                 data.catalog.display_name(b.obj),
@@ -885,6 +896,47 @@ fn log_state(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn timed_controls_survive_an_input_reset_then_release_once() {
+        let mut app = App::new();
+        app.init_resource::<DevKeys>()
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<ButtonInput<MouseButton>>()
+            .init_resource::<Time<Real>>()
+            .add_systems(PreUpdate, dev_keys.run_if(dev_keys_held));
+        let w = KeyCode::KeyW;
+        let ctrl = KeyCode::ControlLeft;
+        let left = MouseButton::Left;
+        let world = app.world_mut();
+        world.resource_mut::<Time<Real>>().advance_by(std::time::Duration::from_millis(100));
+        dev_command(world, "keys w+ctrl+lmb 0.25");
+        world.run_schedule(PreUpdate);
+        assert!(world.resource::<ButtonInput<KeyCode>>().just_pressed(w));
+        assert!(world.resource::<ButtonInput<KeyCode>>().pressed(ctrl));
+        assert!(world.resource::<ButtonInput<MouseButton>>().just_pressed(left));
+        world.resource_mut::<ButtonInput<KeyCode>>().clear();
+        world.resource_mut::<ButtonInput<MouseButton>>().clear();
+        world.run_schedule(PreUpdate);
+        assert!(!world.resource::<ButtonInput<KeyCode>>().just_pressed(w));
+        assert!(!world.resource::<ButtonInput<MouseButton>>().just_pressed(left));
+        // Native focus loss clears physical input mid capture.
+        world.resource_mut::<ButtonInput<KeyCode>>().reset_all();
+        world.resource_mut::<ButtonInput<MouseButton>>().reset_all();
+        world.run_schedule(PreUpdate);
+        assert!(world.resource::<ButtonInput<KeyCode>>().pressed(w));
+        assert!(world.resource::<ButtonInput<KeyCode>>().pressed(ctrl));
+        assert!(world.resource::<ButtonInput<MouseButton>>().pressed(left));
+        world.run_schedule(PreUpdate);
+        assert!(world.resource::<ButtonInput<KeyCode>>().pressed(w));
+        world.run_schedule(PreUpdate);
+        assert!(world.resource::<ButtonInput<KeyCode>>().just_released(w));
+        assert!(world.resource::<ButtonInput<KeyCode>>().just_released(ctrl));
+        assert!(world.resource::<ButtonInput<MouseButton>>().just_released(left));
+        world.resource_mut::<ButtonInput<KeyCode>>().clear();
+        world.run_schedule(PreUpdate);
+        assert!(!world.resource::<ButtonInput<KeyCode>>().just_released(w));
+    }
 
     #[test]
     fn keys_have_the_names_a_test_uses() {
