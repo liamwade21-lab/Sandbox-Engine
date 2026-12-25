@@ -4,10 +4,12 @@
 
 * New for Omni-Man: raymarched vapour, shock waves that bend the view, trails, fire at re-entry, craters that are real holes with flying
   rock, dust in each ground's own colour, bending trees, parted clouds, broken windows, a camera with weight, and sound made live.
-* What each of the twelve passes changed is in `docs/viltrumite-overhaul.md`. The rules for working on it are in the mod's `CLAUDE.md`.
-* State: 2,372 tests pass, the release exe is built, and a separate review's findings are fixed. At 3440 x 1440 the effects add up to about
+* The user played it and asked for four changes, all done and filmed: no more little rocks trickling down after a slam, a calm camera when
+  the mouse hardly moves, the camera further out while he's in fire, and a slight warp past light speed (about 1 ms a frame while it shows).
+* What each of the fifteen passes changed is in `docs/viltrumite-overhaul.md`. The rules for working on it are in the mod's `CLAUDE.md`.
+* State: 2,374 tests pass, the release exe is built, and a separate review's findings are fixed. At 3440 x 1440 the effects add up to about
   2 ms of graphics time a frame while they show, and nothing in a hover.
-* Not tried in the game yet: gas giants, time x1000, a clap on a beach. The sound was measured, never heard: ask the user how it feels.
+* Not tried in the game yet: blows on gas giants (only the fire, over Saturn), time x1000, a clap on a beach. The sound was measured, never heard.
 
 ## Earlier Sandbox Engine 1.9.0
 

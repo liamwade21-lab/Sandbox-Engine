@@ -12,7 +12,7 @@
 //! and upscales it back over the whole main texture (no flip). SE draws only its solid objects at this
 //! resolution; Bevy's main pass cannot be split, so the port's stars and sprites are upscaled too (their
 //! pixel sizes still follow the window, `view.viewport`). Off while the warp pass reads the depth
-//! buffer and in the cube-map projections. Not ported: the checkerboard modes 12 and 13 (drawn as
+//! buffer (a ship's; the faint one takes it as it is) and in the cube-map projections. Not ported: the checkerboard modes 12 and 13 (drawn as
 //! bicubic CAS) and `SolidTemporalUpscale` (kept as read).
 
 use bevy::camera::{CameraUpdateSystems, MainPassResolutionOverride};
@@ -114,16 +114,16 @@ pub struct SolidUpscale {
 }
 
 impl SolidUpscale {
-    fn low(&self) -> UVec2 {
+    pub(crate) fn low(&self) -> UVec2 {
         UVec2::new(self.size.x as u32, self.size.y as u32)
     }
 
-    fn full(&self) -> UVec2 {
+    pub(crate) fn full(&self) -> UVec2 {
         UVec2::new(self.size.z as u32, self.size.w as u32)
     }
 
     /// Drawn at a reduced size this frame.
-    fn active(&self) -> bool {
+    pub(crate) fn active(&self) -> bool {
         self.params.w > 0.0 && self.low() != self.full() && self.low().cmpgt(UVec2::ONE).all()
     }
 }
@@ -212,7 +212,7 @@ fn sync_upscale(
 struct LowTexture(CachedTexture);
 
 /// The main pass size: reduced while the view is the size the settings were computed for, the warp pass
-/// (which reads the depth buffer at full size) is off and the upscale pipelines are ready (else the
+/// (which reads the depth buffer at full size, but for a faint one) is off and the upscale pipelines are ready (else the
 /// frame would show the small pass in a corner while they compile).
 fn prepare_upscale(
     mut commands: Commands,
@@ -224,14 +224,14 @@ fn prepare_upscale(
         &ExtractedCamera,
         &SolidUpscale,
         Option<&MainPassResolutionOverride>,
-        Has<crate::ship::warp::WarpBubble>,
+        Option<&crate::ship::warp::WarpBubble>,
     )>,
 ) {
     let ready = pipeline.is_some_and(|p| {
         pipeline_cache.get_render_pipeline(p.fxaa).is_some() && pipeline_cache.get_render_pipeline(p.upscale).is_some()
     });
     for (entity, camera, up, current, warp) in &views {
-        let on = ready && up.active() && !warp && camera.physical_viewport_size == Some(up.full());
+        let on = ready && up.active() && warp.is_none_or(|w| w.faint()) && camera.physical_viewport_size == Some(up.full());
         if !on {
             if current.is_some() {
                 commands.entity(entity).remove::<(MainPassResolutionOverride, LowTexture)>();

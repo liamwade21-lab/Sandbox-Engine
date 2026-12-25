@@ -162,7 +162,7 @@ fn parts(what: What, h: f32) -> Vec<Part> {
         What::Stack => vec![Part(Crack, 1.0, 1.0 - 0.05 * h, 0.0, open, 0.9), Part(Body, 1.15, 0.94 - 0.05 * h, 0.003, open, 0.8), Part(Tear, 0.6, 1.1, 0.0, open, 0.4), Part(Roll, 1.0, 0.92, 0.07, 1100.0, 0.0), Part(Rush, 0.6, 0.9, 0.03, 7000.0, 0.2)],
         What::Launch => {
             let k = 0.4 + 0.6 * h;
-            vec![Part(Thud, 0.95 * k, 1.05 - 0.15 * h, 0.0, open, 0.5), Part(Crunch, 0.5 * k, 1.0, 0.0, 9000.0, 0.3), Part(Rush, 0.85 * k, 1.05, 0.0, open, 0.35), Part(Tear, 0.3 * h, 0.9, 0.01, open, 0.3), Part(Rubble, 0.28 * h, 1.1, 0.05, 7000.0, 0.1)]
+            vec![Part(Thud, 0.95 * k, 1.05 - 0.15 * h, 0.0, open, 0.5), Part(Crunch, 0.5 * k, 1.0, 0.0, 9000.0, 0.3), Part(Rush, 0.85 * k, 1.05, 0.0, open, 0.35), Part(Tear, 0.3 * h, 0.9, 0.01, open, 0.3)]
         }
         What::Push => vec![Part(Rush, 0.4 * h, 1.25, 0.0, 9000.0, 0.15), Part(Thud, 0.3 * h, 1.5, 0.0, 700.0, 0.1)],
         What::Slow => vec![Part(Rush, 0.42, 0.62, 0.0, 3200.0, 0.2), Part(Body, 0.3, 1.3, 0.0, 500.0, 0.2)],
@@ -171,15 +171,15 @@ fn parts(what: What, h: f32) -> Vec<Part> {
         What::PunchWall => vec![Part(Smack, 0.9, 0.85, 0.0, open, 0.5), Part(Crunch, 0.8, 1.15, 0.0, open, 0.35), Part(Thud, 0.6, 1.2, 0.0, 3000.0, 0.3)],
         What::Charged => {
             let k = 0.6 + 0.4 * h;
-            vec![Part(Smack, 1.0, 0.72, 0.0, open, 0.6), Part(Crack, 0.62 * k, 0.8, 0.0, 9000.0, 0.7), Part(Thud, 1.05 * k, 0.85, 0.002, open, 0.6), Part(Crunch, 0.75 * k, 0.8, 0.004, open, 0.3), Part(Rubble, 0.5 * k, 0.9, 0.12, open, 0.1), Part(Earth, 0.3, 0.8, 0.05, open, 0.0), Part(Roll, 0.45 * h, 1.1, 0.12, 700.0, 0.0)]
+            vec![Part(Smack, 1.0, 0.72, 0.0, open, 0.6), Part(Crack, 0.62 * k, 0.8, 0.0, 9000.0, 0.7), Part(Thud, 1.05 * k, 0.85, 0.002, open, 0.6), Part(Crunch, 0.75 * k, 0.8, 0.004, open, 0.3), Part(Roll, 0.45 * h, 1.1, 0.12, 700.0, 0.0)]
         }
         What::Smash => {
             let k = h.clamp(0.3, 2.5);
             let deep = 1.12 - 0.17 * k;
-            vec![Part(Thud, 1.1, deep, 0.0, open, 0.7), Part(Crunch, 0.9, deep, 0.0, open, 0.4), Part(Crack, 0.3 * k.min(1.5), 0.7, 0.0, 6000.0, 0.6), Part(Rubble, 0.62, 0.8 + 0.2 * deep, 0.16, open, 0.12), Part(Earth, 0.42, 0.85, 0.06, open, 0.0), Part(Roll, 0.34 * k, 1.05, 0.1, 620.0, 0.0), Part(Body, 0.5 * (k - 0.8).max(0.0), 0.9, 0.0, open, 0.4)]
+            vec![Part(Thud, 1.1, deep, 0.0, open, 0.7), Part(Crunch, 0.9, deep, 0.0, open, 0.4), Part(Crack, 0.3 * k.min(1.5), 0.7, 0.0, 6000.0, 0.6), Part(Roll, 0.34 * k, 1.05, 0.1, 620.0, 0.0), Part(Body, 0.5 * (k - 0.8).max(0.0), 0.9, 0.0, open, 0.4)]
         }
         What::Clap => vec![Part(Clap, 1.0, 1.12 - 0.22 * h, 0.0, open, 1.0), Part(Body, 0.55 + 0.5 * h, 1.12 - 0.12 * h, 0.003, open, 0.7), Part(Tear, 0.2 + 0.3 * h, 0.8, 0.01, open, 0.4), Part(Rush, 0.3 + 0.35 * h, 0.8, 0.03, 8000.0, 0.2), Part(Roll, 0.25 + 0.65 * h, 1.0, 0.08, 900.0, 0.0)],
-        What::Collapse => vec![Part(Thud, 0.9, 0.8, 0.0, open, 0.5), Part(Crunch, 1.0, 0.7, 0.0, open, 0.4), Part(Crunch, 0.7, 0.55, 0.22, 7000.0, 0.3), Part(Rubble, 1.0, 0.62, 0.05, open, 0.15), Part(Rubble, 0.8, 0.85, 0.6, 9000.0, 0.15), Part(Earth, 0.5, 0.7, 0.3, open, 0.0), Part(Glass, 0.3, 0.95, 0.03, open, 0.1), Part(Roll, 0.4, 0.8, 0.1, 500.0, 0.0)],
+        What::Collapse => vec![Part(Thud, 0.9, 0.8, 0.0, open, 0.5), Part(Crunch, 1.0, 0.7, 0.0, open, 0.4), Part(Crunch, 0.7, 0.55, 0.22, 7000.0, 0.3), Part(Crunch, 0.6, 0.42, 0.5, 3000.0, 0.2), Part(Earth, 0.5, 0.7, 0.3, open, 0.0), Part(Glass, 0.3, 0.95, 0.03, open, 0.1), Part(Roll, 0.4, 0.8, 0.1, 500.0, 0.0)],
         What::Splash => vec![Part(Thud, 0.7 * h, 1.2, 0.0, 900.0, 0.3), Part(Earth, 0.8 * h, 0.7, 0.0, open, 0.1), Part(Rush, 0.5 * h, 0.8, 0.0, 6000.0, 0.1)],
         What::Step => vec![Part(Thud, 0.42 * h, 1.5, 0.0, 2600.0, 0.12), Part(Crunch, 0.2 * h, 1.4, 0.0, 6000.0, 0.05)],
         What::Windows => vec![Part(Glass, 0.7, 1.0, 0.03, open, 0.2), Part(Glass, 0.5, 0.86, 0.14, 9000.0, 0.2)],

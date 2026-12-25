@@ -16,9 +16,10 @@ import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
 import super::accretion_disk::{linearstep, sstep};
 
 struct Warp {
-    // tan(fov/2) horizontally / vertically, environment map valid (1), unused.
+    // tan(fov/2) horizontally / vertically, environment map valid (1; -1: a faint bubble, which needs none), unused.
     view: vec4<f32>,
-    // Columns of the view -> world (environment) rotation.
+    // Columns of the view -> world (environment) rotation; sky0.w: a faint bubble's strength, sky1.w: the depth past which nothing is him;
+    // sky2.w, bub0.w: how much of the depth texture the solids were drawn on; bub1.w: how big he looks (the tangent of half of it).
     sky0: vec4<f32>,
     sky1: vec4<f32>,
     sky2: vec4<f32>,
@@ -370,10 +371,130 @@ fn geometry_ms(uv: vec2<f32>, dims: vec2<f32>, radius: i32) -> bool {
     return d > 0.0;
 }
 
+// ---- The faint bubble (warp.rs `Faint`: the hero past light, not a ship) ----
+// The same bent directions, held on the screen: at its edges nothing moves, so no environment map is needed and no seam shows; between
+// them and the way ahead the sky is drawn out, as in the ships' tunnel. Stars leave a short line along it. He is never bent and never
+// copied; all that's far goes together, a sun's disc with its glare (left behind, there were two suns).
+
+// How far the sky is pulled, of what the metric says; how long the lines are (of the way from the point ahead, and at most, in screen
+// heights), how bright, and how many samples each way.
+const FAINT_PULL: f32 = 0.7;
+const FAINT_LINE: f32 = 0.032;
+const FAINT_LINE_MOST: f32 = 0.017;
+const FAINT_LINE_LIGHT: f32 = 0.5;
+const FAINT_TAPS: i32 = 11;
+const HIS_ROUND = array<vec2<i32>, 13>(vec2<i32>(0, 0), vec2<i32>(-1, -1), vec2<i32>(1, -1), vec2<i32>(-1, 1), vec2<i32>(1, 1), vec2<i32>(-2, 0),
+    vec2<i32>(2, 0), vec2<i32>(0, -2), vec2<i32>(0, 2), vec2<i32>(-2, -2), vec2<i32>(2, -2), vec2<i32>(-2, 2), vec2<i32>(2, 2));
+
+// Where this pixel's sky is read.
+fn faint_land(s: Sampled, uv: vec2<f32>) -> vec2<f32> {
+    if !s.land.on {
+        return uv;
+    }
+    let edge = min(uv, vec2<f32>(1.0) - uv);
+    let held = smoothstep(0.0, 0.34, edge.x) * smoothstep(0.0, 0.34, edge.y);
+    // It eases off round him: the sky pulled past his edge from behind him left his outline standing beside him.
+    let w = warp;
+    let off = (uv - to_screen(w, transpose(bubble_rot(w)) * (-w.eye.xyz)).uv) * vec2<f32>(w.view.x / w.view.y, 1.0);
+    let clear = smoothstep(0.8, 2.6, length(off) * 2.0 * w.view.y / w.bub1.w);
+    return clamp(uv + clamp(s.land.uv - uv, vec2<f32>(-0.2), vec2<f32>(0.2)) * held * clear * FAINT_PULL, vec2<f32>(0.0), vec2<f32>(1.0));
+}
+
+// One way along the line through `at` (uv): away from the point he goes to, or comes from.
+fn faint_line(at: vec2<f32>) -> vec2<f32> {
+    let w = warp;
+    var ahead = vec3<f32>(w.bub0.x, w.bub1.x, w.bub2.x);
+    ahead = select(ahead, -ahead, ahead.z > 0.0);
+    let wide = w.view.x / w.view.y;
+    // (From the side that point is far off the screen: the lines are then all but parallel.)
+    let to = (at - to_screen(w, ahead).uv) * vec2<f32>(wide, 1.0);
+    let far = length(to);
+    return to / max(far, 1e-4) * min(far * FAINT_LINE, FAINT_LINE_MOST) / vec2<f32>(wide, 1.0) * w.sky0.w;
+}
+
+fn faint_colour(s: Sampled, sky: vec3<f32>, line: vec3<f32>) -> vec4<f32> {
+    let pp = clamp(s.pass_param, 0.5, 2.0);
+    let shift = pow(pp, -3.0) * pow(color_temperature(6700.0 * pow(pp, -0.15)) / color_temperature(6700.0), vec3<f32>(10.0));
+    let c = max(sky, line * FAINT_LINE_LIGHT * warp.sky0.w) * shift;
+    return vec4<f32>(min(select(c, vec3<f32>(0.0), c != c), vec3<f32>(60000.0)), s.original.a);
+}
+
+fn faint_sample(at: vec2<f32>) -> vec3<f32> {
+    return textureSampleLevel(scene, lin, at, 0.0).rgb;
+}
+
+// He's at this pixel or beside it: his edges are blended with the sky, and must no more be copied than he is.
+fn his(uv: vec2<f32>, dims: vec2<f32>) -> bool {
+    // (The solids may be drawn smaller, in the corner of their depth, and drawn up since: that spreads his edges by two of its texels.)
+    let low = dims * vec2<f32>(warp.sky2.w, warp.bub0.w);
+    let c = texel(uv, low);
+    var d = 0.0;
+    for (var i = 0; i < 13; i = i + 1) {
+        d = max(d, textureLoad(depth, clamp(c + HIS_ROUND[i], vec2<i32>(0), vec2<i32>(low) - vec2<i32>(1)), 0));
+    }
+    return d > warp.sky1.w;
+}
+
+fn faint(s: Sampled, uv: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
+    if his(uv, dims) {
+        return s.original;
+    }
+    let at = faint_land(s, uv);
+    let sky = select(faint_sample(at), s.original.rgb, his(at, dims));
+    let along = faint_line(at) / f32(FAINT_TAPS);
+    var line = vec3<f32>(0.0);
+    for (var i = -FAINT_TAPS; i <= FAINT_TAPS; i = i + 1) {
+        let p = at + along * f32(i);
+        let k = 1.0 - abs(f32(i)) / f32(FAINT_TAPS + 1);
+        if i != 0 && all(p == clamp(p, vec2<f32>(0.0), vec2<f32>(1.0))) {
+            let c = faint_sample(p) * k;
+            if any(c > line) && !his(p, dims) {
+                line = max(line, c);
+            }
+        }
+    }
+    return faint_colour(s, sky, line);
+}
+
+fn his_ms(uv: vec2<f32>, dims: vec2<f32>) -> bool {
+    // (The solids may be drawn smaller, in the corner of their depth, and drawn up since: that spreads his edges by two of its texels.)
+    let low = dims * vec2<f32>(warp.sky2.w, warp.bub0.w);
+    let c = texel(uv, low);
+    var d = 0.0;
+    for (var i = 0; i < 13; i = i + 1) {
+        d = max(d, textureLoad(depth_ms, clamp(c + HIS_ROUND[i], vec2<i32>(0), vec2<i32>(low) - vec2<i32>(1)), 0));
+    }
+    return d > warp.sky1.w;
+}
+
+fn faint_ms(s: Sampled, uv: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
+    if his_ms(uv, dims) {
+        return s.original;
+    }
+    let at = faint_land(s, uv);
+    let sky = select(faint_sample(at), s.original.rgb, his_ms(at, dims));
+    let along = faint_line(at) / f32(FAINT_TAPS);
+    var line = vec3<f32>(0.0);
+    for (var i = -FAINT_TAPS; i <= FAINT_TAPS; i = i + 1) {
+        let p = at + along * f32(i);
+        let k = 1.0 - abs(f32(i)) / f32(FAINT_TAPS + 1);
+        if i != 0 && all(p == clamp(p, vec2<f32>(0.0), vec2<f32>(1.0))) {
+            let c = faint_sample(p) * k;
+            if any(c > line) && !his_ms(p, dims) {
+                line = max(line, c);
+            }
+        }
+    }
+    return faint_colour(s, sky, line);
+}
+
 @fragment
 fn render(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let dims = vec2<f32>(textureDimensions(scene));
     let s = prepare(in.position.xy, in.uv);
+    if warp.view.z < 0.0 {
+        return faint(s, in.uv, dims);
+    }
     if s.alpha <= 0.0 {
         return s.original;
     }
@@ -384,6 +505,9 @@ fn render(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
 fn render_ms(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let dims = vec2<f32>(textureDimensions(scene));
     let s = prepare(in.position.xy, in.uv);
+    if warp.view.z < 0.0 {
+        return faint_ms(s, in.uv, dims);
+    }
     if s.alpha <= 0.0 {
         return s.original;
     }

@@ -48,3 +48,7 @@ give its exe a folder of its own under `.optimize/scratch` with its own `assets/
 * Pass 14 (the checker's review): the blur still copied his boots into the ground in the super run; bent trees and parted clouds stayed for good
   when the mod was turned off; on a hillside the crater he walked in was not quite the one drawn; old echoes came back after silence; a hole past
   the 16th could be fallen into but not seen; a grown crater jumped. All fixed. Not tried in the game: giants, time x1000 and a clap on a beach.
+* Pass 15 (the user, after playing): the stones trickling down after a hard landing are gone from the sound. A small move of the mouse no longer
+  throws him across the view: the camera, his bank and his cape went by the pull of a turn, which grows with his speed (a 2 degree nudge at
+  21 km/s moved him 8 degrees; now 0.3 at any speed). The camera backs out of the fire, which also thins out near the lens. Past light, a faint
+  version of the ships' warp. On the way: his edges were copied into the bent sky (a red outline), the Sun was drawn twice, and (the checker's find) he was smeared along the star lines; all fixed.

@@ -450,7 +450,9 @@ fn trail_colour(in: VertexOut) -> vec4<f32> {
 fn march_plasma(pixel: vec2<f32>, d: vec3<f32>, far: f32) -> vec4<f32> {
     let b = plasma_ball();
     let span = sphere_span(b.xyz, b.w, d);
-    let t0 = max(span.x, 0.2);
+    // None of it round the lens: what trails back past the camera only hid the view (the user, 2026-12-25).
+    let lens = length(air.him.xyz);
+    let t0 = max(span.x, 0.22 * lens);
     let t1 = min(span.y, far);
     if t1 <= t0 {
         return vec4<f32>(0.0);
@@ -475,8 +477,13 @@ fn march_plasma(pixel: vec2<f32>, d: vec3<f32>, far: f32) -> vec4<f32> {
             let n = noise_at(dir * 0.33 + air.along.xyz * (0.075 * s / size - 1.3 * clock));
             let fine = noise_at(q * 0.31 / size + air.along.xyz * (-2.6 * clock));
             let torn = smoothstep(0.0, 3.5 * size, s);
-            let off = (r - shock * (1.0 - 0.3 * torn * (n.r - 0.35))) / (size * (0.07 + 0.075 * s));
-            let sheet = exp(-off * off) * mix(1.0, 2.2 * smoothstep(0.4, 0.85, 0.6 * n.g + 0.55 * fine.b), torn);
+            // (No thinner than the march can see, and as much fainter: at his nose it fell between the steps and showed as specks.)
+            let gone = exp(-s * 1.7 / size);
+            let steep = 0.83 * gone / sqrt(max(1.0 - gone, 0.02));
+            let thin = size * (0.07 + 0.075 * s) * sqrt(1.0 + steep * steep);
+            let thick = max(thin, 0.75 * step);
+            let off = (r - shock * (1.0 - 0.3 * torn * (n.r - 0.35))) / thick;
+            let sheet = exp(-off * off) * (thin / thick) * mix(1.0, 2.2 * smoothstep(0.4, 0.85, 0.6 * n.g + 0.55 * fine.b), torn);
             // Tongues of it trail far behind, thinner than the sheath, clear of the middle (he must be seen).
             let tongue = 0.55 * torn * smoothstep(0.62, 0.95, n.r * 0.65 + fine.g * 0.5) * smoothstep(shock * 1.05, shock * 0.45, r) * smoothstep(0.25 * size, 0.7 * size, r);
             let fall = exp(-s / (3.6 * size));
@@ -486,8 +493,8 @@ fn march_plasma(pixel: vec2<f32>, d: vec3<f32>, far: f32) -> vec4<f32> {
             let lick = mix(1.0, 0.25 + 1.9 * smoothstep(0.35, 0.75, streak), torn);
             // (Thinner in front of him, coming on slowly past him: a sharp edge there showed the march's grain.)
             let along = dot(air.him.xyz, d);
-            let before = mix(mix(0.3, 1.0, smoothstep(0.45, 1.9, length(air.him.xyz - d * along))), 1.0, smoothstep(along - 0.4, along + 3.4, t));
-            let glow = (sheet * (0.35 + 0.65 * hot) + 1.4 * tongue) * fall * lick * before * smoothstep(0.4, 2.0, t);
+            let before = mix(mix(0.05, 1.0, smoothstep(0.55, 2.1, length(air.him.xyz - d * along))), 1.0, smoothstep(along - 0.4, along + 3.4, t));
+            let glow = (sheet * (0.35 + 0.65 * hot) + 1.4 * tongue) * fall * lick * before * smoothstep(0.22 * lens, 0.68 * lens, t);
             let took = 1.0 - exp(-glow * step * 1.25);
             // White-hot at the shock before him, then yellow, orange, red as it cools.
             let heart = clamp(hot * (0.55 + 0.75 * sheet), 0.0, 1.0);

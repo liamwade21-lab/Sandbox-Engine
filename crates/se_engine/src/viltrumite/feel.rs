@@ -3,6 +3,8 @@
 //!
 //! - **The camera hangs on a spring** behind him (`lag`): he tears away from it when he launches, it catches up, it swings wide in a
 //!   turn and runs up on him when he brakes. Its place is still exact against his (an offset from his `UPos`), so nothing jitters.
+//! - **It goes by how sharply he turns, never by the pull of it** (`felt`): that grows with his speed, and past a few km/s a nudge of the
+//!   mouse threw him across the view (the user, 2026-12-25: "barely moving the mouse ... the body will just whip around").
 //! - **Shake is noise**, not a wave: smooth, never the same twice, turning in all three axes, its strength the square of what's left of the
 //!   blow (`Hero::shake`), so it bites and lets go.
 //! - **Blows push the view** the way they go (`nudge`), and the lens springs (`fov`): it draws in while he charges and bursts wide when he
@@ -49,6 +51,19 @@ pub fn noise(t: f64, lane: u32) -> f64 {
     };
     let w = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
     at(i) + (at(i + 1.0) - at(i)) * w
+}
+
+/// How much his velocity changed from `was` to `now` (m/s), as it's felt: a turn as if he went `FELT_TURN_MS` at the most, speeding up as a
+/// share of the speed he has once that's well past `FELT_SPEED_MS`. Slow, it's the change itself.
+pub fn felt(was: DVec3, now: DVec3) -> DVec3 {
+    let (a, b) = (was.length(), now.length());
+    let (from, to) = (was / a.max(1e-9), now / b.max(1e-9));
+    if a < 1.0 || b < 1.0 {
+        // (From a standstill, or to one: there's no way to turn from.)
+        return now.clamp_length_max(tune::FELT_TURN_MS) - was.clamp_length_max(tune::FELT_TURN_MS);
+    }
+    let s = tune::FELT_SPEED_MS;
+    to * (s * ((s + b) / (s + a)).ln()) + (to - from) * a.min(b).min(tune::FELT_TURN_MS)
 }
 
 /// What a frame of it goes by.
@@ -117,11 +132,10 @@ impl Feel {
         }
         self.hold = (self.hold - dt).max(0.0);
         let ease = |from: f64, to: f64, tau: f64| from + (to - from) * (1.0 - (-dt / tau).exp());
-        let change = i.vel - self.last_vel;
         let (was, now) = (self.last_vel.length(), i.vel.length());
 
-        // The camera's spring: pulled back by his speeding up, softly past a few g (a boost is hundreds).
-        let accel = change / dt;
+        // The camera's spring: pulled back by his speeding up and out of his turns, softly past a few g.
+        let accel = felt(self.last_vel, i.vel) / dt;
         let pull = accel.normalize_or_zero() * -tune::LAG_PULL * (accel.length() / tune::LAG_SOFT).tanh();
         let n = (dt * tune::LAG_STIFF * 4.0).ceil().clamp(1.0, 32.0);
         let h = dt / n;
@@ -142,11 +156,13 @@ impl Feel {
         let (mut bank, mut flare) = (0.0, 0.0);
         if i.flying && was > 5.0 && now > 5.0 {
             let turning = (self.last_vel / was).cross(i.vel / now).dot(i.up) / dt;
+            // (A small correction hardly tips him; a real turn does.)
+            let turning = turning * turning.abs() / (turning.abs() + tune::BANK_FROM);
             bank = (-turning * tune::BANK_PER_TURN).clamp(-tune::BANK_MOST_DEG.to_radians(), tune::BANK_MOST_DEG.to_radians());
             let slowing = (was - now) / dt / (now + 60.0);
             flare = (slowing * tune::FLARE_PER_BRAKE).clamp(-0.10, tune::FLARE_MOST_DEG.to_radians());
         }
-        self.bank = ease(self.bank, bank, if bank.abs() > self.bank.abs() { 0.13 } else { 0.28 });
+        self.bank = ease(self.bank, bank, if bank.abs() > self.bank.abs() { 0.18 } else { 0.3 });
         self.flare = ease(self.flare, flare, if flare > self.flare { 0.09 } else { 0.24 });
         self.hanging = ease(self.hanging, i.hanging, 0.6);
         self.last_vel = i.vel;
@@ -256,6 +272,43 @@ mod tests {
             f.step(&input(DVec3::X * v));
         }
         assert!(f.flare.abs() < 0.01 && f.bank.abs() < 0.01);
+    }
+
+    /// How far off the middle of the view he swings (degrees) and how far he banks, at the most, while the view turns by `yaw(t)` (degrees,
+    /// `t` s) and he steers after it at `speed`, `steer` a second.
+    fn swing(speed: f64, steer: f64, yaw: impl Fn(f64) -> f64) -> (f64, f64) {
+        let (dt, mut f, mut v, mut ramp) = (1.0 / 60.0, Feel::default(), DVec3::NEG_Z * speed, 0.0);
+        f.step(&input(v));
+        let (mut off, mut bank) = (0.0f64, 0.0f64);
+        for k in 0..240 {
+            let aim = DQuat::from_rotation_y(-yaw(k as f64 * dt).to_radians());
+            v = crate::viltrumite::controls::fast_step(v, &mut ramp, aim * DVec3::NEG_Z, false, false, false, steer, f64::MAX, dt);
+            f.step(&FeelIn { dt, ..input(v) });
+            let back = crate::viltrumite::camera::offset(aim, 7.0);
+            off = off.max((back + f.camera_off(back)).angle_between(back).to_degrees());
+            bank = bank.max(f.bank.abs().to_degrees());
+        }
+        (off, bank)
+    }
+
+    /// The user, 2026-12-25: "I would just barely move my mouse while flying, and the Viltrumite's body will just whip around the camera".
+    /// A nudge of the mouse moves him by less than the nudge, however fast he goes and with every boost stacked.
+    #[test]
+    fn a_nudge_of_the_mouse_doesnt_throw_him_about() {
+        let stacked = tune::STEER_SUPER * (1.0 + tune::STEER_STACK * tune::STACKS_MAX as f64);
+        for speed in [60.0, 300.0, 3e3, 3e4, 3e6, 3e10] {
+            for steer in [tune::STEER_FAST, stacked] {
+                let (off, bank) = swing(speed, steer, |t| 2.0 * (t * 30.0).min(1.0));
+                println!("{speed:e} m/s, steer {steer:.1}: a nudge of 2 degrees: {off:.2} off, {bank:.2} banked");
+                let (off_w, bank_w) = swing(speed, steer, |t| 1.5 * (t * 9.0).sin());
+                println!("    a wiggle of 1.5 degrees: {off_w:.2} off, {bank_w:.2} banked");
+                assert!(off < 1.0 && bank < 4.0 && off_w < 1.0 && bank_w < 4.0, "{speed:e} m/s, steer {steer}: {off} {bank} {off_w} {bank_w}");
+            }
+        }
+        // A real turn still has its weight.
+        let (off, bank) = swing(3e3, tune::STEER_FAST, |t| 90.0 * (t * 2.0).min(1.0));
+        println!("a hard turn: {off:.2} off, {bank:.2} banked");
+        assert!((3.0..14.0).contains(&off) && bank > 30.0, "{off} {bank}");
     }
 
     #[test]

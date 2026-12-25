@@ -24,8 +24,9 @@
 
 use bevy::camera::visibility::RenderLayers;
 use bevy::core_pipeline::{Core3d, Core3dSystems, FullscreenShader};
-use bevy::math::{DMat3, DVec3};
+use bevy::math::{DMat3, DQuat, DVec3};
 use bevy::prelude::*;
+use bevy::render::diagnostic::RecordDiagnostics;
 use bevy::render::extract_component::{ComponentUniforms, DynamicUniformIndex, ExtractComponent, ExtractComponentPlugin, UniformComponentPlugin};
 use bevy::render::render_asset::RenderAssets;
 use bevy::render::render_resource::binding_types::{sampler, texture_2d, texture_depth_2d, texture_depth_2d_multisampled, uniform_buffer};
@@ -39,6 +40,7 @@ use super::{Flight, Ship};
 use crate::blackholes::{BlackHoleImages, EnvCapture};
 use crate::camera::{FlyCamera, MainCamera};
 use crate::universe::UPosition;
+use se_core::upos::UPos;
 
 /// Render layer of every ship mesh: the main camera sees it, the environment cameras do not.
 pub const SHIP_LAYER: usize = 7;
@@ -127,8 +129,11 @@ pub fn metric_params(speed_kms: f64, boost_log: f64) -> (f64, f64) {
 #[derive(Component, ExtractComponent, Clone, Copy, ShaderType, Default, Debug)]
 #[extract_app(RenderApp)]
 pub struct WarpBubble {
-    /// tan(fov/2) horizontally / vertically, environment map valid, map scale.
+    /// tan(fov/2) horizontally / vertically, environment map valid (-1: a faint bubble), map scale.
     pub view: Vec4,
+    /// The view's axes; `sky0.w`: how strong a faint bubble is; `sky1.w`: the depth past which nothing is who it's round;
+    /// `sky2.w`, `bub0.w`: the share of the depth texture the solids are drawn on (`render_scale.rs`); `bub1.w`: how big who it's round
+    /// looks (the tangent of half of it).
     pub sky0: Vec4,
     pub sky1: Vec4,
     pub sky2: Vec4,
@@ -139,11 +144,45 @@ pub struct WarpBubble {
     pub metric: Vec4,
 }
 
+/// Someone who isn't a ship going faster than light (the Viltrumite mod's hero): the ships' bubble, faint, its wall always outside the
+/// camera, so whoever it's round is never bent. Written each frame before [`crate::blackholes::LensSet`].
+#[derive(Resource, Default)]
+pub struct FaintWarp(pub Option<Faint>);
+
+#[derive(Clone, Copy, Debug)]
+pub struct Faint {
+    pub pos: UPos,
+    /// The way they go.
+    pub way: DVec3,
+    /// 0 (nothing) to 1.
+    pub strength: f64,
+    /// The view's own turn past the camera's, and its widening (degrees).
+    pub turn: DQuat,
+    pub fov_add: f64,
+}
+
+/// The faint bubble's shift and wall (`MetricParams`) at full strength, how far out in it the camera sits (its wall at 1; the ship's
+/// image stays whole within 0.8), and its map's scale: with no sharp wall in view a quarter is enough.
+const FAINT_SHIFT: f64 = 0.3;
+const FAINT_WALL: f64 = 3.0;
+const FAINT_EYE: f64 = 0.7;
+const FAINT_MAP_SCALE: u32 = 4;
+/// Half the size of who it's round, cape and all (m).
+const FAINT_HALF_M: f64 = 1.5;
+
+impl WarpBubble {
+    /// A faint one, which needs neither the environment map nor the solids at full size.
+    pub fn faint(&self) -> bool {
+        self.view.z < 0.0
+    }
+}
+
 pub struct WarpPlugin;
 
 impl Plugin for WarpPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<WarpSettings>()
+            .init_resource::<FaintWarp>()
             .add_systems(Update, setup_main_camera)
             .add_systems(
                 PostUpdate,
@@ -186,7 +225,7 @@ fn bubble_frame(x: DVec3) -> DMat3 {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn update_warp_bubble(
+pub(crate) fn update_warp_bubble(
     mut commands: Commands,
     flight: Res<Flight>,
     settings: Res<WarpSettings>,
@@ -194,61 +233,82 @@ fn update_warp_bubble(
     cam: Res<FlyCamera>,
     ships: Query<(&Ship, &UPosition)>,
     windows: Query<&Window>,
-    cams: Query<(Entity, Has<WarpBubble>), With<MainCamera>>,
+    cams: Query<(Entity, Has<WarpBubble>, &Projection, Option<&crate::render_scale::SolidUpscale>), With<MainCamera>>,
     mut env: ResMut<EnvCapture>,
     mut last_restart: Local<f64>,
+    faint: Res<FaintWarp>,
 ) {
-    let Some((cam_e, has)) = cams.iter().next() else { return };
+    let Some((cam_e, has, projection, upscale)) = cams.iter().next() else { return };
     let ship = flight.ship.and_then(|e| ships.get(e).ok());
     let v = flight.info.warp_vel;
     let bubble = ship.filter(|(s, _)| s.warp > 0.0 && v.length() > 0.0 && std::env::var_os("SE_NO_WARP_BUBBLE").is_none());
-    let Some((ship, pos)) = bubble else {
+    let faint = faint.0.filter(|f| f.strength > 0.0 && f.way != DVec3::ZERO && std::env::var_os("SE_NO_WARP_BUBBLE").is_none());
+    if bubble.is_none() && faint.is_none() {
         if has {
             commands.entity(cam_e).remove::<WarpBubble>();
         }
         return;
+    }
+    let (mut rot, mut fov_deg, mut map_scale, mut strength, mut his_depth, mut his_size) = (cam.rot, cam.fov_deg as f64, settings.map_scale(), 1.0, 0.0, 1.0);
+    let (frame, eye, warp_v, sigma) = if let Some((ship, pos)) = bubble {
+        let (warp_v, sigma) = metric_params(v.length() * 1e-3, ship.warp);
+        let k = RAY_UNITS_PER_RADIUS / ship.radius.max(1e-3);
+        let frame = bubble_frame(v);
+        (frame, frame * cam.pos.delta_m(pos.0) * k, warp_v, sigma)
+    } else if let Some(f) = faint {
+        rot = (cam.rot * f.turn).normalize();
+        fov_deg += f.fov_add;
+        map_scale = map_scale.max(FAINT_MAP_SCALE);
+        strength = f.strength.min(1.0);
+        let (frame, off) = (bubble_frame(f.way), cam.pos.delta_m(f.pos));
+        // (Reversed depth: the near plane over the distance. Three times as far out as he is, it's no longer him nor his cape.)
+        let near = if let Projection::Perspective(p) = projection { p.near as f64 } else { 0.1 };
+        his_depth = near / (3.0 * off.length() + 10.0);
+        his_size = FAINT_HALF_M / off.length().max(1.0);
+        (frame, frame * off.normalize_or_zero() * FAINT_EYE, FAINT_SHIFT * strength, FAINT_WALL)
+    } else {
+        return;
     };
-    let (warp_v, sigma) = metric_params(v.length() * 1e-3, ship.warp);
-    let k = RAY_UNITS_PER_RADIUS / ship.radius.max(1e-3);
-    let rel = cam.pos.delta_m(pos.0);
-    let frame = bubble_frame(v);
-    let eye = frame * rel * k;
-    let view_to_world = DMat3::from_quat(cam.rot);
+    let view_to_world = DMat3::from_quat(rot);
     let view_to_bubble = frame * view_to_world;
 
-    // The environment map around the ship, as often as ShipWarpQuality asks (a lensed black hole
-    // that needs it keeps its rolling face updates).
-    let hole_wants = env.want;
-    env.want = true;
-    let now = time.elapsed_secs_f64();
-    if !env.cams.is_empty() {
-        let stale = env.valid == 0;
-        let restart = match settings.env_interval() {
-            None => settings.quality >= 4 || stale,
-            Some(dt) => {
-                env.paused = !env.restart && !hole_wants;
-                stale || now - *last_restart >= dt
+    // (A faint bubble keeps to the sky on the screen: it costs none of these views.)
+    let env_ok = bubble.is_some() && {
+        // The environment map around the ship, as often as ShipWarpQuality asks (a lensed black hole
+        // that needs it keeps its rolling face updates).
+        let hole_wants = env.want;
+        env.want = true;
+        let now = time.elapsed_secs_f64();
+        if !env.cams.is_empty() {
+            let stale = env.valid == 0;
+            let restart = match settings.env_interval() {
+                None => settings.quality >= 4 || stale,
+                Some(dt) => {
+                    env.paused = !env.restart && !hole_wants;
+                    stale || now - *last_restart >= dt
+                }
+            };
+            if restart {
+                env.restart = true;
+                env.paused = false;
+                env.valid = 0;
+                *last_restart = now;
             }
-        };
-        if restart {
-            env.restart = true;
-            env.paused = false;
-            env.valid = 0;
-            *last_restart = now;
         }
-    }
-    let env_ok = !env.cams.is_empty() && (env.restart || env.valid == EnvCapture::ALL);
+        !env.cams.is_empty() && (env.restart || env.valid == EnvCapture::ALL)
+    };
 
     let (w, h) = windows.iter().next().map(|w| (w.width() as f64, w.height() as f64)).unwrap_or((1280.0, 720.0));
-    let tan_y = (cam.fov_deg.to_radians() as f64 * 0.5).tan();
+    let tan_y = (fov_deg.min(170.0).to_radians() * 0.5).tan();
+    let solids = upscale.filter(|u| bubble.is_none() && u.active()).map_or(Vec2::ONE, |u| u.low().as_vec2() / u.full().as_vec2());
     let col = |m: &DMat3, i: usize| m.col(i).as_vec3().extend(0.0);
     commands.entity(cam_e).insert(WarpBubble {
-        view: Vec4::new((tan_y * w / h) as f32, tan_y as f32, if env_ok { 1.0 } else { 0.0 }, settings.map_scale() as f32),
-        sky0: col(&view_to_world, 0),
-        sky1: col(&view_to_world, 1),
-        sky2: col(&view_to_world, 2),
-        bub0: col(&view_to_bubble, 0),
-        bub1: col(&view_to_bubble, 1),
+        view: Vec4::new((tan_y * w / h) as f32, tan_y as f32, if bubble.is_none() { -1.0 } else if env_ok { 1.0 } else { 0.0 }, map_scale as f32),
+        sky0: col(&view_to_world, 0).truncate().extend(strength as f32),
+        sky1: col(&view_to_world, 1).truncate().extend(his_depth as f32),
+        sky2: col(&view_to_world, 2).truncate().extend(solids.x),
+        bub0: col(&view_to_bubble, 0).truncate().extend(solids.y),
+        bub1: col(&view_to_bubble, 1).truncate().extend(his_size as f32),
         bub2: col(&view_to_bubble, 2),
         eye: eye.as_vec3().extend((eye.length() * 0.5) as f32),
         metric: Vec4::new(warp_v as f32, sigma.min(1e6) as f32, settings.warp_step() as f32, (settings.radius * RAY_UNITS_PER_RADIUS) as f32),
@@ -411,6 +471,9 @@ fn warp_pass(
     if env.len() != 6 {
         return;
     }
+    let diagnostics = ctx.diagnostic_recorder();
+    let diagnostics = diagnostics.as_deref();
+    let span = diagnostics.time_span(ctx.command_encoder(), "warp_bubble");
     // Trace into the map.
     let compute_bind = ctx.render_device().create_bind_group(
         "warp_compute_group",
@@ -477,6 +540,7 @@ fn warp_pass(
         pass.set_bind_group(0, group, &offsets);
         pass.draw(0..3, 0..1);
     }
+    span.end(ctx.command_encoder());
 }
 
 #[cfg(test)]

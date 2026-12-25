@@ -550,6 +550,19 @@ impl AeroState {
     }
 }
 
+/// How big the plasma round him is at this heat, times its plain size.
+pub fn plasma_size(heat_k: f64) -> f64 {
+    1.0 + 0.55 * smooth(tune::SHELL_FROM_K.1, tune::HEAT_LOOK_K, heat_k) + 0.4 * smooth(tune::HEAT_LOOK_K, 2.4 * tune::HEAT_LOOK_K, heat_k)
+}
+
+/// How far behind him most of the fire is, times its size (m): `march_plasma` in hero_aero.wesl, which also thins it out near the lens.
+pub const FIRE_TAIL: f64 = 8.5;
+
+/// How far behind him the fire reaches (m), 0 while there's none.
+pub fn fire_reach_m(heat_k: f64) -> f64 {
+    smooth(tune::SHELL_FROM_K.0, tune::SHELL_FROM_K.1, heat_k) * FIRE_TAIL * plasma_size(heat_k)
+}
+
 /// How much of what happens the air here shows, for an impact (whose own squeeze, not his speed, makes it).
 pub fn share_at(pressure_pa: f64) -> f64 {
     fx::air_show(0.7 * pressure_pa, pressure_pa)
@@ -707,7 +720,7 @@ pub(super) fn update_aero(
     // The plasma: the shell's old rule for how bright (`fx::shell_at`), marched now.
     let bright = fx::shell_at(heat);
     let look_t = heat.min(tune::HEAT_LOOK_K);
-    let size = 1.0 + 0.55 * smooth(tune::SHELL_FROM_K.1, tune::HEAT_LOOK_K, heat) + 0.4 * smooth(tune::HEAT_LOOK_K, 2.4 * tune::HEAT_LOOK_K, heat);
+    let size = plasma_size(heat);
     let light = |t: f64, white: f32| fx::heat_colour(t).lerp(Vec3::ONE, white) * bright as f32;
     // (The gas's own colour is near white already at re-entry: taken cooler, so it reads as fire by day.)
     r.plasma = light((look_t * 0.75).clamp(2200.0, 6500.0), 0.5 * tune::SHELL_WHITE as f32).extend(bright as f32);

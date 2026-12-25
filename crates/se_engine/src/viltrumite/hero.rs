@@ -875,7 +875,7 @@ fn turn_on(hero: &mut Hero, cam: &mut FlyCamera) {
     hero.state = State::Hover;
     hero.ramp_t = 0.0;
     hero.dist = tune::SPAWN_AHEAD_M;
-    hero.zoom = 0.0;
+    (hero.zoom, hero.fire_m) = (0.0, 0.0);
     let aim = cam.rot;
     hero.frame = Frame::at(cam.pos.offset_m(-camera::offset(aim, hero.dist)));
     hero.rot = aim;
@@ -913,10 +913,15 @@ fn turn_on(hero: &mut Hero, cam: &mut FlyCamera) {
     cam.turn_vel = DVec3::ZERO;
 }
 
+/// How far the camera is out behind him (m).
+fn camera_dist(hero: &Hero) -> f64 {
+    camera::out_of_fire(hero.dist + hero.zoom, hero.fire_m)
+}
+
 /// He's where the camera says, from a Go To or a jump.
 fn follow_camera(hero: &mut Hero, cam: &FlyCamera) {
     hero.sea_hover = None;
-    let dist = hero.dist + hero.zoom;
+    let dist = camera_dist(hero);
     hero.frame = Frame::at(cam.pos.offset_m(-camera::offset(cam.rot, dist)));
     hero.state = State::Hover;
     hero.spawned = true;
@@ -1620,7 +1625,10 @@ fn cape_frame(hero: &mut Hero, bodies: &[BodyInfo], near: Option<(&BodyInfo, DVe
     // what changes in a frame doesn't fit the cloth's numbers.
     if dt > 1e-4 {
         let a_frame = hero.frame.body().and_then(|o| bodies.iter().find(|b| b.obj == o)).map_or(DVec3::ZERO, |b| gravity_at(bodies, b.pos));
-        let felt = gravity_at(bodies, pos) - a_frame - (v - hero.last_vel) / dt;
+        // (Flying, his turns by how sharp they are, not by their pull: fast, a nudge of the mouse whipped the cape round him. Falling, exactly:
+        // it falls with him and feels nothing.)
+        let change = if hero.state == State::Falling { v - hero.last_vel } else { super::feel::felt(hero.last_vel, v) };
+        let felt = gravity_at(bodies, pos) - a_frame - change / dt;
         let felt = if felt.is_finite() { felt.clamp_length_max(tune::CAPE_ACCEL_MAX as f64 * 2.0) } else { DVec3::ZERO };
         hero.felt += (felt - hero.felt) * (1.0 - (-dt / 0.05).exp());
         let air = air_model.as_ref().filter(|(o, _)| near.is_some_and(|(b, _)| b.obj == *o)).zip(height).map_or(0.0, |((_, a), h)| a.at(h).density);
@@ -1644,7 +1652,8 @@ fn place_camera(hero: &mut Hero, cam: &mut FlyCamera, scene: &Scene, solids: &So
     let (bodies, ground) = (scene.bodies, scene.ground);
     // The camera: exact, from his UPos (and the ground's new node, eased, as he's drawn). A floor over the ground of whatever it's in.
     hero.zoom = camera::ease_zoom(hero.zoom, speed, dt);
-    let back = camera::offset(cam.rot, hero.dist + hero.zoom);
+    hero.fire_m = camera::ease_fire(hero.fire_m, aero::fire_reach_m(hero.fx.gas_k()), dt);
+    let back = camera::offset(cam.rot, camera_dist(hero));
     // It hangs on a spring (`feel.rs`): an offset from his exact place, so he still can't jitter against it.
     let share = if hero.fast || feet_fast(hero) { controls::speed_share(speed, controls::sound_speed(&hero.flow)) } else { 0.0 };
     let charge = match hero.action {
@@ -1831,7 +1840,7 @@ pub(crate) fn hero_move(
         info!("viltrumite: lock-on let go: {name} ({t:?}) is gone");
     }
     let decks = clouds.active.and_then(|e| q.get(e).ok()).map(|(b, _)| b.obj);
-    let camera_m = hero.dist + hero.zoom;
+    let camera_m = camera_dist(hero);
     // F6's one support: the ground, or a roof within his step (his middle's feet, `STAND_M` under it). On a roof he's on land.
     let solids_on = Some(solids);
     let ground = |b: &BodyInfo, local: DVec3| ground::with_roof(ground::support_height(b, local, decks, camera_m), Some(solids).filter(|s| s.on(b.obj)), local, tune::STAND_M);

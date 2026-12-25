@@ -147,6 +147,8 @@ impl Plugin for ViltrumitePlugin {
                     .after(crate::terrain::update_node_transforms)
                     .before(UniverseSet::FloatingOrigin)
                     .before(bevy::camera::CameraUpdateSystems)
+                    // (The warp tells him from the sky by the near plane he sets.)
+                    .before(crate::ship::warp::update_warp_bubble)
                     // (The capture views copy the near plane he sets, in the same frame.)
                     .before(crate::capture::follow_main),
             )
@@ -156,6 +158,8 @@ impl Plugin for ViltrumitePlugin {
             .add_systems(PostUpdate, breakable::update_broken.run_if(breakable::broken_running).after(hero::hero_move).after(crate::scatter::update_scatter))
             // What the air does round him, from the camera as the frame draws it.
             .add_systems(PostUpdate, (fx::update_fx, aero::update_aero).chain().run_if(hero_shown).after(draw::update_hero).before(UniverseSet::FloatingOrigin))
+            // Past light the ships' warp bubble, faint, from where he and the camera are now.
+            .add_systems(PostUpdate, past_light.after(hero::hero_move).in_set(UniverseSet::Camera).before(crate::blackholes::LensSet))
             // The impacts' pools (made once he is), then the records written once. They run on after the mod is turned off while
             // anything is in the pools (the aftermath, F3), with the light the broken ground and the bowls take worked out at the nearest crater.
             .add_systems(Update, impact::spawn_impacts.run_if(impacts_to_make))
@@ -187,6 +191,60 @@ impl Plugin for ViltrumitePlugin {
                 bevy_egui::EguiPrimaryContextPass,
                 readout::draw.run_if(hero_shown).after(crate::skin::UiSet::Draw).before(crate::skin::UiSet::Backdrop),
             );
+    }
+}
+
+/// How much of the warp shows at this speed (m/s), 0..1: none up to light, over half just past it, all of it at 1,000 times light.
+fn warp_share(speed: f64) -> f64 {
+    let c = speed / se_core::units::SPEED_OF_LIGHT;
+    if c <= 1.0 { 0.0 } else { smooth(1.0, 1.15, c) * (tune::WARP_LEAST + (1.0 - tune::WARP_LEAST) * (c.log10() / 3.0).min(1.0)) }
+}
+
+/// Faster than light, the view bends round him as it does round a ship in warp (`ship/warp.rs`), only slightly (the user, 2026-12-25). A
+/// Go To counts too: he goes as fast as the camera does. (Not with time far sped up: the bodies' own motion would pass for his.)
+#[allow(clippy::type_complexity)]
+fn past_light(
+    hero: Res<Hero>,
+    control: Res<ModControl>,
+    cam: Res<FlyCamera>,
+    (time, sim): (Res<Time<Real>>, Res<SimTime>),
+    mut warp: ResMut<crate::ship::warp::FaintWarp>,
+    (mut share, mut way, mut last): (Local<f64>, Local<DVec3>, Local<Option<se_core::upos::UPos>>),
+) {
+    let was = last.replace(cam.pos);
+    if !control.hero || !hero.placed {
+        if warp.0.is_some() {
+            warp.0 = None;
+        }
+        (*share, *last) = (0.0, None);
+        return;
+    }
+    let dt = time.delta_secs_f64();
+    let calm = sim.paused || sim.rate.abs() <= 1000.0;
+    let (going, speed) = match was.filter(|_| cam.travel.is_some() && calm && dt > 1e-4) {
+        Some(p) => {
+            let v = cam.pos.delta_m(p) / dt;
+            (v.normalize_or_zero(), v.length())
+        }
+        None => (hero.air_dir, hero.readout.speed),
+    };
+    let want = warp_share(speed);
+    if want > 0.0 {
+        *way = going;
+    }
+    *share += (want - *share) * (1.0 - (-dt / tune::WARP_TAU_S).exp());
+    if want == 0.0 && *share < 0.004 {
+        *share = 0.0;
+    }
+    let shown = (*share > 0.0).then(|| crate::ship::warp::Faint {
+        pos: hero.world.0,
+        way: *way,
+        strength: *share,
+        turn: feel::Feel::as_turn(hero.feel.view_turn(hero.clock, hero.shake, hero.buffet)).as_dquat(),
+        fov_add: hero.fov_add,
+    });
+    if shown.is_some() || warp.0.is_some() {
+        warp.0 = shown;
     }
 }
 
@@ -239,6 +297,8 @@ pub struct Hero {
     pub dist: f64,
     /// How much further back the speed has it, eased.
     pub zoom: f64,
+    /// How far behind him the fire round him reaches, eased (m): the camera's out past it (`camera::out_of_fire`).
+    pub fire_m: f64,
     /// Seconds on the Shift ramp.
     pub ramp_t: f64,
     pub readout: Readout,
@@ -395,6 +455,7 @@ impl Default for Hero {
             light_path: LightPath::Auto,
             dist: tune::CAM_DIST_M,
             zoom: 0.0,
+            fire_m: 0.0,
             ramp_t: 0.0,
             readout: Readout::default(),
             cam_written: UPos::ZERO,

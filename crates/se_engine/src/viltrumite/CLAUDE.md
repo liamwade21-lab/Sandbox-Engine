@@ -255,10 +255,21 @@ Wait for him to stand (`wait 460` after `hero keys x`) before a punch, or the cl
   shake (`view_turn`), roll in turns, `shove`, `knock`, and `hold` (a few still frames at a hard hit). Over land it may come down to `CAM_LOW_M`
   and comes in along its line (`camera::pulled_in`) instead of being lifted: looking up to launch, he used to drop out of the view. Its own floor is
   `FlyCamera::chase_floor_m`, not the sandbox's `eye_floor_m`.
-- **The live sound** (`synth.rs` makes 13 kinds of blow, 4 takes each, at first enable; `roar.rs` mixes): wind by speed, Mach and air pressure, blows with
+  What the camera, his bank and his cape feel of a turn is how sharp it is (`feel::felt`), never `dv / dt`: that grows with his speed, and past a
+  few km/s a 2 degree nudge of the mouse threw him 8 degrees across the view (the user, 2026-12-25). Falling, the cape takes `dv / dt` as it is:
+  only then it feels nothing. With fire round him the camera backs
+  out past the fire's tail (`fire_m`, `camera::out_of_fire`; `march_plasma` thins it near the lens too); `camera_dist` is how far out it is, all told.
+- **Past light** (`past_light` in `mod.rs`, `FaintWarp` in `ship/warp.rs`): the ships' own warp bubble, faint. The camera is always inside its wall,
+  so he's never bent; what's nearer than `sky1.w` is him and is never copied, edges too, and all that's far moves together (the Sun's disc left
+  behind its glare made two suns). Its view must be the drawn one (`view_turn` and `fov_add` on top of the camera's), or the sky parts at the screen's edges.
+  `update_hero` must run before it (`sky1.w` goes by the near plane he sets: with last frame's 1,000 m he was smeared along the star lines), and it
+  leaves the solids at their reduced size (`render_scale.rs`), or the picture would sharpen with a jump at light speed. Crop him at full size
+  after any change: none of this shows in a small picture.
+- **The live sound** (`synth.rs` makes 12 kinds of layer, 4 takes each, at first enable; `roar.rs` mixes): wind by speed, Mach and air pressure, blows with
   echoes and a tail, a hole in the wind when one lands, all in one `Decodable` stream fed by `feed` through a try-lock (`Bus`; the audio thread
   never waits). A new event: `What`, `parts`, `press`, then `hero.sound.tell(What::.., hard)`. The files' loops and shots play under it by
   `LOOP_UNDER`, `SHOTS_UNDER`. Silent without air. `the_mix_for_the_ears` (ignored test) writes it to a file for `hero_mix.py`.
+  No stones trickling down after a blow: the user had them taken out (2026-12-25). Don't bring them back, nor `Earth` after a landing.
 
 ## Elsewhere
 

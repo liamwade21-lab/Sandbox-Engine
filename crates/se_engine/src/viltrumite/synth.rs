@@ -1,10 +1,10 @@
 //! His one-shot sounds, made rather than recorded: each is built once on a worker from what makes the real one (a pressure wave, a body of
-//! air, torn turbulence, stones ringing as they land), in layers `roar.rs` mixes by what happened, several takes of each so nothing repeats.
+//! air, torn turbulence, stone breaking), in layers `roar.rs` mixes by what happened, several takes of each so nothing repeats.
 //!
 //! - **A boom** is an N: the pressure jumps, falls through zero and jumps back, two cracks a few hundredths apart. Then the body (a deep
 //!   pitch falling), and the roll: the same boom coming back from everywhere at once, treble gone first.
-//! - **An impact** is a thud under the hearing's floor, the crunch of what breaks (hundreds of short grains), slabs cracking, then stones
-//!   coming down one by one, each a small damped bell, and the hiss of earth.
+//! - **An impact** is a thud under the hearing's floor, the crunch of what breaks (hundreds of short grains), and slabs cracking.
+//!   Nothing trickles down after it: the stones that did were taken out (the user, 2026-12-25: "I don't like that sound, so just remove it").
 //! - **Air** thrown by a fist, a clap or a launch is noise through a band that sweeps as it goes past.
 //!
 //! Everything is stereo at `RATE`, its peak at 0.9; how loud each plays is `roar.rs`'s.
@@ -32,8 +32,6 @@ pub enum Layer {
     Thud,
     /// Ground breaking.
     Crunch,
-    /// Slabs and stones landing.
-    Rubble,
     /// Earth and dust coming down.
     Earth,
     /// A fist going through the air.
@@ -49,14 +47,13 @@ pub enum Layer {
 }
 
 /// Every layer, in `Layer`'s order.
-const LAYERS: [Layer; 13] = [
+const LAYERS: [Layer; 12] = [
     Layer::Crack,
     Layer::Body,
     Layer::Roll,
     Layer::Tear,
     Layer::Thud,
     Layer::Crunch,
-    Layer::Rubble,
     Layer::Earth,
     Layer::Swing,
     Layer::Smack,
@@ -194,7 +191,6 @@ fn make(layer: Layer, k: u32) -> Take {
         Layer::Tear => tear(&mut r),
         Layer::Thud => thud(&mut r),
         Layer::Crunch => crunch(&mut r),
-        Layer::Rubble => rubble(&mut r),
         Layer::Earth => earth(&mut r),
         Layer::Swing => swing(&mut r),
         Layer::Smack => smack(&mut r),
@@ -365,29 +361,6 @@ fn crunch(r: &mut Rng) -> Vec<[f32; 2]> {
         stone(&mut s, r, at, hz, 0.9, side, 0.045, 1.6);
     }
     s.iter().map(|f| f.map(|v| (1.5 * v).tanh())).collect()
-}
-
-fn rubble(r: &mut Rng) -> Vec<[f32; 2]> {
-    let mut s = vec![[0.0f32; 2]; frames(4.6)];
-    // Big ones first and few, small ones after and many.
-    for _ in 0..150 {
-        let at = 0.12 + 3.6 * r.next().powf(1.7);
-        let small = (at / 3.0).min(1.0);
-        let hz = r.pitch(150.0 + 260.0 * small, 900.0 + 2300.0 * small);
-        let loud = r.range(0.12, 1.0).powi(2) * (0.35 + 0.65 * decay(at, 1.1)) * (420.0 / hz).powf(0.45);
-        let (side, long) = (r.range(-0.95, 0.95), r.range(0.006, 0.024));
-        stone(&mut s, r, at, hz, loud, side, long, 0.8);
-        // It bounces.
-        let mut gap = r.range(0.05, 0.16);
-        let mut again = (at + gap, loud * 0.5);
-        while again.1 > 0.02 && again.0 < 4.3 {
-            let hz = hz * r.range(0.96, 1.05);
-            stone(&mut s, r, again.0, hz, again.1, side, long * 0.8, 0.8);
-            gap *= 0.62;
-            again = (again.0 + gap.max(0.018), again.1 * 0.45);
-        }
-    }
-    s.iter().map(|f| f.map(|v| (1.3 * v).tanh())).collect()
 }
 
 fn earth(r: &mut Rng) -> Vec<[f32; 2]> {

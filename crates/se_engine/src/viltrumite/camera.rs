@@ -24,6 +24,17 @@ pub fn ease_zoom(zoom: f64, speed: f64, dt: f64) -> f64 {
     zoom + (speed_zoom(speed) - zoom) * (1.0 - (-dt / tune::CAM_ZOOM_TAU_S).exp())
 }
 
+/// How far out the camera sits behind him (m): his own distance and the speed's part (`near`), out past the fire round him while there is
+/// any (`fire`: how far behind him it reaches). The wheel still moves it.
+pub fn out_of_fire(near: f64, fire: f64) -> f64 {
+    near.hypot(fire)
+}
+
+/// The fire's reach one step on, eased: it comes and goes faster than the camera should move.
+pub fn ease_fire(was: f64, reach: f64, dt: f64) -> f64 {
+    was + (reach - was) * (1.0 - (-dt / if reach > was { tune::CAM_FIRE_TAU_S.0 } else { tune::CAM_FIRE_TAU_S.1 }).exp())
+}
+
 /// The body's local vertical at a point of its frame (the ellipsoid's normal), universe axes.
 pub fn vertical(b: &BodyInfo, local: DVec3) -> DVec3 {
     (b.orient * (b.from_shape(local) / b.shape)).normalize_or(DVec3::Y)
@@ -92,6 +103,28 @@ pub fn pulled_in(most: f64, clear: impl Fn(f64) -> bool) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The user, 2026-12-25: the camera sat in the fire of a fall from orbit. It backs out past the fire's tail, smoothly, and comes back.
+    #[test]
+    fn the_camera_backs_out_of_the_fire() {
+        use super::super::aero::fire_reach_m;
+        assert_eq!(fire_reach_m(2500.0), 0.0, "no fire, no move");
+        for heat in [3500.0, 6000.0, 10_000.0, 20_000.0] {
+            let out = out_of_fire(tune::CAM_DIST_M, fire_reach_m(heat));
+            assert!(out > 0.9 * super::super::aero::FIRE_TAIL * super::super::aero::plasma_size(heat), "{heat} K: {out} m");
+            assert!(out < 45.0, "{heat} K: he's still seen: {out} m");
+        }
+        // The wheel always moves it the way it's turned, and nothing jumps.
+        let f = fire_reach_m(8000.0);
+        assert!((1..60).all(|k| out_of_fire(k as f64 + 1.0, f) > out_of_fire(k as f64, f)));
+        let (mut at, mut most) = (0.0, 0.0f64);
+        for _ in 0..240 {
+            let next = ease_fire(at, f, 1.0 / 60.0);
+            most = most.max(next - at);
+            at = next;
+        }
+        assert!((at - f).abs() < 0.05 * f && most < 1.0, "{at} of {f}, {most} m in a frame");
+    }
 
     /// Looking up on level ground the camera comes in until it's clear of it, never nearer than the least; level, it stays out.
     #[test]

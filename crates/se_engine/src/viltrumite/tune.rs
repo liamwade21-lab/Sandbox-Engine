@@ -230,6 +230,8 @@ pub const NEAR_MIN_M: f64 = 0.02;
 pub const NEAR_MAX_M: f64 = 0.5;
 /// How fast the speed's part of the camera's distance follows the speed (s): a sudden stop mustn't jump the camera.
 pub const CAM_ZOOM_TAU_S: f64 = 0.3;
+/// How fast the camera backs out of the fire round him, and comes back in (s).
+pub const CAM_FIRE_TAU_S: (f64, f64) = (0.55, 0.9);
 /// The camera moved this far (m) by anything but him (Places, a dev command): he goes with it.
 pub const TELEPORT_M: f64 = 50.0;
 
@@ -444,6 +446,11 @@ pub const TRAIL_WIDEN_RAD: f64 = 0.0015;
 pub const TRAIL_BEGINS_M: f64 = 2.0;
 /// Its colour is the black body's at this many times his temperature: ionised gas, blue-white.
 pub const TRAIL_COLOUR_T: f64 = 1.6;
+
+// ---- Past light (`mod.rs`'s `past_light`, `ship/warp.rs`'s faint bubble) ----
+/// How much of the warp shows as he passes light, and how fast it comes and goes (s).
+pub const WARP_LEAST: f64 = 0.55;
+pub const WARP_TAU_S: f64 = 0.45;
 
 // ---- The air he tears through (`aero.rs`; the user, 2026-12-25: "the sonic boom and flight trails look underwhelming") ----
 /// The vapour cone comes in between the first two Mach numbers and goes between the last two, and how thick it is.
@@ -687,6 +694,10 @@ pub const LAG_DAMP: f64 = 0.82;
 pub const LAG_PULL: f64 = 92.0;
 pub const LAG_SOFT: f64 = 650.0;
 pub const LAG_MOST_M: f64 = 7.5;
+/// What the camera, his bank and his cape feel of a turn is as at this speed at the most (m/s), and of speeding up his share of the speed
+/// he has, once that's past the second (`feel::felt`).
+pub const FELT_TURN_MS: f64 = 110.0;
+pub const FELT_SPEED_MS: f64 = 650.0;
 /// How fast it's shoved as he launches (m/s, by the charge), breaks the barrier, stacks a boost, lets a charged punch or a clap go, and
 /// per m/s of a hard landing.
 pub const SHOVE_LAUNCH: (f64, f64) = (22.0, 62.0);
@@ -696,8 +707,9 @@ pub const SHOVE_BLOW: f64 = 16.0;
 pub const SHOVE_LANDING: f64 = 0.2;
 /// A blow's knock springs back this stiffly (1/s).
 pub const NUDGE_STIFF: f64 = 17.0;
-/// How far he banks per radian a second he turns, at most (degrees), and the view's share of it.
-pub const BANK_PER_TURN: f64 = 0.62;
+/// How far he banks per radian a second he turns (less under about `BANK_FROM` rad/s), at most (degrees), and the view's share of it.
+pub const BANK_PER_TURN: f64 = 0.7;
+pub const BANK_FROM: f64 = 0.35;
 pub const BANK_MOST_DEG: f64 = 68.0;
 pub const VIEW_BANK: f64 = 0.13;
 /// How far he flares per share of his speed lost a second, and at most (degrees).
