@@ -127,7 +127,7 @@ fn opening_radius(e: Impact, l: Liquid, g: f32, thickness: f32) -> f32 {
     let normal = e.velocity.dot(up).abs().min(100_000.) as f32;
     let speed = match e.kind {
         Kind::Entry | Kind::Exit => normal,
-        Kind::Blast => e.velocity.length().min(100_000.) as f32,
+        Kind::Blast | Kind::Skim(_) => e.velocity.length().min(100_000.) as f32,
         Kind::Shot | Kind::Splash | Kind::Wake => return 0.,
     };
     let h = thickness.max(0.02);

@@ -8,8 +8,10 @@ pub(super) const MAX: usize = 48;
 pub(super) const SMALL: f32 = 11.5;
 pub(super) const LARGE: f32 = 1280.0;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Kind { Entry, Exit, Wake, Shot, Splash, Blast }
+/// `Skim`: spray beaten up by something passing low and fast without touching. The water takes it as a blast. It's heard as a wash, this
+/// loud (0..1): as blasts, many a second, it was one roar whatever the height and the speed (the user, 2026-12-25).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum Kind { Entry, Exit, Wake, Shot, Splash, Blast, Skim(f32) }
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Impact {
@@ -133,7 +135,7 @@ impl Pulse {
         let rho = fluid.density_kg_m3;
         let g = gravity.max(0.04);
         let transfer = match e.kind {
-            Kind::Wake => 0.008, Kind::Exit => 0.025, Kind::Blast => 0.34,
+            Kind::Wake => 0.008, Kind::Exit => 0.025, Kind::Blast | Kind::Skim(_) => 0.34,
             Kind::Shot => 0.022, Kind::Entry | Kind::Splash => 0.11,
         };
         // Lifting a mass proportional to rho * r³ through height r costs rho*g*r⁴.

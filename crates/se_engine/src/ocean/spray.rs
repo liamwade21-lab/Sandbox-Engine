@@ -199,7 +199,7 @@ impl Launch {
         let collapse = match p.source.kind {
             Kind::Wake => (p.trail_m / (p.tangent.length() as f32).max(0.1)).min(0.25),
             Kind::Exit => 0.,
-            Kind::Blast => 1.,
+            Kind::Blast | Kind::Skim(_) => 1.,
             _ => (1. - skew * skew).max(0.).sqrt(),
         };
         Some(Self {

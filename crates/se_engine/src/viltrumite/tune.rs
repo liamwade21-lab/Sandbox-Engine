@@ -652,6 +652,11 @@ pub const SKIM_HIGH_M: f64 = 30.0;
 pub const SKIM_GAP_S: f64 = 0.055;
 pub const SKIM_M: (f64, f64) = (1.5, 7.0);
 pub const SKIM_SPRAY_SHARE: f64 = 0.8;
+/// How loud the sea's spray is under him (`controls::skim_loud`): it comes in between these speeds (m/s), falls off with the height by this
+/// power, and past these Mach numbers he outruns it, down to this share and on down with his speed.
+pub const SKIM_LOUD_MS: (f64, f64) = (130.0, 340.0);
+pub const SKIM_LOUD_POWER: f64 = 1.6;
+pub const SKIM_OUTRUN: (f64, f64, f64) = (0.8, 1.7, 0.3);
 pub const RUN_DUST_SUPER: f64 = 1.15;
 pub const RUN_DUST_GAP_S: f64 = 0.05;
 /// The footfalls' dust rises as plumes, and every this many goes out low along the ground (`Style::Ring`); odd, so it isn't always the

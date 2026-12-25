@@ -91,6 +91,14 @@ pub fn speed_share(speed: f64, sound: f64) -> f64 {
     ((speed.max(1.0) / tune::FAST_MIN_MS).ln() / (top / tune::FAST_MIN_MS).ln()).clamp(0.0, 1.0)
 }
 
+/// How loud the sea he beats into spray is (0..1), `height` m over it: louder the lower he is and the faster, until he outruns the sound.
+pub fn skim_loud(height: f64, speed: f64, mach: f64) -> f64 {
+    let ((from, to), (sound, gone, left)) = (tune::SKIM_LOUD_MS, tune::SKIM_OUTRUN);
+    let low = (1.0 - height / tune::SKIM_HIGH_M).clamp(0.0, 1.0).powf(tune::SKIM_LOUD_POWER);
+    let outrun = (1.0 - (1.0 - left) * super::smooth(sound, gone, mach)) * (gone / mach.max(gone)).sqrt();
+    low * super::smooth(from, to, speed) * outrun
+}
+
 /// How much the boost stacks lift the speed cap: `STACK_FACTOR` a stack, as each multiplies his speed (near a planet the cap is
 /// 30 km/s, and without this it braked a stack's speed straight back).
 pub fn stack_lift(stacks: u32) -> f64 {
@@ -191,6 +199,22 @@ pub fn prompt(state: super::hero::State, fast: bool, dive: bool, super_on: bool,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The user, 2026-12-25: over an ocean "the water audio is loud and doesn't fade in or fade away relative to the distance and speed".
+    #[test]
+    fn the_sea_under_him_fades_with_height_and_speed() {
+        let loud = |h: f64, v: f64| skim_loud(h, v, v / 340.0);
+        // From nothing at the top of its reach and at its slowest, never a jump.
+        assert!(loud(tune::SKIM_HIGH_M, 300.0) == 0.0 && loud(3.0, 130.0) == 0.0);
+        for k in 0..300 {
+            let (h, v) = (k as f64 * 0.1, 100.0 + k as f64 * 10.0);
+            assert!(loud(h, 300.0) > loud(h + 0.1, 300.0) && loud(h, 300.0) - loud(h + 0.1, 300.0) < 0.01, "{h} m");
+            assert!((loud(3.0, v + 10.0) - loud(3.0, v)).abs() < 0.1, "{v} m/s");
+        }
+        // Loudest a little under the speed of sound; past it he leaves it behind.
+        assert!(loud(3.0, 270.0) > 0.5 && loud(3.0, 270.0) > 2.0 * loud(3.0, 180.0));
+        assert!(loud(3.0, 600.0) < 0.5 * loud(3.0, 270.0) && loud(3.0, 5000.0) < 0.5 * loud(3.0, 600.0));
+    }
 
     #[test]
     fn a_tap_and_a_charge() {

@@ -52,3 +52,6 @@ give its exe a folder of its own under `.optimize/scratch` with its own `assets/
   throws him across the view: the camera, his bank and his cape went by the pull of a turn, which grows with his speed (a 2 degree nudge at
   21 km/s moved him 8 degrees; now 0.3 at any speed). The camera backs out of the fire, which also thins out near the lens. Past light, a faint
   version of the ships' warp. On the way: his edges were copied into the bent sky (a red outline), the Sun was drawn twice, and (the checker's find) he was smeared along the star lines; all fixed.
+* Pass 16 (the user: the water is loud over an ocean and doesn't fade): the spray under a low pass played as an explosion 18 times a second. It
+  jumped in by 17 dB at 30 m up and by 16 dB at 150 m/s, and stayed there. Now it's a wash that goes by his height and speed. Recorded at 250 m/s:
+  -50 dB 100 m up, -45 at 31 m, -41 at 20 m, -35 at 10 m, -31 at 4 m; 10 m up it falls to -44 dB at 5 km/s.

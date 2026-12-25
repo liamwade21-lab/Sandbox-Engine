@@ -274,6 +274,8 @@ pub enum BlastKind {
     /// A blow through the air along the ground (the clap, a charged punch): dust torn up in a fan along `way` (the body's frame, along the
     /// ground) out to `reach` m, each place as the front gets there at `speed` m/s (`front_dust`).
     Front { way: DVec3, reach: f64, speed: f64, style: Style },
+    /// The sea's spray under a low fast pass (`hero.rs` `skim`): this size (m), and how loud (0..1).
+    Skim(f64, f64),
     /// Only the shake.
     Shake,
 }
@@ -329,7 +331,7 @@ impl Blasts {
     /// the sea isn't loaded the mod's own spray still works as before.
     pub(super) fn route_sprays(&mut self, mut handled: impl FnMut(Blast) -> bool) {
         for blast in self.list.iter_mut().flatten() {
-            if matches!(blast.kind, BlastKind::Dust(_, Style::Spray) | BlastKind::Wake(_, Style::Spray, _) | BlastKind::Front { style: Style::Spray, .. })
+            if matches!(blast.kind, BlastKind::Dust(_, Style::Spray) | BlastKind::Skim(..) | BlastKind::Wake(_, Style::Spray, _) | BlastKind::Front { style: Style::Spray, .. })
                 && handled(*blast) {
                 blast.kind = BlastKind::Shake;
             }
@@ -1072,6 +1074,7 @@ pub(super) fn update_impacts(
             // (A blow along the ground that runs out over the sea throws up water there.)
             BlastKind::Dust(size, Style::Ring) if blown != DVec3::ZERO && sea_record(&b, dir, radial).w < 0.05 => dust(im, size, Style::Spray, DVec3::ZERO),
             BlastKind::Dust(size, style) => dust(im, size, style, DVec3::ZERO),
+            BlastKind::Skim(size, _) => dust(im, size, Style::Spray, DVec3::ZERO),
             BlastKind::Wake(size, style, drift) => dust(im, size, style, drift),
             BlastKind::Shake | BlastKind::Front { .. } => {}
         }

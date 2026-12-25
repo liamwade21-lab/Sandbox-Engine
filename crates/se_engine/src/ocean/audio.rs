@@ -23,6 +23,13 @@ pub(super) fn install(app: &mut App) {
     frames::install(app);
 }
 
+/// How loud the spray under a low fast pass is at its most, and how often it's told (s): `viltrumite/tune.rs` `SKIM_GAP_S`.
+const SKIM_GAIN: f32 = 1.0;
+const SKIM_EVERY_S: f64 = 0.055;
+/// Going this fast (m/s) the sea's own sound begins to be lost in the rush, and at the second it's down to `RUSH_LEAVES`.
+const RUSH_MS: (f32, f32) = (40.0, 330.0);
+const RUSH_LEAVES: f32 = 0.3;
+
 fn trace() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| std::env::var("SE_OCEAN_AUDIO_TRACE").is_ok_and(|s| s.trim() == "1"))
@@ -225,7 +232,7 @@ struct Cavity {
 impl Emission {
     pub(super) fn new(hit: Impact, pulse: &super::Pulse, g: f32, l: super::Liquid, breach: Option<(f32, f32)>) -> Self {
         let strength = smooth(0.27, 1.55, pulse.amp);
-        let cavity = (strength > 0.001 && hit.kind != Kind::Wake).then(|| Cavity {
+        let cavity = (strength > 0.001 && !matches!(hit.kind, Kind::Wake | Kind::Skim(_))).then(|| Cavity {
             width: pulse.width,
             time: pulse.width / pulse.speed,
             strength,
@@ -263,7 +270,11 @@ fn collect(input: &mut Input, ear: &Listener, sound_m_s: f32, motion: DVec3, dt:
         for (index, hit) in events[..count].iter().enumerate() {
             let age = (count - index - 1) as f64 * spacing;
             let pass = fast.then_some((motion, age, spacing));
-            if let Some(event) = splash(hit, ear, input.scene, sound_m_s, pass) {
+            let heard = match hit.hit.kind {
+                Kind::Skim(loud) => skim(&hit.hit, loud, ear, sound_m_s, motion),
+                _ => splash(hit, ear, input.scene, sound_m_s, pass),
+            };
+            if let Some(event) = heard {
                 input.add(event);
             }
         }
@@ -287,6 +298,23 @@ fn collect(input: &mut Input, ear: &Listener, sound_m_s: f32, motion: DVec3, dt:
             ..default()
         });
     }
+}
+
+/// The spray under a low fast pass, in the wake's wash. How much of it is heard goes by the pass itself (`loud`, which also falls off past
+/// the speed of sound), so its way to the listener is worked out no faster than they could still hear it.
+fn skim(hit: &Impact, loud: f32, ear: &Listener, sound_m_s: f32, motion: DVec3) -> Option<Splash> {
+    if Some(hit.body) != ear.body || !hit.point.is_finite() || !loud.is_finite() { return None; }
+    let c = sound_m_s as f64;
+    let motion = motion.clamp_length_max(0.8 * c);
+    let (delay_s, distance, arrival) = wake::Arrival::first(
+        (hit.point - ear.point).to_array(), motion.to_array(), [0.; 3], c, 0., SKIM_EVERY_S,
+    )?;
+    let size = 5. + 4. * hit.radius_m.clamp(0., 5.);
+    let gain = SKIM_GAIN * loud.clamp(0., 1.) / (1. + (distance / size).powi(2)).sqrt();
+    (gain > 0.001).then(|| Splash {
+        gain, delay_s, contact: Contact::Fast(arrival), point: Some(hit.point.to_array()),
+        radius: hit.radius_m, treble: 1. / (1. + 0.022 * distance), ..default()
+    })
 }
 
 fn splash(
@@ -330,8 +358,10 @@ fn splash(
         Kind::Shot => (0.6, 0.62, 0.9),
         Kind::Splash if matches!(contact, Contact::Shallow) => (0.58, 0.44 + entry * 0.61, 0.84),
         Kind::Splash => (0.62, 0.37 + entry * 0.61, 1.0),
-        Kind::Blast => (1.25, 1.94, 1.55),
+        Kind::Blast | Kind::Skim(_) => (1.25, 1.94, 1.55),
     };
+    // Only air reaches the water at the edge of a fast pass: its wash comes up from nothing, not from what the first breath of it is worth.
+    let gain = if pass.is_some() { gain * smooth(0.0, 9.0, energy.ln_1p()) } else { gain };
     let mut size = 1.4 + 2.4 * radius.sqrt() + impact.powi(4);
     // Large splashes scale with the opened cavity, not the rock or
     // body that made it. Use the pressure solver's actual gravity time
@@ -343,7 +373,7 @@ fn splash(
         size += (1.7 * event.width).min(158.) * load;
         let jet = match hit.kind {
             Kind::Exit => 0.,
-            Kind::Blast => 1.,
+            Kind::Blast | Kind::Skim(_) => 1.,
             _ => entry,
         };
         landing = synth::rainback::Rainback::new(
@@ -419,6 +449,8 @@ struct Coast {
     submerged: Option<bool>,
     generation: u64,
     audible: bool,
+    /// How fast the listener goes, eased (m/s).
+    rushing: f32,
     next_log: f64,
     events: usize,
 }
@@ -497,12 +529,14 @@ fn listen(
         // or sends silence. The destination can be dry or still loading.
         *state = Coast {
             body: ear.body, generation: state.generation + 1, last: ear.point,
-            audible: state.audible, ..default()
+            audible: state.audible, rushing: state.rushing, ..default()
         };
     }
     let dt = now - state.last_time;
     let motion = if (0.0001..0.4).contains(&dt) { (ear.point - state.last) / dt } else { DVec3::ZERO };
     let speed_m_s = motion.length().min(80.0) as f32;
+    state.rushing += (motion.length().min(1.0e5) as f32 - state.rushing) * (1.0 - (-dt.clamp(0.0, 0.4) as f32 / 0.35).exp());
+    let rush_m_s = state.rushing;
     state.last_time = now;
     state.last_jd = sim.jd;
     state.last = ear.point;
@@ -595,7 +629,7 @@ fn listen(
         master: sound.volume * display.level * transmission * (1.0 - smooth(320.0, 490.0, dist)),
         // A stopped astronomical clock freezes wind waves. Contacts, the
         // player and their pressure impulses can still advance in real time.
-        ambience: if sim.paused || sim.rate == 0.0 { 0.0 } else { sound.weather },
+        ambience: if sim.paused || sim.rate == 0.0 { 0.0 } else { sound.weather * (1.0 - (1.0 - RUSH_LEAVES) * (1.0 - wet) * smooth(RUSH_MS.0, RUSH_MS.1, rush_m_s)) },
         immersion: wet,
         sea,
         surge: direct * energy * (0.24 + 0.74 * head) * liquid_share + 0.33 * wet,
@@ -736,6 +770,29 @@ mod checks {
         ear.body = Some(ObjectRef::Body(4));
         collect(&mut input, &ear, 1480., DVec3::ZERO, 0.02);
         assert_eq!(input.count, 0);
+    }
+
+    /// The spray under a low fast pass goes into the wake's wash, quieter further off, and takes none of the impact voices.
+    #[test]
+    fn a_low_pass_is_heard_as_a_wash_that_fades() {
+        let body = ObjectRef::Body(34);
+        let ear = Listener { body: Some(body), point: DVec3::Y * 6.3e6, right: DVec3::X, ..default() };
+        let gain = |loud: f32, below: f64, fast_m_s: f64| {
+            let hit = Impact {
+                body, kind: Kind::Skim(loud), point: ear.point + DVec3::new(6.0, -below, 0.0),
+                velocity: DVec3::NEG_Y * 60.0, mass_kg: 95.0, radius_m: 1.0,
+            };
+            assert!(emitted(&hit, &ear, Scene { fluid: Fluid { gravity: 9.81, ..default() }, ..default() }).cavity.is_none());
+            skim(&hit, loud, &ear, 340.0, DVec3::X * fast_m_s).map(|s| {
+                assert!(matches!(s.contact, Contact::Fast(_)) && s.delay_s < 0.5);
+                s.gain
+            })
+        };
+        assert!(gain(1.0, 4.0, 250.0) > gain(1.0, 12.0, 250.0) && gain(1.0, 12.0, 250.0) > gain(1.0, 28.0, 250.0));
+        assert!(gain(0.2, 4.0, 250.0).unwrap() < 0.21 * SKIM_GAIN);
+        assert!(gain(0.0, 4.0, 250.0).is_none());
+        // Faster than sound it isn't cut off: how loud it still is comes with the pass.
+        assert!(gain(0.3, 10.0, 2000.0).is_some());
     }
 
     #[test]

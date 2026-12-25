@@ -106,6 +106,13 @@ Spray flutters more rapidly than the heavier rolling water beneath it.
 The wake has its own sound generator so a fast pass leaves the impact voices
 available for a simultaneous shot, explosion or dive.
 
+The Viltrumite's low pass also beats the sea into spray without touching it
+(`Kind::Skim`). The water takes each burst as a blast, about 18 a second. The mixer
+plays them through the same wash, at the loudness `controls::skim_loud` gives. It
+starts from nothing 30 m up, grows as he gets lower and faster, and falls off past
+the speed of sound. Played as blasts, they were one steady roar at any height or
+speed. The sea's own sound also drops to 0.3 as the listener passes 330 m/s.
+
 This approximation assumes a straight listener path at the latest measured speed
 and evenly spaced emissions within each sweep. A sudden turn or stop cannot
 reschedule sound already in flight. The model omits secondary crossings, shock

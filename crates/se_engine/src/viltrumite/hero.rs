@@ -1036,7 +1036,7 @@ fn skim(hero: &mut Hero, scene: &Scene, near: Option<(&BodyInfo, DVec3)>, height
     let size = tune::SKIM_M.0 + (tune::SKIM_M.1 - tune::SKIM_M.0) * k;
     let under = local + right * side * (0.35 * height + 1.5);
     let kind = match (scene.footing)(b, under) {
-        Footing::Sea => BlastKind::Dust(size * tune::SKIM_SPRAY_SHARE, Style::Spray),
+        Footing::Sea => BlastKind::Skim(size * tune::SKIM_SPRAY_SHARE, controls::skim_loud(height, speed, hero.flow.mach) * aero::share_at(hero.flow.air.pressure_pa)),
         Footing::Land => {
             let flat = local_vel - up * local_vel.dot(up);
             let drift = flat * ((speed - tune::WAKE_BACK_MS).max(0.0) / speed.max(1.0)) + right * side * tune::WAKE_SIDE * speed;
@@ -2406,15 +2406,19 @@ pub(crate) fn hero_move(
         let Some((b, t)) = water_on(blast.obj) else { return false };
         let Some(water) = crate::ocean::sample(b, t, blast.local) else { return false };
         let up = blast.local.normalize_or(DVec3::Y);
+        let kind = match blast.kind {
+            BlastKind::Skim(_, loud) => crate::ocean::Kind::Skim(loud as f32),
+            _ => crate::ocean::Kind::Blast,
+        };
         let mut strike = |point: DVec3, size: f64| {
             let speed = (2. * t.gravity as f64 * size).sqrt() * 6.;
             crate::ocean::emit(&mut sb.water_events, crate::ocean::Impact {
-                kind: crate::ocean::Kind::Blast, body: blast.obj, point: point + up * water.depth_m,
+                kind, body: blast.obj, point: point + up * water.depth_m,
                 velocity: -up * speed - water.velocity_mps, mass_kg: WATER_MASS_KG, radius_m: (0.26 * size) as f32,
             });
         };
         match blast.kind {
-            BlastKind::Dust(size, _) => strike(blast.local, size),
+            BlastKind::Dust(size, _) | BlastKind::Skim(size, _) => strike(blast.local, size),
             // (The ocean has no strikes to come: the nearest of the fan at once.)
             BlastKind::Front { way, reach, speed, .. } => impact::front_dust(up, way, reach, speed).take(6).for_each(|(off, _, size, _)| strike(blast.local + off, size)),
             _ => {}

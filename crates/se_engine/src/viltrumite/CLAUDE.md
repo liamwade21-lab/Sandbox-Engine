@@ -250,7 +250,7 @@ Wait for him to stand (`wait 460` after `hero keys x`) before a punch, or the cl
   the camera and him lies down.
 - **Dust** (`hero_fx.wesl` `dust_vertex`): a crater's is a curtain, a surge and a column. `BlastKind::Front` tears dust up along the ground as a
   blow's front gets there (bursts born late, age under 0). `hero.rs` `skim` does it under a low fast pass; over a live ocean all sprays go to
-  the ocean (`route_sprays`).
+  the ocean (`route_sprays`), a low pass's as `Skim` with its own loudness (`controls::skim_loud`): as blasts they were one roar at any height.
 - **The camera** (`feel.rs`, `camera.rs`): his place stays exact; the camera hangs on a spring as an offset (`camera_off`), with noise for the
   shake (`view_turn`), roll in turns, `shove`, `knock`, and `hold` (a few still frames at a hard hit). Over land it may come down to `CAM_LOW_M`
   and comes in along its line (`camera::pulled_in`) instead of being lifted: looking up to launch, he used to drop out of the view. Its own floor is
