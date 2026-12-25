@@ -89,12 +89,11 @@ git, and `re/` must be kept).
   Shift ramp: D6's light speed; it is `controls::fast_step` alone, with the ramp's tests, since `hero.rs` `flight_step`, slow
   flight's step, lost its Shift branches on 2026-11-29), Ctrl a dive, Ctrl+Space the super jump, a punch combo and charged punch on the left button. Don't go
   back to F8's keys. Fast flight skims the ground (only a dive or slow flight lands); stack and super-run booms are effects outside
-  F9's barrier (C15's silence holds). The camera's shake and kick live in `Hero::shake`, `kick`, `fov_add`, applied in
-  `impact::apply_shake` after `sync_camera_transform` (it resets the field of view every frame). `hero keys space 1.9` holds Space
+  F9's barrier (C15's silence holds). The camera's shake, kick, lag and field of view live in `feel.rs` (`Hero::feel`, below), the turn
+  applied in `impact::apply_shake` after `sync_camera_transform` (it resets the field of view every frame). `hero keys space 1.9` holds Space
   1.9 s in a test (a full ground charge); the line of keys at the bottom is `controls::prompt`. The stacks lift F7's cap with the
   speed they give (`controls::stack_lift`; near a planet the cap braked a stack's speed back within 0.08 s). Past the barrier in air
-  `Hero::buffet` (`controls::buffet`) drives a steady rumble in `apply_shake` and the speed lines (`readout::speed_lines`, egui's
-  Background layer, drawn with the panels hidden too). The loops' files differ four times in loudness: each has its own
+  `Hero::buffet` (`controls::buffet`) drives a steady rumble (the streaks in the air are `aero.rs`'s, in the world: the old flat speed lines of the interface are gone). The loops' files differ four times in loudness: each has its own
   `tune::LOOP_GAIN` and a ceiling `LOOP_MOST` that keeps its peak from clipping; change those, not `SOUND_GAIN`, to balance them.
 - The lock-on (`viltrumite/lock.rs`, the user's 2026-11-07): in supersonic fast flight the left button selects (`lock::picks`;
   `hero_move` hands the punches an input without the left button then, so the two must agree: both go by last frame's flow); plain
@@ -150,7 +149,7 @@ git, and `re/` must be kept).
   turned at a rate (keys up to 120 degrees off; further round they only brake); it stays on while `Hero::coast` (set by the super run, cleared on
   foot once he's down to the speed the keys ask, a stop with none, in a hover or flight, when he's placed), so letting go brakes him in under 2 s instead of `WALK_ACCEL`'s
   40 s skate. Go by `coast`, never by speed alone: a slide down a steep slope passes the sprint's speed too. Its boom is F9's own: `air_and_readout` steps the barrier whatever his state (the start's old fake
-  `stack_boom` went: it never set the cooldown, so two booms). On foot while `coast` (`hero::feet_fast`) the buffet, speed lines,
+  `stack_boom` went: it never set the cooldown, so two booms). On foot while `coast` (`hero::feet_fast`) the buffet, streaks,
   widening view and fast flight's loops come in, so Space into fast flight changes nothing of them; Space on a super run takes off as it goes
   down (no tap-or-charge wait), climbs at least a launch's 15 degrees for `TAKE_OFF_RISE_S`, sets `ramp_t` (W held, `fast_step` never sees it
   pressed) and `take_off_level` (a look under `FLY_LEVEL_DEG` down flies level until the view goes further down; else he dived straight back to
@@ -163,7 +162,8 @@ git, and `re/` must be kept).
   burst's place ahead of him and to his right; he runs over the sea faster than `SEA_RUN_MS` (spray there), and lands running off
   a ledge while `coast` (`touch_down`, short of `HARD_LANDING_MS` into the ground). His legs: the blend's rate cap rises past the sprint to
   `SUPER_STRIDE_RATE` (`stride_cap`); his body leans and banks in `turn_body`. Bench: `.optimize/bench/hero_superrun.sh OUT [stop|fly|run]`.
-- The mod's effects in the air (`viltrumite/fx.rs`, `hero_fx.wesl`; spec F9): one additive pass after the clouds (`CloudsPassSet`), no depth
+- The re-entry's heat trail, the dust and the craters (`viltrumite/fx.rs`, `hero_fx.wesl`; spec F9; the vapour, the shocks, the contrail and the
+  plasma are `aero.rs`'s, below): one pass after the clouds (`CloudsPassSet`), no depth
   attachment, no vertex buffers, one record buffer written in place; it reads the depth for a soft edge and the clouds' `CloudTextures::drawn`
   for what's behind them. The look is in `tune.rs`; `hero cruise V [M]` holds a speed and height whatever the view does (`hero aim` then goes round
   him), `hero boom FILE` logs the air and the barrier, `hero air` prints a body's air and F9's table for it. Scenes: `.optimize/bench/hero_fx.sh`,
@@ -173,8 +173,7 @@ git, and `re/` must be kept).
   `light.rs` `deck_light`, measured against the decks' brightness: re-measure if those change. The trail's points die out of order (one laid
   as he cools lives less): `FxState::alive_until` says whether any lives, and `trail_records` keeps a dead point in the ribbon at no light;
   never stop its walk at the first dead point (the whole trail vanished at once). Points are laid at least a 254th of the longest life apart,
-  so the ring holds a life at any frame rate. The cone, its pulse and the ring go by the barrier's air (`fx::air_show` takes the pressure:
-  nothing under 100 Pa; without it a lit cone hung round him in near vacuum). A plain Go To's path holds still in the universe's axes, so
+  so the ring holds a life at any frame rate. All of the air's effects go by the pressure (`fx::air_show`: nothing under 100 Pa). A plain Go To's path holds still in the universe's axes, so
   `hero.rs` `carried_velocity` takes the body's turn past x1 out of a carried speed (at x1000 it read 465 km/s over Earth's equator); Land
   on turns with the body. A run's command queue waits while a Go To lasts, so no picture catches one in mid-flight: use `hero boom`'s log.
   Under a giant's radius his air goes on denser and hotter (`air.rs` `AirModel::deep`, SE's polytrope; `AtmoParams::state`, the ship's,
@@ -195,15 +194,12 @@ git, and `re/` must be kept).
   and the sea (what stands under `CRATER_SEA_M`, 1 cm, over it: Earth's flat coasts are a few cm over the sea). A crater landing in a
   live one grows it (`CRATER_MERGE`): each multiplies the scene. Dust: `fx_pass`'s first draw, premultiplied over; its colour is read from the lit scene round each burst by `fx_dust_tint`
   (a compute pass before the craters, its buffer keyed by the burst's seed), so it's the ground's own colour, light, night and cloud shadow.
-  Rims are `RimMaterial` (`hero_rim.wesl`), lit by his light record, never changed (not `HullMaterial`: it has no cloud shadow). In the
-  aftermath that record (and `fx.sun`) is worked out at the crater or dust nearest the camera (`draw::aftermath_light`, chained between
-  `update_impacts` and `fx::upload`, the light pass on while there's one): frozen at the hand-back, rocks stayed sunlit into the night.
-  The rims carry no `UPosition`: `update_impacts` sets their `Transform` from the camera itself (the floating origin would rewrite all 32
-  every frame, the mod off too). The rims' pipeline is built by one rim kept as a speck at the camera for `RIM_WARM_FRAMES` while he's on
-  (`hand_back` hides it). The shake turns the clouds' view too (`volumetric_clouds::ViewShake`, read only in a frame it's written). Dev verbs: `hero crater [R]`,
+  Broken ground is `debris.rs` (below), lit by his light record. In the aftermath that record (and `fx.sun`) is worked out at the crater or
+  dust nearest the camera (`draw::aftermath_light`, chained between `update_impacts` and `fx::upload`, the light pass on while there's one):
+  frozen at the hand-back, rocks stayed sunlit into the night. The shake turns the clouds' view too (`volumetric_clouds::ViewShake`, read only in a frame it's written). Dev verbs: `hero crater [R]`,
   `hero dust [S]`, `hero splash [S]`, `hero impacts` (logs the pools, works in the aftermath). Scenes: `.optimize/bench/hero_crater.sh`,
   `hero_actions.sh`, `hero_splash.sh`, `hero_keep.sh` (kept, freed at 20.5 km, the mod off), `hero_impact_cost.sh`.
-- The Viltrumite mod's sounds (`viltrumite/sound.rs`, spec F10): only `play_sounds` spawns audio. Whatever happens calls one function on
+- The Viltrumite mod's sounds (`viltrumite/sound.rs`, spec F10; the live mix over them is `roar.rs`, below): only `play_sounds` spawns the files' voices. Whatever happens calls one function on
   `Hero.sound` (`Cues`), once, the frame it happens (`boom`, `punch`, `thunderclap`, `building_breaks` and so on are ready). Levels read
   `Hero.flow` and `Hero.heat_k` from `air.rs`, nothing else. Stop a voice by despawning it (removing `AudioSink` restarts it). **`wind_loop`,
   `superWind_start`, `wind_end`, `wind_attack_*` are the source mod's super breath: never use them for flight (the user, 2026-11-07).**
@@ -226,6 +222,43 @@ git, and `re/` must be kept).
   on foot he is put in a Hover where he was (`hero_move`), flying he flies on. `ground::footing` asks `Terrain::sea_at`:
   ground a collision dug below sea level is land unless the simulation's liquid shows SE's sea there. Measured: Grounded
   1,136 m below sea level in a crater, Grounded at 90 m over the radius while a merge took Earth from 6,378.1 to 6,375.0 km.
+
+## The 2026-12-25 overhaul (the user: "the sonic boom and flight trails look underwhelming and amateurish")
+
+The work log, with what each pass changed and why, is `docs/viltrumite-overhaul.md`. Film any change (a still says little of a blow):
+`.optimize/bench/hero_vfx.sh OUT SCENE` (scenes boom, side, turn, smash, clap, land, high, plasma, run, or `cmds "..."`; the dev verb `film DIR N
+[EVERY] [WIDTH]` writes a picture every few frames), `hero_air_cost.sh NAME` for what the passes cost, and `hero_mix.py` to see the sound.
+Wait for him to stand (`wait 460` after `hero keys x`) before a punch, or the click is lost in the landing.
+
+- **The air** (`aero.rs`, `hero_aero*.wesl`, `hero_refract.wesl`; noise from `noise3.rs`): one system, `aero_passes`, in the order blur, air, bend.
+  `AeroState` holds what is let loose (fronts, rings, gusts, cloud holes, the contrail's points) in the body's frame, set off by `boom`,
+  `blast` (all round), `gust` (thrown one way: a punch, a clap, a launch). The vapour cone is thick only for `VAPOUR_BURST_S` after the barrier,
+  then `VAPOUR_STEADY` of it, and on foot only the burst. Vapour, dust and plasma in front of him thin out round the line of sight (`clear_of_him`,
+  the dust's `before`): he must always be seen. No vapour ring lying on the ground: edge-on it's a flat white band. Plasma hides what's behind it
+  (alpha): only added to a day's sky it washed out to white. `cone_bend` fades at the cone's edge, or the scene inside looks cut out.
+  What is his is never bent, blurred or copied (`hero_refract.wesl` `his`, `shows_him`: by depth, his cape too, which no capsule covers): the user
+  saw "duplicates inside of the player" (2026-12-25). Look at him close up, from the front, past Mach 1, after any change there.
+- **The ground** (`terrain/pits.rs`, `pits.wesl`): a crater is a real hole. `Terrain::set_pits` (from `impact.rs` `dig`) moves every CPU height
+  (`dent_at`), `PitTable` the drawn ground (planet.wesl's vertices), the plants on it (scatter.wesl `drawn_vertex`) and takes away what grew
+  inside (scatter_draw.wesl). The shape is one function on both sides (`shape`, `pit_shape`), and `up` is the way from the body's middle, not the
+  slope's normal, or on a hillside the hole walked in isn't the one drawn. At most 16, the nearest, on both sides. The same table's `gusts` bend
+  the trees; only `update_aero` writes them and `CloudHoles`, so `hand_back` empties both.
+- **Broken ground** (`debris.rs`, `hero_debris.wesl`): 12 bursts, one mesh of 190 stones, their flight worked out in the vertex shader from the age;
+  the first `SLABS` are the ground's own plates, turf on top. Its frame is left-handed, so `front_face` is `Cw`: with the default only the stones'
+  insides are drawn (it looked like dark tents). The ground's colour comes from `FxInput::tints`, read from the lit scene round each crater
+  (`dust_tint`, not where he stands: his cape dyed the dust red), so Mars, snow and the Moon match by themselves. A plate that would stand between
+  the camera and him lies down.
+- **Dust** (`hero_fx.wesl` `dust_vertex`): a crater's is a curtain, a surge and a column. `BlastKind::Front` tears dust up along the ground as a
+  blow's front gets there (bursts born late, age under 0). `hero.rs` `skim` does it under a low fast pass; over a live ocean all sprays go to
+  the ocean (`route_sprays`).
+- **The camera** (`feel.rs`, `camera.rs`): his place stays exact; the camera hangs on a spring as an offset (`camera_off`), with noise for the
+  shake (`view_turn`), roll in turns, `shove`, `knock`, and `hold` (a few still frames at a hard hit). Over land it may come down to `CAM_LOW_M`
+  and comes in along its line (`camera::pulled_in`) instead of being lifted: looking up to launch, he used to drop out of the view. Its own floor is
+  `FlyCamera::chase_floor_m`, not the sandbox's `eye_floor_m`.
+- **The live sound** (`synth.rs` makes 13 kinds of blow, 4 takes each, at first enable; `roar.rs` mixes): wind by speed, Mach and air pressure, blows with
+  echoes and a tail, a hole in the wind when one lands, all in one `Decodable` stream fed by `feed` through a try-lock (`Bus`; the audio thread
+  never waits). A new event: `What`, `parts`, `press`, then `hero.sound.tell(What::.., hard)`. The files' loops and shots play under it by
+  `LOOP_UNDER`, `SHOTS_UNDER`. Silent without air. `the_mix_for_the_ears` (ignored test) writes it to a file for `hero_mix.py`.
 
 ## Elsewhere
 

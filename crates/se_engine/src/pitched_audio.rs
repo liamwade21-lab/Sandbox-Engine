@@ -145,6 +145,11 @@ pub(crate) fn set_immersion(depth_mix: f32) {
     IMMERSION.store(depth_mix.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
 }
 
+/// How far the listener is under water (0..1), for the live mixers.
+pub(crate) fn immersion() -> f32 {
+    f32::from_bits(IMMERSION.load(Ordering::Relaxed))
+}
+
 #[derive(Default)]
 struct Underwater {
     level: f32,

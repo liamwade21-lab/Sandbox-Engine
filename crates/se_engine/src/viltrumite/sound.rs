@@ -26,6 +26,7 @@ use crate::sound::SoundSettings;
 
 use super::air::Flow;
 use super::hero::State;
+use super::roar::{Events, What};
 use super::{Hero, tune};
 
 macro_rules! sounds {
@@ -166,9 +167,16 @@ pub struct Cues {
     /// Which swing and which punch come next (no two alike running).
     swings: u8,
     blows: u8,
+    /// The same, for the live mix (`roar.rs`), which takes them itself.
+    pub events: Events,
 }
 
 impl Cues {
+    /// Something of this size (1: the plain one) for the live mix alone.
+    pub fn tell(&mut self, what: What, hard: f64) {
+        self.events.tell(what, hard);
+    }
+
     fn ask(&mut self, sfx: Sfx, gain: f32, pitch: f32) {
         for slot in &mut self.asked {
             match slot {
@@ -188,6 +196,7 @@ impl Cues {
     /// `jump_exp`, a little quieter: a tap of Space takes him off the ground (the user's mod's take-off).
     pub fn take_off_ground(&mut self) {
         self.ask(Sfx::JumpExp, 0.8, 1.0);
+        self.tell(What::Push, 1.0);
     }
 
     /// The charged punch lands: `bPunch_1`, `bPunch_2` in turn, and the smash.
@@ -215,6 +224,7 @@ impl Cues {
 
     /// `fastFlight_start`: the boost starts.
     pub fn boost_start(&mut self) {
+        self.tell(What::Push, 1.2);
         self.ask(Sfx::FastStart, 1.0, 1.0);
     }
 
@@ -252,6 +262,7 @@ impl Cues {
     pub fn splash(&mut self, speed: f64) {
         let gain = tune::SPLASH_GAIN.0 + (tune::SPLASH_GAIN.1 - tune::SPLASH_GAIN.0) * ramp(speed, tune::SPLASH_SPEED_MS);
         self.ask(Sfx::ExplodeGround, gain, tune::SPLASH_PITCH);
+        self.tell(What::Splash, gain as f64);
     }
 
     /// Step 7: `supersonicStart` and `sonic_boom_v2`, Sub to Super, loud by `log10 q` (`q` in Pa).
@@ -260,27 +271,41 @@ impl Cues {
         let gain = tune::BOOM_GAIN.0 + (tune::BOOM_GAIN.1 - tune::BOOM_GAIN.0) * ramp(log_q, tune::BOOM_LOG_Q);
         self.ask(Sfx::SupersonicStart, gain, 1.0);
         self.ask(Sfx::SonicBoom, gain, 1.0);
+        self.tell(What::Boom, 1.0);
+    }
+
+    /// A boost stacked past the barrier: the `n`th.
+    pub fn stack(&mut self, q: f64, n: u32) {
+        // (Its own event in the boom's place, whatever else this frame told kept.)
+        let told = self.events;
+        self.boom(q);
+        self.events = told;
+        self.tell(What::Stack, n as f64);
     }
 
     /// Step 7: `supersonicEnd`, Super to Sub.
     pub fn supersonic_end(&mut self) {
         self.ask(Sfx::SupersonicEnd, 1.0, 1.0);
+        self.tell(What::Slow, 1.0);
     }
 
     /// Step 8: `melee_start_1`, `melee_start_3` in turn: a punch's swing.
     pub fn punch_swing(&mut self) {
+        self.tell(What::Swing, 1.0);
         self.swings = self.swings.wrapping_add(1);
         self.ask([Sfx::MeleeStart1, Sfx::MeleeStart2, Sfx::MeleeStart3, Sfx::MeleeStart4][self.swings as usize % 4], 1.0, 1.0);
     }
 
     /// Step 8: `punch_1`, `punch_2`, `punch_3` in turn: a punch lands.
     pub fn punch(&mut self) {
+        self.tell(What::Punch, 1.0);
         self.blows = self.blows.wrapping_add(1);
         self.ask([Sfx::Punch1, Sfx::Punch2, Sfx::Punch3][self.blows as usize % 3], 1.0, 1.0);
     }
 
     /// Steps 8, 10: `hPunch_1`, a punch hits a building.
     pub fn punch_hits_building(&mut self) {
+        self.tell(What::PunchWall, 1.0);
         self.blows = self.blows.wrapping_add(1);
         self.ask(if self.blows % 2 == 0 { Sfx::HitBuilding } else { Sfx::HitBuilding2 }, 1.0, 1.0);
     }
@@ -292,11 +317,13 @@ impl Cues {
 
     /// Step 10: `sentry_tk_Smash_hit1`, a building breaks.
     pub fn building_breaks(&mut self) {
+        self.tell(What::Collapse, 1.0);
         self.ask(Sfx::Smash, 1.0, 1.0);
     }
 
     /// Step 8: `thunderclap1` to `3` by the charge (0..1).
     pub fn thunderclap(&mut self, charge: f32) {
+        self.tell(What::Clap, charge as f64);
         let sfx = if charge < 1.0 / 3.0 {
             Sfx::Clap1
         } else if charge < 2.0 / 3.0 {
@@ -492,7 +519,8 @@ pub(super) fn play_sounds(
             voice.level += (level - voice.level).clamp(-step, step);
             voice.pitch += (pitch - voice.pitch) * pitch_k;
         }
-        let volume = (voice.level * voices.master * settings.volume * tune::SOUND_GAIN * tune::LOOP_GAIN[i]).min(tune::LOOP_MOST[i]);
+        // (Under the live mix: `roar.rs`.)
+        let volume = (voice.level * voices.master * settings.volume * tune::SOUND_GAIN * tune::LOOP_GAIN[i]).min(tune::LOOP_MOST[i]) * tune::LOOP_UNDER[i];
         let Ok(mut sink) = sinks.get_mut(voice.entity) else { continue };
         if volume <= tune::SOUND_SILENT {
             if !sink.is_paused() {
@@ -517,13 +545,13 @@ pub(super) fn play_sounds(
     if audible && settings.volume > 0.0 {
         let share = air_share(hero.flow.air.pressure_pa);
         for cue in hero.sound.asked.into_iter().flatten() {
-            start_shot(&mut commands, &mut sounds, voices, cue, share, settings.volume * tune::SOUND_GAIN, control.dev);
+            start_shot(&mut commands, &mut sounds, voices, cue, share, settings.volume * tune::SOUND_GAIN * tune::SHOTS_UNDER, control.dev);
         }
     }
     hero.sound.clear();
 
     // The one-shots playing.
-    let (master, volume) = (voices.master, settings.volume * tune::SOUND_GAIN);
+    let (master, volume) = (voices.master, settings.volume * tune::SOUND_GAIN * tune::SHOTS_UNDER);
     let air_now = air_share(hero.flow.air.pressure_pa);
     for slot in &mut voices.shots {
         let Some(shot) = slot else { continue };
@@ -691,7 +719,9 @@ fn log_voices(
     mine: Query<(), With<HeroVoice>>,
     all: Query<(), Or<(With<AudioPlayer>, With<AudioPlayer<PitchedSound>>)>>,
     pitched: Res<Assets<PitchedSound>>,
+    roar: Res<super::roar::Roar>,
 ) {
+    info!("hero sound: the live mix: playing {}, peak {:.3} since last asked", roar.alive(), roar.peak());
     let mut loops = String::new();
     for voice in &voices.loops {
         let sink = sinks.get(voice.entity).map_or("no sink".to_string(), |s| format!("sink {:.4} speed {:.3} paused {} at {:.3} s", s.volume().to_linear(), voice.speed.get(), s.is_paused(), s.position().as_secs_f32()));

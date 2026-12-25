@@ -218,6 +218,10 @@ pub const CAM_SPEED_ZOOM: f64 = 0.8;
 pub const CAM_UP_M: f64 = 1.0;
 /// The camera's floor over the ground (m): `keep_camera_above_ground`'s 1.5 m push must never fire.
 pub const CAM_FLOOR_M: f64 = 2.0;
+/// Following him over land it may come this low (m), and it comes in along its line, to this near him (m), before it's lifted: he's
+/// looked up at from the grass as he gathers himself to leave. (Over the sea `CAM_FLOOR_M`: waves.)
+pub const CAM_LOW_M: f64 = 0.55;
+pub const CAM_LOW_LEAST_M: f64 = 2.2;
 /// How fast the roll goes out of the view below the horizon's height (s).
 pub const ROLL_LEVEL_TAU_S: f64 = 1.0;
 /// The near plane is at most this share of the distance to him, within `NEAR_MIN_M`..`NEAR_MAX_M` (F7).
@@ -265,16 +269,8 @@ pub const ACTION_FADE_IN_S: f32 = 0.12;
 pub const ACTION_FADE_OUT_S: f32 = 0.35;
 /// The ground punch's crater lies this far (m) ahead of his feet, where the fist lands.
 pub const SMASH_AHEAD_M: f64 = 0.7;
-/// A thunderclap's ring lives this long (s), from the least charge to the most, and its light.
-pub const CLAP_RING_LIFE_S: (f64, f64) = (1.0, 2.2);
-pub const CLAP_RING_STRENGTH: (f64, f64) = (0.25, 0.5);
-/// The ring along the ground under him takes this share of that: a white line on the ground reads as paint.
-pub const CLAP_GROUND_RING: f64 = 0.4;
-/// Its ring starts at his hands, this far (m) ahead of his chest, and grows from this radius (m).
+/// Its front starts at his hands, this far (m) ahead of his chest.
 pub const CLAP_AHEAD_M: f64 = 0.6;
-pub const CLAP_RING_START_M: f64 = 1.0;
-/// It goes ahead of him as it grows, this many times its radius: from a chase camera a ring round his hands is round the camera at once.
-pub const CLAP_TRAVEL: f64 = 2.0;
 /// It kicks up dust from the ground under him while that's within this share of the ring's radius.
 pub const CLAP_GROUND_SHARE: f64 = 0.5;
 /// The dust it kicks up: this share of the ring's radius across.
@@ -282,16 +278,13 @@ pub const CLAP_DUST_SHARE: f64 = 0.16;
 /// Craters are freed once he and the camera are both this far (m) away: the buildings' far range plus 500 m, whatever the Cities
 /// setting (D3, F11). No fade before.
 pub const CRATER_FREE_M: f64 = crate::scatter::FAR_RANGE_M + 500.0;
-/// The rim's model is drawn within this distance (m) of the camera, half of its height under the ground (its across scaled to the
-/// crater, its height by the square root of that).
+/// The broken ground round a crater is drawn within this distance (m) of the camera (and four radii).
 pub const RIM_DRAW_M: f64 = 2000.0;
-pub const RIM_SINK: f64 = 0.5;
-/// The rim's rock, its texture times this: a little darker and warmer, the ground thrown up.
-pub const RIM_TINT: [f32; 3] = [0.62, 0.56, 0.5];
-/// Frames the last rim stays out as a speck at the camera after first enable, so its pipeline is built before the first crater.
+/// The earth on the rock (its albedo) and how much of it there is, under air and without.
+pub const EARTH_LAND: [f32; 4] = [0.30, 0.225, 0.15, 0.55];
+pub const EARTH_AIRLESS: [f32; 4] = [0.20, 0.195, 0.19, 0.5];
+/// Frames the last burst's stones stay out as a speck at the camera after first enable, so its pipeline is built before the first crater.
 pub const RIM_WARM_FRAMES: u32 = 600;
-/// The rim's model across (its own 4.8 m) is the crater's diameter times this: the bowl's wall and lip show round it.
-pub const RIM_ACROSS_SHARE: f64 = 0.8;
 /// The crater's decal leaves the sea alone: what stands less than this over it (m) is water. Small: the decal works the height out
 /// to a millimetre or so (the water is drawn on the ellipsoid itself), and Earth's flat coasts lie a few centimetres over the sea (a
 /// Florida beach 3.6 cm: at 0.1 m its craters went). (His body is left alone by capsules round his bones: `impact.rs` `BODY_PARTS`.)
@@ -301,16 +294,28 @@ pub const CRATER_SEA_M: f32 = 0.01;
 pub const CRATER_MERGE: f64 = 0.75;
 /// A crater comes in over this (s): the blast.
 pub const CRATER_IN_S: f64 = 0.08;
-/// The crater's look (`hero_fx.wesl` `decal_fragment`): the bowl's depth in radii (the slope of its walls), how dark the burnt
-/// ground is at its middle and at its edge, the raised lip's height in radii, and how far out (radii) the thrown-out ground goes.
-pub const CRATER_DEPTH: f32 = 0.32;
-pub const CRATER_DARK: (f32, f32) = (0.42, 0.72);
-pub const CRATER_LIP: f32 = 0.06;
-pub const CRATER_REACH: f32 = 1.9;
+/// The pit a crater is (`terrain/pits.rs`): its depth in radii, for craters from the first radius (m; smaller ones only mark the ground) to
+/// the whole of it at the second, and the deepest (m). It opens over `CRATER_IN_S`.
+pub const PIT_DEPTH: f64 = 0.3;
+pub const PIT_FROM_M: (f64, f64) = (1.6, 3.4);
+pub const PIT_MOST_M: f64 = 12.0;
+/// Another blow in the same place adds this share of its own size to the crater there.
+pub const CRATER_GROWS: f64 = 0.35;
+/// How dark its fresh earth is at its middle and at its edge (`hero_fx.wesl` `decal_fragment`), and how far out (radii) the thrown-out
+/// earth and the cracks go.
+pub const CRATER_DARK: (f32, f32) = (0.5, 0.74);
+pub const CRATER_REACH: f32 = 2.7;
+/// Struck faster than the first (m/s) the ground melts, wholly at the second; it cools with this time constant (s) and this much more per
+/// metre of radius.
+pub const CRATER_MELT_MS: (f64, f64) = (1_500.0, 9_000.0);
+pub const CRATER_COOL_S: (f64, f64) = (5.0, 0.55);
 /// Dust: a burst's quads (at least, and per metre of its size), its life in air (s) by size (at 1 m and 60 m), and the longest a
 /// burst lasts in vacuum, where it falls back as it was thrown.
-pub const DUST_QUADS: (u32, f64) = (16, 2.0);
-pub const DUST_LIFE_S: (f64, f64) = (3.0, 14.0);
+pub const DUST_QUADS: (u32, f64) = (26, 24.0);
+pub const DUST_QUADS_MOST: u32 = 260;
+/// How fast it drifts off once it hangs (m/s).
+pub const DUST_DRIFT_MS: f32 = 1.3;
+pub const DUST_LIFE_S: (f64, f64) = (3.2, 18.0);
 pub const DUST_VACUUM_MAX_S: f64 = 30.0;
 /// A burst's colour (its albedo): land, an airless body's, and the sea's spray.
 pub const DUST_LAND: [f32; 3] = [0.40, 0.35, 0.28];
@@ -321,6 +326,12 @@ pub const SPLASH_K: f64 = 0.6;
 pub const SPLASH_M: (f64, f64) = (0.6, 60.0);
 /// A hard landing's dust is this many times the crater's radius.
 pub const DUST_OF_CRATER: f64 = 1.0;
+/// How far a plain punch throws the air ahead of it (m), and the dust off the ground.
+pub const PUNCH_GUST_M: f64 = 12.0;
+pub const PUNCH_SCUFF_M: f64 = 14.0;
+/// A blow along the ground (`impact::front_dust`): how far to either side its fan reaches (degrees), and how much of the dust's throw is its way.
+pub const FRONT_HALF_DEG: f64 = 34.0;
+pub const FRONT_WAY: f64 = 1.5;
 /// The shake (F7): rotation only, at most this (degrees), from an impact of size `s` (m) at distance `d` (m): `SHAKE_K s / (d + s)`
 /// of the most, dying with this time constant (s), at about this many wobbles a second.
 pub const SHAKE_MAX_DEG: f64 = 1.0;
@@ -414,12 +425,6 @@ pub const GAS_FALL_S: f64 = 0.2;
 /// The plasma shell fades in between these (K), and from its first brightness at the second to its last at `HEAT_LOOK_K`.
 pub const SHELL_FROM_K: (f64, f64) = (3000.0, 3500.0);
 pub const SHELL_HDR: (f64, f64) = (0.8, 3.0);
-/// Its radius, length and how far its nose is ahead of his middle (m), at `SHELL_FROM_K.1` and at `HEAT_LOOK_K`.
-pub const SHELL_RADIUS_M: (f64, f64) = (1.0, 1.7);
-pub const SHELL_LENGTH_M: (f64, f64) = (2.8, 4.2);
-pub const SHELL_NOSE_M: (f64, f64) = (1.2, 1.5);
-/// However big, its radius and nose are at most this share of the camera's distance: a shell round the camera would be a flash.
-pub const SHELL_CAMERA_SHARE: f64 = 0.7;
 /// How much of the colour is white: it isn't a black body.
 pub const SHELL_WHITE: f64 = 0.3;
 /// The trail fades in between these temperatures (K), a point of it from this share of its light at the second to all of it at `HEAT_LOOK_K`.
@@ -440,30 +445,46 @@ pub const TRAIL_BEGINS_M: f64 = 2.0;
 /// Its colour is the black body's at this many times his temperature: ionised gas, blue-white.
 pub const TRAIL_COLOUR_T: f64 = 1.6;
 
-// ---- The sonic cone and the ring (step 7, F9) ----
-/// The cone comes in between the first two Mach numbers and goes between the last two.
-pub const CONE_MACH: (f64, f64, f64, f64) = (0.95, 1.0, 1.3, 1.6);
-/// The length of its side (m) and how far its tip is ahead of his middle (m).
-pub const CONE_SLANT_M: f64 = 3.2;
-pub const CONE_NOSE_M: f64 = 0.45;
-/// How much light it scatters at its strongest: 1 is a white surface facing the star.
-pub const CONE_STRENGTH: f64 = 0.35;
-/// Super to Sub: a pulse of it, this strong, dying with this time constant (s).
-pub const CONE_PULSE: f64 = 0.5;
-pub const CONE_PULSE_TAU_S: f64 = 0.25;
+// ---- The air he tears through (`aero.rs`; the user, 2026-12-25: "the sonic boom and flight trails look underwhelming") ----
+/// The vapour cone comes in between the first two Mach numbers and goes between the last two, and how thick it is.
+pub const VAPOUR_MACH: (f64, f64, f64, f64) = (0.9, 0.99, 1.08, 1.75);
+pub const VAPOUR_DENSE: f64 = 1.0;
+/// How much of it he squeezes out on his feet.
+pub const VAPOUR_ON_FOOT: f64 = 0.4;
+/// It's all there as he breaks the barrier, down to this share of it over so long (s) in steady flight.
+pub const VAPOUR_STEADY: f64 = 0.13;
+pub const VAPOUR_BURST_S: f64 = 0.26;
+/// The contrail's two strands: this far apart (m), each this wide at first (half, m) and at least this wide on the screen (radians). A
+/// point of it at least every so many metres. Frozen, it lasts this long (s).
+pub const CONTRAIL_SPACING_M: f64 = 1.15;
+pub const CONTRAIL_HALF_M: f64 = 0.07;
+pub const CONTRAIL_LEAST_RAD: f64 = 0.0011;
+pub const CONTRAIL_STEP_M: f64 = 1.2;
+pub const CONTRAIL_ICE_S: f64 = 28.0;
+/// The streaks: how many, in a box this wide round the camera (m), how fast they come in (m/s), the fastest they're seen to go (m/s:
+/// faster they'd only flicker), their longest (m), half their width (m), and how strong.
+pub const STREAKS: u32 = 420;
+pub const STREAK_BOX_M: f64 = 34.0;
+pub const STREAK_MS: (f64, f64) = (45.0, 330.0);
+pub const STREAK_SEEN_MS: f64 = 210.0;
+pub const STREAK_LONG_M: f64 = 5.0;
+pub const STREAK_HALF_M: f64 = 0.0045;
+pub const STREAK_STRENGTH: f64 = 0.26;
+/// Holes in the clouds: how wide his path opens at full (radius, m), how wide a boom does, and how long until they've closed (s).
+pub const HOLE_M: f64 = 70.0;
+pub const HOLE_BOOM_M: f64 = 230.0;
+pub const HOLE_LIFE_S: f64 = 34.0;
+/// Windows break within this far of him past the barrier (m), in air over this thick (Pa), no more often than this (s).
+pub const WINDOWS_M: f64 = 45.0;
+pub const WINDOWS_PA: f64 = 15_000.0;
+pub const WINDOWS_GAP_S: f64 = 0.35;
+/// The motion blur: how long the shutter is open (s), how fast he goes as it comes in (m/s), and the longest a blur may be (share of the
+/// picture's height).
+pub const SHUTTER_S: f64 = 1.0 / 60.0;
+pub const BLUR_MS: (f64, f64) = (30.0, 140.0);
+pub const BLUR_MOST: f64 = 0.075;
 /// Thin air shows them less: from the first to the second share as `log10 q` goes through `BOOM_LOG_Q`.
 pub const AIR_SHOW: (f64, f64) = (0.35, 1.0);
-/// A ring rides with him this long (the camera would pass it in 15 ms otherwise), then stays where it is on the body.
-pub const RING_RIDE_S: f64 = 0.25;
-/// Its life (s), and its radius: at the start, and growing by this much a second, slowing to nothing over its life.
-pub const RING_LIFE_S: f64 = 1.6;
-pub const RING_START_M: f64 = 1.5;
-pub const RING_GROW_MS: f64 = 32.0;
-/// How far the band reaches either side (m), at the start and per metre of radius.
-pub const RING_BAND_M: (f64, f64) = (0.25, 0.05);
-/// How much light it scatters (1: a white surface facing the star), and its own, faint, for the night.
-pub const RING_STRENGTH: f64 = 1.0;
-pub const RING_OWN: f64 = 0.015;
 
 // ---- His sounds (step 6, F10) ----
 /// A voice's fade, turning off, losing the focus and coming back (s): a loop can cross its whole range in this.
@@ -605,19 +626,26 @@ pub const SUPER_RUN_BANK_DEG: f64 = 22.0;
 /// `RUN_DUST_SUPER` times that past the barrier. The sea throws spray instead. Breaking the barrier on foot raises a ring of dust
 /// `BOOM_DUST_M` across with the air's ring.
 pub const RUN_DUST_MS: (f64, f64) = (35.0, 340.0);
-pub const RUN_DUST_M: (f64, f64) = (1.5, 6.0);
+pub const RUN_DUST_M: (f64, f64) = (1.5, 5.0);
 /// Dust he kicks up at speed is carried along at his velocity less `WAKE_BACK_MS` (m/s, and `WAKE_SIDE` of his speed out to the
 /// foot's side), slowing with `WAKE_TAU_S` (s), as the air behind a runner drags it: it streams back round him and past the camera
 /// for a few tenths of a second (a puff takes 0.1 s to show), instead of being behind the camera at once.
 pub const WAKE_BACK_MS: f64 = 18.0;
-pub const WAKE_SIDE: f64 = 0.04;
+pub const WAKE_SIDE: f64 = 0.085;
 pub const WAKE_TAU_S: f64 = 3.0;
 pub const WAKE_LIFE_SHARE: f64 = 0.5;
 /// It never goes faster than he does its way less `WAKE_BACK_MS` and this much a second of its age (m/s2; at a steady speed its own
 /// slowing falls back faster), so braking he isn't buried in it; with him elsewhere (another body, the mod off) it settles in this (s).
 pub const WAKE_FALL_MS2: f64 = 80.0;
 pub const WAKE_ALONE_TAU_S: f64 = 0.3;
-pub const RUN_DUST_SUPER: f64 = 1.6;
+/// Flying low (`hero.rs` `skim`): from this fast to full (m/s), under this height (m), a burst every so often (s), its size (m), and the
+/// sea's spray against the land's dust.
+pub const SKIM_MS: (f64, f64) = (110.0, 420.0);
+pub const SKIM_HIGH_M: f64 = 30.0;
+pub const SKIM_GAP_S: f64 = 0.055;
+pub const SKIM_M: (f64, f64) = (1.5, 7.0);
+pub const SKIM_SPRAY_SHARE: f64 = 0.8;
+pub const RUN_DUST_SUPER: f64 = 1.15;
 pub const RUN_DUST_GAP_S: f64 = 0.05;
 /// The footfalls' dust rises as plumes, and every this many goes out low along the ground (`Style::Ring`); odd, so it isn't always the
 /// same foot's.
@@ -640,13 +668,45 @@ pub const CHARGE_TREMBLE: (f64, f64) = (0.15, 0.9);
 /// The shake dies at this much a second, the kick at this (units of 1).
 pub const SHAKE_DECAY: f64 = 1.8;
 pub const KICK_DECAY: f64 = 0.9;
-/// His shake turns the view up to this at 1 (degrees; the user wanted a shake when he breaks the barrier: more than F7's 1 degree).
-pub const HERO_SHAKE_DEG: f64 = 1.5;
+/// His shake turns the view up to this at 1 (degrees; the user wanted a shake when he breaks the barrier: more than F7's 1 degree); it
+/// goes by the square of what's left of the blow (`feel.rs`).
+pub const HERO_SHAKE_DEG: f64 = 2.1;
 /// The view widens by `FOV_KICK_DEG` at a kick of 1, by `FOV_SPEED_DEG` at fast flight's top, by `FOV_STACK_DEG` a stack; eased.
 pub const FOV_KICK_DEG: f64 = 14.0;
 pub const FOV_SPEED_DEG: f64 = 12.0;
 pub const FOV_STACK_DEG: f64 = 3.0;
-pub const FOV_EASE: f64 = 4.0;
+/// The lens is on a spring: how stiff (1/s), how damped (under 1 it springs past), and how far a full charge draws it in (degrees).
+pub const FOV_STIFF: f64 = 7.5;
+pub const FOV_DAMP: f64 = 0.62;
+pub const FOV_CHARGE_DEG: f64 = 8.0;
+// ---- Weight (`feel.rs`; the user, 2026-12-25) ----
+/// The camera's spring: how stiff (1/s), how damped, how hard his speeding up pulls it back (m/s2, full past `LAG_SOFT` m/s2), and the
+/// furthest it hangs back (m, at the plain distance).
+pub const LAG_STIFF: f64 = 5.4;
+pub const LAG_DAMP: f64 = 0.82;
+pub const LAG_PULL: f64 = 92.0;
+pub const LAG_SOFT: f64 = 650.0;
+pub const LAG_MOST_M: f64 = 7.5;
+/// How fast it's shoved as he launches (m/s, by the charge), breaks the barrier, stacks a boost, lets a charged punch or a clap go, and
+/// per m/s of a hard landing.
+pub const SHOVE_LAUNCH: (f64, f64) = (22.0, 62.0);
+pub const SHOVE_BOOM: f64 = 58.0;
+pub const SHOVE_STACK: f64 = 74.0;
+pub const SHOVE_BLOW: f64 = 16.0;
+pub const SHOVE_LANDING: f64 = 0.2;
+/// A blow's knock springs back this stiffly (1/s).
+pub const NUDGE_STIFF: f64 = 17.0;
+/// How far he banks per radian a second he turns, at most (degrees), and the view's share of it.
+pub const BANK_PER_TURN: f64 = 0.62;
+pub const BANK_MOST_DEG: f64 = 68.0;
+pub const VIEW_BANK: f64 = 0.13;
+/// How far he flares per share of his speed lost a second, and at most (degrees).
+pub const FLARE_PER_BRAKE: f64 = 0.42;
+pub const FLARE_MOST_DEG: f64 = 42.0;
+/// A hard hit holds his pose this long (s): a charged punch, a ground punch.
+pub const HIT_HOLD_S: f64 = 0.075;
+/// How hard the air flaps his cape (m/s2 per m/s of it).
+pub const CAPE_FLAP: f32 = 4.6;
 /// The left button: held past `PUNCH_WIND_S` it winds up (`charge_attack`); let go past `PUNCH_CHARGE_S` a charged punch, full at
 /// `PUNCH_FULL_S`; clicks within `COMBO_S` chain the combo.
 pub const PUNCH_WIND_S: f64 = 0.15;
@@ -667,14 +727,21 @@ pub const FAST_LOOP_LEVEL: (f32, f32) = (0.35, 0.85);
 /// through the air (2026-11-07). The most keeps each file's peak under clipping at full volume.
 pub const LOOP_GAIN: [f32; 4] = [2.0, 5.0, 1.0, 1.0];
 pub const LOOP_MOST: [f32; 4] = [3.0, 8.0, 1.6, 1.5];
-/// The steady buffet and the speed lines past the barrier in air (the user, 2026-11-07): from nothing at the first Mach to full at
+/// The live mix (`roar.rs`; the user, 2026-12-25: "overall sound quality, depth, intensity, and realism"): how loud it is, and the wind's
+/// loudness as `log10 q` goes from the first to the second. The mod's own files play under it by these shares: the loops (they repeat,
+/// it doesn't), in `LOOPS`' order, and the one-shots.
+pub const ROAR_VOLUME: f32 = 1.55;
+pub const WIND_LOG_Q: (f64, f64) = (0.9, 4.9);
+pub const LOOP_UNDER: [f32; 4] = [0.12, 0.22, 0.5, 0.4];
+pub const SHOTS_UNDER: f32 = 0.5;
+/// The steady buffet past the barrier in air (the user, 2026-11-07): from nothing at the first Mach to full at
 /// the second (smoothly), by the air (`log10` of the pressure from the first to the second Pa), more by `BUFFET_STACK` a stack;
 /// eased at `BUFFET_EASE` (1/s); the view turns by up to `BUFFET_DEG` at full.
 pub const BUFFET_MACH: (f64, f64) = (0.9, 3.0);
 pub const BUFFET_AIR_PA: (f64, f64) = (10.0, 1000.0);
 pub const BUFFET_STACK: f64 = 0.08;
 pub const BUFFET_EASE: f64 = 3.0;
-pub const BUFFET_DEG: f64 = 0.3;
+pub const BUFFET_DEG: f64 = 0.42;
 /// The lock-on (`lock.rs`; the user, 2026-11-07). In supersonic fast flight the left button selects the marker nearest the cross within
 /// `LOCK_PICK_PX` (at 1080 lines; scaled with the window), else hands the port's own sky pick the cross's ray.
 pub const LOCK_PICK_PX: f32 = 40.0;

@@ -48,6 +48,13 @@ out of it on 2026-11-29, word for word. Read it before working in this area; kee
   side in `blackholes::EnvCapture`. Using the last full capture for all six caused regular stalls
   in orbit. Quality 4 and large jumps still refresh the entire sky. The ship can request this too.
 
+## Pits (the Viltrumite mod's craters, 2026-12-25)
+
+* `terrain/pits.rs` digs real holes in the ground: one table of 16 pits and 8 gusts (`PIT_BUFFER`, 1,424 bytes, written in place only when it
+  changes), bound by the ground (material binding 43), the scatter's cull (binding 23) and its draw (group 0 binding 8). With no pits the
+  vertex shaders stop at the count, so the ground is as it was.
+* `Terrain::set_pits` gives the CPU heights the same holes (`dent_at`); `node_vertices` stays without them, as with Throw's dents.
+
 ## Snow
 
 * `terrain/snow.rs` adds the banks to the same height samples as collision. The coverage uses

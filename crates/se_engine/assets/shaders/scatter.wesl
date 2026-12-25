@@ -13,6 +13,7 @@ import super::vegetation::{map_noise, map_forest, veg_classes, lin_to_srgb255};
 import super::settlement::settlements;
 // Throw's dent in the ground and what still stands on it: the ground's own functions (planet.wesl reads the same).
 import super::usim::surface::dent::{dent_coord, dent_displacement, dent_alive};
+import super::pits::{PITS, PitTable, pit_one};
 import super::city::{city_pos, ct_building, ct_hut, Building, CityPos, ct_block, ct_block_mid, ct_arcology, ct_on_arcology, ct_mega, ct_bridge, ct_lane, ct_temple, ct_district, ct_dome, ct_under_dome, M_FUTURE, M_ARCO, M_BRIDGE, M_LANE, M_TEMPLE, M_LANDMARK, M_DOME, ct_grid, ct_local, ct_unlocal, Grid, ct_paint, ct_slot_car, SlotCar, ct_street_key, ct_art_key, ct_art_line, ct_art_at, ct_street_hash, STREET_ROAD_M, STREET_WALK_M, ART_ROAD_M, ART_WALK_M, RURAL_ROAD_M};
 
 const SLOT_CAP: u32 = 8192u;
@@ -262,6 +263,8 @@ struct ProbeList {
 // look (layer 3: what still stands).
 @group(0) @binding(21) var surf_state: texture_2d<f32>;
 @group(0) @binding(22) var surf_look: texture_2d_array<f32>;
+// Pits punched in the ground (terrain/pits.rs).
+@group(0) @binding(23) var<storage, read> pit_table: PitTable;
 
 // The towns' density at body-frame direction `dir`: from the lights map's patch on a map body (as
 // the ground's from its lights tiles: planet.wesl), else the settlement field; 1 under SE_CITY_TEST.
@@ -890,7 +893,19 @@ fn surf_alive(p: vec3<f32>, info: PageInfo) -> vec2<f32> {
 // terrain.rs `build_node` makes `morph`), then by a collision's dent along the radial up, as the
 // ground's vertex stage moves it (none without one).
 fn drawn_vertex(page: u32, i: u32, j: u32, info: PageInfo) -> vec4<f32> {
-    let p = morphed_vertex(page, i, j, info);
+    var p = morphed_vertex(page, i, j, info);
+    let pits = min(u32(pit_table.head.x), PITS);
+    if pits > 0u {
+        var down = 0.0;
+        var high = 0.0;
+        for (var k = 0u; k < pits; k++) {
+            let d = pit_one(p.xyz - info.cam, pit_table.pits[k].at_body, pit_table.pits[k].up_body);
+            down = min(down, d);
+            high = max(high, d);
+        }
+        let d = select(high, down, down < 0.0);
+        p += vec4<f32>(normalize(info.dir * body.centre.w + p.xyz) * d, d);
+    }
     if body.surface.x < 0.5 {
         return p;
     }

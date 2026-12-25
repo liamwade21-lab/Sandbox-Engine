@@ -357,6 +357,7 @@ fn init_gpu(
                 // Throw's draw maps (`throw::GroundMaps`; 1x1 stand-ins on every other body): state, look.
                 texture_2d(TextureSampleType::Float { filterable: true }),
                 texture_2d_array(TextureSampleType::Float { filterable: true }),
+                ro(1424), // the pits in the ground (`terrain/pits.rs`)
             ),
         ),
     );
@@ -373,9 +374,10 @@ fn init_gpu(
     let (place, cull, finish) = (queue("place"), queue("cull"), queue("finish"));
     let view_layout = BindGroupLayoutDescriptor::new(
         "scatter_view",
-        &BindGroupLayoutEntries::sequential(
+        &BindGroupLayoutEntries::with_indices(
             ShaderStages::VERTEX_FRAGMENT,
-            (uniform_buffer::<CameraGpu>(false), uniform_buffer::<BodyGpu>(false), ro(32), ro(MODEL_SIZE), ro(32)),
+            // (8: the blows through the air that bend the trees, `terrain/pits.rs`.)
+            ((0, uniform_buffer::<CameraGpu>(false)), (1, uniform_buffer::<BodyGpu>(false)), (2, ro(32)), (3, ro(MODEL_SIZE)), (4, ro(32)), (8, ro(1424))),
         ),
     );
     let material_layout = BindGroupLayoutDescriptor::new(
@@ -811,6 +813,7 @@ fn prepare_bind_groups(
     // both are on the GPU).
     let maps = frame.as_deref().and_then(|f| f.body.surface.as_ref()).and_then(|g| Some((images.get(&g.state)?, images.get(&g.look)?)));
     let (surf_state, surf_look) = maps.map_or((&fallback.d2.texture_view, &fallback.d2_array.texture_view), |(s, l)| (&s.texture_view, &l.texture_view));
+    let Some(pits) = buffers.get(&crate::terrain::pits::PIT_BUFFER) else { return };
     gpu.compute_group = Some(device.create_bind_group(
         "scatter_compute",
         &compute_layout,
@@ -838,13 +841,21 @@ fn prepare_bind_groups(
             gpu.probe.as_entire_binding(),
             surf_state,
             surf_look,
+            pits.buffer.as_entire_binding(),
         )),
     ));
     let view_layout = cache.get_bind_group_layout(&draw.view_layout);
     gpu.draw_group = Some(device.create_bind_group(
         "scatter_view",
         &view_layout,
-        &BindGroupEntries::sequential((camera, body.clone(), l.out.as_entire_binding(), l.models.as_entire_binding(), l.lights.as_entire_binding())),
+        &BindGroupEntries::with_indices((
+            (0, camera),
+            (1, body.clone()),
+            (2, l.out.as_entire_binding()),
+            (3, l.models.as_entire_binding()),
+            (4, l.lights.as_entire_binding()),
+            (8, pits.buffer.as_entire_binding()),
+        )),
     ));
     let light_view_layout = cache.get_bind_group_layout(&gpu.light_view_layout);
     gpu.light_view_group = Some(device.create_bind_group(

@@ -457,6 +457,7 @@ fn warm_ground(
                 surface_state: d.black.clone(),
                 surface_look: d.black_array.clone(),
                 sea_state: d.ocean.state.clone(),
+                pits: crate::terrain::pits::PIT_BUFFER,
                 sea_grid: d.ocean.grid.clone(),
                 sea_scene: d.ocean.scene.clone(),
                 sea_facets: d.ocean.facets.clone(),

@@ -10,13 +10,16 @@
 //! drawn and lit, `readout.rs` the corner readout, `breakable.rs` the buildings (so far the probe that lists those round him:
 //! step 9's first part), `tune.rs` every number to tune.
 
+pub mod aero;
 pub mod air;
 pub mod anim;
 pub mod breakable;
 pub mod camera;
 pub mod controls;
+pub mod debris;
 pub mod cape;
 pub mod draw;
+pub mod feel;
 pub mod frames;
 pub mod fx;
 pub mod ground;
@@ -24,9 +27,12 @@ pub mod hero;
 pub mod impact;
 pub mod light;
 pub mod lock;
+mod noise3;
 pub mod readout;
+pub mod roar;
 pub mod solid;
 pub mod sound;
+mod synth;
 pub mod tune;
 
 use std::io::Write as _;
@@ -105,7 +111,9 @@ impl Plugin for ViltrumitePlugin {
     fn build(&self, app: &mut App) {
         draw::build(app);
         fx::build(app);
-        app.add_plugins(MaterialPlugin::<impact::RimMaterial>::default());
+        aero::build(app);
+        roar::build(app);
+        app.add_plugins(MaterialPlugin::<debris::DebrisMaterial>::default());
         app.init_resource::<Hero>()
             .init_resource::<DevKeys>()
             .init_resource::<breakable::ProbeDev>()
@@ -147,13 +155,13 @@ impl Plugin for ViltrumitePlugin {
             // Step 10: the broken buildings into the scatter's frame, after his move and the scatter's own update.
             .add_systems(PostUpdate, breakable::update_broken.run_if(breakable::broken_running).after(hero::hero_move).after(crate::scatter::update_scatter))
             // What the air does round him, from the camera as the frame draws it.
-            .add_systems(PostUpdate, fx::update_fx.run_if(hero_shown).after(draw::update_hero).before(UniverseSet::FloatingOrigin))
+            .add_systems(PostUpdate, (fx::update_fx, aero::update_aero).chain().run_if(hero_shown).after(draw::update_hero).before(UniverseSet::FloatingOrigin))
             // The impacts' pools (made once he is), then the records written once. They run on after the mod is turned off while
-            // anything is in the pools (the aftermath, F3), with the light the rims and the bowls take worked out at the nearest crater.
+            // anything is in the pools (the aftermath, F3), with the light the broken ground and the bowls take worked out at the nearest crater.
             .add_systems(Update, impact::spawn_impacts.run_if(impacts_to_make))
             .add_systems(
                 PostUpdate,
-                (impact::update_impacts, draw::aftermath_light, fx::upload)
+                (impact::update_impacts, impact::dig, draw::aftermath_light, fx::upload)
                     .chain()
                     .run_if(impacts_running)
                     .after(fx::update_fx)
@@ -174,6 +182,7 @@ impl Plugin for ViltrumitePlugin {
             )
             // His sounds, after his move. While he's off this is the one check, once the last voice has faded.
             .add_systems(PostUpdate, sound::play_sounds.run_if(sound::sound_running).after(hero::hero_move))
+            .add_systems(PostUpdate, roar::feed.run_if(|c: Res<ModControl>, r: Res<roar::Roar>| c.hero || r.alive()).after(hero::hero_move))
             .add_systems(
                 bevy_egui::EguiPrimaryContextPass,
                 readout::draw.run_if(hero_shown).after(crate::skin::UiSet::Draw).before(crate::skin::UiSet::Backdrop),
@@ -300,6 +309,8 @@ pub struct Hero {
     pub boom: Boom,
     /// The effects' state between frames.
     pub fx: fx::FxState,
+    /// The air he tears through, between frames (`aero.rs`).
+    pub aero: aero::AeroState,
     /// `hero cruise`: a test holds this speed and height, the way he was going, whatever the view does.
     pub cruise: Option<hero::Cruise>,
     /// `hero boom`: a test's log of the air and the barrier.
@@ -312,6 +323,10 @@ pub struct Hero {
     pub act_clips: Option<impact::ActClips>,
     /// This frame's impacts, for the pools (`impact::update_impacts` drains them).
     pub blasts: impact::Blasts,
+    /// How he struck the ground this frame (m/s, his body's frame): the crater's, for the way it throws and how hot it is.
+    pub struck: DVec3,
+    /// When he last broke windows going by (his clock).
+    pub shattered: f64,
     /// F7: how far out the camera may be with the buildings across the line of sight (m): pulled in at once, let out eased.
     pub cam_pull: f64,
     /// What the buildings did to him (`hero solid stats`, `log`).
@@ -348,7 +363,9 @@ pub struct Hero {
     pub shake: f64,
     pub kick: f64,
     pub fov_add: f64,
-    /// Past the barrier in air: the steady buffet's strength (0..~1.4, eased; `controls::buffet`), which the speed lines follow too.
+    /// The camera's and his body's weight (`feel.rs`).
+    pub feel: feel::Feel,
+    /// Past the barrier in air: the steady buffet's strength (0..~1.4, eased; `controls::buffet`).
     pub buffet: f64,
     /// The left button: when it went down (his clock), the combo's step and its last punch, the full charge's cue given.
     pub punch_down: Option<f64>,
@@ -413,6 +430,7 @@ impl Default for Hero {
             air_dir: DVec3::NEG_Z,
             boom: Boom::default(),
             fx: fx::FxState::default(),
+            aero: aero::AeroState::default(),
             cruise: None,
             boom_log: None,
             sound: Cues::default(),
@@ -420,6 +438,8 @@ impl Default for Hero {
             act_layer: impact::ActLayer::default(),
             act_clips: None,
             blasts: impact::Blasts::default(),
+            struck: DVec3::ZERO,
+            shattered: f64::NEG_INFINITY,
             cam_pull: f64::MAX,
             solid: solid::SolidWatch::default(),
             punched: None,
@@ -442,6 +462,7 @@ impl Default for Hero {
             shake: 0.0,
             kick: 0.0,
             fov_add: 0.0,
+            feel: feel::Feel::default(),
             buffet: 0.0,
             punch_down: None,
             combo: 0,
@@ -481,7 +502,8 @@ fn hand_back(
     bodies: Query<&SystemBody>,
     mut cursor: Query<&mut CursorOptions, With<PrimaryWindow>>,
     mut soil: ResMut<crate::volumetric_clouds::HeroSoil>,
-    (impacts, mut rims): (Option<Res<impact::Impacts>>, Query<&mut Visibility, With<impact::RimPart>>),
+    (impacts, mut stones): (Option<Res<impact::Impacts>>, Query<&mut Visibility, With<debris::DebrisPart>>),
+    (mut table, mut cloud_holes): (ResMut<crate::terrain::pits::PitTable>, ResMut<crate::volumetric_clouds::CloudHoles>),
     (mut probe, mut probe_dev): (ResMut<crate::scatter::probe::BuildingProbe>, ResMut<breakable::ProbeDev>),
 ) {
     hero.placed = false;
@@ -490,7 +512,7 @@ fn hand_back(
     breakable::probe_off(&mut probe, &mut probe_dev);
     *soil = default();
     if let Some(im) = impacts {
-        im.hide_warm_rim(&mut rims);
+        im.hide_warm(&mut stones);
     }
     hero.state = State::Hover;
     hero.ease = 0.0;
@@ -502,6 +524,16 @@ fn hand_back(
     hero.heat_k = 0.0;
     hero.boom = Boom::default();
     hero.fx = fx::FxState::default();
+    hero.aero = aero::AeroState::default();
+    // (Only `update_aero` writes these, and it stops with him: left, the trees stayed bent and the clouds open. The pits stay.)
+    if table.now.head.y > 0.0 {
+        table.now.gusts = default();
+        table.now.head.y = 0.0;
+    }
+    if cloud_holes.0.is_some() {
+        *cloud_holes = default();
+    }
+    hero.feel = feel::Feel::default();
     hero.cruise = None;
     hero.boom_log = None;
     impact::reset(&mut hero);

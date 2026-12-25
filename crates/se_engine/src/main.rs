@@ -21,6 +21,7 @@ mod constellations;
 mod corona;
 mod data;
 mod exposure;
+mod film;
 mod display;
 mod eclipse;
 mod ellipticals;
@@ -204,6 +205,7 @@ fn run_game() {
     // Sounds played at a pitch the port applies itself (rodio's own speed hangs the audio thread at 192 kHz).
     .add_plugins(pitched_audio::PitchedAudioPlugin)
     .add_plugins(mods::ModsPlugin)
+    .add_plugins(film::FilmPlugin)
     .add_plugins(viltrumite::ViltrumitePlugin)
     // The sandbox: the first-person player, the props and the Q menu.
     .add_plugins(sandbox::SandboxPlugin)

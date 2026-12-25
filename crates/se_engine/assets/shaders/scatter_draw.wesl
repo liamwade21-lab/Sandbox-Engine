@@ -6,6 +6,7 @@
 // same stars, eclipses, cloud shadows, sky light, ambient light and haze.
 
 import super::atmosphere_common::AtmParams;
+import super::pits::{PITS, PitTable, gust_push};
 import super::ground_light::{PatchLight, CloudShadow, PointLight, LightBody, point_light_at, lit_surface, ship_beam_facing, ship_beam_texels, beam_texel, ship_shade_at};
 
 struct Body {
@@ -111,6 +112,7 @@ struct LightRec {
     b: vec4<u32>,
 }
 @group(0) @binding(4) var<storage, read> inst_lights: array<LightRec>;
+@group(0) @binding(8) var<storage, read> pit_table: PitTable;
 @group(0) @binding(5) var<storage, read_write> inst_lights_w: array<LightRec>;
 @group(0) @binding(6) var<storage, read> light_counts: array<u32>;
 @group(0) @binding(7) var<storage, read> light_buckets: array<vec4<u32>>;
@@ -395,7 +397,29 @@ fn vertex_mesh(v: VertexIn) -> MeshOut {
 }
     // A street object stands rigid.
     let rigid = md.flags.y != 0u;
-    let sway = select(wind_offset(v.pos * inst.scale, height, up, phase, leaves), vec3<f32>(0.0), rigid);
+    var sway = select(wind_offset(v.pos * inst.scale, height, up, phase, leaves), vec3<f32>(0.0), rigid);
+    // What grew where a pit was punched went with the ground.
+    for (var k = 0u; k < min(u32(pit_table.head.x), PITS); k++) {
+        let pit = pit_table.pits[k];
+        let off = inst.pos - pit.at.xyz;
+        let high = dot(off, pit.up.xyz);
+        if abs(high) < pit.at.w + 3.0 && length(off - pit.up.xyz * high) < 0.97 * pit.at.w {
+            var gone: MeshOut;
+            gone.clip = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+            return gone;
+        }
+    }
+    // A blow through the air (the Viltrumite mod's, terrain/pits.rs): it bends as the front reaches it.
+    let blows = min(u32(pit_table.head.y), 8u);
+    if blows > 0u && !rigid {
+        var push = vec3<f32>(0.0);
+        for (var k = 0u; k < blows; k++) {
+            push += gust_push(pit_table.gusts[k], inst.pos + up * (0.5 * height), up, h);
+        }
+        push *= min(1.0, 0.8 / max(length(push), 1e-3));
+        let t = clamp(v.pos.y * inst.scale / max(height, 1.0), 0.0, 1.2);
+        sway += (push - up * (0.5 * dot(push, push))) * (t * t * height);
+    }
     let world = inst.pos + basis * (v.pos * inst.scale) + sway;
     var o: MeshOut;
     o.clip = cam.clip_from_world * vec4<f32>(world, 1.0);

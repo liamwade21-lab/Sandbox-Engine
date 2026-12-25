@@ -201,3 +201,5 @@ from it, never its code, shaders or textures.
   longitudes).
 - The clouds' weather makes the user's planet 2 spot (25.46 N, -48.19) clear: it lies in a dry
   subtropical belt. Cloudy test spots change with the date; check orbit pictures first to find one.
+- Holes (2026-12-25): `CloudHoles` (up to 8 capsules in the body's frame, set by the Viltrumite mod's `aero.rs` along his path and round a boom)
+  goes to `CloudView::holes`; `still_there` in `volumetric_clouds.wesl` thins the density inside. The count is 0 with no holes.

@@ -13,21 +13,15 @@
 //!   once he and the camera are both `CRATER_FREE_M` away (D3: no fade before, or one would be seen coming back), the farthest giving way
 //!   when full; 64 stateless bursts of dust, the farthest giving way. Each frame they're written as records (`fx.rs`), drawn by `fx_decals`
 //!   and `fx_pass`. A crater's middle follows the ground as it's drawn now, so a finer node moves it with the ground.
-//! - **Rims:** `props/nibsuper_ground_break1` (broken ground, 4.8 m across) on every crater within `RIM_DRAW_M`, scaled to it, half-sunk,
-//!   one `RimMaterial` for all of them (`hero_rim.wesl`), lit by his own light record as the ground's objects are, so cloud shadow and
-//!   night are in it, and nothing in it changes a frame. (Not the spec's `HullMaterial`: that takes the stars' light alone, and under
-//!   rain clouds its rocks stood sunlit on grey ground.)
+//! - **The ground itself** (`dig`): a crater is a pit in the terrain (`terrain/pits.rs`): drawn, walked on, stood in. It opens in a few
+//!   frames; another blow in it makes it bigger.
+//! - **Broken ground** (`debris.rs`): the slabs round its lip and the chunks it throws, solid and lit by his own light record as the
+//!   ground's objects are, so cloud shadow and night are in them, and nothing in their material changes a frame.
 //! - **The aftermath:** turning the mod off leaves the pools draining (F3): `ModControl::aftermath` says they hold something, and these
 //!   systems run while he's on or it is (C22). Nothing of this exists until the mod's first enable.
 
-use bevy::asset::RenderAssetUsages;
-use bevy::camera::visibility::NoFrustumCulling;
 use bevy::math::{Affine3A, DQuat, DVec3};
-use bevy::mesh::{Indices, MeshVertexBufferLayoutRef, PrimitiveTopology};
-use bevy::pbr::{MaterialPipeline, MaterialPipelineKey};
-use bevy::render::render_resource::{AsBindGroup, RenderPipelineDescriptor, SpecializedMeshPipelineError};
 use bevy::render::storage::ShaderBuffer;
-use bevy::shader::ShaderRef;
 use bevy::prelude::*;
 use se_core::catalog::ObjectRef;
 use se_core::hero_asset::{ClipSet, HeroModel};
@@ -37,14 +31,16 @@ use crate::mods::{HeroAssets, ModControl, ModInput};
 use crate::ship::BodyInfo;
 use crate::system::SystemBody;
 use crate::terrain::Terrain;
-use crate::universe::ScaledSpace;
+use crate::terrain::pits::{PITS, Pit, PitGpu, PitTable, PitTableGpu};
 use se_core::upos::UPos;
 
 use super::anim::{Layer, Sampler};
 use super::frames::{Frame, Scene};
-use super::fx::{CRATERS, DUST_BURSTS, FxCraterGpu, FxDraws, FxDustGpu, FxInput, PARTS, RingShape};
+use super::{aero, debris};
+use super::fx::{CRATERS, DUST_BURSTS, FxCraterGpu, FxDraws, FxDustGpu, FxInput, PARTS};
 use super::ground::{self, Footing};
 use super::hero::State;
+use super::roar::What;
 use super::{Hero, smooth, tune};
 
 /// The action layer's slot in the sampler (`anim.rs`: 8 a masked action).
@@ -259,6 +255,8 @@ pub enum Style {
     Ring = 1,
     /// Spray falling back as drops, with mist: the sea.
     Spray = 2,
+    /// Glass out of a building's face, up to the burst's size high: it glints as it falls.
+    Glass = 3,
 }
 
 /// What an impact leaves.
@@ -273,6 +271,9 @@ pub enum BlastKind {
     /// runner drags it along (`update_impacts`). Left still on the ground it would be behind the camera within a frame or two at Mach
     /// 1; it lives `WAKE_LIFE_SHARE` of plain dust's life (out of the chase camera's view sooner, it would fill the pool).
     Wake(f64, Style, DVec3),
+    /// A blow through the air along the ground (the clap, a charged punch): dust torn up in a fan along `way` (the body's frame, along the
+    /// ground) out to `reach` m, each place as the front gets there at `speed` m/s (`front_dust`).
+    Front { way: DVec3, reach: f64, speed: f64, style: Style },
     /// Only the shake.
     Shake,
 }
@@ -285,6 +286,30 @@ pub struct Blast {
     pub local: DVec3,
     pub kind: BlastKind,
     pub shake_m: f64,
+}
+
+/// Where a `BlastKind::Front` tears dust up: how far (share of its reach), how far round (share of `FRONT_HALF_DEG`), and its size (share
+/// of the reach). Wider and thicker as it goes, its rows staggered so no line shows.
+const FRONT_DUST: [(f64, f64, f64); 11] = [
+    (0.10, 0.1, 0.060),
+    (0.20, -0.45, 0.070),
+    (0.23, 0.55, 0.070),
+    (0.36, 0.02, 0.085),
+    (0.42, -0.85, 0.080),
+    (0.44, 0.80, 0.080),
+    (0.58, -0.38, 0.100),
+    (0.62, 0.42, 0.100),
+    (0.78, -0.92, 0.095),
+    (0.84, 0.05, 0.110),
+    (0.80, 0.95, 0.095),
+];
+
+/// The front's dust at `up` over the ground there: each burst's offset (m), its way along the ground, its size and how late it rises (s).
+pub(super) fn front_dust(up: DVec3, way: DVec3, reach: f64, speed: f64) -> impl Iterator<Item = (DVec3, DVec3, f64, f64)> {
+    FRONT_DUST.into_iter().map(move |(far, round, size)| {
+        let dir = DQuat::from_axis_angle(up, (round * tune::FRONT_HALF_DEG).to_radians()) * way;
+        (dir * far * reach, dir, size * reach, far * reach / speed.max(1.0))
+    })
 }
 
 /// This frame's blasts, drained by `update_impacts`: fixed, nothing builds up (more than 8 in a frame are dropped).
@@ -304,7 +329,7 @@ impl Blasts {
     /// the sea isn't loaded the mod's own spray still works as before.
     pub(super) fn route_sprays(&mut self, mut handled: impl FnMut(Blast) -> bool) {
         for blast in self.list.iter_mut().flatten() {
-            if matches!(blast.kind, BlastKind::Dust(_, Style::Spray) | BlastKind::Wake(_, Style::Spray, _))
+            if matches!(blast.kind, BlastKind::Dust(_, Style::Spray) | BlastKind::Wake(_, Style::Spray, _) | BlastKind::Front { style: Style::Spray, .. })
                 && handled(*blast) {
                 blast.kind = BlastKind::Shake;
             }
@@ -508,12 +533,37 @@ fn punch_lands(hero: &mut Hero, s: &Scene, fwd: DVec3, charge: f64) {
             hero.blasts.push(Blast { obj, local: ground_at, kind: BlastKind::Crater(radius), shake_m: radius });
         } else {
             let style = if g.level.is_some() && over <= radius { Style::Spray } else { Style::Plume };
-            hero.blasts.push(Blast { obj, local: at, kind: BlastKind::Dust(radius, style), shake_m: radius });
+            // (High over the ground nothing rises from it.)
+            let kind = if over <= 3.0 * radius { BlastKind::Dust(radius, style) } else { BlastKind::Shake };
+            hero.blasts.push(Blast { obj, local: at, kind, shake_m: radius });
         }
+        let (show, wet, sound, clock) = air_of(hero, b);
+        // What's left of it goes on along the ground.
+        let up = at.normalize_or(DVec3::Y);
+        let along = dir - up * dir.dot(up);
+        if g.level.is_some() && over <= radius && along.length() > 0.3 && show > 0.0 {
+            let style = if (s.footing)(b, ground_at) == Footing::Sea { Style::Spray } else { Style::Ring };
+            hero.blasts.push(Blast { obj, local: ground_at, kind: BlastKind::Front { way: along.normalize(), reach: 16.0 + 44.0 * charge, speed: sound, style }, shake_m: 0.0 });
+        }
+        hero.aero.gust(obj, clock, from + dir * 0.7, dir, 0.9 + 0.8 * charge, 14.0 + 26.0 * charge, sound, show, wet);
+        hero.aero.blast(obj, clock, at, at.normalize_or(DVec3::Y), 1.6 * radius, sound, show);
         info!("viltrumite: a charged punch ({charge:.2}) blows up {:.1} m from his shoulders, {radius:.1} m", (at - from).length());
         hero.sound.punch_charged();
+        hero.sound.tell(What::Charged, charge);
         hero.kick_camera(tune::KICK_PUNCH * (0.4 + 0.6 * charge));
+        hero.feel.shove(fwd * -tune::SHOVE_BLOW * (0.5 + charge));
+        hero.feel.hold(tune::HIT_HOLD_S * (0.6 + 0.8 * charge));
         return;
+    }
+    // Every punch cracks the air ahead of the fist.
+    let (show, wet, sound, clock) = air_of(hero, b);
+    hero.aero.gust(obj, clock, from + dir * 0.75, dir, 0.5, tune::PUNCH_GUST_M, sound, show, wet);
+    // Low enough, what's left of it scuffs the ground ahead of him.
+    let (up, g) = (local_pos.normalize_or(DVec3::Y), (s.ground)(b, local_pos));
+    let along = dir - up * dir.dot(up);
+    if show > 0.0 && g.level.is_some() && local_pos.length() - g.radial < 2.5 && along.length() > 0.5 && (s.footing)(b, local_pos) == Footing::Land {
+        let kind = BlastKind::Front { way: along.normalize(), reach: tune::PUNCH_SCUFF_M, speed: 0.4 * sound, style: Style::Ring };
+        hero.blasts.push(Blast { obj, local: up * g.radial + along.normalize() * 1.5, kind, shake_m: 1.0 });
     }
     // A building nearer than the ground takes the blow (step 9's second part; step 10 breaks it).
     if let Some((d, i)) = building {
@@ -542,10 +592,22 @@ fn smash_lands(hero: &mut Hero, s: &Scene) {
     let ahead = b.orient.inverse() * (hero.rot * DVec3::NEG_Z);
     let flat = (ahead - up * ahead.dot(up)).normalize_or_zero();
     hero.blasts.push(Blast { obj, local: local_pos + flat * tune::SMASH_AHEAD_M, kind: BlastKind::Crater(tune::GROUND_PUNCH_CRATER_M), shake_m: tune::GROUND_PUNCH_CRATER_M });
+    let (show, _, sound, clock) = air_of(hero, b);
+    hero.aero.blast(obj, clock, local_pos + flat * tune::SMASH_AHEAD_M - up * s.stand_m, up, 1.3 * tune::GROUND_PUNCH_CRATER_M, sound, show);
     hero.sound.ground_punch();
+    hero.sound.tell(What::Smash, 1.0);
+    hero.kick_camera(0.7);
+    hero.feel.shove(b.orient * up * -tune::SHOVE_BLOW);
+    hero.feel.knock(0.0, -0.9);
+    hero.feel.hold(tune::HIT_HOLD_S);
     hero.state = State::Grounded;
     hero.state_t = 0.0;
     hero.frame.set_local_velocity(DVec3::ZERO);
+}
+
+/// The air an impact of his squeezes: how much of it shows, how moist, how fast sound goes in it (m/s), and his clock.
+fn air_of(hero: &Hero, b: &BodyInfo) -> (f64, f64, f64, f64) {
+    (aero::share_at(hero.flow.air.pressure_pa), aero::moisture(b.terrain), super::controls::sound_speed(&hero.flow), hero.clock)
 }
 
 /// The clap: its ring from his hands along the aim, by the charge; over the ground a second ring along it, the dust it kicks up and
@@ -553,6 +615,8 @@ fn smash_lands(hero: &mut Hero, s: &Scene) {
 fn clap(hero: &mut Hero, s: &Scene, fwd: DVec3, charge: f64) {
     let lerp = |(a, b): (f64, f64)| a + (b - a) * charge;
     let end_m = lerp(tune::THUNDERCLAP_RING_M);
+    hero.kick_camera(0.35 + 0.6 * charge);
+    hero.feel.shove(fwd * -tune::SHOVE_BLOW * (0.6 + 1.6 * charge));
     hero.sound.thunderclap(charge as f32);
     // (Where he is now, against this frame's bodies: `Hero.world` is last frame's, and the body has moved since, 500 m a frame for Earth.)
     let pos = hero.frame.world(s, hero.world.0);
@@ -563,19 +627,19 @@ fn clap(hero: &mut Hero, s: &Scene, fwd: DVec3, charge: f64) {
     let local = b.orient.inverse() * pos.delta_m(b.pos);
     let up = local.normalize_or(DVec3::Y);
     let ahead = b.orient.inverse() * fwd;
-    // In air its light is the air's; out of it, faint: something to see that he clapped.
-    let air = smooth(tune::BOOM_AIR_PA.1, tune::BOOM_AIR_PA.0, hero.flow.air.pressure_pa);
-    let show = (lerp(tune::CLAP_RING_STRENGTH) * (tune::AIR_SHOW.0 + (1.0 - tune::AIR_SHOW.0) * air)) as f32;
-    let shape = RingShape { start_m: tune::CLAP_RING_START_M, end_m, life_s: lerp(tune::CLAP_RING_LIFE_S), ride_s: 0.0, travel_m: end_m * tune::CLAP_TRAVEL };
-    let clock = hero.clock;
-    hero.fx.add_ring_shaped(b.obj, local + up * 0.3 + ahead * tune::CLAP_AHEAD_M, ahead, clock, show, shape);
+    let (show, wet, sound, clock) = air_of(hero, b);
+    hero.aero.gust(b.obj, clock, local + up * 0.3 + ahead * tune::CLAP_AHEAD_M, ahead, 1.0 + 2.0 * charge, end_m, sound, show, wet);
     let g = (s.ground)(b, local);
     let over = local.length() - g.radial - s.stand_m;
     let footing = (s.footing)(b, local);
     if g.level.is_some() && footing != Footing::Nothing && over <= tune::CLAP_GROUND_SHARE * end_m {
         let ground_at = up * g.radial;
-        hero.fx.add_ring_shaped(b.obj, ground_at + up * 0.5, up, clock, show * tune::CLAP_GROUND_RING as f32, RingShape { travel_m: 0.0, ..shape });
+        hero.aero.blast(b.obj, clock, ground_at, up, 0.12 * end_m, sound, show);
         let style = if footing == Footing::Sea { Style::Spray } else { Style::Ring };
+        let along = ahead - up * ahead.dot(up);
+        if along.length() > 0.25 && show > 0.0 {
+            hero.blasts.push(Blast { obj: b.obj, local: ground_at, kind: BlastKind::Front { way: along.normalize(), reach: end_m, speed: sound, style }, shake_m: 0.0 });
+        }
         hero.blasts.push(Blast { obj: b.obj, local: ground_at, kind: BlastKind::Dust(end_m * tune::CLAP_DUST_SHARE, style), shake_m: end_m * 0.15 });
         hero.sound.shockwave();
     } else {
@@ -591,7 +655,8 @@ fn ramp(t: f32, end: f32, fade_in: f32, fade_out: f32) -> f32 {
 /// One frame of the action, after his step: its clock, the ground punch's way down and its contact, the punch's hit, the clap; then the
 /// layer.
 pub(super) fn act(hero: &mut Hero, s: &Scene, fwd: DVec3, dt: f64) {
-    let step = dt as f32;
+    // (A hard hit holds the pose for a few frames: `feel.rs`.)
+    let step = if hero.feel.hold > 0.0 { 0.0 } else { dt as f32 };
     let clips = hero.act_clips.unwrap_or_default();
     match hero.action {
         Action::None => {}
@@ -676,9 +741,27 @@ struct Crater {
     normal: DVec3,
     radius: f64,
     born: f64,
+    /// When it was last struck (it opens from what it was then) and its radius before that (m).
+    hit: f64,
+    was: f64,
     seed: f32,
-    /// The rim's turn about the normal.
-    yaw: f64,
+    /// How hot it was struck (0..1), and when.
+    heat: f32,
+}
+
+impl Crater {
+    /// Its radius and how deep the pit is now (m), opening.
+    fn now(&self, clock: f64) -> (f64, f64) {
+        let k = smooth(0.0, tune::CRATER_IN_S, clock - self.hit);
+        let depth = |r: f64| (tune::PIT_DEPTH * r * smooth(tune::PIT_FROM_M.0, tune::PIT_FROM_M.1, r)).min(tune::PIT_MOST_M);
+        (self.was + (self.radius - self.was) * k, depth(self.was) + (depth(self.radius) - depth(self.was)) * k)
+    }
+
+    /// What's left of its heat (0..1).
+    fn heat(&self, clock: f64) -> f32 {
+        let tau = tune::CRATER_COOL_S.0 + tune::CRATER_COOL_S.1 * self.radius;
+        self.heat * (-(clock - self.hit) / tau).exp() as f32
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -693,7 +776,9 @@ struct Burst {
     colour: [f32; 3],
     gravity: f64,
     hold: f64,
-    quads: u8,
+    quads: u16,
+    /// The way what struck was going along the ground (a share of the throw; the body's frame).
+    way: DVec3,
     seed: f32,
     /// Carried along the ground at this (m/s, the body's frame), `local` moving with it (`BlastKind::Wake`); zero for the rest.
     drift: DVec3,
@@ -706,20 +791,25 @@ struct Shake {
     phase: f64,
 }
 
-/// The rims: one mesh, one material, a fixed entity a crater. Each is placed from the camera by `update_impacts` (its `Transform`,
-/// as the floating origin would), not through `UPosition`: that would rewrite all 32 every frame, hidden or not, the mod off too.
-struct Rims {
-    entities: [Entity; CRATERS],
-    shown: [bool; CRATERS],
-    /// Frames the last one stays out as a speck at the camera, so its pipeline is built before a crater needs it. Counted while
-    /// he's on: turned off before it's done, the speck hides and waits for the next time.
-    warm: u32,
-    /// The model across (m): 4.8.
-    across: f64,
+/// Rock thrown by a blow (`debris.rs`), kept where it fell.
+#[derive(Clone, Copy, Debug)]
+struct Thrown {
+    obj: ObjectRef,
+    dir: DVec3,
+    radial: f64,
+    normal: DVec3,
+    radius: f64,
+    born: f64,
+    seed: f32,
+    way: DVec3,
+    heat: f32,
+    gravity: f64,
+    pieces: u32,
+    tint: Vec4,
+    /// The ground's height over its plane at two rings of spokes (m), and when it was last read.
+    ground: [f32; 2 * debris::SPOKES],
+    read: f64,
 }
-
-#[derive(Component)]
-pub struct RimPart;
 
 /// The pools, made on first enable.
 #[derive(Resource)]
@@ -727,7 +817,10 @@ pub struct Impacts {
     craters: [Option<Crater>; CRATERS],
     bursts: [Option<Burst>; DUST_BURSTS],
     shakes: [Option<Shake>; 4],
-    rims: Option<Rims>,
+    thrown: [Option<Thrown>; debris::BURSTS],
+    debris: Option<debris::Debris>,
+    /// Bodies with pits in them, as last dug.
+    dug: Vec<(ObjectRef, Vec<Pit>)>,
     /// Real seconds since first enable, his clock or not (it runs on in the aftermath).
     clock: f64,
     seeds: u32,
@@ -735,7 +828,7 @@ pub struct Impacts {
     pub shake_now: Vec2,
     /// `hero impacts`: log the pools next frame.
     pub log: bool,
-    /// In the aftermath, where the light the rims and the bowls take is worked out (draw.rs `aftermath_light`): the crater (or the
+    /// In the aftermath, where the light the broken ground and the bowls take is worked out (draw.rs `aftermath_light`): the crater (or the
     /// dust) nearest the camera. `None` while he's on (his own light) or with the pools empty.
     light_spot: Option<UPos>,
 }
@@ -745,15 +838,13 @@ impl Impacts {
         self.light_spot
     }
 
-    /// The mod turned off: the warm-up's speck hides unless a crater uses its rim. (With the pools empty these systems stop at
-    /// once, and a speck left showing would be drawn every frame with the mod off.)
-    pub fn hide_warm_rim(&self, vis: &mut Query<&mut Visibility, With<RimPart>>) {
-        let Some(rim) = self.rims.as_ref().filter(|r| !r.shown[CRATERS - 1]) else { return };
-        if let Ok(mut v) = vis.get_mut(rim.entities[CRATERS - 1]) {
-            if *v != Visibility::Hidden {
-                *v = Visibility::Hidden;
-                info!("viltrumite: the rims' warm-up hidden with the mod, {} frames of it left", rim.warm);
-            }
+    /// The mod turned off: the warm-up's speck hides unless a burst uses it. (With the pools empty these systems stop at once, and a speck
+    /// left showing would be drawn every frame with the mod off.)
+    pub fn hide_warm(&self, vis: &mut Query<&mut Visibility, With<debris::DebrisPart>>) {
+        let last = debris::BURSTS - 1;
+        let Some(d) = self.debris.as_ref().filter(|d| !d.shown[last]) else { return };
+        if let Ok(mut v) = vis.get_mut(d.entities[last]) {
+            v.set_if_neq(Visibility::Hidden);
         }
     }
 
@@ -808,61 +899,7 @@ fn prop_texture(name: &str, srgb: bool, neutral: [u8; 4]) -> Option<Image> {
     }
 }
 
-/// The rim's mesh in metres: `nibsuper_ground_break1` (a unit box in its file, scaled by its own size), half of it under the ground, its
-/// uv the model's own (`v + 5000` in the file, layer 0: step 2's Build log); and how far across it is (m).
-fn rim_mesh() -> Option<(Mesh, f64)> {
-    let path = crate::mods::mod_file("viltrumite", "props/nibsuper_ground_break1.sehm")?;
-    let ((p, n, uv, idx), size) = crate::scatter::library::sehm_from_bytes(&std::fs::read(path).ok()?)?;
-    let pos: Vec<[f32; 3]> = p.iter().map(|v| [v[0] * size[0], (v[1] - tune::RIM_SINK as f32) * size[1], v[2] * size[2]]).collect();
-    let uvs: Vec<[f32; 2]> = uv.iter().map(|t| [t[0], t[1] - 5000.0]).collect();
-    let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, pos)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, n)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
-        .with_inserted_indices(Indices::U32(idx));
-    if let Err(e) = mesh.generate_tangents() {
-        warn!("viltrumite: the rim's tangents: {e}");
-    }
-    Some((mesh, size[0].max(size[2]) as f64))
-}
-
-/// The rims' material: the rock's textures and colour, his frame and light records (`hero_rim.wesl`). Made once; never changed.
-#[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
-pub struct RimMaterial {
-    #[storage(0, read_only)]
-    pub frame: Handle<ShaderBuffer>,
-    #[storage(1, read_only)]
-    pub light: Handle<ShaderBuffer>,
-    #[texture(2)]
-    #[sampler(3)]
-    pub diffuse: Handle<Image>,
-    #[texture(4)]
-    #[sampler(5)]
-    pub normal: Handle<Image>,
-    #[uniform(6)]
-    pub tint: Vec4,
-}
-
-impl Material for RimMaterial {
-    fn vertex_shader() -> ShaderRef {
-        "shaders/hero_rim.wesl".into()
-    }
-    fn fragment_shader() -> ShaderRef {
-        "shaders/hero_rim.wesl".into()
-    }
-    fn specialize(_pipeline: &MaterialPipeline, descriptor: &mut RenderPipelineDescriptor, layout: &MeshVertexBufferLayoutRef, _key: MaterialPipelineKey<Self>) -> Result<(), SpecializedMeshPipelineError> {
-        let vertex_layout = layout.0.get_layout(&[
-            Mesh::ATTRIBUTE_POSITION.at_shader_location(0),
-            Mesh::ATTRIBUTE_NORMAL.at_shader_location(1),
-            Mesh::ATTRIBUTE_UV_0.at_shader_location(2),
-            Mesh::ATTRIBUTE_TANGENT.at_shader_location(3),
-        ])?;
-        descriptor.vertex.buffers = vec![vertex_layout];
-        Ok(())
-    }
-}
-
-/// First enable, once the hero is made: the pools, the rims (hidden), the dust's sprites.
+/// First enable, once the hero is made: the pools, the broken ground (hidden), the dust's sprites.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn spawn_impacts(
     mut commands: Commands,
@@ -871,43 +908,17 @@ pub(super) fn spawn_impacts(
     mut input: ResMut<FxInput>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut images: ResMut<Assets<Image>>,
-    mut rim_mats: ResMut<Assets<RimMaterial>>,
+    mut materials: ResMut<Assets<debris::DebrisMaterial>>,
+    mut buffers: ResMut<Assets<ShaderBuffer>>,
 ) {
     let started = std::time::Instant::now();
     if let Some(sprite) = prop_texture("sprites/ptfx_smoke_wispy_anim.dds", false, [255, 255, 255, 128]) {
         input.sprite = images.add(sprite);
     }
-    let rims = rim_mesh().map(|(mesh, across)| {
-        let mesh = meshes.add(mesh);
-        let mut image = |name: &str, srgb: bool, neutral: [u8; 4]| images.add(prop_texture(name, srgb, neutral).expect("a texture or its neutral colour"));
-        let material = rim_mats.add(RimMaterial {
-            frame: draws.frame_buffer(),
-            light: input.light.clone(),
-            diffuse: image("props/rock.dds", true, [128, 118, 104, 255]),
-            normal: image("props/rock_N.dds", false, [128, 128, 255, 255]),
-            tint: Vec3::from_array(tune::RIM_TINT).extend(1.0),
-        });
-        let entities = std::array::from_fn(|i| {
-            // (The last one starts out as a speck at the camera while he's on, so its pipeline is built before the first crater.)
-            let warm = i == CRATERS - 1 && control.hero;
-            commands
-                .spawn((
-                    Name::new("Viltrumite crater rim"),
-                    RimPart,
-                    Mesh3d(mesh.clone()),
-                    MeshMaterial3d(material.clone()),
-                    warm_speck(),
-                    if warm { Visibility::Visible } else { Visibility::Hidden },
-                    NoFrustumCulling,
-                ))
-                .id()
-        });
-        Rims { entities, shown: [false; CRATERS], warm: tune::RIM_WARM_FRAMES, across }
-    });
-    if rims.is_none() {
-        warn!("viltrumite: the crater rim's model can't be read: craters without rims");
-    }
-    commands.insert_resource(Impacts { craters: [None; CRATERS], bursts: [None; DUST_BURSTS], shakes: [None; 4], rims, clock: 0.0, seeds: 0x9e37_79b9, shake_now: Vec2::ZERO, log: false, light_spot: None });
+    let mut image = |name: &str, srgb: bool, neutral: [u8; 4]| images.add(prop_texture(name, srgb, neutral).expect("a texture or its neutral colour"));
+    let (rock, rock_n) = (image("props/rock.dds", true, [128, 118, 104, 255]), image("props/rock_N.dds", false, [128, 128, 255, 255]));
+    let debris = debris::spawn(&mut commands, &mut meshes, &mut materials, &mut buffers, draws.frame_buffer(), input.light.clone(), rock, rock_n, input.tints.clone(), control.hero);
+    commands.insert_resource(Impacts { craters: [None; CRATERS], bursts: [None; DUST_BURSTS], shakes: [None; 4], thrown: [None; debris::BURSTS], debris: Some(debris), dug: Vec::new(), clock: 0.0, seeds: 0x9e37_79b9, shake_now: Vec2::ZERO, log: false, light_spot: None });
     info!("viltrumite: impacts made in {} ms", started.elapsed().as_millis());
 }
 
@@ -924,12 +935,7 @@ fn sea_record(b: &BodyInfo, dir: DVec3, radial: f64) -> Vec4 {
     n.as_vec3().extend((radial - b.radius * k) as f32)
 }
 
-/// The warm-up's rim: a speck at the camera (inside the near plane, but queued, so its pipeline gets built).
-fn warm_speck() -> Transform {
-    Transform::from_scale(Vec3::splat(1e-5))
-}
-
-/// One frame of the pools: this frame's blasts in, the freed out, the records written, the rims placed, the shake worked out. While he's
+/// One frame of the pools: this frame's blasts in, the freed out, the pits dug, the records written, the shake worked out. While he's
 /// on or the pools hold something.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn update_impacts(
@@ -940,8 +946,8 @@ pub(super) fn update_impacts(
     mut impacts: ResMut<Impacts>,
     (mut fx, mut input): (ResMut<FxDraws>, ResMut<FxInput>),
     bodies: Query<(&SystemBody, Option<&Terrain>)>,
-    space: Res<ScaledSpace>,
-    mut rims: Query<(&mut Transform, &mut Visibility), With<RimPart>>,
+    (mut table, mut buffers): (ResMut<PitTable>, ResMut<Assets<ShaderBuffer>>),
+    mut shown: Query<&mut Visibility, With<debris::DebrisPart>>,
 ) {
     let im = &mut *impacts;
     let dt = time.delta_secs_f64().min(0.1);
@@ -955,9 +961,18 @@ pub(super) fn update_impacts(
 
     // This frame's blasts.
     let blasts = if control.hero { hero.blasts.take() } else { Default::default() };
+    let struck = std::mem::take(&mut hero.struck);
+    let mut now: Vec<(Blast, f64, DVec3)> = Vec::new();
     for blast in blasts.into_iter().flatten() {
+        now.push((blast, 0.0, DVec3::ZERO));
+        if let BlastKind::Front { way, reach, speed, style } = blast.kind {
+            let up = blast.local.normalize_or(DVec3::Y);
+            now.extend(front_dust(up, way, reach, speed).map(|(off, dir, size, late)| (Blast { local: blast.local + off, kind: BlastKind::Dust(size, style), shake_m: 0.0, ..blast }, late, dir)));
+        }
+    }
+    for (blast, late, blown) in now {
         let Some((b, _)) = info(blast.obj) else { continue };
-        if blast.kind == BlastKind::Shake {
+        if matches!(blast.kind, BlastKind::Shake | BlastKind::Front { .. }) {
             // Where it is, not on the ground below: a clap in the air shakes the camera beside him.
             push_shake(im, blast.shake_m, world(&b, blast.local).delta_m(cam.pos).length(), clock);
             continue;
@@ -983,12 +998,23 @@ pub(super) fn update_impacts(
             });
         let gravity = (hero.readout.gravity_g * 9.806_65).max(0.05);
         let pressure = hero.flow.air.pressure_pa;
+        // The way what struck was going, against how fast it struck: a slanting blow throws its earth ahead.
+        let way = match blast.kind {
+            BlastKind::Crater(_) => (struck - normal * struck.dot(normal)) / struck.length().max(60.0),
+            // (Out of the face that looks at him.)
+            BlastKind::Dust(_, Style::Glass) => {
+                let him = b.orient.inverse() * hero.world.0.delta_m(b.pos) - at;
+                (him - normal * him.dot(normal)).normalize_or_zero()
+            }
+            _ => (blown - normal * blown.dot(normal)) * tune::FRONT_WAY,
+        };
         let dust = |im: &mut Impacts, size: f64, style: Style, drift: DVec3| {
             let hold = if pressure > tune::BOOM_AIR_PA.1 { (0.3 + 0.06 * size) * (pressure / 1e5).clamp(1e-3, 10.0).powf(0.15) } else { 0.0 };
             let throw = size * if style == Style::Spray { 2.6 } else { 2.0 };
             let flight = (2.0 * throw / gravity).clamp(2.0, tune::DUST_VACUUM_MAX_S);
             let life = match style {
                 Style::Spray => flight.min(12.0).max(2.5),
+                Style::Glass => (2.0 * size / gravity).sqrt() + 1.2,
                 // (A ring of dust along the ground settles sooner: it's thin.)
                 Style::Ring if hold > 0.0 => 0.6 * (tune::DUST_LIFE_S.0 + (tune::DUST_LIFE_S.1 - tune::DUST_LIFE_S.0) * (size / 60.0).clamp(0.0, 1.0)),
                 _ if hold > 0.0 => tune::DUST_LIFE_S.0 + (tune::DUST_LIFE_S.1 - tune::DUST_LIFE_S.0) * (size / 60.0).clamp(0.0, 1.0),
@@ -996,16 +1022,17 @@ pub(super) fn update_impacts(
             };
             let colour = match style {
                 Style::Spray => tune::DUST_SPRAY,
+                Style::Glass => [0.75, 0.86, 0.92],
                 _ if snow.is_some() => [0.81, 0.88, 0.98],
                 _ if airy => tune::DUST_LAND,
                 _ => tune::DUST_AIRLESS,
             };
-            let quads = (tune::DUST_QUADS.0 as f64 + size * tune::DUST_QUADS.1).clamp(tune::DUST_QUADS.0 as f64, 64.0) as u8;
+            let quads = (tune::DUST_QUADS.0 as f64 + size * tune::DUST_QUADS.1 * if style == Style::Plume { 1.0 } else { 0.5 }).min(tune::DUST_QUADS_MOST as f64) as u16;
             let seed = im.new_seed();
             let i = slot_for(&im.bursts, |x: &Burst| info(x.obj).map_or(f64::INFINITY, |(xb, _)| world(&xb, x.local).delta_m(cam.pos).length()));
             let drift = drift - normal * drift.dot(normal);
             let life = if drift == DVec3::ZERO { life } else { life * tune::WAKE_LIFE_SHARE };
-            im.bursts[i] = Some(Burst { obj: b.obj, local: at, normal, born: clock, size, life, style, colour, gravity, hold, quads, seed, drift });
+            im.bursts[i] = Some(Burst { obj: b.obj, local: at, normal, born: clock + late, size, life, style, colour, gravity, hold, quads, seed, drift, way });
         };
         match blast.kind {
             BlastKind::Crater(radius) => {
@@ -1017,24 +1044,36 @@ pub(super) fn update_impacts(
                     }
                 }
                 // Over a crater already there (ground punches where he stands): that one, grown if this is bigger. Each crater
-                // multiplies the scene, so two in one place would darken it twice, and their rims would pile up.
+                // multiplies the scene, so two in one place would darken it twice, and their broken ground would pile up.
+                let heat = smooth(tune::CRATER_MELT_MS.0, tune::CRATER_MELT_MS.1, struck.length()) as f32;
+                // (The ground as it was: the pits' own share taken off.)
+                let level = |d: DVec3, r: f64| r - pit_share(&b, d);
                 if let Some(i) = crater_under(&im.craters, b.obj, dir * radial, radius) {
                     let c = im.craters[i].as_mut().expect("just found");
-                    if radius > c.radius {
-                        (c.dir, c.radial, c.normal, c.radius) = (dir, radial, normal, radius);
+                    let grown = (c.radius.powi(3) + tune::CRATER_GROWS * radius.powi(3)).cbrt().max(radius).min(tune::CRATER_MAX_M);
+                    // (Its middle stays, or the hole would jump; under one far bigger the old one is lost anyway.)
+                    if radius > 1.6 * c.radius {
+                        (c.dir, c.radial, c.normal) = (dir, level(dir, radial), normal);
                     }
+                    (c.was, c.radius, c.hit, c.heat) = (c.now(clock).0, grown, clock, c.heat(clock).max(heat));
                     info!("viltrumite: crater {i} hit again, now {:.1} m, {:.0} m from the camera", c.radius, from_cam);
                 } else {
                     let seed = im.new_seed();
                     let i = slot_for(&im.craters, |x: &Crater| info(x.obj).map_or(f64::INFINITY, |(xb, _)| world(&xb, x.dir * x.radial).delta_m(cam.pos).length()));
-                    im.craters[i] = Some(Crater { obj: b.obj, dir, radial, normal, radius, born: clock, seed, yaw: seed as f64 * std::f64::consts::TAU });
+                    im.craters[i] = Some(Crater { obj: b.obj, dir, radial: level(dir, radial), normal, radius, born: clock, hit: clock, was: 0.6 * radius, seed, heat });
                     info!("viltrumite: crater {i}, {radius:.1} m, {:.0} m from the camera", from_cam);
                 }
+                let seed = im.new_seed();
+                let i = slot_for(&im.thrown, |x: &Thrown| info(x.obj).map_or(f64::INFINITY, |(xb, _)| world(&xb, x.dir * x.radial).delta_m(cam.pos).length()));
+                let tint = if snow.is_some() { Vec4::new(0.72, 0.78, 0.86, 0.8) } else if airy { Vec4::from_array(tune::EARTH_LAND) } else { Vec4::from_array(tune::EARTH_AIRLESS) };
+                im.thrown[i] = Some(Thrown { obj: b.obj, dir, radial: level(dir, radial), normal, radius, born: clock, seed, way, heat, gravity, pieces: ((60.0 + 14.0 * radius) as u32).min(debris::PIECES as u32), tint, ground: [0.0; 2 * debris::SPOKES], read: f64::NEG_INFINITY });
                 dust(im, radius * tune::DUST_OF_CRATER, Style::Plume, DVec3::ZERO);
             }
+            // (A blow along the ground that runs out over the sea throws up water there.)
+            BlastKind::Dust(size, Style::Ring) if blown != DVec3::ZERO && sea_record(&b, dir, radial).w < 0.05 => dust(im, size, Style::Spray, DVec3::ZERO),
             BlastKind::Dust(size, style) => dust(im, size, style, DVec3::ZERO),
             BlastKind::Wake(size, style, drift) => dust(im, size, style, drift),
-            BlastKind::Shake => {}
+            BlastKind::Shake | BlastKind::Front { .. } => {}
         }
         push_shake(im, blast.shake_m, from_cam, clock);
     }
@@ -1090,6 +1129,8 @@ pub(super) fn update_impacts(
     // The records, from the camera, the ground as it's drawn now. (And the nearest of them, for the aftermath's light.)
     let r = &mut *fx.records;
     let mut crater_bits = 0u32;
+    let mut glowing = 0u32;
+    let mut holes: Vec<(DVec3, ObjectRef, Pit, DQuat)> = Vec::new();
     let mut spot: Option<(f64, UPos)> = None;
     let mut nearer = |at: UPos| {
         let d = at.delta_m(cam.pos).length();
@@ -1103,20 +1144,26 @@ pub(super) fn update_impacts(
         let Some((b, _)) = info(c.obj) else { continue };
         let g = ground(&b, c.dir * c.radial);
         if g.level.is_some() {
-            c.radial = g.radial;
+            c.radial = g.radial - pit_share(&b, c.dir);
         }
         let at = world(&b, c.dir * c.radial);
         nearer(at);
-        let age = clock - c.born;
+        let (age, (radius, depth), heat) = (clock - c.born, c.now(clock), c.heat(clock));
+        if heat > 0.015 {
+            glowing |= 1 << i;
+        }
+        if depth > 0.02 {
+            holes.push((at.delta_m(cam.pos), b.obj, Pit { dir: c.dir, radius_m: radius, depth_m: depth }, b.orient));
+        }
         r.craters[i] = FxCraterGpu {
-            at: at.delta_m(cam.pos).as_vec3().extend(c.radius as f32),
+            at: at.delta_m(cam.pos).as_vec3().extend(radius as f32),
             up: (b.orient * c.normal).as_vec3().extend(c.seed),
-            look: Vec4::new(smooth(0.0, tune::CRATER_IN_S, age) as f32, tune::CRATER_DEPTH, tune::CRATER_LIP, tune::CRATER_REACH),
+            look: Vec4::new(smooth(0.0, tune::CRATER_IN_S, age) as f32, depth as f32, heat, tune::CRATER_REACH),
             sea: sea_record(&b, c.dir, c.radial),
         };
         crater_bits |= 1 << i;
     }
-    let mut quads = [0u8; DUST_BURSTS];
+    let mut quads = [0u16; DUST_BURSTS];
     for (i, slot) in im.bursts.iter().enumerate() {
         r.dust[i] = FxDustGpu::default();
         let Some(x) = slot else { continue };
@@ -1128,55 +1175,112 @@ pub(super) fn update_impacts(
             up: (b.orient * x.normal).as_vec3().extend(x.size as f32),
             look: Vec3::from_array(x.colour).extend(x.seed),
             motion: Vec4::new(x.life as f32, x.gravity as f32, x.hold as f32, x.style as u32 as f32),
+            way: (b.orient * x.way).as_vec3().extend(tune::DUST_DRIFT_MS),
         };
         quads[i] = x.quads;
     }
-    if input.craters != crater_bits || input.dust != quads {
+    if input.craters != crater_bits || input.dust != quads || input.glowing != glowing {
+        input.glowing = glowing;
         input.craters = crater_bits;
         input.dust = quads;
     }
     im.light_spot = if control.hero { None } else { spot.map(|(_, at)| at) };
 
-    // The rims: within reach of the camera, scaled to their crater, on the ground as it's drawn now, half-sunk (the mesh is). Placed
-    // from the camera as the floating origin places what it moves (the body's scale for the compressed space).
-    if let Some(rim) = im.rims.as_mut() {
-        let across = rim.across;
-        if control.hero && rim.warm > 0 {
-            rim.warm -= 1;
+    // The pits in the ground, for its shaders: the nearest of them.
+    holes.sort_by(|a, b| a.0.length_squared().total_cmp(&b.0.length_squared()));
+    let mut now = PitTableGpu { gusts: table.now.gusts, head: Vec4::new(0.0, table.now.head.y, 0.0, 0.0), ..default() };
+    for (slot, (at, _, pit, orient)) in now.pits.iter_mut().zip(&holes) {
+        let (size, deep) = (pit.radius_m as f32, pit.depth_m as f32);
+        *slot = PitGpu {
+            at: at.as_vec3().extend(size),
+            // (Up as the heights take it, from the body's middle, not the slope's normal: how far out a point lies must come out the
+            // same on both sides, or on a hillside he walked in another hole than the one drawn.)
+            up: (*orient * pit.dir).as_vec3().extend(deep),
+            at_body: (orient.inverse() * *at).as_vec3().extend(size),
+            up_body: pit.dir.as_vec3().extend(deep),
+        };
+    }
+    now.head.x = holes.len().min(PITS) as f32;
+    if table.now != now {
+        table.now = now;
+    }
+    // And for everything that stands on it (`dig`).
+    let mut dug: Vec<(ObjectRef, Vec<Pit>)> = Vec::new();
+    // (No more than the shaders draw, or he'd fall into one that isn't seen.)
+    for (_, obj, pit, _) in holes.iter().take(PITS) {
+        match dug.iter_mut().find(|(o, _)| o == obj) {
+            Some((_, list)) => list.push(*pit),
+            None => dug.push((*obj, vec![*pit])),
         }
-        for (i, slot) in im.craters.iter().enumerate() {
-            let want = slot.and_then(|c| {
-                let (b, _) = info(c.obj)?;
-                let at = world(&b, c.dir * c.radial);
-                (at.delta_m(cam.pos).length() < tune::RIM_DRAW_M + c.radius).then_some((b, c, at))
-            });
-            let Ok((mut tf, mut vis)) = rims.get_mut(rim.entities[i]) else { continue };
-            rim.shown[i] = want.is_some();
-            let show = match want {
-                Some((b, c, at)) => {
-                    let k = space.factor(b.pos.delta_m(cam.pos).length());
-                    // Across with the crater, up by the square root of that: uniformly, a big crater's slabs would bury him.
-                    let s = 2.0 * c.radius * tune::RIM_ACROSS_SHARE / across;
-                    *tf = Transform {
-                        translation: (at.delta_m(cam.pos) * k).as_vec3(),
-                        rotation: (b.orient * DQuat::from_rotation_arc(DVec3::Y, c.normal) * DQuat::from_rotation_y(c.yaw)).as_quat(),
-                        scale: (DVec3::new(s, s.sqrt(), s) * k).as_vec3(),
-                    };
-                    true
-                }
-                None if i == CRATERS - 1 && control.hero && rim.warm > 0 => {
-                    if *tf != warm_speck() {
-                        *tf = warm_speck();
+    }
+    im.dug = dug;
+
+    // The broken ground.
+    if let Some(mut d) = im.debris.take() {
+        for (i, slot) in im.thrown.iter_mut().enumerate() {
+            let mut rec = debris::DebrisGpu::default();
+            if let Some(x) = slot {
+                let near = info(x.obj).map(|(b, _)| {
+                    let at = world(&b, x.dir * x.radial);
+                    let off = at.delta_m(cam.pos);
+                    (b, off)
+                });
+                match near {
+                    None => *slot = None,
+                    Some((_, off)) if off.length() > tune::CRATER_FREE_M => *slot = None,
+                    Some((b, off)) if off.length() < tune::RIM_DRAW_M + 4.0 * x.radius => {
+                        // The ground round it, without the pit: now, and again now and then (finer ground may have loaded).
+                        if clock - x.read > 1.0 {
+                            x.read = clock;
+                            let g = ground(&b, x.dir * x.radial);
+                            if g.level.is_some() {
+                                x.radial = g.radial - pit_share(&b, x.dir);
+                            }
+                            let up = b.orient * x.normal;
+                            let [e1, e2] = across(up.as_vec3());
+                            let middle = x.dir * x.radial;
+                            for k in 0..2 * debris::SPOKES {
+                                let a = (k % debris::SPOKES) as f64 / debris::SPOKES as f64 * std::f64::consts::TAU;
+                                let far = x.radius * if k < debris::SPOKES { 1.6 } else { 4.0 };
+                                let p = middle + b.orient.inverse() * (e1.as_dvec3() * a.cos() + e2.as_dvec3() * a.sin()) * far;
+                                let there = p.normalize_or(DVec3::Y);
+                                let r = ground(&b, p).radial - pit_share(&b, there);
+                                x.ground[k] = ((there * r - middle).dot(x.normal)).clamp(-0.6 * far, 0.6 * far) as f32;
+                            }
+                        }
+                        let hole = im.craters.iter().enumerate().filter_map(|(k, c)| Some((k, c.as_ref()?))).find(|(_, c)| c.obj == x.obj && (c.dir * c.radial - x.dir * x.radial).length() < 0.5 * x.radius);
+                        let depth = hole.map_or(0.0, |(_, c)| c.now(clock).1);
+                        let skin = hole.map_or(Vec4::NEG_ONE, |(k, c)| Vec4::new(super::fx::crater_tint(k) as f32, c.seed, 0.0, 0.0));
+                        rec = debris::DebrisGpu {
+                            at: off.as_vec3().extend((clock - x.born) as f32),
+                            up: (b.orient * x.normal).as_vec3().extend(x.radius as f32),
+                            look: Vec4::new(x.seed, x.gravity as f32, depth as f32, x.pieces as f32),
+                            way: (b.orient * x.way).as_vec3().extend(x.heat),
+                            tint: x.tint,
+                            skin,
+                            ground: std::array::from_fn(|k| Vec4::from_slice(&x.ground[4 * k..4 * k + 4])),
+                        };
                     }
-                    true
+                    Some(_) => {}
                 }
-                None => false,
-            };
-            let v = if show { Visibility::Visible } else { Visibility::Hidden };
-            if *vis != v {
-                *vis = v;
             }
+            let show = rec.up.w > 0.0;
+            // (The last one starts out as a speck, with nothing in its record, so its pipeline is built before the first crater.)
+            let warming = i == debris::BURSTS - 1 && control.hero && d.warm > 0;
+            if warming {
+                d.warm -= 1;
+            }
+            d.shown[i] = show;
+            if let Ok(mut v) = shown.get_mut(d.entities[i]) {
+                v.set_if_neq(if show || warming { Visibility::Visible } else { Visibility::Hidden });
+            }
+            d.table.bursts[i] = rec;
         }
+        d.table.him = if control.hero { hero.world.0.delta_m(cam.pos).as_vec3().extend(1.0) } else { Vec4::ZERO };
+        if d.shown.iter().any(|s| *s) {
+            crate::stars::write_in_place(&mut buffers, &d.buffer, &*d.table);
+        }
+        im.debris = Some(d);
     }
 
     // The shake: each dying out, at most the most in all.
@@ -1205,12 +1309,12 @@ pub(super) fn update_impacts(
             let Some((b, _)) = info(c.obj) else { continue };
             let at = world(&b, c.dir * c.radial);
             info!(
-                "hero impacts: crater {i}: {:.1} m, {:.0} s old, {:.3} km from the camera, {:.3} km from him, rim shown {}",
+                "hero impacts: crater {i}: {:.1} m, {:.0} s old, {:.3} km from the camera, {:.3} km from him, {:.2} m deep",
                 c.radius,
                 clock - c.born,
                 at.delta_m(cam.pos).length() / 1e3,
                 him.map_or(f64::NAN, |p| at.delta_m(p).length() / 1e3),
-                im.rims.as_ref().is_some_and(|r| r.shown[i])
+                c.now(clock).1
             );
         }
         let bursts: Vec<String> = im
@@ -1235,11 +1339,45 @@ pub(super) fn update_impacts(
     }
 }
 
+/// How far the pits already dug hold the ground at `dir` of its frame (m, up): taken off, the ground as it was.
+fn pit_share(b: &BodyInfo, dir: DVec3) -> f64 {
+    b.terrain.map_or(0.0, |t| t.pit_at((dir / b.shape).normalize_or(DVec3::Y)))
+}
+
+/// Two axes across `a`, as the shaders take them (`hero_debris.wesl` `across`).
+fn across(a: Vec3) -> [Vec3; 2] {
+    let helper = if a.y.abs() > 0.9 { Vec3::X } else { Vec3::Y };
+    let e1 = a.cross(helper).normalize_or(Vec3::X);
+    [e1, a.cross(e1)]
+}
+
+/// The craters into the terrain itself, once they're worked out: every height it answers has them from the next frame on. Touches a
+/// terrain only when its pits change; once they've stopped opening, what's built from the heights is told (`Terrain::set_pits`).
+pub(super) fn dig(mut impacts: ResMut<Impacts>, mut bodies: Query<(&SystemBody, &mut Terrain)>, mut had: Local<Vec<(ObjectRef, Vec<Pit>)>>, mut opening: Local<bool>) {
+    let dug = std::mem::take(&mut impacts.dug);
+    let settled = *had == dug;
+    if settled && !*opening {
+        return;
+    }
+    *opening = !settled;
+    for (b, mut terrain) in &mut bodies {
+        let of = |list: &[(ObjectRef, Vec<Pit>)]| list.iter().find(|(o, _)| *o == b.obj).map(|(_, p)| p.clone());
+        let (was, now) = (of(&had), of(&dug));
+        if was != now || settled && now.is_some() {
+            // (On the terrain's own sphere: its directions are the ellipsoid's, squashed back.)
+            let list: Vec<Pit> = now.unwrap_or_default().iter().map(|p| Pit { dir: (p.dir / b.shape).normalize_or(DVec3::Y), ..*p }).collect();
+            terrain.set_pits(&list, settled || list.is_empty());
+        }
+    }
+    *had = dug;
+}
+
 /// F7's shake: a rotation of the view alone, after its transform is set from the camera, never written back to the camera. The
 /// clouds' view takes the same turn (`ViewShake`, read only in a frame it's written), or they'd hold still while the scene shook.
 ///
-/// His own shake (the user's mod's `ChaseCamera`: a boom, a launch, a stack, the charge's tremble) adds to it, up to `HERO_SHAKE_DEG` in
-/// all, and his kick and speed widen the view (`Hero::fov_add`), over the field of view `sync_camera_transform` set this frame.
+/// His own shake (the user's mod's `ChaseCamera`: a boom, a launch, a stack, the charge's tremble), the rough air, a blow's knock and the
+/// lean into a turn add to it (`Feel::view_turn`), and his kick and speed widen the view (`Hero::fov_add`), over the field of view
+/// `sync_camera_transform` set this frame.
 pub(super) fn apply_shake(
     impacts: Res<Impacts>,
     hero: Res<super::Hero>,
@@ -1247,34 +1385,20 @@ pub(super) fn apply_shake(
     mut q: Query<(&mut Transform, &mut Projection), With<MainCamera>>,
     mut view: ResMut<crate::volumetric_clouds::ViewShake>,
 ) {
-    let mut s = impacts.shake_now;
     let on = control.hero;
-    let t = hero.clock;
-    if on && hero.shake > 1e-3 {
-        let w = std::f64::consts::TAU * tune::SHAKE_HZ;
-        let a = (tune::HERO_SHAKE_DEG * hero.shake.min(1.25)).to_radians();
-        s += Vec2::new(((t * w).sin() * a) as f32, ((t * w * 1.37 + 1.9).sin() * a * 0.8) as f32);
-    }
-    if on && hero.buffet > 1e-3 {
-        // Past the barrier: a steady rough rumble (frequencies at odd ratios), not the boom's sway.
-        let a = (tune::BUFFET_DEG * hero.buffet).to_radians();
-        let n = |hz: f64, phase: f64| (t * std::f64::consts::TAU * hz + phase).sin();
-        s += Vec2::new(((0.6 * n(17.0, 0.3) + 0.4 * n(29.3, 1.7)) * a) as f32, ((0.55 * n(21.7, 2.9) + 0.45 * n(37.1, 0.8)) * a) as f32);
-    }
-    let most = tune::HERO_SHAKE_DEG.to_radians() as f32;
-    if on && (hero.shake > 1e-3 || hero.buffet > 1e-3) && s.length() > most {
-        s *= most / s.length();
-    }
+    let far = impacts.shake_now;
+    let own = if on { hero.feel.view_turn(hero.clock, hero.shake, hero.buffet) } else { Vec3::ZERO };
+    let s = own + far.extend(0.0);
     let fov = if on { hero.fov_add } else { 0.0 };
-    if s == Vec2::ZERO && fov.abs() < 1e-3 {
+    if s == Vec3::ZERO && fov.abs() < 1e-3 {
         return;
     }
-    let turn = Quat::from_euler(EulerRot::YXZ, s.x, s.y, 0.0);
-    if s != Vec2::ZERO {
+    let turn = super::feel::Feel::as_turn(s);
+    if s != Vec3::ZERO {
         view.add(turn.as_dquat());
     }
     for (mut tf, mut proj) in &mut q {
-        if s != Vec2::ZERO {
+        if s != Vec3::ZERO {
             tf.rotation = (tf.rotation * turn).normalize();
         }
         if let Projection::Perspective(p) = proj.as_mut() {
@@ -1331,10 +1455,23 @@ mod tests {
         assert_eq!(b.take().iter().flatten().count(), 0);
     }
 
+    /// The clap's dust rises where its front is, along the ground and ahead of him, never before it gets there.
+    #[test]
+    fn a_blow_along_the_ground_tears_dust_up_as_it_goes() {
+        let (up, way) = (DVec3::Y, DVec3::X);
+        let mut last = 0.0;
+        for (off, dir, size, late) in front_dust(up, way, 100.0, 340.0) {
+            assert!(off.y.abs() < 1e-9 && dir.dot(way) > (tune::FRONT_HALF_DEG + 1.0).to_radians().cos(), "{off} {dir}");
+            assert!((late - off.length() / 340.0).abs() < 1e-9 && off.length() <= 100.0 && size > 0.0);
+            last = f64::max(last, late);
+        }
+        assert!(last > 0.2);
+    }
+
     /// Ground punches where he stands land in the crater already there; one beside it doesn't.
     #[test]
     fn a_crater_on_a_crater_is_the_same_crater() {
-        let c = |x: f64, radius: f64| Crater { obj: ObjectRef::Body(3), dir: DVec3::new(x, 0.0, 6.4e6).normalize(), radial: 6.4e6, normal: DVec3::Z, radius, born: 0.0, seed: 0.5, yaw: 0.0 };
+        let c = |x: f64, radius: f64| Crater { obj: ObjectRef::Body(3), dir: DVec3::new(x, 0.0, 6.4e6).normalize(), radial: 6.4e6, normal: DVec3::Z, radius, born: 0.0, hit: 0.0, was: 0.0, seed: 0.5, heat: 0.0 };
         let pool = [None, Some(c(0.0, 6.0)), Some(c(100.0, 6.0))];
         let at = |x: f64| DVec3::new(x, 0.0, 6.4e6).normalize() * 6.4e6;
         assert_eq!(crater_under(&pool, ObjectRef::Body(3), at(0.7), 6.0), Some(1));

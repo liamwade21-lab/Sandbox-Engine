@@ -120,6 +120,8 @@ struct CloudView {
     // their glow into this pass's light; `surf_turn` the body frame to the tile's, as rows (volumetric_clouds.rs).
     surf: vec4<f32>,
     surf_turn: array<vec4<f32>, 3>,
+    // Holes punched through the clouds, capsules: xyz one end (sphere space, m), w the radius; xyz the other, w how open (0..1).
+    holes: array<vec4<f32>, 16>,
     // The cloud bands, highest first: x bottom, y top (m above the radius), the layers' heights merged
     // where they overlap; unused ones y < x (`ray_piece`).
     bands: array<vec4<f32>, 4>,
@@ -1087,8 +1089,29 @@ fn sample_with(x: vec3<f32>, fp: f32, wx: vec4<f32>, erode: bool) -> Sample {
             s.layer = i;
         }
     }
+    if s.sigma > 0.0 && cv.holes[0].w > 0.0 {
+        s.sigma *= still_there(x);
+    }
     s.albedo = cloud_albedo(s.layer, x, fp);
     return s;
+}
+
+// What a fast flight left of the cloud at x: nothing inside its holes, their edges frayed.
+fn still_there(x: vec3<f32>) -> f32 {
+    var k = 1.0;
+    let fray = 0.10 * sin(x.x * 0.043) * sin(x.y * 0.051 + 1.0) * sin(x.z * 0.047 + 2.0);
+    for (var i = 0; i < 8; i++) {
+        let a = cv.holes[2 * i];
+        if a.w <= 0.0 {
+            break;
+        }
+        let b = cv.holes[2 * i + 1];
+        let ab = b.xyz - a.xyz;
+        let t = clamp(dot(x - a.xyz, ab) / max(dot(ab, ab), 1.0), 0.0, 1.0);
+        let d = length(x - a.xyz - ab * t) / a.w + fray;
+        k *= 1.0 - b.w * (1.0 - smoothstep(0.62, 1.0, d));
+    }
+    return k;
 }
 
 fn sample_at(x: vec3<f32>, fp: f32) -> Sample {

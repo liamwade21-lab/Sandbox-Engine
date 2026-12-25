@@ -365,6 +365,12 @@ impl ViewShake {
     }
 }
 
+/// Holes something fast punched through a body's clouds (the Viltrumite mod, `viltrumite/aero.rs`), nearest use first: each a capsule in
+/// sphere space (the body frame over its semi-axes, m), xyz its one end and w its radius, then xyz its other end and w how open it is
+/// (0..1). The first with no radius ends the list.
+#[derive(Resource, Default)]
+pub(crate) struct CloudHoles(pub Option<se_core::catalog::ObjectRef>, pub [Vec4; 16]);
+
 /// Before the shakes of a frame: none yet (without marking it changed, so a frame no shake writes is not taken).
 pub(crate) fn clear_view_shake(mut shake: ResMut<ViewShake>) {
     if *shake != ViewShake::default() {
@@ -591,6 +597,8 @@ pub struct CloudView {
     /// the body frame to the tile's, as rows (`GroundMaps::uniform`).
     pub surf: Vec4,
     pub surf_turn: [Vec4; 3],
+    /// Holes punched through the clouds ([`CloudHoles`]).
+    pub holes: [Vec4; 16],
     /// The cloud bands, highest first: x bottom, y top (m above the radius), the layers' heights merged
     /// where they overlap (`cloud_bands`); unused ones y < x. The march spreads its steps over the ray's
     /// pieces inside them alone.
@@ -622,6 +630,7 @@ impl Plugin for VolumetricCloudsPlugin {
             .init_resource::<ShipBeam>()
             .init_resource::<ShipShade>()
             .init_resource::<ViewShake>()
+            .init_resource::<CloudHoles>()
             .init_resource::<detail::DetailCover>()
             .init_resource::<NoiseJob>()
             .init_resource::<CloudBody>()
@@ -1140,7 +1149,7 @@ fn update_cloud_view(
         Res<AmbientLighting>,
         Res<crate::terrain::SelfEmission>,
     ),
-    (cam, hero_soil, shake, ship_beam, ship_shade): (Res<FlyCamera>, Res<HeroSoil>, Res<ViewShake>, Res<ShipBeam>, Res<ShipShade>),
+    (cam, hero_soil, shake, ship_beam, ship_shade, cloud_holes): (Res<FlyCamera>, Res<HeroSoil>, Res<ViewShake>, Res<ShipBeam>, Res<ShipShade>, Res<CloudHoles>),
     ready: Res<CloudsReady>,
     noise: Option<Res<CloudNoise>>,
     (mut state, mut cloud_body, mut images): (ResMut<VolumetricClouds>, ResMut<CloudBody>, ResMut<Assets<Image>>),
@@ -1376,6 +1385,7 @@ fn update_cloud_view(
                 ocean: Vec4::ZERO,
                 condensate: Vec4::ZERO,
                 rain_air: Vec4::ZERO,
+                holes: if cloud_holes.0 == Some(b.obj) { cloud_holes.1 } else { [Vec4::ZERO; 16] },
                 surface_phase: cam_s.rem_euclid(DVec3::splat(64.0)).as_vec3().extend(terrain.ground_mid_m()),
                 particle_phase: [Vec4::ZERO; 6],
                 giant: Vec4::new(

@@ -1,6 +1,15 @@
 # Progress
 
-## Sandbox Engine 1.9.0 (2026-12-24)
+## Viltrumite overhaul (2026-12-25)
+
+* New for Omni-Man: raymarched vapour, shock waves that bend the view, trails, fire at re-entry, craters that are real holes with flying
+  rock, dust in each ground's own colour, bending trees, parted clouds, broken windows, a camera with weight, and sound made live.
+* What each of the twelve passes changed is in `docs/viltrumite-overhaul.md`. The rules for working on it are in the mod's `CLAUDE.md`.
+* State: 2,372 tests pass, the release exe is built, and a separate review's findings are fixed. At 3440 x 1440 the effects add up to about
+  2 ms of graphics time a frame while they show, and nothing in a hover.
+* Not tried in the game yet: gas giants, time x1000, a clap on a beach. The sound was measured, never heard: ask the user how it feels.
+
+## Earlier Sandbox Engine 1.9.0
 
 * In free flight press I and open Ocean. Use V by the shore, Ctrl to dive and
   Space to rise. See the [guide](docs/ocean-rendering.md) and [tests](docs/ocean-development.md).

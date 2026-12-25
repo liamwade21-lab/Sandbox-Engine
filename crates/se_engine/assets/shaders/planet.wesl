@@ -11,6 +11,7 @@ import super::ocean_common::{OceanFrame, light_flux, port_hit, CAP_LAYER, wave_m
 import super::ocean_sampling::{SeaWindow, sample_sea_filtered, sample_band, sample_shore};
 import super::lava::{lava_swell, lava_lake, lava_eruption, lava_globule};
 import super::snow::{snow_surface, settled_snow, FRESH_SNOW};
+import super::pits::{PITS, PitTable, pit_one};
 import super::usim::blackbody::{knee_glow};
 import super::cloud_cover::{weather_cover, weather_shaped, climb_dist};
 import super::gas_giant::{GiantParams, gas_giant_albedo, gg_fbm, gg_hash, gg_hash1, gg_isf, gg_noise, gg_rotate};
@@ -193,6 +194,7 @@ struct Biomes {
 // liquid's transmittance and wet mask, 1 the liquid's light and the weight, 2 ice and snow's colour and cover.
 @group(constants::MATERIAL_BIND_GROUP) @binding(35) var surf_state: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(36) var surf_look: texture_2d_array<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(43) var<storage, read> pit_table: PitTable;
 
 // The light left by the volumetric clouds over the body-frame direction `bdir` at `height` m: near
 // the camera their shadow map (traced through the clouds themselves), farther out each layer's cover
@@ -658,6 +660,23 @@ fn vertex(input: Vertex) -> VertexOut {
             let w = water_crest(v, local, world_from_local);
             local += normalize(dir) * w.x;
             powder = vec2<f32>(w.x, w.w);
+        }
+    }
+    // Pits punched in the ground (terrain/pits.rs): the same shape he walks on.
+    @if(!SEA_SURFACE) {
+        let pits = min(u32(pit_table.head.x), PITS);
+        if pits > 0u && planet.water.w < 0.5 {
+            let q = (world_from_local * vec4<f32>(local, 1.0)).xyz / max(length(world_from_local[0].xyz), 1e-30);
+            var down = 0.0;
+            var high = 0.0;
+            for (var k = 0u; k < pits; k++) {
+                let d = pit_one(q, pit_table.pits[k].at, pit_table.pits[k].up);
+                down = min(down, d);
+                high = max(high, d);
+            }
+            let d = select(high, down, down < 0.0);
+            local += normalize(local - planet.planet.xyz) * d;
+            height += d;
         }
     }
     // A collision's dent belongs to the bed. The sea has its own displacement.

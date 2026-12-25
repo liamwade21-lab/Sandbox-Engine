@@ -69,6 +69,8 @@ pub struct FlyCamera {
     /// The lowest the camera may be over the ground this frame instead of SE's 1.5 m (m): a first-person player's eyes.
     /// The sandbox sets it every frame it walks; `keep_camera_above_ground` takes it.
     pub eye_floor_m: Option<f64>,
+    /// The same for the Viltrumite mod's chase camera, and only that (a first-person player's eyes ask more of the ground).
+    pub chase_floor_m: Option<f64>,
     /// Dev script `shore [M]`: move to the nearest coast, M metres inland, facing the sea.
     pub find_shore: Option<f64>,
     /// SE's `AutoHorizon` (key 5): see [`horizon_up`].
@@ -222,6 +224,7 @@ impl Default for FlyCamera {
             hold_agl: None,
             floor_push: DVec3::ZERO,
             eye_floor_m: None,
+            chase_floor_m: None,
             find_shore: None,
             auto_horizon: true,
             horizon_active: false,
@@ -1757,6 +1760,7 @@ fn run_commands(
             // shot PATH: save a screenshot and carry on.
             commands.spawn(Screenshot::primary_window()).observe(save_to_disk(std::path::PathBuf::from(arg.clone())));
         }
+        "film" => commands.queue(move |w: &mut World| crate::film::dev_command(w, &arg)),
         "rs" => {
             // rs NAME: jump next to a procedural star by its RS name (it then becomes the active system).
             match procstars.as_ref().and_then(|f| f.find_by_name(&arg)) {

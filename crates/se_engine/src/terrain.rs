@@ -45,6 +45,7 @@ mod lava;
 pub(crate) mod snow;
 mod setback;
 mod order;
+pub(crate) mod pits;
 mod water_grid;
 use crate::surface_tex::{BiomeUniform, SOIL_WRAP_M, SurfaceTextures};
 use crate::system::{BodyLighting, MAX_LIGHTS, SystemBody, SystemMember};
@@ -605,6 +606,9 @@ pub struct PatchBindings {
     pub surface_look: Handle<Image>,
     #[storage(38, read_only)]
     pub sea_state: Handle<ShaderBuffer>,
+    /// Pits punched in the ground ([`pits::PIT_BUFFER`], the same for every node).
+    #[storage(43, read_only)]
+    pub pits: Handle<ShaderBuffer>,
     #[texture(39, dimension = "2d_array")]
     pub sea_grid: Handle<Image>,
     #[texture(40)]
@@ -1166,6 +1170,8 @@ pub struct Terrain {
     dent: Option<Arc<dyn GroundDent>>,
     /// Counts the changes of `dent` (the sandbox remakes its ground field when it changes under him).
     dent_revision: u64,
+    /// Pits punched in it (`pits.rs`), of every height it answers.
+    pits: Option<pits::Pits>,
     /// Fine nodes were built here without flat shells (`FLAT_CLOUD_MAX_LEVEL`): they get theirs when
     /// wanted, and until then nothing need look for them.
     shells_missing: bool,
@@ -1465,6 +1471,7 @@ impl Terrain {
             suspended: false,
             dent: None,
             dent_revision: 0,
+            pits: None,
             last_veg: Vec2::ZERO,
             last_street: 0.0,
             last_heat: Vec4::ZERO,
@@ -1540,7 +1547,20 @@ impl Terrain {
 
     /// A collision's dent in the ground at `dir` (m), when one is set (`set_dent`) and covers `dir`.
     fn dent_at(&self, dir: DVec3) -> Option<f64> {
-        self.dent.as_ref()?.dent_m(dir)
+        let dug = self.dent.as_ref().and_then(|d| d.dent_m(dir));
+        if self.pits.is_none() { dug } else { Some(dug.unwrap_or(0.) + self.pit_at(dir)) }
+    }
+
+    /// How far the pits move the ground at `dir` (m, up).
+    pub(crate) fn pit_at(&self, dir: DVec3) -> f64 {
+        self.pits.as_ref().map_or(0., |p| pits::dent(p, self.radius, dir))
+    }
+
+    /// Sets this ground's pits (none: an empty list). `settled`: they stay as they are now, so what's built from the heights is made
+    /// anew (`dent_revision`); not while one is still opening.
+    pub(crate) fn set_pits(&mut self, pits: &[pits::Pit], settled: bool) {
+        self.pits = (!pits.is_empty()).then(|| Arc::from(pits));
+        self.dent_revision += u64::from(settled);
     }
 
     /// What a collision dug or piled up on this ground, as its CPU copy has it (`throw/surface/walk.rs`).
@@ -1677,14 +1697,14 @@ impl Terrain {
     pub(crate) fn ground_sampler(&self) -> GroundSampler {
         GroundSampler {
             heights: self.node_heights.clone(), visible: self.visible.clone(),
-            has_ocean: self.has_ocean, dent: None, level: MAX_GEOM_LEVEL,
+            has_ocean: self.has_ocean, dent: None, level: MAX_GEOM_LEVEL, pits: None, radius: self.radius,
         }
     }
 
     /// A physics grid spans several render frames. Hold one set of tiles,
     /// impact heights and drainage until every row of that grid is ready.
     pub(crate) fn collision_sampler(&self) -> GroundSampler {
-        GroundSampler { dent: self.dent.clone(), ..self.ground_sampler() }
+        GroundSampler { dent: self.dent.clone(), pits: self.pits.clone(), ..self.ground_sampler() }
     }
 }
 
@@ -1712,6 +1732,8 @@ pub(crate) struct GroundSampler {
     pub has_ocean: bool,
     dent: Option<Arc<dyn GroundDent>>,
     level: u8,
+    pits: Option<pits::Pits>,
+    radius: f64,
 }
 
 impl GroundSampler {
@@ -1725,7 +1747,12 @@ impl GroundSampler {
     /// `Terrain::ground_height` of the copied grids.
     pub(crate) fn ground_height(&self, dir: DVec3) -> Option<f64> {
         let (base, _) = sample_grids(&self.heights, &self.visible, dir, self.level)?;
-        Some(base + self.dent.as_ref().and_then(|d| d.dent_m(dir)).unwrap_or(0.))
+        Some(base + self.moved(dir))
+    }
+
+    /// How far a collision and the pits have moved the ground at `dir` (m, up).
+    fn moved(&self, dir: DVec3) -> f64 {
+        self.dent.as_ref().and_then(|d| d.dent_m(dir)).unwrap_or(0.) + self.pits.as_ref().map_or(0., |p| pits::dent(p, self.radius, dir))
     }
 
     /// Neighbouring collision vertices mostly land on the same displayed
@@ -1743,7 +1770,7 @@ impl GroundSampler {
                     (key, grid)
                 }
             };
-            Some(sample_grid(key, grid, u, v) + self.dent.as_ref().and_then(|d| d.dent_m(dir)).unwrap_or(0.))
+            Some(sample_grid(key, grid, u, v) + self.moved(dir))
         }
     }
 
@@ -2030,6 +2057,7 @@ impl Plugin for TerrainPlugin {
     fn build(&self, app: &mut App) {
         order::build(app);
         gradients::build(app);
+        pits::build(app);
         app.add_plugins(MaterialPlugin::<PlanetMaterial>::default())
             .add_plugins(MaterialPlugin::<CloudMaterial>::default())
             .add_plugins(crate::brown_dwarf::BrownDwarfPlugin)
@@ -3455,6 +3483,7 @@ fn update_terrain(
                     ship_shade: crate::volumetric_clouds::SHIP_SHADE_IMAGE,
                     surface_state: surface_maps.map_or_else(|| defaults.black.clone(), |g| g.state.clone()),
                     sea_state: defaults.ocean.state.clone(),
+                    pits: pits::PIT_BUFFER,
                     sea_grid: defaults.ocean.grid.clone(),
                     sea_scene: defaults.ocean.scene.clone(),
                     sea_facets: defaults.ocean.facets.clone(),
@@ -4335,7 +4364,10 @@ pub(crate) fn keep_camera_above_ground(
     let walking = cam.eye_floor_m.is_some();
     // Whether the body a hold belongs to was looked at this frame (gone or out of range, the hold ends).
     let mut held_seen = false;
-    let min_alt = if cam.eye_floor_m.is_some() { cam.eye_floor_m.take().unwrap_or(MIN_ALTITUDE_M) } else { MIN_ALTITUDE_M };
+    let min_alt = if walking || cam.chase_floor_m.is_some() { cam.eye_floor_m.take().or(cam.chase_floor_m).unwrap_or(MIN_ALTITUDE_M) } else { MIN_ALTITUDE_M };
+    if cam.chase_floor_m.is_some() {
+        cam.chase_floor_m = None;
+    }
     for body in &spheres {
         let rel = cam.pos.delta_m(body.pos);
         let dist = rel.length();

@@ -1,5 +1,6 @@
-//! What the air does round him (spec F9): the plasma shell, the sonic cone, the rings, the trail, one additive pass after the clouds
-//! (`fx_pass`, `hero_fx.wesl`). His body takes no glow (the user, 2026-11-12: `HeroFrame.heat*` stay in the record, unfilled).
+//! The glowing trail of a fall from orbit (spec F9), the dust and the craters (`fx_pass`, `fx_decals`, `hero_fx.wesl`). His body takes no
+//! glow (the user, 2026-11-12: `HeroFrame.heat*` stay in the record, unfilled). The vapour, the shock fronts, the contrail and the plasma
+//! round him are `aero.rs`'s, which goes by the rules for heat, colour and air kept here.
 //!
 //! - **One record buffer**, `FxRecordsGpu`, written in place each frame: no material changes, nothing is spawned, the trail is a fixed
 //!   ring of 256 points in the body's frame, worked out from the camera each frame.
@@ -21,7 +22,7 @@ use bevy::math::DVec3;
 use bevy::prelude::*;
 use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
 use bevy::render::render_asset::RenderAssets;
-use bevy::render::render_resource::binding_types::{sampler, storage_buffer_read_only_sized, storage_buffer_sized, texture_2d, texture_depth_2d, texture_depth_2d_multisampled, uniform_buffer};
+use bevy::render::render_resource::binding_types::{sampler, storage_buffer_read_only_sized, storage_buffer_sized, texture_2d, texture_3d, texture_depth_2d, texture_depth_2d_multisampled, uniform_buffer};
 use bevy::render::render_resource::*;
 use bevy::render::renderer::{RenderContext, ViewQuery};
 use bevy::render::storage::{GpuShaderBuffer, ShaderBuffer};
@@ -39,33 +40,21 @@ use crate::volumetric_clouds::{CloudHistory, CloudTextures, CloudView, CloudsPas
 use super::draw::HeroDraws;
 use super::{Hero, smooth, tune};
 
-/// `hero_fx.wesl`'s rings and trail points.
-pub const RINGS: usize = 4;
+/// `hero_fx.wesl`'s trail points.
 pub const TRAIL_POINTS: usize = 256;
 pub const CRATERS: usize = 32;
 pub const DUST_BURSTS: usize = 64;
+/// The lit ground's colour round each burst, then round each crater (`hero_fx.wesl` `dust_tints`).
+pub const TINTS: usize = DUST_BURSTS + CRATERS;
+/// Where crater `i`'s is.
+pub fn crater_tint(i: usize) -> usize {
+    DUST_BURSTS + i
+}
 /// The capsules of him the craters leave alone (`impact::BodyParts`; `hero_fx.wesl` `parts` holds two points each).
 pub const PARTS: usize = 24;
 
-/// The draws, as `instance_index` tells them apart: `hero_fx.wesl` `FX_*`. Rings follow from `FX_RING` on.
-const FX_SHELL: u32 = 0;
-const FX_CONE: u32 = 1;
-const FX_TRAIL: u32 = 2;
-const FX_RING: u32 = 3;
 /// A crater's draw: the rectangle its box covers on the screen (`hero_fx.wesl` `decal_vertex`).
 const DECAL_VERTICES: u32 = 6;
-/// `hero_fx.wesl`'s `AROUND`, `SHELL_RINGS`, `CONE_BANDS`.
-const AROUND: u32 = 32;
-const SHELL_RINGS: u32 = 16;
-const CONE_BANDS: u32 = 6;
-
-#[derive(Clone, Copy, Default, ShaderType)]
-struct FxRingGpu {
-    centre: Vec4,
-    normal: Vec4,
-    tint: Vec4,
-}
-
 #[derive(Clone, Copy, Default, ShaderType)]
 struct FxPointGpu {
     at: Vec4,
@@ -73,7 +62,8 @@ struct FxPointGpu {
 }
 
 /// `hero_fx.wesl` `FxCrater`: `at` xyz its middle on the ground as drawn now, from the camera, w its radius (m); `up` xyz the ground's
-/// normal there, w its seed (0..1); `look` x how far in (0..1), y the bowl's depth, z the lip's height, w how far out it reaches (radii);
+/// normal there, w its seed (0..1); `look` x how far in (0..1), y the pit's depth now (m), z the heat left (0..1), w how far out it reaches
+/// (radii);
 /// `sea` xyz the sea's up there, w how high its middle stands over the sea (m; 1e9 on a body with none).
 #[derive(Clone, Copy, Default, Debug, PartialEq, ShaderType)]
 pub struct FxCraterGpu {
@@ -85,13 +75,14 @@ pub struct FxCraterGpu {
 
 /// `hero_fx.wesl` `FxDust`: `at` xyz where it rose from, from the camera, w its age (s); `up` xyz up there, w its size (m); `look` rgb its
 /// colour (albedo), w its seed; `motion` x its life (s), y gravity (m/s2), z the air's hold on it (s; 0 in vacuum), w its style
-/// (`impact::Style`).
+/// (`impact::Style`); `way` xyz the way what struck was going along the ground (a share of the throw), w how fast the air drifts (m/s).
 #[derive(Clone, Copy, Default, Debug, PartialEq, ShaderType)]
 pub struct FxDustGpu {
     pub at: Vec4,
     pub up: Vec4,
     pub look: Vec4,
     pub motion: Vec4,
+    pub way: Vec4,
 }
 
 /// `hero_fx.wesl` `FxRecords`.
@@ -99,9 +90,6 @@ pub struct FxDustGpu {
 pub struct FxRecordsGpu {
     him: Vec4,
     along: Vec4,
-    shell: Vec4,
-    shell_size: Vec4,
-    cone: Vec4,
     cloud_px: Vec4,
     /// Towards the star the light comes from (his; in the aftermath the nearest crater's, `draw::aftermath_light`).
     pub sun: Vec4,
@@ -111,7 +99,6 @@ pub struct FxRecordsGpu {
     pub decal: Vec4,
     /// The capsules (`impact::BodyParts`): two points from the camera each (m), the first's w its radius.
     pub parts: [Vec4; PARTS * 2],
-    rings: [FxRingGpu; RINGS],
     trail: [FxPointGpu; TRAIL_POINTS],
     pub craters: [FxCraterGpu; CRATERS],
     pub dust: [FxDustGpu; DUST_BURSTS],
@@ -122,15 +109,11 @@ impl Default for FxRecordsGpu {
         FxRecordsGpu {
             him: Vec4::ZERO,
             along: Vec4::NEG_Z,
-            shell: Vec4::ZERO,
-            shell_size: Vec4::ZERO,
-            cone: Vec4::ZERO,
             cloud_px: Vec4::ONE,
             sun: Vec4::Y,
             body: Vec4::ZERO,
             decal: Vec4::new(tune::CRATER_DARK.0, tune::CRATER_DARK.1, tune::CRATER_SEA_M, 0.0),
             parts: [Vec4::ZERO; PARTS * 2],
-            rings: [FxRingGpu::default(); RINGS],
             trail: [FxPointGpu::default(); TRAIL_POINTS],
             craters: [FxCraterGpu::default(); CRATERS],
             dust: [FxDustGpu::default(); DUST_BURSTS],
@@ -154,12 +137,12 @@ pub fn heat_colour(t: f64) -> Vec3 {
     Vec3::new((r / m).powf(power) as f32, (g / m).powf(power).max(tune::HEAT_COLOUR_LEAST_GREEN) as f32, (b / m).powf(power) as f32)
 }
 
-/// How far past the look's clamp the shell's size and the trail's length are.
+/// How far past the look's clamp the trail's length is.
 fn past_clamp(t: f64) -> f64 {
     (t / tune::HEAT_LOOK_K).max(1.0).powf(tune::HEAT_PAST_POWER).min(tune::HEAT_PAST_MAX)
 }
 
-/// The shell's brightness (before its colour).
+/// The plasma's brightness round him (before its colour; `aero.rs`).
 pub fn shell_at(t: f64) -> f64 {
     let t = t.min(tune::HEAT_LOOK_K);
     smooth(tune::SHELL_FROM_K.0, tune::SHELL_FROM_K.1, t) * by_stage(t.max(tune::SHELL_FROM_K.1), (tune::SHELL_FROM_K.1, tune::HEAT_LOOK_K), tune::SHELL_HDR)
@@ -171,58 +154,13 @@ pub fn trail_at(t: f64) -> f64 {
     smooth(tune::TRAIL_FROM_K.0, tune::TRAIL_FROM_K.1, t) * by_stage(t.max(tune::TRAIL_FROM_K.1), (tune::TRAIL_FROM_K.1, tune::HEAT_LOOK_K), tune::TRAIL_HDR)
 }
 
-/// The cone's strength by Mach and the air: F9's visible range, thin air showing less. 0 out of the air the barrier counts.
-pub fn cone_at(mach: f64, q: f64, pressure_pa: f64) -> f64 {
-    let (a, b, c, d) = tune::CONE_MACH;
-    smooth(a, b, mach) * (1.0 - smooth(c, d, mach)) * air_show(q, pressure_pa)
-}
-
-/// F9's half-angle, `asin(1 / M)`, in radians; a flat disc up to Mach 1.
-pub fn cone_angle(mach: f64) -> f64 {
-    (1.0 / mach.max(1.0)).asin()
-}
-
-/// How much of the cone and the ring the air shows: from `AIR_SHOW`'s least in thin air to all of it as `log10 q` goes through
-/// `BOOM_LOG_Q`, and none where the barrier doesn't count the air (F9: under 100 Pa no boom, so no cone either), fading in to 150 Pa.
+/// How much of the vapour the air shows: from `AIR_SHOW`'s least in thin air to all of it as `log10 q` goes through
+/// `BOOM_LOG_Q`, and none where the barrier doesn't count the air (F9: under 100 Pa no boom, so no vapour either), fading in to 150 Pa.
 pub fn air_show(q: f64, pressure_pa: f64) -> f64 {
     let log_q = if q > 0.0 { q.log10() } else { f64::NEG_INFINITY };
     let thin = tune::AIR_SHOW.0 + (tune::AIR_SHOW.1 - tune::AIR_SHOW.0) * ((log_q - tune::BOOM_LOG_Q.0) / (tune::BOOM_LOG_Q.1 - tune::BOOM_LOG_Q.0)).clamp(0.0, 1.0);
     let (air_on, air_off) = tune::BOOM_AIR_PA;
     thin * smooth(air_off, air_on, pressure_pa)
-}
-
-/// A ring of the air: the boom's, the thunderclap's (step 8).
-#[derive(Clone, Copy, Debug, Default)]
-struct RingState {
-    /// `None`: not in use.
-    obj: Option<ObjectRef>,
-    /// Where it is and which way it faces in that body's frame.
-    local: DVec3,
-    normal: DVec3,
-    /// `Hero.clock` when it started.
-    born: f64,
-    /// How much of its light the air shows.
-    show: f32,
-    /// Its size and life.
-    shape: RingShape,
-}
-
-/// A ring's size and life: the radius it starts at and ends at (m), its life (s), how long it rides with him (s), and how far it goes
-/// along its normal over its life (m: the thunderclap's ring travels away from his hands, so a chase camera sees it go).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct RingShape {
-    pub start_m: f64,
-    pub end_m: f64,
-    pub life_s: f64,
-    pub ride_s: f64,
-    pub travel_m: f64,
-}
-
-impl Default for RingShape {
-    /// The boom's (F9).
-    fn default() -> Self {
-        RingShape { start_m: tune::RING_START_M, end_m: tune::RING_START_M + tune::RING_GROW_MS * tune::RING_LIFE_S * 0.5, life_s: tune::RING_LIFE_S, ride_s: tune::RING_RIDE_S, travel_m: 0.0 }
-    }
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -238,7 +176,6 @@ struct TrailPoint {
 
 /// The effects' state between frames: fixed arrays, nothing grows.
 pub struct FxState {
-    rings: [RingState; RINGS],
     trail: Box<[TrailPoint; TRAIL_POINTS - 1]>,
     /// The newest point's slot, and how many there are.
     head: usize,
@@ -246,8 +183,6 @@ pub struct FxState {
     trail_body: Option<ObjectRef>,
     /// The last point was laid down last frame (else the next one starts anew).
     laying: bool,
-    /// `Hero.clock` of the last pulse of the cone.
-    pulse: f64,
     /// The temperature the gas round him goes by (K).
     gas_k: f64,
     /// `Hero.clock` when the last of the trail's points dies: points laid as he cools live less, so the newest isn't always the last.
@@ -257,13 +192,11 @@ pub struct FxState {
 impl Default for FxState {
     fn default() -> Self {
         FxState {
-            rings: [RingState::default(); RINGS],
             trail: Box::new([TrailPoint::default(); TRAIL_POINTS - 1]),
             head: 0,
             count: 0,
             trail_body: None,
             laying: false,
-            pulse: f64::NEG_INFINITY,
             gas_k: 0.0,
             alive_until: f64::NEG_INFINITY,
         }
@@ -271,22 +204,6 @@ impl Default for FxState {
 }
 
 impl FxState {
-    /// A new ring at `local`, facing `normal`, both in `obj`'s frame: the oldest gives way. The boom's shape.
-    pub fn add_ring(&mut self, obj: ObjectRef, local: DVec3, normal: DVec3, clock: f64, show: f32) {
-        self.add_ring_shaped(obj, local, normal, clock, show, RingShape::default());
-    }
-
-    /// The same, of any size and life (the thunderclap's).
-    pub fn add_ring_shaped(&mut self, obj: ObjectRef, local: DVec3, normal: DVec3, clock: f64, show: f32, shape: RingShape) {
-        let slot = (0..RINGS).min_by(|&a, &b| {
-            let age = |i: usize| if self.rings[i].obj.is_some() { self.rings[i].born } else { f64::NEG_INFINITY };
-            age(a).total_cmp(&age(b))
-        });
-        if let Some(i) = slot {
-            self.rings[i] = RingState { obj: Some(obj), local, normal, born: clock, show, shape };
-        }
-    }
-
     /// One frame of the gas's temperature, from what the air does to him now and his low-passed heat.
     pub fn ease_gas(&mut self, skin_k: f64, heat_k: f64, dt: f64) {
         let flowing = skin_k.min(heat_k);
@@ -295,11 +212,6 @@ impl FxState {
 
     pub fn gas_k(&self) -> f64 {
         self.gas_k
-    }
-
-    /// A pulse of the cone (Super to Sub).
-    pub fn pulse(&mut self, clock: f64) {
-        self.pulse = clock;
     }
 
     /// Lay down a point of the trail if he's far enough on from the last one: at least `TRAIL_SPACING_M`, and at least a 254th of the
@@ -400,19 +312,23 @@ pub struct FxInput {
     pub on: bool,
     /// Anything to draw this frame.
     pub draw: bool,
-    /// Which draws: the shell, the cone, how many segments of trail, which rings.
-    shell: bool,
-    cone: bool,
+    /// How many segments of trail.
     segments: u32,
-    rings: u32,
     /// The craters drawn (bit n: slot n), and each dust burst's quads (0: none).
     pub(super) craters: u32,
-    pub(super) dust: [u8; DUST_BURSTS],
+    pub(super) dust: [u16; DUST_BURSTS],
+    /// Which of the craters still glow.
+    pub(super) glowing: u32,
     records: Handle<ShaderBuffer>,
-    /// His light of this frame (`hero_light.wesl`'s output): the rims take it too (`impact::RimMaterial`).
+    /// The lit ground's colour round each burst and crater and the seed it's for (`hero_fx.wesl` `dust_tint`): made once, written on the
+    /// GPU alone; the broken ground's material reads it too.
+    pub tints: Handle<ShaderBuffer>,
+    /// His light of this frame (`hero_light.wesl`'s output): the broken ground takes it too (`debris::DebrisMaterial`).
     pub(super) light: Handle<ShaderBuffer>,
     /// The dust's sprites (`sprites/ptfx_smoke_wispy_anim.dds`, a 7 x 7 flipbook), set by `impact::spawn_impacts`.
     pub(super) sprite: Handle<Image>,
+    /// The 3D noise (`noise3.rs`), once `aero.rs` has it.
+    pub(super) noise: Handle<Image>,
 }
 
 /// The passes' pipelines, queued on first enable, each [no MSAA, MSAA]: the additive effects, the dust (blended over), the craters
@@ -423,12 +339,15 @@ struct FxPass {
     pipelines: [Option<CachedRenderPipelineId>; 2],
     dust: [Option<CachedRenderPipelineId>; 2],
     decals: [Option<CachedRenderPipelineId>; 2],
+    glow: [Option<CachedRenderPipelineId>; 2],
     sampler: Option<Sampler>,
-    /// The dust's colour: each burst's lit ground round it and the seed of the burst it's for (`hero_fx.wesl` `dust_tint`), made once.
-    tint: Option<Buffer>,
     tint_layouts: Option<[BindGroupLayoutDescriptor; 2]>,
     tint_pipelines: [Option<CachedComputePipelineId>; 2],
 }
+
+/// `fx_pass`: `aero.rs`'s passes come after it, so its dust is smeared with the ground.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub(super) struct HeroFxSet;
 
 pub fn build(app: &mut App) {
     app.add_plugins(ExtractResourcePlugin::<FxInput>::default()).add_systems(Update, sync_on.run_if(resource_exists::<FxInput>));
@@ -437,7 +356,7 @@ pub fn build(app: &mut App) {
         .init_resource::<FxPass>()
         .add_systems(Render, queue_pipelines.in_set(RenderSystems::PrepareBindGroups).run_if(fx_made))
         // After `clouds_pass`, before the solids' upscale; the craters before the clouds, so clouds in front hide them (C17).
-        .add_systems(Core3d, fx_pass.in_set(Core3dSystems::EarlyPostProcess).after(CloudsPassSet).before(crate::render_scale::SolidUpscaleSet).run_if(fx_wanted))
+        .add_systems(Core3d, fx_pass.in_set(HeroFxSet).in_set(Core3dSystems::EarlyPostProcess).after(CloudsPassSet).before(crate::render_scale::SolidUpscaleSet).run_if(fx_wanted))
         .add_systems(Core3d, fx_decals.in_set(Core3dSystems::EarlyPostProcess).before(CloudsPassSet).run_if(decals_wanted))
         // The dust's colour, from the scene before the craters darken it.
         .add_systems(Core3d, fx_dust_tint.in_set(Core3dSystems::EarlyPostProcess).before(fx_decals).before(CloudsPassSet).run_if(dust_wanted));
@@ -456,14 +375,16 @@ fn decals_wanted(input: Option<Res<FxInput>>) -> bool {
 }
 
 fn dust_wanted(input: Option<Res<FxInput>>) -> bool {
-    input.is_some_and(|i| i.on && i.dust.iter().any(|&q| q > 0))
+    input.is_some_and(|i| i.on && (i.craters > 0 || i.dust.iter().any(|&q| q > 0)))
 }
 
 /// First enable: the buffer. `light` is his own light's buffer, written before the main pass. (The dust's sprite comes with the impacts.)
 pub(super) fn spawn(commands: &mut Commands, buffers: &mut Assets<ShaderBuffer>, light: Handle<ShaderBuffer>) {
     let records = Box::<FxRecordsGpu>::default();
     let buffer = buffers.add(ShaderBuffer::new(crate::stars::gpu_bytes(&*records), bevy::asset::RenderAssetUsages::default()));
-    commands.insert_resource(FxInput { on: true, draw: false, shell: false, cone: false, segments: 0, rings: 0, craters: 0, dust: [0; DUST_BURSTS], records: buffer.clone(), light, sprite: Handle::default() });
+    // (Zeroed: no burst's seed.)
+    let tints = buffers.add(ShaderBuffer::new(vec![0f32; TINTS * 4], bevy::asset::RenderAssetUsages::RENDER_WORLD));
+    commands.insert_resource(FxInput { on: true, draw: false, segments: 0, craters: 0, dust: [0; DUST_BURSTS], glowing: 0, noise: Handle::default(), records: buffer.clone(), tints, light, sprite: Handle::default() });
     commands.insert_resource(FxDraws { buffer, records });
 }
 
@@ -478,16 +399,13 @@ fn sync_on(control: Res<ModControl>, mut input: ResMut<FxInput>) {
 /// After his effects and the impacts have been worked out: what draws, and the records written in place once. Runs while he's on or in
 /// the aftermath; with the mod off nothing of his draws (his effects were reset by the hand-back, these flags weren't).
 pub(super) fn upload(control: Res<ModControl>, draws: Res<HeroDraws>, mut fx: ResMut<FxDraws>, mut input: ResMut<FxInput>, mut buffers: ResMut<Assets<ShaderBuffer>>) {
-    if !control.hero && (input.shell || input.cone || input.segments != 0 || input.rings != 0) {
-        input.shell = false;
-        input.cone = false;
+    if !control.hero && input.segments != 0 {
         input.segments = 0;
-        input.rings = 0;
     }
     if !control.hero {
         fx.records.body = Vec4::ZERO;
     }
-    let draw = draws.ready() && (input.shell || input.cone || input.segments > 0 || input.rings != 0 || input.dust.iter().any(|&q| q > 0));
+    let draw = draws.ready() && (input.segments > 0 || input.dust.iter().any(|&q| q > 0));
     if input.draw != draw {
         input.draw = draw;
     }
@@ -528,7 +446,6 @@ pub(super) fn update_fx(
     let going = hero.air_dir.as_vec3();
     let flow = hero.flow;
     let heat = hero.fx.gas_k;
-    let camera_m = (hero.dist + hero.zoom).max(0.1);
 
     r.him = rel.extend((clock % 1000.0) as f32);
     r.along = going.extend(flow.speed as f32);
@@ -536,27 +453,6 @@ pub(super) fn update_fx(
     let parts = draws.parts();
     r.body = Vec4::new(if draws.ready() { parts.count as f32 } else { 0.0 }, 0.0, 0.0, 0.0);
     r.parts = parts.points;
-
-    // The shell.
-    let look_t = heat.min(tune::HEAT_LOOK_K);
-    let shell = shell_at(heat);
-    let stage = ((look_t - tune::SHELL_FROM_K.1) / (tune::HEAT_LOOK_K - tune::SHELL_FROM_K.1)).clamp(0.0, 1.0);
-    let lerp = |(a, b): (f64, f64)| a + (b - a) * stage;
-    let past = past_clamp(heat);
-    let reach = tune::SHELL_CAMERA_SHARE * camera_m;
-    r.shell = if shell > 0.0 { (heat_colour(look_t).lerp(Vec3::ONE, tune::SHELL_WHITE as f32) * shell as f32).extend(shell as f32) } else { Vec4::ZERO };
-    r.shell_size = Vec4::new(
-        (lerp(tune::SHELL_RADIUS_M) * past).min(reach) as f32,
-        (lerp(tune::SHELL_LENGTH_M) * past) as f32,
-        (lerp(tune::SHELL_NOSE_M) * past).min(reach) as f32,
-        0.0,
-    );
-
-    // The cone.
-    let pulse = tune::CONE_PULSE * (-(clock - hero.fx.pulse) / tune::CONE_PULSE_TAU_S).exp();
-    let pa = flow.air.pressure_pa;
-    let cone = if flow.in_air() { tune::CONE_STRENGTH * cone_at(flow.mach, flow.q, pa) + pulse * air_show(flow.q, pa) } else { 0.0 };
-    r.cone = Vec4::new(cone_angle(flow.mach) as f32, tune::CONE_SLANT_M as f32, cone as f32, tune::CONE_NOSE_M as f32);
 
     // The clouds' buffers. (`quarter_on`'s trace is half the resolved texels' size.)
     if let Ok(v) = views.single() {
@@ -566,37 +462,6 @@ pub(super) fn update_fx(
     }
 
     let body = nearest(&bodies, pos);
-
-    // The rings: riding with him at first, then where they are on the body. The body gone: gone.
-    let mut ring_bits = 0u32;
-    for i in 0..RINGS {
-        let state = &mut hero.fx.rings[i];
-        let Some(obj) = state.obj else { continue };
-        let Some(b) = bodies.iter().find(|b| b.obj == obj) else {
-            state.obj = None;
-            continue;
-        };
-        let age = clock - state.born;
-        let shape = state.shape;
-        if age >= shape.life_s {
-            state.obj = None;
-            continue;
-        }
-        if age < shape.ride_s {
-            state.local = b.orient.inverse() * pos.delta_m(b.pos);
-        }
-        let k = age / shape.life_s;
-        let grown = 1.0 - (1.0 - k).powi(2);
-        let radius = shape.start_m + (shape.end_m - shape.start_m) * grown;
-        let gone = state.normal * shape.travel_m * grown;
-        let fade = (1.0 - k).powi(2) * smooth(0.0, 0.03, age);
-        r.rings[i] = FxRingGpu {
-            centre: b.pos.offset_m(b.orient * (state.local + gone)).delta_m(cam.pos).as_vec3().extend(radius as f32),
-            normal: (b.orient * state.normal).as_vec3().extend((tune::RING_BAND_M.0 + tune::RING_BAND_M.1 * radius) as f32),
-            tint: Vec4::new(tune::RING_OWN as f32, tune::RING_OWN as f32, tune::RING_OWN as f32, tune::RING_STRENGTH as f32 * state.show * fade as f32),
-        };
-        ring_bits |= 1 << i;
-    }
 
     // The trail: he lays it down; a point from the camera each frame, in its body's frame, with its head at him.
     if let Some(b) = body {
@@ -609,12 +474,8 @@ pub(super) fn update_fx(
         }
     }
 
-    let (want_shell, want_cone) = (shell > 0.0, cone > 1e-3);
-    if input.shell != want_shell || input.cone != want_cone || input.segments != segments || input.rings != ring_bits {
-        input.shell = want_shell;
-        input.cone = want_cone;
+    if input.segments != segments {
         input.segments = segments;
-        input.rings = ring_bits;
     }
     // (What draws, and the buffer's write: `upload`, after the impacts.)
 }
@@ -623,8 +484,6 @@ fn queue_pipelines(mut pass: ResMut<FxPass>, cache: Res<PipelineCache>, assets: 
     if pass.layouts.is_some() {
         return;
     }
-    // (Zeroed: no burst's seed.)
-    pass.tint = Some(device.create_buffer(&BufferDescriptor { label: Some("hero_fx_dust_tint"), size: (DUST_BURSTS * 16) as u64, usage: BufferUsages::STORAGE, mapped_at_creation: false }));
     pass.sampler = Some(device.create_sampler(&SamplerDescriptor {
         label: Some("hero_fx_sprite"),
         mag_filter: FilterMode::Linear,
@@ -651,6 +510,8 @@ fn queue_pipelines(mut pass: ResMut<FxPass>, cache: Res<PipelineCache>, assets: 
                     (8, texture_2d(TextureSampleType::Float { filterable: true })),
                     (9, sampler(SamplerBindingType::Filtering)),
                     (10, storage_buffer_read_only_sized(false, None)),
+                    (13, texture_3d(TextureSampleType::Float { filterable: true })),
+                    (14, sampler(SamplerBindingType::Filtering)),
                 ),
             ),
         )
@@ -693,6 +554,7 @@ fn queue_pipelines(mut pass: ResMut<FxPass>, cache: Res<PipelineCache>, assets: 
         pass.pipelines[i] = Some(cache.queue_render_pipeline(pipeline("hero_fx", ("vertex", "fragment"), add)));
         pass.dust[i] = Some(cache.queue_render_pipeline(pipeline("hero_fx_dust", ("dust_vertex", "dust_fragment"), over)));
         pass.decals[i] = Some(cache.queue_render_pipeline(pipeline("hero_fx_decals", ("decal_vertex", "decal_fragment"), times)));
+        pass.glow[i] = Some(cache.queue_render_pipeline(pipeline("hero_fx_glow", ("decal_vertex", "glow_fragment"), add)));
         pass.tint_pipelines[i] = Some(cache.queue_compute_pipeline(ComputePipelineDescriptor {
             label: Some("hero_fx_dust_tint".into()),
             layout: vec![tint_layouts[i].clone()],
@@ -707,7 +569,7 @@ fn queue_pipelines(mut pass: ResMut<FxPass>, cache: Res<PipelineCache>, assets: 
 }
 
 /// Each burst's colour: the lit ground on a ring round where it rose, read from the scene after the main pass, before the craters darken
-/// it (`hero_fx.wesl` `dust_tint`): 64 invocations, one workgroup.
+/// it (`hero_fx.wesl` `dust_tint`): `TINTS` invocations, one workgroup.
 #[allow(clippy::type_complexity)]
 fn fx_dust_tint(
     view: ViewQuery<(&ViewTarget, &ViewDepthStencilTexture, &ViewUniformOffset, &Msaa), With<CloudView>>,
@@ -720,12 +582,12 @@ fn fx_dust_tint(
 ) {
     let (target, depth, offset, msaa) = view.into_inner();
     let m = (msaa.samples() > 1) as usize;
-    let (Some(layouts), Some(pipeline), Some(view_binding), Some(tint)) =
-        (pass.tint_layouts.as_ref(), pass.tint_pipelines[m].and_then(|id| cache.get_compute_pipeline(id)), uniforms.uniforms.binding(), pass.tint.as_ref())
+    let (Some(layouts), Some(pipeline), Some(view_binding)) =
+        (pass.tint_layouts.as_ref(), pass.tint_pipelines[m].and_then(|id| cache.get_compute_pipeline(id)), uniforms.uniforms.binding())
     else {
         return;
     };
-    let Some(records) = buffers.get(&input.records) else { return };
+    let (Some(records), Some(tint)) = (buffers.get(&input.records), buffers.get(&input.tints)) else { return };
     if target.main_texture_format() != HDR_FORMAT {
         return;
     }
@@ -739,7 +601,7 @@ fn fx_dust_tint(
             (1, records.buffer.as_entire_binding()),
             (3, &depth_view),
             (11, target.main_texture_view()),
-            (12, tint.as_entire_binding()),
+            (12, tint.buffer.as_entire_binding()),
         )),
     );
     let diagnostics = ctx.diagnostic_recorder();
@@ -765,7 +627,8 @@ fn bind_group(
     depth: &TextureView,
     clouds: [(&TextureView, &TextureView); 2],
     (sprite, sampler): (&TextureView, &Sampler),
-    tint: &Buffer,
+    (noise, noise_sampler): (&TextureView, &Sampler),
+    tint: &GpuShaderBuffer,
 ) -> BindGroup {
     device.create_bind_group(
         "hero_fx",
@@ -781,7 +644,9 @@ fn bind_group(
             (7, clouds[1].1),
             (8, sprite),
             (9, sampler),
-            (10, tint.as_entire_binding()),
+            (10, tint.buffer.as_entire_binding()),
+            (13, noise),
+            (14, noise_sampler),
         )),
     )
 }
@@ -801,12 +666,12 @@ fn fx_decals(
 ) {
     let (target, depth, camera, offset, msaa, low) = view.into_inner();
     let m = (msaa.samples() > 1) as usize;
-    let (Some(layouts), Some(pipeline), Some(view_binding), Some(sampler), Some(tint)) =
-        (pass.layouts.as_ref(), pass.decals[m].and_then(|id| cache.get_render_pipeline(id)), uniforms.uniforms.binding(), pass.sampler.as_ref(), pass.tint.as_ref())
+    let (Some(layouts), Some(pipeline), Some(view_binding), Some(sampler)) =
+        (pass.layouts.as_ref(), pass.decals[m].and_then(|id| cache.get_render_pipeline(id)), uniforms.uniforms.binding(), pass.sampler.as_ref())
     else {
         return;
     };
-    let (Some(records), Some(light)) = (buffers.get(&input.records), buffers.get(&input.light)) else { return };
+    let (Some(records), Some(light), Some(tint)) = (buffers.get(&input.records), buffers.get(&input.light), buffers.get(&input.tints)) else { return };
     let Some(solid) = low.map(|l| l.0).or(camera.physical_viewport_size).filter(|s| s.x > 0 && s.y > 0) else { return };
     if target.main_texture_format() != HDR_FORMAT {
         return;
@@ -819,7 +684,8 @@ fn fx_decals(
     let depth_view = depth.texture().create_view(&TextureViewDescriptor { aspect: TextureAspect::DepthOnly, ..default() });
     let none = &fallback.d2.texture_view;
     let sprite = images.get(&input.sprite).map_or(none, |i| &i.texture_view);
-    let group = bind_group(&device, &cache, &layouts[m], view_binding, (records, light), &depth_view, [(none, none), (none, none)], (sprite, sampler), tint);
+    let noise = images.get(&input.noise).map_or((&fallback.d3.texture_view, &fallback.d3.sampler), |i| (&i.texture_view, &i.sampler));
+    let group = bind_group(&device, &cache, &layouts[m], view_binding, (records, light), &depth_view, [(none, none), (none, none)], (sprite, sampler), noise, tint);
     let scene = RenderPassColorAttachment { view: target.main_texture_view(), depth_slice: None, resolve_target: None, ops: Operations { load: LoadOp::Load, store: StoreOp::Store } };
     let encoder = ctx.command_encoder();
     let mut p = encoder.begin_render_pass(&RenderPassDescriptor { label: Some("fx_decals"), color_attachments: &[Some(scene)], depth_stencil_attachment: None, timestamp_writes: None, occlusion_query_set: None, multiview_mask: None });
@@ -828,6 +694,12 @@ fn fx_decals(
     p.set_bind_group(0, &group, &[offset.offset]);
     for i in 0..CRATERS as u32 {
         if input.craters & (1 << i) != 0 {
+            p.draw(0..DECAL_VERTICES, i..i + 1);
+        }
+    }
+    if let Some(glow) = pass.glow[m].and_then(|id| cache.get_render_pipeline(id)).filter(|_| input.glowing != 0) {
+        p.set_pipeline(glow);
+        for i in (0..CRATERS as u32).filter(|i| input.glowing & (1 << i) != 0) {
             p.draw(0..DECAL_VERTICES, i..i + 1);
         }
     }
@@ -851,12 +723,12 @@ fn fx_pass(
 ) {
     let (target, depth, camera, offset, msaa, low, clouds) = view.into_inner();
     let m = (msaa.samples() > 1) as usize;
-    let (Some(layouts), Some(pipeline), Some(view_binding), Some(sampler), Some(tint)) =
-        (pass.layouts.as_ref(), pass.pipelines[m].and_then(|id| cache.get_render_pipeline(id)), uniforms.uniforms.binding(), pass.sampler.as_ref(), pass.tint.as_ref())
+    let (Some(layouts), Some(pipeline), Some(view_binding), Some(sampler)) =
+        (pass.layouts.as_ref(), pass.pipelines[m].and_then(|id| cache.get_render_pipeline(id)), uniforms.uniforms.binding(), pass.sampler.as_ref())
     else {
         return;
     };
-    let (Some(records), Some(light)) = (buffers.get(&input.records), buffers.get(&input.light)) else { return };
+    let (Some(records), Some(light), Some(tint)) = (buffers.get(&input.records), buffers.get(&input.light), buffers.get(&input.tints)) else { return };
     // (The dust's pipeline may still be building: then it waits, the rest draws.)
     let dust_pipeline = pass.dust[m].and_then(|id| cache.get_render_pipeline(id));
     let Some(solid) = low.map(|l| l.0).or(camera.physical_viewport_size).filter(|s| s.x > 0 && s.y > 0) else { return };
@@ -872,7 +744,8 @@ fn fx_pass(
     let none = &fallback.d2.texture_view;
     let [far, near] = clouds.map_or([None, None], |t| t.drawn(&history, &near_history, frame.0));
     let sprite = images.get(&input.sprite).map_or(none, |i| &i.texture_view);
-    let group = bind_group(&device, &cache, &layouts[m], view_binding, (records, light), &depth_view, [far.unwrap_or((none, none)), near.unwrap_or((none, none))], (sprite, sampler), tint);
+    let noise = images.get(&input.noise).map_or((&fallback.d3.texture_view, &fallback.d3.sampler), |i| (&i.texture_view, &i.sampler));
+    let group = bind_group(&device, &cache, &layouts[m], view_binding, (records, light), &depth_view, [far.unwrap_or((none, none)), near.unwrap_or((none, none))], (sprite, sampler), noise, tint);
     let scene = RenderPassColorAttachment { view: target.main_texture_view(), depth_slice: None, resolve_target: None, ops: Operations { load: LoadOp::Load, store: StoreOp::Store } };
     let encoder = ctx.command_encoder();
     let mut p = encoder.begin_render_pass(&RenderPassDescriptor { label: Some("hero_fx"), color_attachments: &[Some(scene)], depth_stencil_attachment: None, timestamp_writes: None, occlusion_query_set: None, multiview_mask: None });
@@ -889,18 +762,7 @@ fn fx_pass(
     }
     p.set_pipeline(pipeline);
     if input.segments > 0 {
-        p.draw(0..6 * input.segments, FX_TRAIL..FX_TRAIL + 1);
-    }
-    if input.cone {
-        p.draw(0..6 * AROUND * CONE_BANDS, FX_CONE..FX_CONE + 1);
-    }
-    if input.shell {
-        p.draw(0..6 * AROUND * SHELL_RINGS, FX_SHELL..FX_SHELL + 1);
-    }
-    for i in 0..RINGS as u32 {
-        if input.rings & (1 << i) != 0 {
-            p.draw(0..6, FX_RING + i..FX_RING + i + 1);
-        }
+        p.draw(0..6 * input.segments, 0..1);
     }
     drop(p);
     span.end(ctx.command_encoder());
@@ -911,23 +773,20 @@ mod tests {
     use super::*;
 
     /// The effects' records, their sizes and the draws' numbering are the same in `hero_fx.wesl` and here: the shader writes
-    /// each array's length, the body parts' cap, the dust tints' count and the draws' kinds out as numbers.
+    /// each array's length, the body parts' cap and the dust tints' count out as numbers.
     #[test]
     fn the_fx_records_match_the_shader() {
-        use crate::shader_text::{array_len, assert_same_record, const_value, shader, source, var_type};
+        use crate::shader_text::{array_len, assert_same_record, shader, source, var_type};
         let (rust, wgsl) = (source("viltrumite/fx.rs"), shader("hero_fx.wesl"));
-        let consts = [("PARTS", PARTS), ("RINGS", RINGS), ("TRAIL_POINTS", TRAIL_POINTS), ("CRATERS", CRATERS), ("DUST_BURSTS", DUST_BURSTS)];
-        let structs = [("FxRingGpu", "FxRing"), ("FxPointGpu", "FxPoint"), ("FxCraterGpu", "FxCrater"), ("FxDustGpu", "FxDust")];
+        let consts = [("PARTS", PARTS), ("TRAIL_POINTS", TRAIL_POINTS), ("CRATERS", CRATERS), ("DUST_BURSTS", DUST_BURSTS)];
+        let structs = [("FxPointGpu", "FxPoint"), ("FxCraterGpu", "FxCrater"), ("FxDustGpu", "FxDust")];
         for (r, w) in structs.iter().chain(&[("FxRecordsGpu", "FxRecords")]) {
             assert_same_record(&rust, r, &wgsl, w, &consts, &structs);
         }
-        for (name, value) in [("FX_SHELL", FX_SHELL), ("FX_CONE", FX_CONE), ("FX_TRAIL", FX_TRAIL), ("FX_RING", FX_RING), ("AROUND", AROUND), ("SHELL_RINGS", SHELL_RINGS), ("CONE_BANDS", CONE_BANDS)] {
-            assert_eq!(const_value(&wgsl, name), value.to_string(), "{name}");
-        }
         assert!(wgsl.contains(&format!("min(u32(fx.body.x), {PARTS}u)")), "the body parts' cap");
-        assert_eq!(array_len(&var_type(&wgsl, "dust_tints")), DUST_BURSTS);
-        assert_eq!(array_len(&var_type(&wgsl, "dust_tint_out")), DUST_BURSTS);
-        assert!(wgsl.contains(&format!("@workgroup_size({DUST_BURSTS})")), "a dust tint an invocation");
+        assert_eq!(array_len(&var_type(&wgsl, "dust_tints")), TINTS);
+        assert_eq!(array_len(&var_type(&wgsl, "dust_tint_out")), TINTS);
+        assert!(wgsl.contains(&format!("@workgroup_size({TINTS})")), "a tint an invocation");
     }
 
     /// F9's stages, in order: no shell under 3,000 K, all of it at 3,500; the trail at 6,000.
@@ -970,51 +829,16 @@ mod tests {
         assert!(hot.z == 1.0 && hot.x < 1.0, "{hot}");
     }
 
+    /// The vapour's share by the air: none where the barrier counts none (Earth at 150 km, Pluto, a 1 mbar world), fading in from 100
+    /// to 150 Pa, less in thin air than in thick.
     #[test]
-    fn the_cone_is_seen_where_the_spec_says() {
-        let (q, p) = (6e4, 1e5);
-        assert_eq!(cone_at(0.9, q, p), 0.0);
-        assert!(cone_at(0.97, q, p) > 0.0);
-        assert!(cone_at(1.2, q, p) == air_show(q, p));
-        assert_eq!(cone_at(1.6, q, p), 0.0);
-        // Half-angle asin(1/M).
-        assert!((cone_angle(2.0) - 30f64.to_radians()).abs() < 1e-9);
-        assert!((cone_angle(0.97) - 90f64.to_radians()).abs() < 1e-9);
-        // Thin air shows less, but shows it: Earth at 20 km, about 5,500 Pa.
-        assert!(cone_at(1.2, 500.0, 5500.0) < cone_at(1.2, q, p) && cone_at(1.2, 500.0, 5500.0) > 0.3);
-        // Where the barrier counts no air, none: Earth at 150 km (0.0013 Pa), Pluto (1 Pa), a 1 mbar world; between 100 and 150 Pa
-        // it fades in.
+    fn the_air_shows_where_there_is_enough_of_it() {
         for (q, p) in [(1.2e-3, 1.3e-3), (0.7, 1.0), (70.0, 100.0)] {
-            assert_eq!(cone_at(1.2, q, p), 0.0, "{p} Pa");
             assert_eq!(air_show(q, p), 0.0, "{p} Pa");
         }
-        assert!(cone_at(1.2, 30.0, 125.0) > 0.0 && cone_at(1.2, 30.0, 125.0) < cone_at(1.2, 30.0, 150.0));
-        assert_eq!(cone_at(1.2, 30.0, 150.0), tune::AIR_SHOW.0);
-    }
-
-    /// The same at near vacuum in the game's own air: Earth from 100 km up, at Mach 1.2 by its own sound speed.
-    #[test]
-    fn no_cone_above_the_boom() {
-        let air = super::super::air::AirModel::from_params(se_core::ship::aero::AtmoParams { p0_atm: 1.0, t0_k: 281.57, molar_mass: 28.92, gravity: 9.798, adiabat: 0.28, height_m: 0.0 });
-        for km in [100.0, 150.0, 200.0] {
-            let a = air.at(km * 1e3);
-            let f = air.flow(km * 1e3, 1.2 * a.sound_speed);
-            assert!(f.in_air(), "{km} km");
-            assert_eq!(cone_at(f.mach, f.q, f.air.pressure_pa), 0.0, "{km} km: {f:?}");
-        }
-        let low = air.flow(0.0, 1.2 * air.at(0.0).sound_speed);
-        assert!((cone_at(low.mach, low.q, low.air.pressure_pa) - 1.0).abs() < 1e-9);
-    }
-
-    #[test]
-    fn a_new_ring_takes_the_oldest_ones_place() {
-        let mut s = FxState::default();
-        for i in 0..RINGS {
-            s.add_ring(ObjectRef::Body(0), DVec3::X, DVec3::Y, i as f64, 1.0);
-        }
-        assert!(s.rings.iter().all(|r| r.obj.is_some()));
-        s.add_ring(ObjectRef::Body(1), DVec3::X, DVec3::Y, 9.0, 1.0);
-        assert_eq!(s.rings.iter().map(|r| r.born).fold(f64::INFINITY, f64::min), 1.0);
+        assert!(air_show(30.0, 125.0) > 0.0 && air_show(30.0, 125.0) < air_show(30.0, 150.0));
+        assert_eq!(air_show(30.0, 150.0), tune::AIR_SHOW.0);
+        assert!(air_show(500.0, 5500.0) < air_show(6e4, 1e5));
     }
 
     #[test]

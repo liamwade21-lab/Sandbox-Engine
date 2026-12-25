@@ -189,7 +189,7 @@ impl HeroDraws {
         self.ready
     }
 
-    /// His frame's records (`HeroFrame`), written in place each frame: the rims read his light's direction and up from it.
+    /// His frame's records (`HeroFrame`), written in place each frame: the broken ground reads his light's direction and up from it.
     pub(super) fn frame_buffer(&self) -> Handle<ShaderBuffer> {
         self.frame_buffer.clone()
     }
@@ -345,6 +345,7 @@ pub(super) fn spawn_hero(
     assets.model.indices = Vec::new();
     info!("viltrumite: meshes and {} textures made in {} ms", cache.len(), started.elapsed().as_millis());
     super::fx::spawn(&mut commands, &mut buffers, light.clone());
+    super::aero::spawn(&mut commands, &mut buffers, light.clone());
     commands.insert_resource(HeroLightInput { on: true, frame: frame_buffer.clone(), light, tables: None });
     commands.insert_resource(HeroDraws { entities, shadows, shadow_on: true, shadow_normal: None, frame_buffer, probe, ready: false, settle: 4, started, was_near: None, parts: default() });
 }
@@ -483,8 +484,8 @@ fn model_to_port() -> Mat3A {
     Mat3A::from_cols(Vec3A::X, Vec3A::new(0.0, 0.0, -1.0), Vec3A::Y)
 }
 
-/// The aftermath (F3: the mod off, craters kept): the rims and the crater bowls take his light record (`hero_rim.wesl`, `hero_fx.wesl`
-/// `light_on`), so it's worked out at the crater (or dust) nearest the camera instead of him, and the light pass runs for it while
+/// The aftermath (F3: the mod off, craters kept): the broken ground and the crater bowls take his light record (`hero_debris.wesl`,
+/// `hero_fx.wesl` `light_on`), so it's worked out at the crater (or dust) nearest the camera instead of him, and the light pass runs for it while
 /// there's one. Frozen at the hand-back, a crater's rocks stayed in the afternoon's sun into the night. While he's on, `update_hero`
 /// writes it; with the pools empty this turns the light pass off again (the last frame these systems run).
 #[allow(clippy::too_many_arguments)]
@@ -574,6 +575,9 @@ pub(crate) fn update_hero(
         hero.sampler.sample(&assets.model, &assets.clips);
         let lift = ground::post_pose(hero, &assets.clips, body.as_ref(), solids, dt as f64, &mut sandbox);
         let lifted = rel + up_there.unwrap_or(DVec3::Y) * lift;
+        // He floats when he hangs still, and the air shakes him past the barrier (`feel.rs`): only as he's drawn.
+        let (off, sway) = hero.feel.body_off(hero.clock, if hero.state.on_foot() { 0.0 } else { hero.buffet });
+        let (lifted, rot) = (lifted + rot * off, rot * sway);
         let place = Affine3A { matrix3: Mat3A::from_quat(rot.as_quat()) * model_to_port(), translation: lifted.as_vec3().into() };
         hero.sampler.write_palette(place, &mut f.joints);
         draws.parts.place(&hero.sampler, &assets.model, place);

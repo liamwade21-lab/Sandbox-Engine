@@ -97,7 +97,7 @@ pub fn stack_lift(stacks: u32) -> f64 {
     tune::STACK_FACTOR.powi(stacks.min(tune::STACKS_MAX) as i32)
 }
 
-/// The steady buffet and the speed lines past the barrier in air (the user, 2026-11-07: "a bit of a shake/camera effect to visualize
+/// The steady buffet past the barrier in air (the user, 2026-11-07: "a bit of a shake/camera effect to visualize
 /// the speed when he is going super sonic"): 0 under `BUFFET_MACH.0`, 1 from `.1`, by how much air there is, more by the stacks.
 pub fn buffet(flow: &Flow, stacks: u32) -> f64 {
     if !flow.in_air() || flow.air.pressure_pa <= 0.0 {

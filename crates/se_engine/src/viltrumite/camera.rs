@@ -65,18 +65,44 @@ pub fn level_roll(aim: DQuat, up: DVec3, dt: f64) -> DQuat {
     (aim * DQuat::from_rotation_z(-roll * (1.0 - (-dt / tune::ROLL_LEVEL_TAU_S).exp()))).normalize()
 }
 
-/// The ground's floor for the camera: `local` (body frame) lifted so `keep_camera_above_ground`'s 1.5 m push never fires,
-/// or `None` if it's clear (or nothing is loaded there).
-pub fn floored(ground: Ground, local: DVec3) -> Option<DVec3> {
+/// The ground's floor for the camera, `least` m over it: `local` (body frame) lifted so `keep_camera_above_ground`'s push
+/// (`FlyCamera::chase_floor_m`) never fires, or `None` if it's clear (or nothing is loaded there).
+pub fn floored(ground: Ground, local: DVec3, least: f64) -> Option<DVec3> {
     ground.level?;
-    let min = ground.radial + tune::CAM_FLOOR_M;
+    let min = ground.radial + least;
     let r = local.length();
     (r < min && r > 0.0).then(|| local * (min / r))
+}
+
+/// How far out the camera may sit (m), `most` at the most, when `clear` says which distances leave it over the ground: looked up at from
+/// low down, he'd drop out of the bottom of the view if the camera were lifted off the ground instead of brought in.
+pub fn pulled_in(most: f64, clear: impl Fn(f64) -> bool) -> f64 {
+    let least = tune::CAM_LOW_LEAST_M.min(most);
+    if clear(most) || !clear(least) && most <= least {
+        return most;
+    }
+    let (mut good, mut bad) = (least, most);
+    for _ in 0..7 {
+        let mid = 0.5 * (good + bad);
+        if clear(mid) { good = mid } else { bad = mid }
+    }
+    good
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Looking up on level ground the camera comes in until it's clear of it, never nearer than the least; level, it stays out.
+    #[test]
+    fn looking_up_brings_the_camera_in() {
+        // His middle 1 m up, the camera `CAM_UP_M` over it along the view's up.
+        let height = |pitch: f64, d: f64| 1.0 + tune::CAM_UP_M * pitch.cos() - d * pitch.sin();
+        let at = |pitch: f64| pulled_in(7.0, |d| height(pitch.to_radians(), d) >= tune::CAM_LOW_M);
+        assert_eq!(at(0.0), 7.0);
+        assert!((height(25f64.to_radians(), at(25.0)) - tune::CAM_LOW_M).abs() < 0.05);
+        assert!(at(25.0) > at(50.0) && at(80.0) >= tune::CAM_LOW_LEAST_M);
+    }
 
     #[test]
     fn the_camera_is_behind_and_above_him() {
@@ -164,8 +190,8 @@ mod tests {
     #[test]
     fn the_floor_lifts_only_under_it() {
         let g = Ground { radial: 1000.0, level: Some(4) };
-        assert_eq!(floored(g, DVec3::X * 1005.0), None);
-        assert_eq!(floored(g, DVec3::X * 1000.5), Some(DVec3::X * 1002.0));
-        assert_eq!(floored(Ground { radial: 1000.0, level: None }, DVec3::X * 900.0), None);
+        assert_eq!(floored(g, DVec3::X * 1005.0, 2.0), None);
+        assert_eq!(floored(g, DVec3::X * 1000.5, 2.0), Some(DVec3::X * 1002.0));
+        assert_eq!(floored(Ground { radial: 1000.0, level: None }, DVec3::X * 900.0, 2.0), None);
     }
 }

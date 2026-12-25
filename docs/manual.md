@@ -500,6 +500,17 @@ build, while you pilot a ship or while a script runs; starting to pilot or a scr
 `assets/mods/README.md`), the step-by-step guide with pointers into the code. The
 first mod is **Viltrumite powers** (plan: `docs/spec-mods-viltrumite-powers.md`): you play Omni-Man from behind, flying. He appears where the camera looks; turn the mod off and the camera stays where it is. So far he flies, falls, lands, walks, runs and jumps (his idle, walk, run and sprint are Garry's Mod's player animations, since 2026-12-01: blended by his speed and by the way he moves, each played at the pace that keeps his planted foot still on the ground), with a shadow, a cape that moves and his sounds (the air going past by real air pressure and speed, per planet; silent where there's no air, in space and on airless ground; at the Sound effects setting), booms and heats in the air, punches, punches the ground and claps, and hard landings leave craters; buildings he hits hard sink into the ground and leave rubble, back once he and the camera are 20 km away. The row reads Loading for the moment before he appears, and a damaged file greys it. 
 
+Since 2026-12-25 what he does shows in the world:
+
+- Breaking the sound barrier throws off a cone and rings of cloud, a shock you can see bend the view, a wide boom with echoes, and the windows of
+  buildings close by. Two trails of vapour follow him in flight: short in warm air, long in cold thin air. Clouds part where he goes through.
+- Very fast he burns: a sheath of fire that goes from orange to white, with the heat trail behind it.
+- Flying low he raises dust, or spray over the sea. Trees bend as a blow passes.
+- A crater is a real hole you can walk into, with cracks, plates of ground heaved up round it and rocks that fly, bounce and stay. The dust and rock
+  take the ground's own colour, so the Moon's, Mars's and snow look like themselves. Without air there is no cloud, no shock and no sound.
+- The camera has weight: it is left behind by a launch, leans into turns and shakes with a blow. Looking up from the ground it comes in low behind him.
+- His wind, booms and blows are made as you play, by his speed, the air's pressure and how hard he hits.
+
 While he is on the panels are hidden and a small readout (speed, Mach in air, height, gravity, heat) stands in the corner:
 
 Since 2026-11-07 the controls are the ones of your own Viltrumite mod (`C:\Users\liamw\Desktop\Viltrumite`); a column in the bottom
@@ -517,7 +528,7 @@ left corner shows the keys for what he's doing (since 2026-12-01; it was a line 
 | S twice | Out of fast flight into a hover |
 | Ctrl in fast flight | Dive straight down into a cratering landing; let go before the ground to pull up into a hover |
 | Space held past the barrier | When the bar is full (0.7 s) let go: a boost stack, 1.5 times the speed and a boom each, up to 5. S, a dive, a hover or dropping under the barrier ends them |
-| Shift + W on the ground | Run, 9 m/s; held 1.5 s, sprint, 15 m/s. Shift held and W twice: a super run, up to 550 m/s (Mach 1.6 at sea level) in about 3 s, leaning into the speed and banking into turns; the mouse steers, and letting go of W or Shift brakes him to a stop in under 2 s. Past the speed of sound the real boom goes off as in flight, with a ring of dust; dust kicks up behind his feet (spray over the sea, which he runs over while he's fast), and the roar, buffet, speed lines and wider view of fast flight come in. Press Space during it and he takes off at once into fast flight at that speed, climbing for a moment, then flying level until you look more than 20 degrees down. Tap Space on a plain run and he rises to 3 m, carrying on |
+| Shift + W on the ground | Run, 9 m/s; held 1.5 s, sprint, 15 m/s. Shift held and W twice: a super run, up to 550 m/s (Mach 1.6 at sea level) in about 3 s, leaning into the speed and banking into turns; the mouse steers, and letting go of W or Shift brakes him to a stop in under 2 s. Past the speed of sound the real boom goes off as in flight, with a ring of dust; dust kicks up behind his feet (spray over the sea, which he runs over while he's fast), and the roar, buffet and wider view of fast flight come in. Press Space during it and he takes off at once into fast flight at that speed, climbing for a moment, then flying level until you look more than 20 degrees down. Tap Space on a plain run and he rises to 3 m, carrying on |
 | X | Drop, as a tap of Space hovering |
 | Space while falling | Stops the fall at once: he hovers where he is |
 | Z | Stop dead, in the air; on the ground he just stops walking |
@@ -531,7 +542,7 @@ left corner shows the keys for what he's doing (since 2026-12-01; it was a line 
 
 Breaking the sound barrier (by real physics, on foot too, or a boost stack) shakes the camera and widens the view for a
 moment; fast flight widens it a little with speed and each stack. Past the barrier in air the view buffets steadily (more with Mach
-and each stack) and faint speed lines run out from the middle of the screen. The air rushes past by his speed in any flight, and past
+and each stack) and streaks in the air stream past. The air rushes past by his speed in any flight, and past
 the barrier (or in a dive) the roar plays too. All his sounds are twice as loud as before (your note: too quiet). Each boost stack
 also lifts the speed limit near planets (30 km/s in the air, 1.5 times a stack).
 

@@ -22,16 +22,19 @@ use crate::terrain::Terrain;
 use crate::universe::SimTime;
 use crate::volumetric_clouds::VolumetricClouds;
 
+use super::aero;
 use super::air::{self, AirModel, Boom, BoomEvent, Flow};
 use super::anim::{BLEND_LAYERS, LEAN_LAYERS, Layer, Sampler};
 use super::camera;
 use super::controls::{self, SpaceEvent};
+use super::feel::{Feel, FeelIn};
 use super::cape::CapeIn;
 use super::frames::{Frame, Ground, Motion, Outcome, Scene, Size, height_over, to_local};
 use super::fx::{self, FxState};
 use super::ground::{self, FastFeet, Footing, Landing, WalkEvent, WalkIn};
 use super::impact::{self, Blast, BlastKind, Style};
 use super::readout::Readout;
+use super::roar::What;
 use super::solid::Solids;
 use super::tune;
 use super::{Hero, facing};
@@ -938,6 +941,21 @@ fn feet_dust(hero: &mut Hero, size: f64, style: Style) {
     }
 }
 
+/// The air a charged launch leaves behind, by the charge: a front from where he stood or hung, a ring of vapour he bursts through; off the
+/// ground the blast under his feet too. `dir`: the way he goes (universe axes).
+fn launch_blast(hero: &mut Hero, near: Option<(&BodyInfo, DVec3)>, dir: DVec3, charge: f64, ground: bool) {
+    let Some((b, local)) = near else { return };
+    let (show, wet) = (aero::share_at(hero.flow.air.pressure_pa), aero::moisture(b.terrain));
+    let (sound, clock, up) = (controls::sound_speed(&hero.flow), hero.clock, local.normalize_or(DVec3::Y));
+    let way = b.orient.inverse() * dir;
+    hero.feel.shove(dir * -(tune::SHOVE_LAUNCH.0 + (tune::SHOVE_LAUNCH.1 - tune::SHOVE_LAUNCH.0) * charge));
+    hero.sound.tell(What::Launch, charge);
+    if ground {
+        hero.aero.blast(b.obj, clock, local - up * tune::STAND_M, up, 3.0 + 9.0 * charge, sound, show);
+    }
+    hero.aero.gust(b.obj, clock, local, way, 0.5 + 0.7 * charge, 10.0 + 22.0 * charge, sound, show, wet);
+}
+
 /// Dust at his feet carried off along the ground with him (`BlastKind::Wake`): his velocity over the ground less `WAKE_BACK_MS`, and
 /// `side` (of his speed) out to his right (negative: his left).
 fn feet_wake(hero: &mut Hero, size: f64, style: Style, side: f64) {
@@ -951,11 +969,16 @@ fn feet_wake(hero: &mut Hero, size: f64, style: Style, side: f64) {
     }
 }
 
-/// On his feet on a super run or still coming down from one (`Hero::coast`): the speed's roar, buffet, speed lines and widening view,
+/// On his feet on a super run or still coming down from one (`Hero::coast`): the speed's roar, buffet, streaks and widening view,
 /// as fast flight has them, so Space into fast flight goes straight on with them. (Not by speed alone: a slide down a steep slope
 /// passes the sprint's speed too.)
 pub fn feet_fast(hero: &Hero) -> bool {
-    hero.state.on_foot() && hero.coast
+    feet_fast_of(hero.state, hero.coast)
+}
+
+/// The same, from what it goes by.
+pub fn feet_fast_of(state: State, coast: bool) -> bool {
+    state.on_foot() && coast
 }
 
 /// Dust behind his feet at speed (the user, 2026-12-01: "dust kicking up behind his feet"): a burst at each footfall of the walk's
@@ -987,18 +1010,50 @@ fn run_dust(hero: &mut Hero, scene: &Scene, near: Option<(&BodyInfo, DVec3)>, sp
     };
     let size = if sea { size * tune::RUN_SPRAY_SHARE } else { size };
     hero.dust_t = hero.clock;
+    hero.sound.tell(What::Step, 0.5 + 0.7 * k);
     feet_wake(hero, size, style, if left { -tune::WAKE_SIDE } else { tune::WAKE_SIDE });
+}
+
+/// Low and fast in the air he tears up what's under him: the front at his sides meets the ground and lifts its dust, or beats the sea
+/// into spray, to one side and the other, stronger the lower and the faster (`tune::SKIM_*`).
+fn skim(hero: &mut Hero, scene: &Scene, near: Option<(&BodyInfo, DVec3)>, height: Option<f64>, speed: f64) {
+    let Some(height) = height.filter(|h| *h < tune::SKIM_HIGH_M) else { return };
+    let k = super::smooth(tune::SKIM_MS.0, tune::SKIM_MS.1, speed) * (1.0 - (height / tune::SKIM_HIGH_M).max(0.0)).sqrt() * aero::share_at(hero.flow.air.pressure_pa);
+    if hero.state.on_foot() || k < 0.05 || hero.clock - hero.dust_t < tune::SKIM_GAP_S {
+        return;
+    }
+    let (Some((b, local)), Frame::Attached { obj, local_vel, .. }) = (near, hero.frame) else { return };
+    hero.dust_t = hero.clock;
+    hero.dust_n = hero.dust_n.wrapping_add(1);
+    let side = if hero.dust_n % 2 == 0 { 1.0 } else { -1.0 };
+    let up = local.normalize_or(DVec3::Y);
+    let right = local_vel.cross(up).normalize_or_zero();
+    let size = tune::SKIM_M.0 + (tune::SKIM_M.1 - tune::SKIM_M.0) * k;
+    let under = local + right * side * (0.35 * height + 1.5);
+    let kind = match (scene.footing)(b, under) {
+        Footing::Sea => BlastKind::Dust(size * tune::SKIM_SPRAY_SHARE, Style::Spray),
+        Footing::Land => {
+            let flat = local_vel - up * local_vel.dot(up);
+            let drift = flat * ((speed - tune::WAKE_BACK_MS).max(0.0) / speed.max(1.0)) + right * side * tune::WAKE_SIDE * speed;
+            BlastKind::Wake(size, if hero.dust_n % 3 == 0 { Style::Plume } else { Style::Ring }, drift)
+        }
+        Footing::Nothing => return,
+    };
+    hero.blasts.push(Blast { obj, local: under, kind, shake_m: 0.0 });
 }
 
 /// A boom of the controls' own (a boost stack), outside F9's barrier: its sound loud by `q` (Pa), a ring where
 /// he is, the camera's kick.
 fn stack_boom(hero: &mut Hero, near: Option<(&BodyInfo, DVec3)>, q: f64) {
-    hero.sound.boom(q.max(1.0e4));
+    hero.sound.stack(q.max(1.0e4), hero.stacks);
     if let Some((b, local)) = near {
         let dir = b.orient.inverse() * hero.air_dir;
-        hero.fx.add_ring(b.obj, local, dir, hero.clock, fx::air_show(q, hero.flow.air.pressure_pa.max(1.0e4)) as f32);
+        let (show, sound) = (fx::air_show(q, hero.flow.air.pressure_pa), controls::sound_speed(&hero.flow));
+        let (speed, wet) = (hero.flow.speed * tune::STACK_FACTOR, aero::moisture(b.terrain));
+        hero.aero.boom(b.obj, local, dir, speed, sound, show, wet, hero.clock, hero.stacks as f64);
     }
     hero.kick_camera(tune::KICK_STACK);
+    hero.feel.shove(hero.air_dir * -tune::SHOVE_STACK);
 }
 
 /// Step 10: buildings of this frame's list broken (a hit at `BREAK_SPEED_MS`, a punch): into `Hero::breaks` for `update_broken`, with the
@@ -1015,6 +1070,40 @@ fn break_buildings(hero: &mut Hero, solids: &Solids, which: impl Iterator<Item =
         hero.sound.building_breaks();
         hero.blasts.push(Blast { obj, local: s.foot, kind: BlastKind::Dust((across * 0.8).clamp(6.0, 60.0), Style::Plume), shake_m: across.min(40.0) });
         hero.kick_camera(0.5);
+    }
+}
+
+/// Past the barrier in air near buildings, the pressure he drags breaks their windows: glass out of the nearest faces, and its sound. They
+/// stand (only what he hits comes down).
+fn break_windows(hero: &mut Hero, solids: &Solids, boomed: bool) {
+    let fast = hero.flow.in_air() && hero.flow.mach > 1.0 && hero.flow.air.pressure_pa > tune::WINDOWS_PA;
+    if !(boomed || fast) || hero.clock - hero.shattered < tune::WINDOWS_GAP_S {
+        return;
+    }
+    let (Frame::Attached { obj, local_pos, .. }, Some(on)) = (hero.frame, solids.obj) else { return };
+    if on != obj || solids.list.is_empty() {
+        return;
+    }
+    let mut near: Vec<(f64, DVec3, f64)> = solids
+        .list
+        .iter()
+        .filter(|s| s.size.y > 5.0)
+        .map(|s| {
+            let (across, toward) = (0.5 * s.size.x.max(s.size.z), local_pos - s.foot);
+            let up = s.foot.normalize_or(DVec3::Y);
+            let flat = toward - up * toward.dot(up);
+            (flat.length() - across, s.foot + flat.normalize_or_zero() * across.min(flat.length()), s.size.y)
+        })
+        .filter(|(d, ..)| *d < tune::WINDOWS_M)
+        .collect();
+    near.sort_by(|a, b| a.0.total_cmp(&b.0));
+    if near.is_empty() {
+        return;
+    }
+    hero.shattered = hero.clock;
+    hero.sound.tell(What::Windows, 1.0);
+    for (_, at, tall) in near.into_iter().take(4) {
+        hero.blasts.push(Blast { obj, local: at, kind: BlastKind::Dust(tall.min(60.0), Style::Glass), shake_m: 0.0 });
     }
 }
 
@@ -1089,8 +1178,17 @@ fn touch_down(hero: &mut Hero, s: &Scene, into: f64, out: &Outcome, ocean: bool)
                 hero.frame.set_local_velocity(DVec3::ZERO);
                 hero.impact = Some(Impact::Hard { obj, local: local_pos, speed: out.speed });
                 hero.sound.hard_landing();
+                hero.struck = out.along - local_pos.normalize_or(DVec3::Y) * into;
                 let radius = impact::crater_radius(out.speed);
                 hero.blasts.push(Blast { obj, local: local_pos, kind: BlastKind::Crater(radius), shake_m: radius });
+                let (show, sound) = (aero::share_at(hero.flow.air.pressure_pa), controls::sound_speed(&hero.flow));
+                let up = local_pos.normalize_or(DVec3::Y);
+                hero.aero.blast(obj, hero.clock, local_pos - up * tune::STAND_M, up, 1.8 * radius, sound, show);
+                // The view drops with him and bounces.
+                hero.feel.shove(b.orient * up * -(tune::SHOVE_LANDING * into).min(26.0));
+                hero.feel.knock(0.0, -(0.02 * into).min(1.6));
+                hero.kick_camera((0.35 + into / 400.0).min(1.0));
+                hero.sound.tell(What::Smash, (0.4 + radius / 7.0).min(2.5));
             }
         },
         Footing::Sea => {
@@ -1229,6 +1327,7 @@ fn keys_before_carry(hero: &mut Hero, input: &ModInput, scene: &Scene, aim_now: 
                 hero.frame.set_velocity(&scene, dir * controls::launch_speed(0.0, c, sound_ms));
                 hero.sound.launch();
                 hero.kick_camera(lerp(tune::KICK_LAUNCH, c));
+                launch_blast(hero, near_now, dir, c, true);
                 feet_dust(hero, 1.5 + 2.0 * c, Style::Plume);
                 feet_dust(hero, 1.5 + 3.0 * c, Style::Ring);
             } else if super_on {
@@ -1249,6 +1348,7 @@ fn keys_before_carry(hero: &mut Hero, input: &ModInput, scene: &Scene, aim_now: 
                 hero.frame.set_velocity(&scene, dir * controls::launch_speed(speed_now, c, sound_ms));
                 hero.sound.launch();
                 hero.kick_camera(lerp(tune::KICK_LAUNCH, c));
+                launch_blast(hero, near_now, dir, c, false);
             }
         }
         _ => {}
@@ -1336,7 +1436,7 @@ fn log_air(hero: &mut Hero, boom_event: &Option<BoomEvent>, height: Option<f64>,
             0.0,
             fx::shell_at(hero.fx.gas_k()),
             fx::trail_at(hero.fx.gas_k()),
-            fx::cone_at(f.mach, f.q, f.air.pressure_pa),
+            aero::vapour_cone(f.mach, 0.0, 1.0, fx::air_show(f.q, f.air.pressure_pa)).0,
         ));
     }
 }
@@ -1429,7 +1529,8 @@ fn turn_body(hero: &mut Hero, near: Option<(&BodyInfo, DVec3)>, v: DVec3, speed:
             level(dir, up_body)
         }
     } else if along {
-        flight_frame(dir, up_body, aim_up, 0.0)
+        // Over into the turn, nose up to brake (`feel.rs`).
+        flight_frame(dir, up_body, aim_up, 0.0) * DQuat::from_rotation_x(hero.feel.flare) * DQuat::from_rotation_z(-hero.feel.bank)
     } else {
         level(fwd, up_body)
     };
@@ -1544,6 +1645,26 @@ fn place_camera(hero: &mut Hero, cam: &mut FlyCamera, scene: &Scene, solids: &So
     // The camera: exact, from his UPos (and the ground's new node, eased, as he's drawn). A floor over the ground of whatever it's in.
     hero.zoom = camera::ease_zoom(hero.zoom, speed, dt);
     let back = camera::offset(cam.rot, hero.dist + hero.zoom);
+    // It hangs on a spring (`feel.rs`): an offset from his exact place, so he still can't jitter against it.
+    let share = if hero.fast || feet_fast(hero) { controls::speed_share(speed, controls::sound_speed(&hero.flow)) } else { 0.0 };
+    let charge = match hero.action {
+        _ if hero.space.charging => hero.space.charge,
+        impact::Action::WindUp { held, .. } => controls::punch_charge(held as f64),
+        impact::Action::Charge { t, .. } => (t as f64 / tune::THUNDERCLAP_HOLD_S.1).min(1.0),
+        _ => 0.0,
+    };
+    let feel_in = FeelIn {
+        dt,
+        vel: hero.frame.velocity(scene),
+        up: near.map_or(cam.rot * DVec3::Y, |(b, local)| b.orient * local.normalize_or(DVec3::Y)),
+        flying: hero.state == State::Flight && speed > tune::BODY_ALONG_VELOCITY_MS,
+        hanging: if matches!(hero.state, State::Hover | State::Flight) { 1.0 - (speed / tune::BODY_ALONG_VELOCITY_MS).min(1.0) } else { 0.0 },
+        charge,
+        fov: tune::FOV_KICK_DEG * hero.kick + tune::FOV_SPEED_DEG * share + tune::FOV_STACK_DEG * hero.stacks as f64,
+        dist: hero.dist,
+    };
+    hero.feel.step(&feel_in);
+    let back = back + hero.feel.camera_off(back);
     let eased = near.map_or(DVec3::ZERO, |(b, local)| b.orient * local.normalize_or(DVec3::Y) * hero.ease);
     // F7: under `CAM_PULL_UNDER_M` out, the camera is pulled in along the line of sight when a building crosses it (at once), and
     // let back out eased. (The line runs from his middle; the buildings are in the probe's body's frame.)
@@ -1552,6 +1673,14 @@ fn place_camera(hero: &mut Hero, cam: &mut FlyCamera, scene: &Scene, solids: &So
     let allowed = near.filter(|(b, _)| full < tune::CAM_PULL_UNDER_M && solids.on(b.obj)).map_or(full, |(b, local)| {
         let cam_local = to_local(b, pos.offset_m(off));
         (solids.clear_share(local, cam_local, tune::CAM_PULL_CLEAR_M) * full).clamp(tune::CAM_PULL_MIN_M.min(full), full)
+    });
+    // The ground does the same: over land it comes in along its line, low, before it's lifted.
+    let low = |b: &BodyInfo, local: DVec3| if (scene.footing)(b, local) == Footing::Land { tune::CAM_LOW_M } else { tune::CAM_FLOOR_M };
+    let allowed = near.filter(|_| allowed < tune::CAM_PULL_UNDER_M).map_or(allowed, |(b, _)| {
+        camera::pulled_in(allowed, |d| {
+            let at = to_local(b, pos.offset_m(off * (d / full.max(1e-9))));
+            camera::floored(ground(b, at), at, low(b, at)).is_none()
+        })
     });
     hero.cam_pull = if allowed < hero.cam_pull { allowed } else { hero.cam_pull + (allowed - hero.cam_pull) * (1.0 - (-dt / tune::CAM_PULL_OUT_TAU_S).exp()) };
     let mut cam_pos = pos.offset_m(off * (hero.cam_pull.min(full) / full.max(1e-9)));
@@ -1563,11 +1692,12 @@ fn place_camera(hero: &mut Hero, cam: &mut FlyCamera, scene: &Scene, solids: &So
             continue;
         }
         let local = b.orient.inverse() * rel;
-        if let Some(lifted) = camera::floored(ground(b, local), local) {
+        if let Some(lifted) = camera::floored(ground(b, local), local, low(b, local)) {
             cam_pos = b.pos.offset_m(b.orient * lifted);
         }
     }
     cam.pos = cam_pos;
+    cam.chase_floor_m = Some(0.5 * tune::CAM_LOW_M);
     hero.cam_written = cam_pos;
     hero.world = (pos, hero.rot);
     hero.carrier = hero.frame.body().and_then(|o| bodies.iter().find(|b| b.obj == o)).map(|b| {
@@ -1578,9 +1708,7 @@ fn place_camera(hero: &mut Hero, cam: &mut FlyCamera, scene: &Scene, solids: &So
     // The camera's shake and kick die out; the view widens by the kick, fast flight's speed and the stacks (the user's mod).
     hero.shake = (hero.shake - tune::SHAKE_DECAY * dt).max(0.0);
     hero.kick = (hero.kick - tune::KICK_DECAY * dt).max(0.0);
-    let share = if hero.fast || feet_fast(hero) { controls::speed_share(speed, controls::sound_speed(&hero.flow)) } else { 0.0 };
-    let fov_want = tune::FOV_KICK_DEG * hero.kick + tune::FOV_SPEED_DEG * share + tune::FOV_STACK_DEG * hero.stacks as f64;
-    hero.fov_add += (fov_want - hero.fov_add) * (1.0 - (-tune::FOV_EASE * dt).exp());
+    hero.fov_add = hero.feel.fov.at;
 }
 
 /// The air he goes through and what it does this frame (the flow, his heat, the buffet, the barrier), and the readout. Gives
@@ -1617,7 +1745,7 @@ fn air_and_readout(hero: &mut Hero, scene: &Scene, near: Option<(&BodyInfo, DVec
     hero.flow = air_here.map_or(Flow::vacuum(through_air), |((_, a), h)| a.flow(h, through_air));
     hero.heat_k = air::ease_heat(hero.heat_k, hero.flow.skin_k, dt);
     hero.fx.ease_gas(hero.flow.skin_k, hero.heat_k, dt);
-    // Past the barrier in air: a steady buffet on the view and speed lines (the user, 2026-11-07).
+    // Past the barrier in air: a steady buffet on the view (the user, 2026-11-07).
     let buffet = if hero.state.on_foot() && !feet_fast(hero) { 0.0 } else { controls::buffet(&hero.flow, hero.stacks) };
     hero.buffet += (buffet - hero.buffet) * (1.0 - (-tune::BUFFET_EASE * dt).exp());
     // F9's barrier.
@@ -1627,8 +1755,10 @@ fn air_and_readout(hero: &mut Hero, scene: &Scene, near: Option<(&BodyInfo, DVec
             hero.sound.boom(q);
             // The user: the camera shakes when he breaks the barrier (their mod's `SonicBoom.Fire`: `Kick(1)`).
             hero.kick_camera(tune::KICK_BOOM);
+            hero.feel.shove(hero.air_dir * -tune::SHOVE_BOOM);
             if let Some((b, local)) = near {
-                hero.fx.add_ring(b.obj, local, b.orient.inverse() * hero.air_dir, hero.clock, fx::air_show(q, hero.flow.air.pressure_pa) as f32);
+                let (show, wet) = (fx::air_show(q, hero.flow.air.pressure_pa), aero::moisture(b.terrain));
+                hero.aero.boom(b.obj, local, b.orient.inverse() * hero.air_dir, hero.flow.speed, hero.flow.air.sound_speed, show, wet, hero.clock, 0.0);
                 // On his feet the shock throws the ground's dust out round him too.
                 if hero.state.on_foot() {
                     let style = if (scene.footing)(b, local) == Footing::Sea { Style::Spray } else { Style::Ring };
@@ -1638,7 +1768,6 @@ fn air_and_readout(hero: &mut Hero, scene: &Scene, near: Option<(&BodyInfo, DVec
         }
         Some(BoomEvent::End) => {
             hero.sound.supersonic_end();
-            hero.fx.pulse(hero.clock);
         }
         None => {}
     }
@@ -1766,6 +1895,8 @@ pub(crate) fn hero_move(
         hero.boom = Boom::default();
         // (Or the trail would run from where he was.)
         hero.fx = FxState::default();
+        hero.aero = aero::AeroState::default();
+        hero.feel = Feel::default();
         impact::reset(hero);
     }
     hero.carried = travelling;
@@ -1846,6 +1977,7 @@ pub(crate) fn hero_move(
     let was_rot = hero.rot;
     hero.last_vel = turn * hero.last_vel;
     hero.felt = turn * hero.felt;
+    hero.feel.turn(turn);
     // What he stood on is gone (its system unloaded).
     if hero.state.on_foot() && !hero.frame.attached() {
         hero.state = State::Hover;
@@ -2256,19 +2388,27 @@ pub(crate) fn hero_move(
     cape_frame(hero, &bodies, near, &air_model, pos, height, v, was_rot, dt);
     place_camera(hero, &mut cam, &scene, solids, near, pos, speed, dt);
     let (boom_event, carried) = air_and_readout(hero, &scene, near, &air_model, &time, &sim, pos, height, v, speed, carried_cam, carried_inertial, dt);
+    break_windows(hero, solids, matches!(boom_event, Some(BoomEvent::Boom(_))));
     run_dust(hero, &scene, near, speed);
+    skim(hero, &scene, near, height, speed);
     // Replace only live liquid bursts. Running already emitted a swept wake.
     // A punch or clap supplies its own impulse on the action's contact frame.
     hero.blasts.route_sprays(|blast| {
         let Some((b, t)) = water_on(blast.obj) else { return false };
         let Some(water) = crate::ocean::sample(b, t, blast.local) else { return false };
-        if let BlastKind::Dust(size, _) = blast.kind {
-            let up = blast.local.normalize_or(DVec3::Y);
+        let up = blast.local.normalize_or(DVec3::Y);
+        let mut strike = |point: DVec3, size: f64| {
             let speed = (2. * t.gravity as f64 * size).sqrt() * 6.;
             crate::ocean::emit(&mut sb.water_events, crate::ocean::Impact {
-                kind: crate::ocean::Kind::Blast, body: blast.obj, point: blast.local + up * water.depth_m,
+                kind: crate::ocean::Kind::Blast, body: blast.obj, point: point + up * water.depth_m,
                 velocity: -up * speed - water.velocity_mps, mass_kg: WATER_MASS_KG, radius_m: (0.26 * size) as f32,
             });
+        };
+        match blast.kind {
+            BlastKind::Dust(size, _) => strike(blast.local, size),
+            // (The ocean has no strikes to come: the nearest of the fan at once.)
+            BlastKind::Front { way, reach, speed, .. } => impact::front_dust(up, way, reach, speed).take(6).for_each(|(off, _, size, _)| strike(blast.local + off, size)),
+            _ => {}
         }
         true
     });

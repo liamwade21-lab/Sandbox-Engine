@@ -64,11 +64,13 @@ pub struct Cape {
     backs: [Option<u16>; BACK_BOXES.len()],
     /// His chest last frame: the middle chain's first joint.
     chest: (Quat, Vec3),
+    /// The flapping's phase (radians).
+    clock: f32,
 }
 
 impl Default for Cape {
     fn default() -> Self {
-        Cape { ready: false, pos: [Vec3::ZERO; POINTS], prev: [Vec3::ZERO; POINTS], left: 0.0, len: [0.0; POINTS], across: [0.0; POINTS], capsules: [(0, 0, 0.0); BODY_CAPSULES.len()], backs: [None; BACK_BOXES.len()], chest: (Quat::IDENTITY, Vec3::ZERO) }
+        Cape { ready: false, pos: [Vec3::ZERO; POINTS], prev: [Vec3::ZERO; POINTS], left: 0.0, len: [0.0; POINTS], across: [0.0; POINTS], capsules: [(0, 0, 0.0); BODY_CAPSULES.len()], backs: [None; BACK_BOXES.len()], chest: (Quat::IDENTITY, Vec3::ZERO), clock: 0.0 }
     }
 }
 
@@ -152,7 +154,17 @@ impl Cape {
             }
         }
         self.chest = chest;
+        // The air doesn't take it evenly: waves run down the cloth, faster and harder the faster he goes, no two chains alike.
+        let speed = wind.length();
+        let flap = tune::CAPE_FLAP * speed * i.air.clamp(0.0, 1.0) * ((speed - 5.0) / 20.0).clamp(0.0, 1.0);
+        let lift = wind.cross(Vec3::X).normalize_or(Vec3::Y);
+        let gust = |clock: f32, c: usize, share: f32| {
+            let p = clock - 4.4 * share + 0.8 * c as f32;
+            let wave = p.sin() + 0.55 * (2.3 * p + 1.7).sin() + 0.35 * (3.9 * p + 0.6 * c as f32).sin();
+            (lift * wave + Vec3::X * 0.4 * (1.63 * p + 2.0).sin()) * flap * share
+        };
         for _ in 0..steps {
+            self.clock = (self.clock + h * std::f32::consts::TAU * (3.0 + 0.075 * speed)) % (std::f32::consts::TAU * 1000.0);
             for c in 0..chains {
                 let root = first + c * links;
                 let top = world[root].matrix3;
@@ -161,7 +173,7 @@ impl Cape {
                     let bind = model.bones[root + l].position;
                     let want = self.pos[k - 1] + Self::rest_dir(bind, top) * self.len[k];
                     let v = ((self.pos[k] - self.prev[k]) / h).clamp_length_max(tune::CAPE_SPEED_MAX);
-                    let a = accel + (wind - v) * drag + (want - self.pos[k]) * tune::CAPE_REST_K;
+                    let a = accel + (wind - v) * drag + (want - self.pos[k]) * tune::CAPE_REST_K + gust(self.clock, c, l as f32 / (links - 1) as f32);
                     self.prev[k] = self.pos[k];
                     self.pos[k] += v * h * tune::CAPE_DAMP + a * h * h;
                 }
