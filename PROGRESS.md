@@ -1,6 +1,18 @@
 # Progress
 
-## Viltrumite overhaul (2026-12-25)
+## Sandbox Engine 1.10.0 (2026-12-25)
+
+* Open Mods and choose Viltrumite powers. See the [controls](docs/manual.md#mods)
+  and [overhaul log](docs/viltrumite-overhaul.md).
+* The locked release build and all 2,376 enabled tests passed. Checked all 2,312
+  Windows ZIP entries. Four flights and ground tests ran from the extracted ZIP.
+  Saw a boom at Mach 1.002, trails, reentry, braking into hover, a thunderclap
+  over coastal water and a ground strike that left a 1.8 m deep crater.
+* The separate 48 second sound test passed with no clipping. Reviewed samples
+  of the boom, punch and smash. No known release blocker. Gas giant impacts,
+  a clap on dry sand and time at 1,000 times normal speed remain unverified.
+
+## Development notes before packaging (2026-12-25)
 
 * New for Omni-Man: raymarched vapour, shock waves that bend the view, trails, fire at re-entry, craters that are real holes with flying
   rock, dust in each ground's own colour, bending trees, parted clouds, broken windows, a camera with weight, and sound made live.
