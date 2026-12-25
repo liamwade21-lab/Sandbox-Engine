@@ -7,7 +7,8 @@
 * The user played it and asked for four changes, all done and filmed: no more little rocks trickling down after a slam, a calm camera when
   the mouse hardly moves, the camera further out while he's in fire, and a slight warp past light speed (about 1 ms a frame while it shows).
 * Then: the water was loud over an ocean and didn't fade. Fixed: it comes in smoothly with height and speed (checked by recording it).
-* What each of the sixteen passes changed is in `docs/viltrumite-overhaul.md`. The rules for working on it are in the mod's `CLAUDE.md`.
+* Then: the slow-down pose is gone. Holding S he stays in his flying pose until he comes to a hover.
+* What each of the seventeen passes changed is in `docs/viltrumite-overhaul.md`. The rules for working on it are in the mod's `CLAUDE.md`.
 * State: 2,376 tests pass, the release exe is built, and a separate review's findings are fixed. At 3440 x 1440 the effects add up to about
   2 ms of graphics time a frame while they show, and nothing in a hover.
 * Not tried in the game yet: blows on gas giants (only the fire, over Saturn), time x1000, a clap on a beach. The sound was measured, never heard.

@@ -55,3 +55,5 @@ give its exe a folder of its own under `.optimize/scratch` with its own `assets/
 * Pass 16 (the user: the water is loud over an ocean and doesn't fade): the spray under a low pass played as an explosion 18 times a second. It
   jumped in by 17 dB at 30 m up and by 16 dB at 150 m/s, and stayed there. Now it's a wash that goes by his height and speed. Recorded at 250 m/s:
   -50 dB 100 m up, -45 at 31 m, -41 at 20 m, -35 at 10 m, -31 at 4 m; 10 m up it falls to -44 dB at 5 km/s.
+* Pass 17 (the user's video): S at speed popped him upright and sat him back, as if he backed up at Mach 18: the mod's `bf_break` clip, and pass
+  4's nose-up flare on top. Both out. He slows lying along his way and comes upright only into the hover (`bf_fast_to_idle`).

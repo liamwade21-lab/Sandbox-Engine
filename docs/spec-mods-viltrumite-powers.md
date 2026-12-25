@@ -194,7 +194,7 @@ stateDiagram-v2
 | Fast | Same | `bf_fast_botharmsback` and its `_left`, `_right`, `_up`, `_down` |
 | Hyper | Same | `bf_fast_rightarmpointingahead` with `bf_fast_left_add`, `_right_add`, `_up_add`, `_down_add`; `bf_hyper_up_rightarmahead` when climbing over 48 degrees |
 | Take off | Crouch, launch | `charge_flight_stopped` (0-0.5 s), `bf_idle_to_fast` |
-| Stopping | | `bf_break`, `bf_fast_to_idle` |
+| Stopping | | `bf_fast_to_idle` (`bf_break` taken out 2026-12-25: the user) |
 | Punch | Layered over the body, upper-body mask | Mixamo punch_cross, punch_hook; in flight `flying_grab_punching`, `flying_grab_punching3` |
 | Ground punch | Crater, dust | `ground_punch` (contact 0.27 s) |
 | Thunderclap | Hold to charge, release to clap | `thunderclap`, `thunderclap_flying` (hold 0.6 s, clap 1.23 s) |

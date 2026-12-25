@@ -128,7 +128,6 @@ pub const ARM_AHEAD_MS: (f64, f64) = (31_000.0, 30_500.0);
 pub const ARMS_CROSSED_AFTER_S: f32 = 4.0;
 /// Crossfades (s).
 pub const FADE_S: f32 = 0.35;
-pub const FADE_BREAK_S: f32 = 0.25;
 pub const FADE_HYPER_S: f32 = 0.5;
 /// How fast a lean follows the steering (s).
 pub const LEAN_TAU_S: f32 = 0.2;
@@ -717,9 +716,6 @@ pub const BANK_PER_TURN: f64 = 0.7;
 pub const BANK_FROM: f64 = 0.35;
 pub const BANK_MOST_DEG: f64 = 68.0;
 pub const VIEW_BANK: f64 = 0.13;
-/// How far he flares per share of his speed lost a second, and at most (degrees).
-pub const FLARE_PER_BRAKE: f64 = 0.42;
-pub const FLARE_MOST_DEG: f64 = 42.0;
 /// A hard hit holds his pose this long (s): a charged punch, a ground punch.
 pub const HIT_HOLD_S: f64 = 0.075;
 /// How hard the air flaps his cape (m/s2 per m/s of it).

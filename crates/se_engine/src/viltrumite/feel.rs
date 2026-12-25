@@ -9,7 +9,8 @@
 //!   blow (`Hero::shake`), so it bites and lets go.
 //! - **Blows push the view** the way they go (`nudge`), and the lens springs (`fov`): it draws in while he charges and bursts wide when he
 //!   lets go.
-//! - **His body flies**: it banks into turns, pitches up to brake and floats when he hangs still.
+//! - **His body flies**: it banks into turns and floats when he hangs still. It doesn't tip back to brake: at speed it only looked as if he
+//!   backed up (the user, 2026-12-25).
 //! - **A hard hit holds his pose** for a few frames (`hold`): only the clip's clock, nothing else waits.
 
 use bevy::math::{DQuat, DVec3, EulerRot, Quat, Vec3};
@@ -73,7 +74,7 @@ pub struct FeelIn {
     /// His velocity over the ground and his up (the universe's axes).
     pub vel: DVec3,
     pub up: DVec3,
-    /// Flying fast (his body along his way): he banks and flares.
+    /// Flying fast (his body along his way): he banks.
     pub flying: bool,
     /// Hanging in the air, 0..1: he floats.
     pub hanging: f64,
@@ -93,9 +94,8 @@ pub struct Feel {
     /// The view knocked aside (radians: yaw, pitch), on a spring.
     nudge: [Spring; 2],
     pub fov: Spring,
-    /// His body's bank (radians, over to his right) and flare (nose up), eased; the view leans with the bank.
+    /// His body's bank (radians, over to his right), eased; the view leans with it.
     pub bank: f64,
-    pub flare: f64,
     pub hanging: f64,
     last_vel: DVec3,
     /// The clip's clock stands still this much longer (s).
@@ -152,18 +152,15 @@ impl Feel {
         }
         self.fov.step(i.fov - tune::FOV_CHARGE_DEG * i.charge, tune::FOV_STIFF, tune::FOV_DAMP, dt);
 
-        // His body: over into the turn by how fast his way turns, nose up by how fast he slows.
-        let (mut bank, mut flare) = (0.0, 0.0);
+        // His body: over into the turn by how fast his way turns.
+        let mut bank = 0.0;
         if i.flying && was > 5.0 && now > 5.0 {
             let turning = (self.last_vel / was).cross(i.vel / now).dot(i.up) / dt;
             // (A small correction hardly tips him; a real turn does.)
             let turning = turning * turning.abs() / (turning.abs() + tune::BANK_FROM);
             bank = (-turning * tune::BANK_PER_TURN).clamp(-tune::BANK_MOST_DEG.to_radians(), tune::BANK_MOST_DEG.to_radians());
-            let slowing = (was - now) / dt / (now + 60.0);
-            flare = (slowing * tune::FLARE_PER_BRAKE).clamp(-0.10, tune::FLARE_MOST_DEG.to_radians());
         }
         self.bank = ease(self.bank, bank, if bank.abs() > self.bank.abs() { 0.18 } else { 0.3 });
-        self.flare = ease(self.flare, flare, if flare > self.flare { 0.09 } else { 0.24 });
         self.hanging = ease(self.hanging, i.hanging, 0.6);
         self.last_vel = i.vel;
     }
@@ -251,7 +248,7 @@ mod tests {
     }
 
     #[test]
-    fn he_banks_into_a_turn_and_flares_to_brake() {
+    fn he_banks_into_a_turn_and_only_then() {
         let mut f = Feel::default();
         // Turning right (from -Z towards +X): over to his right.
         for k in 0..40 {
@@ -266,12 +263,8 @@ mod tests {
             v *= 0.5f64.powf(1.0 / 60.0 / tune::S_BRAKE_HALF_S);
             f.step(&input(DVec3::X * v));
         }
-        assert!(f.flare > 0.15, "{}", f.flare);
-        // Straight and steady: neither.
-        for _ in 0..200 {
-            f.step(&input(DVec3::X * v));
-        }
-        assert!(f.flare.abs() < 0.01 && f.bank.abs() < 0.01);
+        // Braking straight on he stays level.
+        assert!(f.bank.abs() < 0.01, "{}", f.bank);
     }
 
     /// How far off the middle of the view he swings (degrees) and how far he banks, at the most, while the view turns by `yaw(t)` (degrees,

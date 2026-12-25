@@ -265,8 +265,8 @@ pub enum Pose {
     /// (The user's mod goes into fast flight with no transition clip: kept for the clips' table and `hero clip`.)
     #[allow(dead_code)]
     ToFast,
-    /// Coming out of speed.
-    Break,
+    /// Down from speed into a hover. (Slowing in fast flight he only slows, lying along his way: the mod's `bf_break` sat him back upright
+    /// at Mach 18, and the user had it out, 2026-12-25.)
     ToIdle,
     Fall,
     FallLoop,
@@ -301,7 +301,7 @@ const GAIT_DIRS: [&str; 8] = ["", "_ne", "_e", "_se", "_s", "_sw", "_w", "_nw"];
 /// The clips he plays, found once.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Clips {
-    pose: [Option<u16>; 24],
+    pose: [Option<u16>; 23],
     /// Forward, back, left, right, up, down.
     idle_lean: [Option<u16>; 6],
     /// Left, right, up, down.
@@ -347,7 +347,6 @@ impl Clips {
                 one("bf_hyper_up_rightarmahead"),
                 one("charge_flight_stopped"),
                 one("bf_idle_to_fast"),
-                one("bf_break"),
                 one("bf_fast_to_idle"),
                 one("fall"),
                 one("fall_loop"),
@@ -430,10 +429,9 @@ pub struct Cue {
     pub off_aim_deg: f64,
     /// On his feet: the way he moves over the ground in his body's axes (right, forward), of length 1; zeros standing.
     pub move_dir: [f32; 2],
-    /// The user's mod's controls: fast flight (its flying pose from the start), S braking it, Space charging on the ground (the
-    /// crouch) or hovering (`thor@chargeflight_no_hammer_air`).
+    /// The user's mod's controls: fast flight (its flying pose from the start), Space charging on the ground (the crouch) or hovering
+    /// (`thor@chargeflight_no_hammer_air`).
     pub fast: bool,
-    pub braking: bool,
     pub charging_ground: bool,
     pub charging_air: bool,
 }
@@ -773,12 +771,6 @@ impl Director {
                     self.go(s, want, tune::FADE_S);
                 }
             }
-            Pose::Break => {
-                if c.state == State::Hover || !c.braking || c.speed < tune::HOVER_UNDER_MS {
-                    self.go(s, want, tune::FADE_S);
-                }
-            }
-            _ if speedy && c.braking && c.state == State::Flight && c.speed >= tune::FAST_FALL_MS => self.go(s, Pose::Break, tune::FADE_BREAK_S),
             _ if speedy && matches!(want, Pose::Cruise | Pose::Idle | Pose::ArmsCrossed) => self.go(s, Pose::ToIdle, tune::FADE_S),
             pose if pose != want => {
                 // (Between the flying poses, his arm coming out or going back too.)
@@ -1534,8 +1526,8 @@ fn turn_body(hero: &mut Hero, near: Option<(&BodyInfo, DVec3)>, v: DVec3, speed:
             level(dir, up_body)
         }
     } else if along {
-        // Over into the turn, nose up to brake (`feel.rs`).
-        flight_frame(dir, up_body, aim_up, 0.0) * DQuat::from_rotation_x(hero.feel.flare) * DQuat::from_rotation_z(-hero.feel.bank)
+        // Over into the turn (`feel.rs`).
+        flight_frame(dir, up_body, aim_up, 0.0) * DQuat::from_rotation_z(-hero.feel.bank)
     } else {
         level(fwd, up_body)
     };
@@ -1596,7 +1588,6 @@ fn play_clips(hero: &mut Hero, input: &ModInput, assets: &HeroAssets, flight_in:
         lean: if air_moves { lean } else { [0.0; 3] },
         keys: flight_in.any() || hero.cruise.is_some() || hero.fast && (input.w || input.s),
         fast: hero.fast,
-        braking: hero.fast && input.s,
         charging_ground: hero.space.charging && hero.state == State::Grounded,
         charging_air: hero.space.charging && matches!(hero.state, State::Hover | State::Flight) && !hero.fast,
         short_fall: hero.short_fall,
@@ -2778,10 +2769,14 @@ mod tests {
         assert_eq!(d.pose, Pose::Fast, "braked to the air's cap");
         step(Cue { speed: 31_500.0, climb_deg: 60.0, ..boost }, 0.5, &mut d, &mut s);
         assert_eq!(d.pose, Pose::HyperUp);
-        // S held: the break, then still.
-        step(Cue { speed: 2000.0, braking: true, ..boost }, 0.2, &mut d, &mut s);
-        assert_eq!(d.pose, Pose::Break);
-        step(hover, 0.5, &mut d, &mut s);
+        // S held: he flies on as he was all the way down (the user: no sitting back at speed), and comes upright only into the hover.
+        for speed in [20_000.0, 6000.0, 2000.0, 1300.0, 400.0, 100.0, 56.0] {
+            step(Cue { speed, ..boost }, 0.2, &mut d, &mut s);
+            assert!(matches!(d.pose, Pose::Fast), "{speed} m/s: {:?}", d.pose);
+        }
+        step(hover, 0.2, &mut d, &mut s);
+        assert_eq!(d.pose, Pose::ToIdle);
+        step(hover, 1.5, &mut d, &mut s);
         assert_eq!(d.pose, Pose::Idle);
         // Slowing with keys from Fast: to idle, then what's wanted.
         d.pose = Pose::Fast;

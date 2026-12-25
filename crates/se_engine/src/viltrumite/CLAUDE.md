@@ -255,6 +255,7 @@ Wait for him to stand (`wait 460` after `hero keys x`) before a punch, or the cl
   shake (`view_turn`), roll in turns, `shove`, `knock`, and `hold` (a few still frames at a hard hit). Over land it may come down to `CAM_LOW_M`
   and comes in along its line (`camera::pulled_in`) instead of being lifted: looking up to launch, he used to drop out of the view. Its own floor is
   `FlyCamera::chase_floor_m`, not the sandbox's `eye_floor_m`.
+  No braking pose and no tipping back when he slows at speed: the user had both taken out (2026-12-25).
   What the camera, his bank and his cape feel of a turn is how sharp it is (`feel::felt`), never `dv / dt`: that grows with his speed, and past a
   few km/s a 2 degree nudge of the mouse threw him 8 degrees across the view (the user, 2026-12-25). Falling, the cape takes `dv / dt` as it is:
   only then it feels nothing. With fire round him the camera backs
